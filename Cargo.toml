@@ -16,28 +16,28 @@ notedown-cloud = { path = "crates/notedown-cloud", version = "0.2.1" }
 notedown-convert = { path = "crates/notedown-convert", version = "0.2.1" }
 notedown-pipeline = { path = "crates/notedown-pipeline", version = "0.2.1" }
 thiserror = "=2.0.21"
-anyhow = "=1.0.104"
+anyhow = "=1.0.105"
 base64 = "=0.23.1"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 sha2 = "=0.11.1"
-const-hex = "=1.19.3"
+const-hex = "=1.20.0"
 similar = "=3.2.1"
-zip = { version = "=9.6.0", default-features = false, features = ["deflate"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 pdf-writer = "=0.15.0"
 miniz_oxide = "=0.9.1"
 dirs = "=7.0.0"
 reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls"] }
 tempfile = "=3.27.0"
-clap = { version = "=4.6.7", features = ["derive"] }
+clap = { version = "=4.6.10", features = ["derive"] }
 time = { version = "=0.3.55", features = ["formatting", "parsing", "macros"] }
 # Only for the local UTC offset: it reads the zone data itself, no localtime_r, no child process.
 jiff = { version = "=0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-toml = "=1.2.1"
+toml = "=1.2.3"
 hmac = "=0.13.0"
 md-5 = "=0.11.0"
-rand = "=0.10.3"
+rand = "=0.10.4"
 subtle = "=2.6.1"
 rpassword = "=7.5.5"
 if-addrs = "=0.15.0"
@@ -50,7 +50,7 @@ futures-util = { version = "=0.3.34", default-features = false, features = ["std
 unicode-normalization = "=0.1.26"
 unicase = "=2.10.0"
 notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
-rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-io", "macros"] }
+rmcp = { version = "=3.12.0", default-features = false, features = ["server", "transport-io", "macros"] }
 schemars = "=1.2.3"
 # Page OCR from rezzer, pinned to a commit on its main branch.
 pagevision = { git = "https://github.com/jordiboehme/rezzer", rev = "d69bd72a6ef857e45a755b3b79e1b7d7bbf39165", default-features = false }

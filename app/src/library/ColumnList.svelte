@@ -46,10 +46,9 @@
 </script>
 
 <div
-  class="column"
+  class={["column", { target: column.path !== null && drag.current?.over === column.path }]}
   role="group"
   aria-label={column.path === null ? "Device folders" : "Folder"}
-  class:target={column.path !== null && drag.current?.over === column.path}
   data-folder={column.path ?? undefined}
 >
   {#if column.error}
@@ -66,7 +65,7 @@
     >
       {#snippet row(entry: ColumnRow)}
         {#snippet icon()}
-          <svg class="icon" class:folder={entry.kind === "folder"} viewBox="0 0 16 16" aria-hidden="true">
+          <svg class={["icon", { folder: entry.kind === "folder" }]} viewBox="0 0 16 16" aria-hidden="true">
             {#if entry.kind === "folder"}
               <path d="M1.5 4.5v8.5h13V5.5H7.5L6 3.5H2z" />
             {:else}
@@ -75,7 +74,7 @@
           </svg>
         {/snippet}
         {#if entry.entry && renaming === entry.path}
-          {@const renamed = entry.entry}
+          {const renamed = $derived(entry.entry)}
           <div class="row selected" data-folder={entry.kind === "folder" ? entry.path : undefined}>
             {@render icon()}
             <NameField name={entry.name} label="New name" onDone={(typed) => onRename(renamed, typed)} />
@@ -83,10 +82,7 @@
         {:else}
           <button
             type="button"
-            class="row"
-            class:selected={entry.selected}
-            class:file={entry.kind === "file"}
-            class:target={drag.current?.over === entry.path}
+            class={["row", { selected: entry.selected, file: entry.kind === "file", target: drag.current?.over === entry.path }]}
             data-folder={entry.kind === "folder" ? entry.path : undefined}
             aria-current={entry.selected ? "true" : undefined}
             onclick={() => onSelect(entry.path, entry.kind)}

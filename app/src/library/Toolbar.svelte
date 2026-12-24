@@ -35,7 +35,7 @@
   <PathBar crumbs={path.crumbs} full={path.full} {onOpen} />
   <div class="switch" role="group" aria-label="View">
     {#each buttons as button (button.id)}
-      <button type="button" class:pressed={button.pressed} aria-pressed={button.pressed} onclick={() => onView(button.id)}>
+      <button type="button" class={{ pressed: button.pressed }} aria-pressed={button.pressed} onclick={() => onView(button.id)}>
         {button.label}
       </button>
     {/each}

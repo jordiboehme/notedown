@@ -249,7 +249,7 @@
       note={(flow.progress && importProgressText(flow.progress)) ?? "Importing the files. The server is stopped meanwhile."}
     />
   {:else if stage === "failed" && flow.last}
-    {@const failed = importFailure(flow.last)}
+    {const failed = $derived(importFailure(flow.last))}
     <Row title="Import" note={refusal ?? failed.text} tone="bad">
       <button
         type="button"

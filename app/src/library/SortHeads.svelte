@@ -25,8 +25,7 @@
 {#each columns as column (column.by)}
   <button
     type="button"
-    class="head {column.by}"
-    class:end={column.end}
+    class={[`head ${column.by}`, { end: column.end }]}
     aria-label={label(column.by, column.title)}
     onclick={() => onSort(column.by)}>{column.title}<span class="arrow" aria-hidden="true">{arrow(column.by)}</span></button
   >

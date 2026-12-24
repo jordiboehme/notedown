@@ -8,7 +8,7 @@
 </script>
 
 <div class="layer">
-  <div class="view" class:covered={searching} inert={searching}>
+  <div class={["view", { covered: searching }]} inert={searching}>
     {@render view()}
   </div>
   {#if searching}

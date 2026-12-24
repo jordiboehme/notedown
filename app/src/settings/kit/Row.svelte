@@ -27,7 +27,7 @@
   <div class="label">
     <span class="title">{title}</span>
     {#if note}
-      <span class="note" data-tone={tone} class:path title={path ? note : undefined}>{shown}</span>
+      <span class={["note", { path }]} data-tone={tone} title={path ? note : undefined}>{shown}</span>
     {/if}
   </div>
   {#if children}<div class="control">{@render children()}</div>{/if}

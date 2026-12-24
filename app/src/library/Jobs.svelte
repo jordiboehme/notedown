@@ -57,7 +57,7 @@
             </div>
           {/if}
           {#each group.rows as row (row.id)}
-            <div class="line row" class:failed={row.failed} class:asking={row.asking}>
+            <div class={["line row", { failed: row.failed, asking: row.asking }]}>
               <span class="label" title={row.label}>{row.label}</span>
               {#if row.progress !== null}
                 <progress class="bar" max="1" value={row.progress}></progress>

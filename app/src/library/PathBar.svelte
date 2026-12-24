@@ -12,11 +12,10 @@
     {#each crumbs as crumb, i (`${i}:${crumb.label}`)}
       {#if i > 0}<span class="sep" aria-hidden="true">/</span>{/if}
       {#if crumb.path !== null}
-        {@const path = crumb.path}
+        {const path = $derived(crumb.path)}
         <button
           type="button"
-          class="crumb"
-          class:current={i === crumbs.length - 1}
+          class={["crumb", { current: i === crumbs.length - 1 }]}
           aria-current={i === crumbs.length - 1 ? "page" : undefined}
           onclick={() => onOpen(path)}>{crumb.label}</button
         >

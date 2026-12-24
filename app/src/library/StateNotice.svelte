@@ -14,7 +14,7 @@
 </script>
 
 {#if notice}
-  <div class="notice" class:compact role="status">
+  <div class={["notice", { compact }]} role="status">
     <p>{notice.text}</p>
     {#if notice.action}
       <button type="button" class="button" onclick={() => onSettings(notice.page)}>{notice.action}</button>

@@ -8,6 +8,18 @@ use std::path::PathBuf;
 pub enum OcrError {
     #[error("model file not found: {}. Run `notedown model pull` to download it", path.display())]
     ModelMissing { path: PathBuf },
+    /// A file of the default model has another size than the pinned one, so its download was
+    /// probably cut off.
+    #[error(
+        "model file {} has {actual} bytes, expected {expected}. Run `notedown model pull` to \
+         download it again",
+        path.display()
+    )]
+    ModelSize {
+        path: PathBuf,
+        expected: u64,
+        actual: u64,
+    },
     #[error("checksum mismatch for {}: expected {expected}, got {actual}", path.display())]
     Checksum {
         path: PathBuf,

@@ -20,7 +20,9 @@ pub struct VisionEngine {
 }
 
 impl VisionEngine {
-    /// Loads the four model files. A missing file is `OcrError::ModelMissing` with its path.
+    /// Loads the four model files. A missing file is `OcrError::ModelMissing` with its path. A
+    /// file of another size than the pinned one is `OcrError::ModelSize`, unless the person chose
+    /// it (`paths.own`).
     /// `max_tokens` is the limit of each model call.
     pub fn load(paths: &ModelPaths, opts: OcrOptions) -> Result<Self, OcrError> {
         let run = RunOptions {
@@ -30,7 +32,7 @@ impl VisionEngine {
             keep_raw: true,
         };
         Ok(Self {
-            inner: PageVision::load(&paths.files, run)?,
+            inner: PageVision::load_with(&paths.files, paths.own, run)?,
             label: paths.label.clone(),
         })
     }
@@ -95,6 +97,15 @@ impl From<PageError> for OcrError {
         match e {
             PageError::Unreadable { reason } => OcrError::Unreadable { reason },
             PageError::ModelMissing { path } => OcrError::ModelMissing { path },
+            PageError::ModelSize {
+                path,
+                expected,
+                actual,
+            } => OcrError::ModelSize {
+                path,
+                expected,
+                actual,
+            },
             e @ (PageError::UnknownImageSize { .. } | PageError::ImageTokens { .. }) => {
                 OcrError::Runtime(e.to_string())
             }
@@ -286,6 +297,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = crate::model::ModelPaths {
             files: pagevision::model::ModelFiles::in_dir(dir.path()),
+            own: Default::default(),
             label: crate::model::ENGINE_LABEL.into(),
         };
         let err = VisionEngine::load(&paths, OcrOptions::default()).unwrap_err();
@@ -293,5 +305,46 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("Qwen3.5-4B-Q4_K_M.gguf"), "{text}");
         assert!(text.contains("notedown model pull"), "{text}");
+    }
+
+    /// The four files as sparse files of the pinned sizes, the model with 5 bytes.
+    #[cfg(unix)]
+    fn cut_off_model(dir: &std::path::Path) -> crate::model::ModelPaths {
+        for (i, f) in crate::model::FILES.iter().enumerate() {
+            let size = if i == 0 { 5 } else { f.size };
+            let file = std::fs::File::create(dir.join(f.local)).unwrap();
+            file.set_len(size).unwrap();
+        }
+        crate::model::ModelPaths {
+            files: pagevision::model::ModelFiles::in_dir(dir),
+            own: Default::default(),
+            label: crate::model::ENGINE_LABEL.into(),
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_cut_off_default_file_names_the_pull_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = cut_off_model(dir.path());
+        let err = VisionEngine::load(&paths, OcrOptions::default()).unwrap_err();
+        assert!(
+            matches!(err, OcrError::ModelSize { actual: 5, .. }),
+            "{err:?}"
+        );
+        let text = err.to_string();
+        assert!(text.contains("Qwen3.5-4B-Q4_K_M.gguf"), "{text}");
+        assert!(text.contains("notedown model pull"), "{text}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_own_model_file_may_have_any_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = cut_off_model(dir.path());
+        paths.own.model = true;
+        // The empty detector files cannot be read, but the size is no reason any more.
+        let err = VisionEngine::load(&paths, OcrOptions::default()).unwrap_err();
+        assert!(!matches!(err, OcrError::ModelSize { .. }), "{err:?}");
     }
 }

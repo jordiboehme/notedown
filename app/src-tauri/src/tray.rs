@@ -227,8 +227,7 @@ pub fn set_menu(app: &AppHandle) {
 pub fn build(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let menu = menu(app)?;
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(TrayIconKind::Normal.image()?)
-        .icon_as_template(true)
+        .icon_templated(TrayIconKind::Normal.image()?)
         .tooltip("Notedown")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -251,7 +250,7 @@ pub fn set_icon(app: &AppHandle, kind: TrayIconKind) {
     if let Some(tray) = app.tray_by_id(TRAY_ID)
         && let Ok(image) = kind.image()
     {
-        let _ = tray.set_icon_with_as_template(Some(image), true);
+        let _ = tray.set_icon_templated(Some(image));
     }
 }
 

@@ -7,7 +7,7 @@ version = "0.2.1"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/jordiboehme/notedown"
-rust-version = "1.99.1"
+rust-version = "1.100.1"
 
 [workspace.dependencies]
 notedown-note = { path = "crates/notedown-note", version = "0.2.1" }
@@ -19,9 +19,9 @@ thiserror = "=2.0.21"
 anyhow = "=1.0.104"
 base64 = "=0.23.1"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 const-hex = "=1.19.3"
 similar = "=3.2.1"
 zip = { version = "=9.6.0", default-features = false, features = ["deflate"] }
@@ -53,7 +53,7 @@ notify = { version = "=8.2.2", default-features = false, features = ["macos_fsev
 rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-io", "macros"] }
 schemars = "=1.2.3"
 # Page OCR from rezzer, pinned to a commit on its main branch.
-pagevision = { git = "https://github.com/jordiboehme/rezzer", rev = "d69bd72a6ef857e45a755b3b79e1b7d7bbf39165", default-features = false }
+pagevision = { git = "https://github.com/jordiboehme/rezzer", rev = "8e7e41e8d923a5711dffb3535e3b8a993fe8cc9b", default-features = false }
 
 # Lean debug builds: our own code keeps line tables (readable backtraces), dependencies carry no
 # debug info. This keeps target/ small and links faster.

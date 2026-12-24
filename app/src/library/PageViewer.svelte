@@ -53,12 +53,12 @@
   <header class="head">
     <p class="label">{row.label} of {count}</p>
     <div class="buttons">
-      <button type="button" disabled={row.index === 0} onclick={() => onStep(stepPage(row.index, count, "prev"))}>Previous Page</button>
-      <button type="button" disabled={row.index >= count - 1} onclick={() => onStep(stepPage(row.index, count, "next"))}>Next Page</button>
-      <button type="button" disabled={zoom === ZOOMS[0]} onclick={() => (zoom = zoomOut(zoom))}>Zoom Out</button>
-      <button type="button" disabled={zoom === ACTUAL} onclick={() => (zoom = ACTUAL)}>Actual Size</button>
-      <button type="button" disabled={zoom === ZOOMS[ZOOMS.length - 1]} onclick={() => (zoom = zoomIn(zoom))}>Zoom In</button>
-      <button type="button" bind:this={closeButton} onclick={onClose}>Close</button>
+      <button type="button" class="button" disabled={row.index === 0} onclick={() => onStep(stepPage(row.index, count, "prev"))}>Previous Page</button>
+      <button type="button" class="button" disabled={row.index >= count - 1} onclick={() => onStep(stepPage(row.index, count, "next"))}>Next Page</button>
+      <button type="button" class="button" disabled={zoom === ZOOMS[0]} onclick={() => (zoom = zoomOut(zoom))}>Zoom Out</button>
+      <button type="button" class="button" disabled={zoom === ACTUAL} onclick={() => (zoom = ACTUAL)}>Actual Size</button>
+      <button type="button" class="button" disabled={zoom === ZOOMS[ZOOMS.length - 1]} onclick={() => (zoom = zoomIn(zoom))}>Zoom In</button>
+      <button type="button" class="button" bind:this={closeButton} onclick={onClose}>Close</button>
     </div>
   </header>
   <div class="stage">
@@ -105,19 +105,6 @@
     flex-wrap: wrap;
     gap: 6px;
     margin-left: auto;
-  }
-
-  .buttons button {
-    font: inherit;
-    padding: 2px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--button-rim);
-    background: var(--button);
-    color: inherit;
-  }
-
-  .buttons button:disabled {
-    opacity: 0.5;
   }
 
   .stage {

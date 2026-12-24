@@ -41,10 +41,10 @@
 
 <style>
   .value[data-tone="good"] {
-    color: var(--good);
+    color: var(--good-text);
   }
 
   .value[data-tone="bad"] {
-    color: var(--bad);
+    color: var(--bad-text);
   }
 </style>

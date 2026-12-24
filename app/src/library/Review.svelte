@@ -122,20 +122,20 @@
 <svelte:window onfocus={() => session.refresh()} onkeydown={key} />
 
 <header class="head">
-  <button type="button" class="back" onclick={onBack}>Back</button>
+  <button type="button" class="button" onclick={onBack}>Back</button>
   <h1 class="title">{session.view?.title ?? noteTitle(path)}</h1>
   <div class="tools">
     {#if session.view && rows.length > 0}
       <div class="zoom" role="group" aria-label="Zoom">
-        <button type="button" class="back" disabled={zoom === ZOOMS[0]} onclick={() => zoomBy("out")}>Zoom Out</button>
-        <button type="button" class="back" disabled={zoom === ACTUAL} onclick={() => zoomBy("actual")}>Actual Size</button>
-        <button type="button" class="back" disabled={zoom === ZOOMS[ZOOMS.length - 1]} onclick={() => zoomBy("in")}>Zoom In</button>
+        <button type="button" class="button" disabled={zoom === ZOOMS[0]} onclick={() => zoomBy("out")}>Zoom Out</button>
+        <button type="button" class="button" disabled={zoom === ACTUAL} onclick={() => zoomBy("actual")}>Actual Size</button>
+        <button type="button" class="button" disabled={zoom === ZOOMS[ZOOMS.length - 1]} onclick={() => zoomBy("in")}>Zoom In</button>
       </div>
     {/if}
     {#if session.view}
       <button
         type="button"
-        class="back"
+        class="button"
         disabled={saving || !canSaveMarkdown(session.view)}
         title={canSaveMarkdown(session.view) ? undefined : "This note has no text yet."}
         onclick={saveMarkdown}>Save Markdown...</button
@@ -149,7 +149,7 @@
 {#if session.error}
   <div class="failed">
     <p class="note">{session.error}</p>
-    <button type="button" class="back" onclick={() => void session.reload()}>Try Again</button>
+    <button type="button" class="button" onclick={() => void session.reload()}>Try Again</button>
   </div>
 {:else if !session.view}
   <p class="note">Opening the note...</p>
@@ -187,19 +187,6 @@
     gap: 10px;
     padding: 6px 14px;
     border-bottom: 1px solid var(--separator);
-  }
-
-  .back {
-    font: inherit;
-    padding: 2px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--button-rim);
-    background: var(--button);
-    color: inherit;
-  }
-
-  .back:disabled {
-    opacity: 0.5;
   }
 
   .tools {

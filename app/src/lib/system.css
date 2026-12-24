@@ -8,7 +8,7 @@
   --box-rim: rgba(0, 0, 0, 0.07);
   --separator: rgba(0, 0, 0, 0.08);
   --primary: rgba(0, 0, 0, 0.85);
-  --secondary: rgba(0, 0, 0, 0.5);
+  --secondary: rgba(0, 0, 0, 0.6);
   --tertiary: rgba(0, 0, 0, 0.3);
   --accent: #007aff;
   /* Notedown's own accents (app.css), as in the panel: ink on paper in light mode. */
@@ -17,6 +17,10 @@
   --good: #34c759;
   --warning: #ff9500;
   --bad: #ff3b30;
+  /* The same meaning as text: the system colours above are for dots, too light to read. */
+  --good-text: #1a6e31;
+  --bad-text: #bf2018;
+  --danger-text: var(--bad-text);
   --unknown: #8e8e93;
   --pink: #ff2d55;
   --button: #ffffff;
@@ -38,7 +42,7 @@
     --box-rim: rgba(255, 255, 255, 0.06);
     --separator: rgba(255, 255, 255, 0.08);
     --primary: rgba(255, 255, 255, 0.85);
-    --secondary: rgba(255, 255, 255, 0.55);
+    --secondary: rgba(255, 255, 255, 0.6);
     --tertiary: rgba(255, 255, 255, 0.25);
     --accent: #0a84ff;
     --brand: var(--color-paper);
@@ -46,15 +50,76 @@
     --good: #30d158;
     --warning: #ff9f0a;
     --bad: #ff453a;
+    --good-text: var(--good);
+    --bad-text: #ff7b73;
+    /* On the grey of a push button. */
+    --danger-text: #ffc4bf;
     --unknown: #98989d;
     --pink: #ff375f;
     --button: #5a5a5c;
     --button-rim: rgba(255, 255, 255, 0.08);
-    --field: #1e1e1e;
+    --field: rgba(255, 255, 255, 0.07);
     --switch-off: rgba(255, 255, 255, 0.15);
     --segment-track: rgba(255, 255, 255, 0.08);
     --segment-on: #636366;
     --track: rgba(255, 255, 255, 0.12);
     --code: rgba(255, 255, 255, 0.05);
   }
+}
+
+/* The push buttons of both windows: bordered, filled in Notedown's accent, or a delete. */
+:is(.settings, .library) .button {
+  font: inherit;
+  color: var(--primary);
+  padding: 2px 10px;
+  border: 0.5px solid var(--button-rim);
+  border-radius: 5px;
+  background: var(--button);
+  box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.12);
+  white-space: nowrap;
+}
+
+:is(.settings, .library) .button.strong {
+  color: var(--on-brand);
+  background: var(--brand);
+  border-color: transparent;
+}
+
+:is(.settings, .library) .button.danger {
+  color: var(--danger-text);
+}
+
+/* As on the Mac: no change under the pointer, darker while pressed. */
+:is(.settings, .library) .button:active:enabled {
+  filter: brightness(0.9);
+}
+
+:is(.settings, .library) .button:disabled {
+  opacity: 0.5;
+  box-shadow: none;
+}
+
+:is(.settings, .library) .button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent), transparent 50%);
+  outline-offset: 0;
+}
+
+/* WebKit draws a bare progress element in green and grey and ignores accent-color. */
+:is(.settings, .library) progress {
+  appearance: none;
+  width: 120px;
+  height: 6px;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--track);
+}
+
+:is(.settings, .library) progress::-webkit-progress-bar {
+  background: var(--track);
+}
+
+:is(.settings, .library) progress::-webkit-progress-value {
+  border-radius: 3px;
+  background: var(--brand);
 }

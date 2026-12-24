@@ -180,7 +180,7 @@
     flex-direction: column;
     gap: 10px;
     font-size: 10px;
-    color: var(--tertiary);
+    color: var(--secondary);
   }
 
   footer p {

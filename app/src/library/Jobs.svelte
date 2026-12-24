@@ -133,7 +133,7 @@
 
   .failed .state,
   .notice .text {
-    color: var(--bad);
+    color: var(--bad-text);
   }
 
   .asking .state,
@@ -149,8 +149,5 @@
 
   .bar {
     flex: none;
-    width: 120px;
-    height: 6px;
-    accent-color: var(--brand);
   }
 </style>

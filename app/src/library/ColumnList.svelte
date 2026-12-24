@@ -11,7 +11,7 @@
   // One column of the columns view: a lazy, virtual list of one folder. The next page is asked
   // for when the rows near its end come into view. A row that is not a device tree can be
   // dragged onto a folder; the row being renamed shows a field. A double click on a .note file
-  // opens its review.
+  // opens its review (Enter too).
   let {
     column,
     next,
@@ -82,11 +82,16 @@
         {:else}
           <button
             type="button"
-            class={["row", { selected: entry.selected, file: entry.kind === "file", target: drag.current?.over === entry.path }]}
+            class={["row", { selected: entry.selected, target: drag.current?.over === entry.path }]}
             data-folder={entry.kind === "folder" ? entry.path : undefined}
             aria-current={entry.selected ? "true" : undefined}
             onclick={() => onSelect(entry.path, entry.kind)}
             ondblclick={() => opensReview(entry) && onOpenNote(entry.path)}
+            onkeydown={(event) => {
+              if (event.key !== "Enter" || !opensReview(entry)) return;
+              event.preventDefault();
+              onOpenNote(entry.path);
+            }}
             oncontextmenu={(event) => opensReview(entry) && noteMenu(event, entry.path)}
             onpointerdown={(event) => entry.entry && pressOn(entry.entry, event)}
           >
@@ -133,10 +138,6 @@
     text-align: left;
     border: 0;
     background: none;
-  }
-
-  .row.file {
-    color: var(--secondary);
   }
 
   /* Paper and ink, as the sidebar's selection. */
@@ -188,7 +189,7 @@
   }
 
   .note.problem {
-    color: var(--bad);
+    color: var(--bad-text);
   }
 
   .more-note {

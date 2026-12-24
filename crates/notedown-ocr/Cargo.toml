@@ -19,6 +19,11 @@ reqwest.workspace = true
 # inside pagevision, which turns on its backend features.
 llama-cpp-2 = { version = "=0.1.161", default-features = false }
 
+# Outside macOS pagevision no longer turns on the OpenMP backend of llama.cpp. Keep it, so a Linux
+# build with OCR uses the same threading as before.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["openmp"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 

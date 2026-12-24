@@ -3,46 +3,46 @@ resolver = "3"
 members = ["crates/notedown-note", "crates/notedown-ocr", "crates/notedown-cloud", "crates/notedown-pipeline", "crates/notedown-convert", "crates/notedown"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/jordiboehme/notedown"
 rust-version = "1.100.1"
 
 [workspace.dependencies]
-notedown-note = { path = "crates/notedown-note", version = "0.2.1" }
-notedown-ocr = { path = "crates/notedown-ocr", version = "0.2.1" }
-notedown-cloud = { path = "crates/notedown-cloud", version = "0.2.1" }
-notedown-convert = { path = "crates/notedown-convert", version = "0.2.1" }
-notedown-pipeline = { path = "crates/notedown-pipeline", version = "0.2.1" }
-thiserror = "=2.0.21"
-anyhow = "=1.0.104"
+notedown-note = { path = "crates/notedown-note", version = "0.2.2" }
+notedown-ocr = { path = "crates/notedown-ocr", version = "0.2.2" }
+notedown-cloud = { path = "crates/notedown-cloud", version = "0.2.2" }
+notedown-convert = { path = "crates/notedown-convert", version = "0.2.2" }
+notedown-pipeline = { path = "crates/notedown-pipeline", version = "0.2.2" }
+thiserror = "=2.0.24"
+anyhow = "=1.0.105"
 base64 = "=0.23.1"
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 sha2 = "=0.11.3"
-const-hex = "=1.19.3"
-similar = "=3.2.1"
-zip = { version = "=9.6.0", default-features = false, features = ["deflate"] }
-pdf-writer = "=0.15.0"
+const-hex = "=1.20.0"
+similar = "=3.3.0"
+zip = { version = "=9.10.1", default-features = false, features = ["deflate"] }
+pdf-writer = "=0.16.0"
 miniz_oxide = "=0.9.1"
 dirs = "=7.0.0"
 reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls"] }
 tempfile = "=3.27.0"
-clap = { version = "=4.6.7", features = ["derive"] }
+clap = { version = "=4.6.10", features = ["derive"] }
 time = { version = "=0.3.55", features = ["formatting", "parsing", "macros"] }
 # Only for the local UTC offset: it reads the zone data itself, no localtime_r, no child process.
-jiff = { version = "=0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-toml = "=1.2.1"
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+toml = "=1.2.3"
 hmac = "=0.13.0"
 md-5 = "=0.11.0"
-rand = "=0.10.3"
+rand = "=0.10.5"
 subtle = "=2.6.1"
 rpassword = "=7.5.5"
-if-addrs = "=0.15.0"
+if-addrs = "=0.16.0"
 axum = { version = "=0.8.9", features = ["ws", "multipart"] }
-tokio = { version = "=1.54.1", features = ["net", "rt-multi-thread", "sync", "time", "signal"] }
+tokio = { version = "=1.55.0", features = ["net", "rt-multi-thread", "sync", "time", "signal"] }
 tower-http = { version = "=0.7.1", features = ["catch-panic"] }
 tower = { version = "=0.5.3", features = ["util"] }
 tokio-tungstenite = "=0.30.0"
@@ -50,10 +50,10 @@ futures-util = { version = "=0.3.34", default-features = false, features = ["std
 unicode-normalization = "=0.1.26"
 unicase = "=2.10.0"
 notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
-rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-io", "macros"] }
+rmcp = { version = "=3.17.0", default-features = false, features = ["server", "transport-io", "macros"] }
 schemars = "=1.2.3"
 # Page OCR from rezzer, pinned to a commit on its main branch.
-pagevision = { git = "https://github.com/jordiboehme/rezzer", rev = "8e7e41e8d923a5711dffb3535e3b8a993fe8cc9b", default-features = false }
+pagevision = { git = "https://github.com/jordiboehme/rezzer", rev = "8af8daa75d21021999743a97a038b8cd395e34fb", default-features = false }
 
 # Lean debug builds: our own code keeps line tables (readable backtraces), dependencies carry no
 # debug info. This keeps target/ small and links faster.

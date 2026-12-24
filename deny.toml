@@ -25,9 +25,6 @@ multiple-versions = "warn"
 [advisories]
 # Each ignored advisory has its reason and when it goes.
 ignore = [
-    # chrono is unmaintained: no flaw, no fix. rmcp needs it (not optional) and turns on the
-    # chrono04 feature of schemars. Remove this when rmcp no longer depends on chrono.
-    { id = "RUSTSEC-2026-0543", reason = "unmaintained only; rmcp needs chrono" },
     # paste is unmaintained: no flaw, no fix. It comes only through gemm (candle-core) for the
     # detectors of pagevision. Approved by Jordi on 2026-11-19 as a single ignore. Remove this
     # when gemm no longer depends on paste.

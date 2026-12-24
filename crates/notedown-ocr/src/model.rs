@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-pub use pagevision::model::{HubFile, ModelFiles, hub_url};
+pub use pagevision::model::{HubFile, ModelFiles, OwnFiles, hub_url};
 
 /// The four model files of pagevision, each pinned to a Hugging Face revision: the Qwen model,
 /// its mmproj, the layout detector and the text line detector.
@@ -48,6 +48,9 @@ impl From<&HubFile> for ModelFile {
 #[derive(Debug, Clone)]
 pub struct ModelPaths {
     pub files: ModelFiles,
+    /// The Qwen files the person chose with `--model` and `--mmproj`. They may have any size;
+    /// the other files must have the pinned one.
+    pub own: OwnFiles,
     pub label: String,
 }
 
@@ -92,6 +95,10 @@ fn resolve_in(
     }
     Ok(ModelPaths {
         files,
+        own: OwnFiles {
+            model: model_override.is_some(),
+            mmproj: mmproj_override.is_some(),
+        },
         label: label_for(model_override),
     })
 }
@@ -675,6 +682,7 @@ mod four_file_tests {
         }
         let r = resolve_in(dir.path(), None, None).unwrap();
         assert_eq!(r.files, ModelFiles::in_dir(dir.path()));
+        assert_eq!(r.own, OwnFiles::default());
         assert_eq!(r.label, ENGINE_LABEL);
     }
 
@@ -695,6 +703,16 @@ mod four_file_tests {
         assert_eq!(r.files.layout, dir.path().join(FILES[2].local));
         assert_eq!(r.files.text_det, dir.path().join(FILES[3].local));
         assert_eq!(r.label, "my-q8");
+        let own = |model, mmproj| OwnFiles { model, mmproj };
+        assert_eq!(r.own, own(true, true));
+        // Each flag names only its own file.
+        for f in &FILES[..2] {
+            std::fs::write(dir.path().join(f.local), b"x").unwrap();
+        }
+        let r = resolve_in(dir.path(), Some(&m), None).unwrap();
+        assert_eq!(r.own, own(true, false));
+        let r = resolve_in(dir.path(), None, Some(&p)).unwrap();
+        assert_eq!(r.own, own(false, true));
     }
 
     #[test]

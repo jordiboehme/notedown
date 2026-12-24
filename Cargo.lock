@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "notedown"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2050,7 +2050,7 @@ dependencies = [
 
 [[package]]
 name = "notedown-cloud"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2083,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "notedown-convert"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "const-hex",
@@ -2099,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "notedown-note"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "const-hex",
@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "notedown-ocr"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "const-hex",
  "dirs",
@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "notedown-pipeline"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

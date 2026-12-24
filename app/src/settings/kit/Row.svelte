@@ -42,7 +42,9 @@
     padding: 9px 10px;
   }
 
-  :global(.row) + .row {
+  :global(.row) + .row,
+  :global(.banner) + .row,
+  :global(.banner + form) > .row:first-child {
     border-top: 1px solid var(--separator);
   }
 
@@ -58,19 +60,21 @@
     font-size: 11px;
     color: var(--secondary);
     overflow-wrap: anywhere;
+    text-wrap: pretty;
   }
 
   .note.path {
     white-space: nowrap;
     overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .note[data-tone="good"] {
-    color: var(--good);
+    color: var(--good-text);
   }
 
   .note[data-tone="bad"] {
-    color: var(--bad);
+    color: var(--bad-text);
   }
 
   .control {

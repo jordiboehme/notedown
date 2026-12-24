@@ -354,6 +354,11 @@
     color: var(--secondary);
   }
 
+  /* In line with the page label above it. */
+  .text .why {
+    margin: 4px 0;
+  }
+
   .markdown {
     margin: 0 0 0.8em;
     font: inherit;

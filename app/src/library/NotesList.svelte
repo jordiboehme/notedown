@@ -33,7 +33,7 @@
 <div class="head">
   <h1 class="title">{title}</h1>
   {#if onMarkAllSeen}
-    <button type="button" class="mark" disabled={!notes?.length} onclick={onMarkAllSeen}>Mark All as Seen</button>
+    <button type="button" class="mark button" disabled={!notes?.length} onclick={onMarkAllSeen}>Mark All as Seen</button>
   {/if}
 </div>
 
@@ -85,18 +85,12 @@
     font-weight: 600;
   }
 
-  .mark {
-    font: inherit;
-    font-size: 12px;
-    padding: 2px 10px;
-  }
-
   .heads,
   .row {
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 50px 170px;
     align-items: center;
-    gap: 8px;
+    gap: 16px;
     padding: 0 14px;
   }
 
@@ -130,11 +124,11 @@
 
   .muted {
     color: var(--secondary);
+    font-variant-numeric: tabular-nums;
   }
 
   .pages {
     text-align: right;
-    font-variant-numeric: tabular-nums;
   }
 
   .note {

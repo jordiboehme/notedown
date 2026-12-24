@@ -147,7 +147,7 @@
   {#if model === null}
     <span class="value">Checking...</span>
   {:else if pulling}
-    <progress class="bar" max="1" value={progress ? fraction(progress.done, progress.total) : 0}></progress>
+    <progress max="1" value={progress ? fraction(progress.done, progress.total) : 0}></progress>
     <span class="value">
       {progress ? `${formatBytes(progress.done)} of ${formatBytes(progress.total)}` : "Starting..."}
     </span>
@@ -235,7 +235,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    color: var(--bad);
+    color: var(--bad-text);
   }
 
   .old {
@@ -243,11 +243,6 @@
     justify-content: flex-end;
     padding: 9px 10px;
     border-top: 1px solid var(--separator);
-  }
-
-  .bar {
-    width: 120px;
-    accent-color: var(--brand);
   }
 
   .confirm {

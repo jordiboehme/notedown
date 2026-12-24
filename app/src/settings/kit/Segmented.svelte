@@ -46,6 +46,10 @@
     white-space: nowrap;
   }
 
+  button:disabled {
+    opacity: 0.5;
+  }
+
   button[aria-checked="true"] {
     background: var(--segment-on);
     box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.25);

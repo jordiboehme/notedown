@@ -227,7 +227,7 @@
     margin: 0 6px;
     padding: 2px 8px 4px;
     font-size: 11px;
-    color: var(--bad);
+    color: var(--bad-text);
   }
 
   button:focus-visible {

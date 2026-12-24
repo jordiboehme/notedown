@@ -53,8 +53,4 @@
     display: flex;
     width: 220px;
   }
-
-  .button:disabled {
-    color: var(--tertiary);
-  }
 </style>

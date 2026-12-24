@@ -13,7 +13,7 @@
   // The selected folder: the column heads and the rows. The first page shows at
   // once; the next page is asked for when the rows near its end come into view. A click picks
   // a row (for the file actions), a double click opens a folder or the review of a .note file
-  // (Enter too, for a .note), a press and a drag moves it.
+  // (Enter too), a press and a drag moves it.
   let {
     path,
     folder,
@@ -125,9 +125,10 @@
             onclick={() => onPick(entry.path)}
             ondblclick={() => (entry.kind === "folder" ? onOpen(entry.path) : opensReview(entry) && onOpenNote(entry.path))}
             onkeydown={(event) => {
-              if (event.key !== "Enter" || !opensReview(entry)) return;
+              if (event.key !== "Enter" || (entry.kind !== "folder" && !opensReview(entry))) return;
               event.preventDefault();
-              onOpenNote(entry.path);
+              if (entry.kind === "folder") onOpen(entry.path);
+              else onOpenNote(entry.path);
             }}
             oncontextmenu={(event) => opensReview(entry) && noteMenu(event, entry.path)}
             onpointerdown={(event) => pressOn(entry, event)}
@@ -159,9 +160,9 @@
   .heads,
   .row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 90px 170px;
+    grid-template-columns: minmax(0, 1fr) 70px 170px;
     align-items: center;
-    gap: 8px;
+    gap: 16px;
     padding: 0 14px;
   }
 
@@ -228,6 +229,7 @@
   .size,
   .date {
     color: var(--secondary);
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -235,7 +237,6 @@
 
   .size {
     text-align: right;
-    font-variant-numeric: tabular-nums;
   }
 
   .note {
@@ -245,7 +246,7 @@
   }
 
   .note.problem {
-    color: var(--bad);
+    color: var(--bad-text);
   }
 
   .note.more {

@@ -132,7 +132,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--bad);
+    color: var(--bad-text);
     border-bottom: 1px solid var(--separator);
   }
 
@@ -152,7 +152,7 @@
 
   .row {
     display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 70px;
     gap: 8px;
     align-items: center;
     width: 100%;

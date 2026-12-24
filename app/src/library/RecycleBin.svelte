@@ -209,14 +209,6 @@
     margin-right: 4px;
   }
 
-  .button:disabled {
-    color: var(--tertiary);
-  }
-
-  .danger {
-    color: var(--bad);
-  }
-
   .body {
     flex: 1;
     display: flex;
@@ -229,7 +221,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 110px 80px 130px;
     align-items: center;
-    gap: 8px;
+    gap: 12px;
     padding: 0 14px;
   }
 
@@ -320,7 +312,7 @@
   }
 
   .note.problem {
-    color: var(--bad);
+    color: var(--bad-text);
   }
 
   .note.more {

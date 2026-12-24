@@ -120,9 +120,7 @@
         {:else}
           <button
             type="button"
-            class="row"
-            class:picked={picked === entry.path}
-            class:target={drag.current?.over === entry.path}
+            class={["row", { picked: picked === entry.path, target: drag.current?.over === entry.path }]}
             data-folder={entry.kind === "folder" ? entry.path : undefined}
             onclick={() => onPick(entry.path)}
             ondblclick={() => (entry.kind === "folder" ? onOpen(entry.path) : opensReview(entry) && onOpenNote(entry.path))}

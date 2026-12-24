@@ -98,7 +98,7 @@
     </ul>
   {/if}
 
-  <section class="new-notes" class:none={notes.rows.length === 0} data-slot="new-notes" aria-label="New notes">
+  <section class={["new-notes", { none: notes.rows.length === 0 }]} data-slot="new-notes" aria-label="New notes">
     {#if notes.rows.length > 0}
       <h2 class="notes-head">New notes</h2>
       <ul class="notes">

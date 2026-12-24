@@ -31,7 +31,7 @@
   <p class="motto">{ABOUT.motto}</p>
   <div class="links">
     {#each ABOUT.links as link (link.url)}
-      <button type="button" class="button" class:support={link.strong} onclick={() => onOpen(link.url)}>
+      <button type="button" class={["button", { support: link.strong }]} onclick={() => onOpen(link.url)}>
         {#if link.strong}
           <svg viewBox="0 0 24 24" aria-hidden="true"
             ><path

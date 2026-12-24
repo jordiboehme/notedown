@@ -521,7 +521,7 @@
               onEmpty={() => void confirmEmpty()}
             />
           {:else}
-            {@const path = library.selection.path}
+            {const path = $derived(library.selection.path)}
             <FileActions
               {actions}
               {naming}

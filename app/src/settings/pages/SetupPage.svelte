@@ -116,9 +116,9 @@
 </script>
 
 {#snippet head(id: StepId)}
-  {@const s = step(id)}
+  {const s = $derived(step(id))}
   {#if s}
-    {@const dot = stepDot(s.state)}
+    {const dot = $derived(stepDot(s.state))}
     <Row title="State" note={s.line} tone={s.state === "done" ? "good" : "secondary"}>
       <StatusDot level={dot.level} text={dot.text} />
     </Row>
@@ -163,7 +163,7 @@
 
     <Section title={`${number("import")}. ${step("import")?.title}`}>
       {@render head("import")}
-      {@const imports = step("import")}
+      {const imports = $derived(step("import"))}
       {#if imports}<ImportStep step={imports} {onOpen} />{/if}
     </Section>
 

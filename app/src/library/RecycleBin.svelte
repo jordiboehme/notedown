@@ -136,8 +136,8 @@
   {:else if rows.length > 0}
     <VirtualRows items={shown} rowHeight={ROW} key={(row: RecycleRow) => row.key} label="Deleted files and folders" onRange={seen}>
       {#snippet row(row: RecycleRow)}
-        {@const restore = restores[row.key]}
-        <div class="row" class:asking={restore?.state === "asking"}>
+        {const restore = $derived(restores[row.key])}
+        <div class={["row", { asking: restore?.state === "asking" }]}>
           <span class="name">
             <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
               {#if row.kind === "folder"}

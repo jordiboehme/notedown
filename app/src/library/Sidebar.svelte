@@ -40,8 +40,7 @@
 {#snippet item(entry: SidebarItem)}
   <button
     type="button"
-    class="item"
-    class:selected={entry.selected}
+    class={["item", { selected: entry.selected }]}
     aria-current={entry.selected ? "page" : undefined}
     onclick={() => onPick(entry.id)}
     oncontextmenu={entry.id === "new"
@@ -52,7 +51,7 @@
       : undefined}
   >
     <span class="text">{entry.label}</span>
-    {#if entry.count}<span class="count" class:fresh={entry.id === "new"}>{entry.count}</span>{/if}
+    {#if entry.count}<span class={["count", { fresh: entry.id === "new" }]}>{entry.count}</span>{/if}
   </button>
 {/snippet}
 
@@ -65,9 +64,7 @@
     <ul class="tree" role="tree" aria-label="Folders">
       {#each rows as row (row.path)}
         <li
-          class="node"
-          class:selected={row.selected}
-          class:target={drag.current?.over === row.path}
+          class={["node", { selected: row.selected, target: drag.current?.over === row.path }]}
           role="treeitem"
           aria-selected={row.selected}
           aria-expanded={row.empty ? undefined : row.open}
@@ -89,7 +86,7 @@
               aria-label={row.open ? `Close ${row.name}` : `Open ${row.name}`}
               onclick={() => onToggle(row.path)}
             >
-              <svg viewBox="0 0 10 10" aria-hidden="true" class:open={row.open}><path d="M3 1.5 7 5 3 8.5z" /></svg>
+              <svg viewBox="0 0 10 10" aria-hidden="true" class={{ open: row.open }}><path d="M3 1.5 7 5 3 8.5z" /></svg>
             </button>
           {/if}
           <button type="button" class="label" onclick={() => onSelect(row.path)}>

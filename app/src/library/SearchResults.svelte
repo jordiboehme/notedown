@@ -20,7 +20,7 @@
       {#each scopes as scope (scope)}
         <button
           type="button"
-          class:pressed={search.shownScope === scope}
+          class={{ pressed: search.shownScope === scope }}
           aria-pressed={search.shownScope === scope}
           disabled={scope === "here" && !search.hereAvailable}
           title={scope === "here" && !search.hereAvailable ? "Pick a folder or a list of notes to search in it." : null}

@@ -206,7 +206,7 @@
   <div class="side pages" bind:this={pagesSide} onscroll={() => follow("pages")} aria-label="Pages">
     <div class="column" style:width={`${zoom * 100}%`}>
     {#each rows as row (row.index)}
-      {@const image = images[row.index]}
+      {const image = $derived(images[row.index])}
       <section class="page" data-page={row.index} aria-label={row.label}>
         <div
           class="paper"
@@ -271,7 +271,7 @@
         {#if row.stateText}<p class="why">{row.stateText}</p>{/if}
         {#each row.blocks as block (block.id)}
           {#if block.text.trim() !== ""}
-            <pre class="markdown" class:hit={hit === `${row.index}:${block.id}`} data-block={block.id}>{block.text}</pre>
+            <pre class={["markdown", { hit: hit === `${row.index}:${block.id}` }]} data-block={block.id}>{block.text}</pre>
           {/if}
         {/each}
       </section>

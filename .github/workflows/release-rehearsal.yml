@@ -52,8 +52,8 @@ jobs:
       id-token: write
       attestations: write
     # A local reusable workflow resolves at the commit this run started on.
-    # actionlint 1.7.12 does not parse the self-repository syntax `$/` yet,
-    # so zizmor's self-repository finding is ignored here.
+    # That is all `$/` would give here, so zizmor's self-repository finding is
+    # ignored.
     uses: ./.github/workflows/release.yml # zizmor: ignore[self-repository]
     with:
       tag: ${{ needs.release-check.outputs.tag }}

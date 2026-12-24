@@ -129,7 +129,7 @@
       <Row title="Status" note="Looking at the status..." />
     {:else}
       <!-- A failed resume says why until the pause is over. -->
-      {@const failed = pause.showResume ? resumeError : null}
+      {const failed = $derived(pause.showResume ? resumeError : null)}
       <Row title="Status" note={failed ?? pause.line ?? ocr.line} tone={failed ? "bad" : "secondary"}>
         {#if pause.showResume}
           <button type="button" class="button" disabled={resumeBusy} onclick={resume}>Resume OCR Now</button>

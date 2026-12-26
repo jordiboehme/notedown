@@ -10,7 +10,7 @@
 # below are copied from that folder: LICENSE and
 # ggml/src/ggml-cpu/llamafile/sgemm.cpp.
 #
-# Which vendored parts are linked, checked on 2026-12-24 with
+# Which vendored parts are linked, checked on 2026-12-26 with
 #   cargo build --release -p notedown
 # (aarch64-apple-darwin, default features) and nm on target/release/notedown.
 # stb_image and miniaudio are compiled as static functions (MA_API static),

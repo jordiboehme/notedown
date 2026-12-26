@@ -47,11 +47,11 @@ cat >"$tmp/cli.json" <<'EOF'
     {"name": "serde", "version": "1.0.0", "bom-ref": "registry#serde@1.0.0", "purl": "pkg:cargo/serde@1.0.0"},
     {"name": "llama-cpp-sys-2", "version": "0.1.161", "bom-ref": "registry#llama-cpp-sys-2@0.1.161", "purl": "pkg:cargo/llama-cpp-sys-2@0.1.161"},
     {"name": "candle-core", "version": "0.11.1", "bom-ref": "registry#candle-core@0.11.1", "purl": "pkg:cargo/candle-core@0.11.1"},
-    {"name": "pagevision", "version": "0.2.1", "bom-ref": "git+https://github.com/jordiboehme/rezzer?rev=8af8daa75d21021999743a97a038b8cd395e34fb#pagevision@0.2.1", "purl": "pkg:cargo/pagevision@0.2.1?vcs_url=git%2Bhttps://github.com/jordiboehme/rezzer%408af8daa75d21021999743a97a038b8cd395e34fb"}
+    {"name": "pagevision", "version": "0.2.2", "bom-ref": "git+https://github.com/jordiboehme/rezzer?rev=4ed6e451888b4eb226c30f95e05051e5b0ae5232#pagevision@0.2.2", "purl": "pkg:cargo/pagevision@0.2.2?vcs_url=git%2Bhttps://github.com/jordiboehme/rezzer%404ed6e451888b4eb226c30f95e05051e5b0ae5232"}
   ],
   "dependencies": [
-    {"ref": "path+file:///w/crates/notedown#0.1.0", "dependsOn": ["git+https://github.com/jordiboehme/rezzer?rev=8af8daa75d21021999743a97a038b8cd395e34fb#pagevision@0.2.1", "registry#llama-cpp-sys-2@0.1.161", "registry#serde@1.0.0"]},
-    {"ref": "git+https://github.com/jordiboehme/rezzer?rev=8af8daa75d21021999743a97a038b8cd395e34fb#pagevision@0.2.1", "dependsOn": ["registry#candle-core@0.11.1", "registry#llama-cpp-sys-2@0.1.161"]},
+    {"ref": "path+file:///w/crates/notedown#0.1.0", "dependsOn": ["git+https://github.com/jordiboehme/rezzer?rev=4ed6e451888b4eb226c30f95e05051e5b0ae5232#pagevision@0.2.2", "registry#llama-cpp-sys-2@0.1.161", "registry#serde@1.0.0"]},
+    {"ref": "git+https://github.com/jordiboehme/rezzer?rev=4ed6e451888b4eb226c30f95e05051e5b0ae5232#pagevision@0.2.2", "dependsOn": ["registry#candle-core@0.11.1", "registry#llama-cpp-sys-2@0.1.161"]},
     {"ref": "registry#serde@1.0.0", "dependsOn": []},
     {"ref": "registry#candle-core@0.11.1", "dependsOn": []},
     {"ref": "registry#llama-cpp-sys-2@0.1.161", "dependsOn": []}

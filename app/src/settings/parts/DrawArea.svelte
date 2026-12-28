@@ -1,0 +1,120 @@
+<script lang="ts">
+  import type { Stroke } from "../api";
+  import { HAND_TEXT, penPoints, svgPath } from "../hand";
+  import { penDown, penMove, penUp } from "../handState.svelte";
+
+  // Where a sentence is written with a pen or the trackpad: one line of paper that is as wide as
+  // the sentence needs. It never gets smaller, it scrolls to the side: so all lines have the
+  // same scale, at every size of the window.
+  let { text, strokes, disabled }: { text: string; strokes: Stroke[]; disabled: boolean } = $props();
+
+  /** Room for one letter, in CSS pixels, also in a large hand. */
+  const LETTER = 40;
+
+  let area = $state<HTMLDivElement>();
+  let paper = $state<SVGSVGElement>();
+  /** The pointer that writes. Another finger or button does not disturb it. */
+  let pen: number | null = null;
+
+  // A new line starts at the left.
+  $effect(() => {
+    if (strokes.length === 0) area?.scrollTo({ left: 0 });
+  });
+  // Without the area no event ends the stroke.
+  $effect(() => penUp);
+
+  export function focus() {
+    area?.focus({ preventScroll: true });
+  }
+
+  const points = (event: PointerEvent) => penPoints(event, paper!.getBoundingClientRect());
+
+  function down(event: PointerEvent) {
+    if (disabled || pen !== null || event.button !== 0) return;
+    // The pen can leave the area in the middle of a letter.
+    paper!.setPointerCapture(event.pointerId);
+    pen = event.pointerId;
+    penDown(points(event));
+  }
+
+  function move(event: PointerEvent) {
+    if (event.pointerId === pen) penMove(points(event));
+  }
+
+  /** The pen is up, or its pointer is lost. */
+  function end(event: PointerEvent) {
+    if (event.pointerId !== pen) return;
+    pen = null;
+    penUp();
+  }
+</script>
+
+<!-- The arrow keys scroll it, so it takes the focus. -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<div class="area" role="group" aria-label={HAND_TEXT.area} tabindex="0" bind:this={area}>
+  <svg
+    role="img"
+    aria-label={HAND_TEXT.strokes(strokes.length)}
+    class={{ disabled }}
+    style:width={`${[...text].length * LETTER}px`}
+    bind:this={paper}
+    onpointerdown={down}
+    onpointermove={move}
+    onpointerup={end}
+    onpointercancel={end}
+    onlostpointercapture={end}
+  >
+    <line x1="0" y1="110" x2="100%" y2="110" />
+    {#each strokes as stroke, i (i)}<path d={svgPath([stroke]).d} />{/each}
+  </svg>
+</div>
+
+<style>
+  .area {
+    border: 1px solid var(--box-rim);
+    border-radius: 6px;
+    background: var(--color-paper);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .area:focus-visible {
+    outline: 3px solid color-mix(in srgb, var(--accent), transparent 50%);
+  }
+
+  /* Always there: a pen can only scroll with the bar. */
+  .area::-webkit-scrollbar {
+    height: 14px;
+  }
+
+  .area::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--color-ink), transparent 55%) content-box;
+  }
+
+  svg {
+    display: block;
+    min-width: 100%;
+    height: 160px;
+    cursor: crosshair;
+    touch-action: none;
+  }
+
+  svg.disabled {
+    cursor: default;
+  }
+
+  line {
+    stroke: var(--color-ink);
+    stroke-opacity: 0.3;
+  }
+
+  path {
+    fill: none;
+    stroke: var(--color-ink);
+    stroke-width: 2px;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+</style>

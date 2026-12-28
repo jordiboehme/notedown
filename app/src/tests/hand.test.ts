@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "svelte/server";
-import type { HandLine, HandLook, HandState } from "../settings/api";
+import type { HandLine, HandLook, HandState, Stroke } from "../settings/api";
 
 type Args = Record<string, unknown> | undefined;
 const calls: { command: string; args: Args }[] = [];
@@ -22,7 +22,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 
-const { HAND_TEXT, answered, handRows, svgPath, takenBack } = await import("../settings/hand");
+const { HAND_TEXT, answered, createDrawing, handRows, penPoints, svgPath, takenBack, unfinished } = await import("../settings/hand");
 const store = await import("../settings/handState.svelte");
 const { hand } = store;
 const HandwritingPage = (await import("../settings/pages/HandwritingPage.svelte")).default;
@@ -57,6 +57,7 @@ const state = (change: Partial<HandState> = {}): HandState => ({
   before: false,
   look: look(),
   learning: false,
+  stored: true,
   running: null,
   ...change,
 });
@@ -123,6 +124,137 @@ describe("svgPath", () => {
   });
 });
 
+describe("createDrawing", () => {
+  const drawn = (...points: [number, number][]) => {
+    const drawing = createDrawing();
+    points.forEach(([x, y], i) => (i === 0 ? drawing.down(x, y) : drawing.move(x, y)));
+    return drawing;
+  };
+
+  it("keeps two strokes apart, in the order of the pen", () => {
+    const drawing = drawn([10.5, 20.25], [11, 21]);
+    drawing.up();
+    drawing.down(3, 4);
+    drawing.move(5, 6);
+    drawing.up();
+    expect(drawing.strokes()).toEqual([
+      [
+        [10.5, 20.25],
+        [11, 21],
+      ],
+      [
+        [3, 4],
+        [5, 6],
+      ],
+    ]);
+  });
+
+  it("shows the stroke while the pen is down, and what was given out stays as it is", () => {
+    const drawing = drawn([1, 1]);
+    const seen = drawing.strokes();
+    drawing.move(2, 2);
+    expect(seen).toEqual([[[1, 1]]]);
+    expect(drawing.strokes()).toEqual([
+      [
+        [1, 1],
+        [2, 2],
+      ],
+    ]);
+  });
+
+  it("drops a point that is equal to the one before, not one that comes back later", () => {
+    expect(drawn([1, 1], [1, 1], [2, 1], [2, 1], [1, 1]).strokes()).toEqual([
+      [
+        [1, 1],
+        [2, 1],
+        [1, 1],
+      ],
+    ]);
+  });
+
+  it("a dot is a stroke", () => {
+    const drawing = drawn([1, 1]);
+    drawing.up();
+    expect(drawing.strokes()).toEqual([[[1, 1]]]);
+  });
+
+  it("a move without the pen down does nothing", () => {
+    const drawing = createDrawing();
+    drawing.move(1, 1);
+    expect(drawing.strokes()).toEqual([]);
+    drawing.down(1, 1);
+    drawing.up();
+    drawing.move(9, 9);
+    drawing.up();
+    expect(drawing.strokes()).toEqual([[[1, 1]]]);
+  });
+
+  it("drops points that are no numbers", () => {
+    const drawing = drawn([NaN, 1], [1, 1], [Infinity, 2], [2, -Infinity], [3, 3]);
+    drawing.up();
+    expect(drawing.strokes()).toEqual([
+      [
+        [1, 1],
+        [3, 3],
+      ],
+    ]);
+    drawing.down(NaN, NaN);
+    drawing.up();
+    expect(drawing.strokes()).toHaveLength(1);
+  });
+
+  it("Undo removes the last stroke, also one that is not done", () => {
+    const drawing = drawn([1, 1]);
+    drawing.up();
+    drawing.down(2, 2);
+    drawing.undo();
+    drawing.move(3, 3);
+    expect(drawing.strokes()).toEqual([[[1, 1]]]);
+    drawing.undo();
+    drawing.undo();
+    expect(drawing.strokes()).toEqual([]);
+  });
+
+  it("Clear removes all of them", () => {
+    const drawing = drawn([1, 1]);
+    drawing.up();
+    drawing.down(2, 2);
+    drawing.clear();
+    drawing.move(3, 3);
+    expect(drawing.strokes()).toEqual([]);
+  });
+});
+
+describe("penPoints", () => {
+  const at = (clientX: number, clientY: number) => ({ clientX, clientY });
+
+  it("gives all points of a fast pen, from the corner of the area", () => {
+    const event = { ...at(30, 40), getCoalescedEvents: () => [at(20.5, 30.25), at(30, 40)] };
+    expect(penPoints(event, { left: 10, top: 20 })).toEqual([
+      [10.5, 10.25],
+      [20, 20],
+    ]);
+  });
+
+  it("gives the point of the event when there is no more", () => {
+    const corner = { left: -5, top: 0 };
+    expect(penPoints(at(1, 2), corner)).toEqual([[6, 2]]);
+    expect(penPoints({ ...at(1, 2), getCoalescedEvents: () => [] }, corner)).toEqual([[6, 2]]);
+  });
+});
+
+describe("unfinished", () => {
+  /** One stroke of `n` points. */
+  const ink = (n: number): Stroke[] => [Array.from({ length: n }, (_, x) => [x, 0])];
+
+  it("needs 3 points for each letter, without the spaces", () => {
+    expect(unfinished("ab cd", ink(11))).toBe(true);
+    expect(unfinished("ab cd", ink(12))).toBe(false);
+    expect(unfinished("ab cd", [...ink(6), ...ink(6)])).toBe(false);
+    expect(unfinished("ab cd", [])).toBe(true);
+  });
+});
+
 describe("handRows", () => {
   it("not logged in: only the reason", () => {
     const rows = handRows(view({ state: null, unread: "Log in first.", loggedIn: false }));
@@ -136,17 +268,23 @@ describe("handRows", () => {
   });
 
   it("no base model: only the download", () => {
-    const rows = handRows(view({ state: state({ base: false, look: null }) }));
+    const rows = handRows(view({ state: state({ base: false, look: null, stored: false }) }));
     expect(rows.notice).toBe(null);
     expect(rows.base).toBe(true);
-    expect([rows.lines, rows.ask, rows.learn, rows.result, rows.remove]).toEqual(Array(5).fill(false));
+    expect([rows.lines, rows.ask, rows.practice, rows.learn, rows.result, rows.remove]).toEqual(Array(6).fill(false));
   });
 
-  it("never looked: only Look for Lines", () => {
-    const rows = handRows(view({ state: state({ look: null }) }));
-    expect(rows.lines).toBe(true);
+  it("never looked: Look for Lines and Practice", () => {
+    const rows = handRows(view({ state: state({ look: null, stored: false }) }));
+    expect([rows.lines, rows.practice]).toEqual([true, true]);
     expect(rows.counts).toBe(null);
     expect([rows.base, rows.learn, rows.result, rows.remove]).toEqual(Array(4).fill(false));
+  });
+
+  it("only drawn lines, no look and no model: they can be deleted", () => {
+    for (const base of [true, false]) {
+      expect(handRows(view({ state: state({ base, look: null }) })).remove).toBe(true);
+    }
   });
 
   it("23 good lines: says how many are missing, Learn is off", () => {
@@ -222,6 +360,14 @@ describe("the texts", () => {
       "You need 1 more good line. Look at the unsure ones or copy some practice sentences.",
     );
     expect(HAND_TEXT.missing(2, false)).toBe("You need 2 more good lines. Copy some practice sentences.");
+    expect(HAND_TEXT.drawn(1)).toBe(
+      "1 line saved in this visit. The numbers on this page change after the next Look for Lines.",
+    );
+    expect(HAND_TEXT.drawn(2)).toMatch(/^2 lines saved in this visit\. /);
+    expect(HAND_TEXT.rare("JQ4")).toBe("Sentences with letters that are still rare in your lines: J Q 4");
+    expect(HAND_TEXT.copy).toBe(
+      "Copy these into any note, one sentence per line. After the next sync and OCR, press Look for Lines again.",
+    );
     expect(HAND_TEXT.notUsed(look())).toBe(null);
     expect(HAND_TEXT.notUsed(look({ unreadable: 3, landscape: 2, waiting: 1 }))).toBe(
       "3 notes could not be read. 2 landscape pages were left out. 1 page waits for its text. Look again later.",
@@ -239,10 +385,10 @@ describe("the texts", () => {
 
   it("hold no long dash", () => {
     const sources = import.meta.glob<string>(
-      ["../settings/hand.ts", "../settings/handState.svelte.ts", "../settings/**/Hand*.svelte"],
+      ["../settings/hand.ts", "../settings/handState.svelte.ts", "../settings/**/{Hand*,DrawArea}.svelte"],
       { query: "?raw", import: "default", eager: true },
     );
-    expect(Object.keys(sources).length).toBe(6);
+    expect(Object.keys(sources).length).toBe(8);
     for (const [path, source] of Object.entries(sources)) expect(source, path).not.toMatch(/[–—]/);
   });
 });
@@ -575,7 +721,7 @@ describe("the result", () => {
 });
 
 describe("Delete", () => {
-  const nothing = state({ look: null });
+  const nothing = state({ look: null, stored: false });
 
   it("forgets the lines, the sample and the answers, also those that come late", async () => {
     await open(state({ model: true }));
@@ -614,6 +760,185 @@ describe("Delete", () => {
     old.end(state());
     await reading;
     expect(hand.state).toEqual(nothing);
+  });
+});
+
+describe("the practice", () => {
+  const sentences = ["ab", "cd", "ef"];
+  const found = { sentences, rare: "JQ" };
+  /** Draws enough for a sentence of two letters. */
+  function drawSome() {
+    store.penDown([[1, 2]]);
+    store.penMove([1, 2, 3, 4, 5].map((n) => [n + 1.5, n]));
+    store.penUp();
+  }
+  const ink: Stroke[] = [[[1, 2], ...[1, 2, 3, 4, 5].map((n): [number, number] => [n + 1.5, n])]];
+
+  async function openPractice(now = state(), more: Record<string, unknown> = {}) {
+    await open(now, { hand_practice: found, ...more });
+    await store.practise();
+    calls.length = 0;
+  }
+
+  it("asks for 10 sentences only when the person wants them", async () => {
+    await open(state(), { hand_practice: found });
+    expect(sent("hand_practice")).toEqual([]);
+    await store.practise();
+    expect(sent("hand_practice")).toEqual([{ count: 10 }]);
+    expect(hand.sentences).toEqual(sentences);
+    expect(store.sentence()).toBe("ab");
+  });
+
+  it("says why there are no sentences", async () => {
+    await open(state(), { hand_practice: refuse("The notes cannot be read.") });
+    await store.practise();
+    await settle();
+    expect(hand.problems).toEqual({ practice: "The notes cannot be read." });
+    expect(hand.finding).toBe(false);
+  });
+
+  it("Next saves the strokes with exactly the sentence and shows another one", async () => {
+    await openPractice();
+    drawSome();
+    expect(hand.strokes).toEqual(ink);
+    await store.next();
+    expect(sent("hand_draw")).toEqual([{ text: "ab", strokes: ink }]);
+    expect(store.sentence()).toBe("cd");
+    expect(hand.strokes).toEqual([]);
+    expect(hand.drawn).toBe(1);
+    // The numbers change with a new look, the state is not asked for.
+    expect(sent("hand_status")).toEqual([]);
+  });
+
+  it("Next does nothing for a line that is not finished", async () => {
+    await openPractice();
+    store.penDown([[1, 2]]);
+    store.penUp();
+    await store.next();
+    expect(calls).toEqual([]);
+    expect(hand.strokes).toEqual([[[1, 2]]]);
+  });
+
+  it("a save that fails keeps the drawing and the sentence and says why", async () => {
+    await openPractice(state(), { hand_draw: refuse("The disk is full.") });
+    drawSome();
+    await store.next();
+    await settle();
+    expect(hand.problems).toEqual({ draw: "The disk is full." });
+    expect(hand.strokes).toEqual(ink);
+    expect(store.sentence()).toBe("ab");
+    expect(hand.drawn).toBe(0);
+    answers.hand_draw = null;
+    await store.next();
+    expect(hand.problems).toEqual({});
+    expect(hand.drawn).toBe(1);
+  });
+
+  it("while a line is saved the pen, Undo, Clear and a second Next do nothing", async () => {
+    await openPractice();
+    const slow = later<null>();
+    answers.hand_draw = () => slow.promise;
+    drawSome();
+    const saving = store.next();
+    drawSome();
+    store.undoStroke();
+    store.clearDrawing();
+    await store.next();
+    expect(hand.strokes).toEqual(ink);
+    slow.end(null);
+    await saving;
+    expect(sent("hand_draw")).toHaveLength(1);
+    expect(store.sentence()).toBe("cd");
+  });
+
+  it("after the last sentence it asks for more and does not show the same one again", async () => {
+    await openPractice(state(), { hand_practice: { sentences: ["ab"], rare: "" } });
+    answers.hand_practice = { sentences: ["ab", "gh"], rare: "" };
+    drawSome();
+    await store.next();
+    await settle();
+    expect(sent("hand_practice")).toHaveLength(1);
+    expect(store.sentence()).toBe("gh");
+  });
+
+  it("a new look brings new sentences, but the one that is being written stays", async () => {
+    await openPractice();
+    answers.hand_practice = { sentences: ["gh", "ab"], rare: "" };
+    drawSome();
+    event("hand-done", { job: "look", status: state(), learned: null });
+    await settle();
+    expect(hand.sentences).toEqual(["ab", "gh"]);
+    expect(hand.strokes).toEqual(ink);
+    store.clearDrawing();
+    event("hand-done", { job: "look", status: state(), learned: null });
+    await settle();
+    expect(store.sentence()).toBe("gh");
+  });
+
+  it("a new look reads no sentences that nobody asked for", async () => {
+    await open(state(), { hand_practice: found });
+    event("hand-done", { job: "look", status: state(), learned: null });
+    await settle();
+    expect(sent("hand_practice")).toEqual([]);
+  });
+
+  it("a saved line can be deleted at once, without a look and a model", async () => {
+    await openPractice(state({ look: null, stored: false }));
+    drawSome();
+    await store.next();
+    expect(handRows(view({ state: hand.state })).remove).toBe(true);
+  });
+
+  it("an old state of a step that ends after the save is read again", async () => {
+    const old = state({ look: null, stored: false });
+    await openPractice(old);
+    await store.start("pull");
+    drawSome();
+    await store.next();
+    answers.hand_status = state({ look: null });
+    event("hand-done", { job: "pull", status: old, learned: null });
+    await settle();
+    expect(hand.state?.stored).toBe(true);
+    expect(sent("hand_status")).toHaveLength(1);
+  });
+
+  it("a delete blocks the pen and takes the drawing and the sentences with it", async () => {
+    await openPractice();
+    drawSome();
+    const gone = later<HandState>();
+    answers.hand_delete = () => gone.promise;
+    const deleting = store.remove();
+    calls.length = 0;
+    drawSome();
+    store.undoStroke();
+    store.clearDrawing();
+    await store.next();
+    await store.practise();
+    expect(calls).toEqual([]);
+    expect(hand.strokes).toEqual(ink);
+    gone.end(state({ look: null, stored: false }));
+    await deleting;
+    expect(hand.strokes).toEqual([]);
+    expect(hand.sentences).toBe(null);
+    expect(hand.drawn).toBe(0);
+  });
+
+  it("another account gets nothing of the drawing, also when the save ends late", async () => {
+    await openPractice();
+    const slow = later<null>();
+    answers.hand_draw = () => slow.promise;
+    drawSome();
+    const saving = store.next();
+    await store.openHand("someone else");
+    expect(hand.strokes).toEqual([]);
+    expect(hand.sentences).toBe(null);
+    slow.end(null);
+    await saving;
+    expect(hand.drawn).toBe(0);
+    expect(hand.savingLine).toBe(false);
+    // A new stroke does not go on with the old ones.
+    store.penMove([[5, 5]]);
+    expect(hand.strokes).toEqual([]);
   });
 });
 
@@ -681,6 +1006,30 @@ describe("the page", () => {
     expect(html).toContain(HAND_TEXT.warning);
   });
 
+  it("shows the practice between the lines and Learn, first without sentences", async () => {
+    await open(state());
+    const html = body();
+    const places = ["Lines to look at", ">Practice<", ">Learn<"].map((title) => html.indexOf(title));
+    expect(places).toEqual(places.toSorted((a, b) => a - b));
+    expect(places[0]).toBeGreaterThan(0);
+    expect(html).toContain("Show Sentences");
+  });
+
+  it("shows the sentences to copy, and a drawing that is not saved yet comes first", async () => {
+    await open(state(), { hand_practice: { sentences: ["ab", "cd"], rare: "JQ" } });
+    await store.practise();
+    let html = body();
+    expect(html).toContain(HAND_TEXT.copy);
+    expect(html).toMatch(/<li[^>]*>ab<\/li>\s*<li[^>]*>cd<\/li>/);
+    store.penDown([[1, 2]]);
+    store.penUp();
+    html = body();
+    expect(html).not.toContain(HAND_TEXT.copy);
+    expect(html).toContain('d="M1 2L1 2"');
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>Next<\/button>/);
+    expect(html).toMatch(/<button(?![^>]*disabled)[^>]*>Undo<\/button>\s*<button(?![^>]*disabled)[^>]*>Clear<\/button>/);
+  });
+
   it("Right is off for an empty text", async () => {
     await open(state());
     hand.draft = " ";
@@ -688,8 +1037,11 @@ describe("the page", () => {
   });
 
   it("every control is off while a delete runs", async () => {
-    await open(state({ model: true, before: true }));
+    await open(state({ model: true, before: true }), { hand_practice: { sentences: ["ab"], rare: "" } });
     await store.right();
+    await store.practise();
+    store.penDown([[1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7]]);
+    store.penUp();
     hand.deleting = true;
     const controls = body().match(/<(button|input)\b[^>]*>/g) ?? [];
     hand.deleting = false;

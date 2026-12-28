@@ -207,6 +207,8 @@ export interface HandState {
   look: HandLook | null;
   /** A learning runs, also one that the app did not start. */
   learning: boolean;
+  /** There is something to delete, for example only a drawn line. */
+  stored: boolean;
   /** The step that the app runs; value goes from 0 to 1. */
   running: { job: HandJob; value: number } | null;
 }
@@ -360,6 +362,11 @@ export const handStop = () => invoke<HandState>("hand_stop");
 /** Keeps the right text of a line or leaves it out; only the id takes the answer back. */
 export const handAnswer = (answer: { id: string; text?: string; leaveOut?: true }) =>
   invoke<void>("hand_answer", answer);
+/** Sentences to copy by hand, for the letters that are still rare. Reads all notes. */
+export const handPractice = (count: number) =>
+  invoke<{ sentences: string[]; rare: string }>("hand_practice", { count });
+/** Adds a line that was written here: exactly the text, in CSS pixels of one scale. */
+export const handDraw = (text: string, strokes: Stroke[]) => invoke<void>("hand_draw", { text, strokes });
 /** Writes a text in the own hand. Another seed writes it another way. */
 export const handWrite = (text: string, seed: number) => invoke<HandWritten>("hand_write", { text, seed });
 /** Uses the model before the last learning again. */

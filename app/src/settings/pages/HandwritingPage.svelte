@@ -10,10 +10,11 @@
   import Section from "../kit/Section.svelte";
   import StatusDot from "../kit/StatusDot.svelte";
   import HandLines from "../parts/HandLines.svelte";
+  import HandPractice from "../parts/HandPractice.svelte";
   import HandResult from "../parts/HandResult.svelte";
 
   // Settings > Handwriting: the base model, the lines of the notes, the lines to look at, the
-  // learning and its result, each once the step before it is done.
+  // practice, the learning and its result, each once the step before it is done.
   const account = $derived(config.current?.account ?? null);
   const place = $derived(config.current && JSON.stringify([config.current.dataDir, account]));
 
@@ -116,6 +117,10 @@
 
   {#if rows.ask || (rows.lines && hand.undo.length > 0)}
     <Section title="Lines to look at"><HandLines /></Section>
+  {/if}
+
+  {#if rows.practice}
+    <Section title="Practice"><HandPractice rare={hand.state?.look?.rare ?? null} /></Section>
   {/if}
 
   {#if rows.learn}

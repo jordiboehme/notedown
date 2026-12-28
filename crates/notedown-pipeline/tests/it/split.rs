@@ -819,6 +819,57 @@ fn a_reused_slug_never_gets_the_old_handwriting() {
     assert!(hand.is_dir());
 }
 
+/// Messages of a worker, and a `notedown hand` that makes the folder again while the worker
+/// removes the account: a manifest that cannot be read makes it say something between the two
+/// removals.
+fn hand_in_between(local: &Path, said: &Said) -> Arc<dyn Fn(&str) + Send + Sync> {
+    std::fs::create_dir(store_dir(local, SLUG).join("markdown.json")).unwrap();
+    let (local, sink) = (local.to_path_buf(), said.sink());
+    Arc::new(move |s: &str| {
+        if s.contains("its Markdown files cannot all be removed") {
+            add_hand(&local, SLUG);
+        }
+        sink(s);
+    })
+}
+
+#[test]
+fn a_reused_slug_never_gets_a_hand_made_while_the_old_account_goes() {
+    let (d, local) = two_folders();
+    d.put("test1", "NOTE/Note");
+    let s = load(local.path());
+    Worker::new(&s, Box::new(engine_reading("hello")))
+        .run_once(true)
+        .unwrap();
+    remove_account(&d.data, SLUG);
+    create_account(&d.data, SLUG);
+    let said = Said::default();
+    let sink = hand_in_between(local.path(), &said);
+    Worker::new(&s, Box::new(engine_reading("hello")))
+        .with_messages(sink)
+        .run_once(true)
+        .unwrap();
+    assert_eq!(said.count("its Markdown files cannot all be removed"), 1);
+    assert_eq!(owner_of(local.path(), SLUG), Some(SECOND_ID));
+    assert!(!local.path().join("hand").join(SLUG).exists());
+}
+
+#[test]
+fn a_removed_account_leaves_no_hand_made_while_it_goes() {
+    let (d, local) = two_folders();
+    d.put("test1", "NOTE/Note");
+    let s = load(local.path());
+    let said = Said::default();
+    let (mut w, clock) = continuous(&s, &said);
+    w.run(stop_at(&clock, clock.now_ms() + 5_000)).unwrap();
+    let mut w = w.with_messages(hand_in_between(local.path(), &said));
+    remove_account(&d.data, SLUG);
+    w.run(stop_at(&clock, clock.now_ms() + 5_000)).unwrap();
+    assert_eq!(said.count("its Markdown files cannot all be removed"), 1);
+    assert!(!store_dir(local.path(), SLUG).exists());
+    assert!(!local.path().join("hand").join(SLUG).exists());
+}
+
 /// A link stands for any failure: it is never followed, so the handwriting cannot be deleted.
 #[test]
 fn a_failed_removal_of_the_handwriting_is_said_and_tried_again() {

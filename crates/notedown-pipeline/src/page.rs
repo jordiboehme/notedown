@@ -14,6 +14,24 @@ pub struct StrokeEntry {
     pub bbox: [i32; 4],
 }
 
+/// The index in `nb` of the page the record calls `page_id`: `<PAGEID>`, `<PAGEID>#<n>` for
+/// the n-th page with that id, or `position:<n>` for a page without an id.
+pub fn page_index(nb: &Notebook, page_id: &str) -> Option<usize> {
+    if let Some(n) = page_id.strip_prefix("position:") {
+        let n: usize = n.parse().ok()?;
+        return nb.pages.get(n).filter(|p| p.id.is_none()).map(|_| n);
+    }
+    let (base, nth) = match page_id.rsplit_once('#') {
+        Some((base, n)) => (base, n.parse::<usize>().ok()?),
+        None => (page_id, 1),
+    };
+    nb.pages
+        .iter()
+        .filter(|p| p.id.as_deref() == Some(base))
+        .nth(nth.checked_sub(1)?)
+        .map(|p| p.index)
+}
+
 /// The live ink strokes and the text boxes of page `page` (0-based) of `nb`: what a change
 /// region is made of (spec 3.1 point 2). See [`stroke_entries`].
 pub fn stroke_list(nb: &Notebook, page: usize) -> Result<Vec<StrokeEntry>> {
@@ -73,6 +91,20 @@ pub fn stroke_entries(records: &[StrokeRecord], page: usize) -> Result<Vec<Strok
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn record_page_ids_find_their_page() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/notes/test1.note");
+        let mut nb = Notebook::open(&path, notedown_note::VersionPolicy::AllowUnknown).unwrap();
+        let id = nb.pages[0].id.clone().unwrap();
+        assert_eq!(page_index(&nb, &id), Some(0));
+        assert_eq!(page_index(&nb, &format!("{id}#2")), None);
+        assert_eq!(page_index(&nb, "P-unknown"), None);
+        assert_eq!(page_index(&nb, "position:0"), None);
+        nb.pages[0].id = None;
+        assert_eq!(page_index(&nb, "position:0"), Some(0));
+    }
 
     #[test]
     fn stroke_list_of_a_fixture_page() {

@@ -15,7 +15,7 @@ use crate::errors::Errors;
 use crate::meta::note_meta;
 use crate::model::{LineChange, LogLine, NoteState, PageOcrState, PageState, title_of};
 use crate::ocr::read_page;
-use crate::page::stroke_list;
+use crate::page::{page_index, stroke_list};
 use crate::records::{self, Record};
 use crate::region::{Region, change_region};
 use crate::source::{NoteBytes, ServerData};
@@ -58,24 +58,6 @@ fn first_notice(
 ) -> bool {
     told.borrow_mut()
         .insert(format!("{slug}/{key}/{page_id}/{md5}"))
-}
-
-/// The index in `nb` of the page the record calls `page_id`: `<PAGEID>`, `<PAGEID>#<n>` for
-/// the n-th page with that id, or `position:<n>` for a page without an id.
-fn page_index(nb: &Notebook, page_id: &str) -> Option<usize> {
-    if let Some(n) = page_id.strip_prefix("position:") {
-        let n: usize = n.parse().ok()?;
-        return nb.pages.get(n).filter(|p| p.id.is_none()).map(|_| n);
-    }
-    let (base, nth) = match page_id.rsplit_once('#') {
-        Some((base, n)) => (base, n.parse::<usize>().ok()?),
-        None => (page_id, 1),
-    };
-    nb.pages
-        .iter()
-        .filter(|p| p.id.as_deref() == Some(base))
-        .nth(nth.checked_sub(1)?)
-        .map(|p| p.index)
 }
 
 fn page_line(key: &str, change: LineChange, page_id: &str, position: usize) -> LogLine {
@@ -373,7 +355,6 @@ fn mark_failed(page: &mut PageState, fp: &PageFingerprint) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn a_missing_page_is_told_once_per_record() {
@@ -383,19 +364,5 @@ mod tests {
         assert!(first_notice(&told, "me", "F1", "P2", "aaa"));
         // A new record of the note: told again.
         assert!(first_notice(&told, "me", "F1", "P1", "bbb"));
-    }
-
-    #[test]
-    fn record_page_ids_find_their_page() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/notes/test1.note");
-        let mut nb = Notebook::open(&path, VersionPolicy::AllowUnknown).unwrap();
-        let id = nb.pages[0].id.clone().unwrap();
-        assert_eq!(page_index(&nb, &id), Some(0));
-        assert_eq!(page_index(&nb, &format!("{id}#2")), None);
-        assert_eq!(page_index(&nb, "P-unknown"), None);
-        assert_eq!(page_index(&nb, "position:0"), None);
-        nb.pages[0].id = None;
-        assert_eq!(page_index(&nb, "position:0"), Some(0));
     }
 }

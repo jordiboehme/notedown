@@ -2101,7 +2101,13 @@ dependencies = [
 name = "notedown-hand"
 version = "0.2.3"
 dependencies = [
+ "const-hex",
+ "notedown-cloud",
+ "notedown-note",
  "notedown-pipeline",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

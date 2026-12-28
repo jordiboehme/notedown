@@ -68,8 +68,7 @@ The Markdown follows the frontmatter conventions of [Crystalline](https://github
 so your notes become knowledge your agents can search, link and build on. Office files and PDFs go
 through [Rezzer](https://github.com/jordiboehme/rezzer), the same way.
 
-Next: a new vision engine that reads layout and content in two steps. Star the repo if you want to
-see where this goes.
+Star the repo if you want to see where this goes.
 
 ## Run it in your homelab
 

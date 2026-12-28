@@ -64,7 +64,8 @@ pub struct Collected {
     /// cannot be read, the page is not in the note file, or its OCR failed or was cut off.
     pub waiting: usize,
     /// The notes without a readable file: a missing file, a server that does not answer, a
-    /// refused token and a broken note alike.
+    /// refused token and a broken note alike. A note without pages in the store is not opened
+    /// and does not count: it has no text to pair.
     pub unreadable: usize,
 }
 
@@ -93,7 +94,7 @@ pub fn collect(
     notes.sort_by(|a, b| a.path.cmp(&b.path));
     let mut found = Collected::default();
     for (i, note) in notes.iter().enumerate() {
-        if !note.deleted && !note.unscoped {
+        if !note.deleted && !note.unscoped && !note.pages.is_empty() {
             match open(source, slug, &note.path) {
                 Some(nb) => add_note(&nb, note, &mut found),
                 None => found.unreadable += 1,

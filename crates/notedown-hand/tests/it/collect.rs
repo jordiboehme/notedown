@@ -290,6 +290,18 @@ fn a_note_that_cannot_be_read_does_not_stop_the_others() {
 }
 
 #[test]
+fn a_note_without_pages_is_not_opened() {
+    let server = Server([("a.note".to_string(), b"no note".to_vec())].into());
+    let notes = ["a", "offline"].map(|key| note(key, Vec::new()));
+    let mut seen = Vec::new();
+    let found = run_with(server, &notes, &mut |done, total| {
+        seen.push((done, total));
+    });
+    assert_eq!(counts(&found), [0, 0, 0, 0]);
+    assert_eq!(seen, [(1, 2), (2, 2)]);
+}
+
+#[test]
 fn a_page_with_broken_strokes_does_not_stop_the_others() {
     let mut broken = fixture();
     let at = open(&broken).pages[0].totalpath.as_ref().unwrap().address as usize;

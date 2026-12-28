@@ -98,11 +98,13 @@ let answersAtStart = 0;
 let readAfterSave = false;
 let writes = 0;
 let seed = 0;
+/** The sentences that are shown at a time. */
+const SENTENCES = 10;
 /** Counts the reads of the sentences. An older one is dropped. */
 let finds = 0;
 const drawing = createDrawing();
-/** The sentence of the last drawn line. */
-let lastDrawn: string | null = null;
+/** The sentences of the drawn lines, in the order they were saved. */
+let written: string[] = [];
 
 function reset(): void {
   hand.state = null;
@@ -129,7 +131,7 @@ function reset(): void {
   epoch += 1;
   writes += 1;
   finds += 1;
-  lastDrawn = null;
+  written = [];
   saving = false;
   readAfterSave = false;
 }
@@ -368,14 +370,18 @@ export const sentence = (): string | undefined => hand.sentences?.[hand.sentence
 export async function practise(): Promise<void> {
   if (hand.deleting) return;
   const mine = (finds += 1);
+  // Not again: the last one, and those that are saved while this read runs.
+  const from = Math.max(0, written.length - 1);
   hand.finding = true;
   setProblem("practice", null);
   try {
-    const found = await handPractice(10);
+    // More than are shown, as some are left out.
+    const found = await handPractice(2 * SENTENCES);
     if (mine !== finds) return;
     const now = hand.strokes.length > 0 ? sentence() : undefined;
-    const others = found.sentences.filter((one) => one !== now && one !== lastDrawn);
-    hand.sentences = now === undefined ? others : [now, ...others];
+    const not = [now, ...written.slice(from)];
+    const others = found.sentences.filter((one) => !not.includes(one));
+    hand.sentences = (now === undefined ? others : [now, ...others]).slice(0, SENTENCES);
     hand.sentenceAt = 0;
   } catch (error) {
     if (mine !== finds) return;
@@ -424,7 +430,7 @@ export async function next(): Promise<void> {
     drawing.clear();
     hand.strokes = [];
     hand.drawn += 1;
-    lastDrawn = text;
+    written.push(text);
     hand.sentenceAt += 1;
     if (hand.state) hand.state = { ...hand.state, stored: true };
     // The state that is being read can be from before the line.

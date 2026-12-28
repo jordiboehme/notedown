@@ -881,11 +881,39 @@ describe("the practice", () => {
     calls.length = 0;
   }
 
-  it("asks for 10 sentences only when the person wants them", async () => {
+  it("shows 10 sentences, also when one is left out", async () => {
+    const many = Array.from({ length: 30 }, (_, n) => String.fromCharCode(97 + n) + "x");
+    await openPractice(state(), { hand_practice: (args: Args) => ({ sentences: many.slice(0, args?.count as number), rare: "" }) });
+    expect(hand.sentences).toEqual(many.slice(0, 10));
+    drawSome();
+    await store.next();
+    await store.practise();
+    expect(hand.sentences).toEqual(many.slice(1, 11));
+    // The one that is being written counts too.
+    drawSome();
+    await store.practise();
+    expect(hand.sentences).toEqual(["bx", ...many.slice(2, 11)]);
+  });
+
+  it("sentences that were saved during a read do not come back with it", async () => {
+    await openPractice();
+    const slow = later<typeof found>();
+    answers.hand_practice = () => slow.promise;
+    const reading = store.practise();
+    for (let n = 0; n < 2; n += 1) {
+      drawSome();
+      await store.next();
+    }
+    slow.end({ sentences: ["ab", "cd", "gh"], rare: "" });
+    await reading;
+    expect(hand.sentences).toEqual(["gh"]);
+  });
+
+  it("asks for sentences only when the person wants them", async () => {
     await open(state(), { hand_practice: found });
     expect(sent("hand_practice")).toEqual([]);
     await store.practise();
-    expect(sent("hand_practice")).toEqual([{ count: 10 }]);
+    expect(sent("hand_practice")).toEqual([{ count: 20 }]);
     expect(hand.sentences).toEqual(sentences);
     expect(store.sentence()).toBe("ab");
   });

@@ -33,10 +33,18 @@ pub enum Error {
     Corrupt { path: std::path::PathBuf },
     #[error("the text store cannot be read")]
     Store,
-    /// A file of the private folder that is no valid JSON or not of the expected shape.
-    #[error("{path}: the file is damaged, nothing was changed")]
+    /// A file of the private folder that is no valid JSON or not of the expected shape. It stays
+    /// as it is.
+    #[error(
+        "The file {} of your handwriting is damaged. Delete the handwriting data and start again.",
+        file_name(path)
+    )]
     Damaged { path: std::path::PathBuf },
-    #[error("{path}: the file has a version that this notedown does not know, nothing was changed")]
+    /// A file of the private folder with a version that is not known here. It stays as it is.
+    #[error(
+        "The file {} of your handwriting comes from a newer Notedown. Update Notedown to use it.",
+        file_name(path)
+    )]
     Version { path: std::path::PathBuf },
     #[error(
         "invalid account slug: use 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit"
@@ -82,6 +90,10 @@ pub enum Error {
     /// A typed text that cannot be written.
     #[error("{0} - change the text and try again")]
     Write(gargot::WriteError),
+}
+
+fn file_name(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
 }
 
 /// Without the message of Gargot: the texts here say what to do next.

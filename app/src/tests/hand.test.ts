@@ -58,6 +58,7 @@ const state = (change: Partial<HandState> = {}): HandState => ({
   look: look(),
   learning: false,
   stored: true,
+  problem: null,
   running: null,
   ...change,
 });
@@ -401,6 +402,22 @@ describe("handRows", () => {
     const rows = handRows(view({ unread: "No state." }));
     expect(rows.notice).toEqual({ text: `No state. ${HAND_TEXT.old}`, tone: "bad", retry: true, logIn: false });
     expect([rows.lines, rows.ask, rows.learn]).toEqual([true, true, true]);
+  });
+
+  it("a file that cannot be read: what to do, the result and Delete", () => {
+    const problem = "Update Notedown to use it.";
+    const rows = handRows(view({ state: state({ look: null, model: true, before: true, problem }) }));
+    expect(rows.notice).toEqual({ text: problem, tone: "bad", retry: false, logIn: false });
+    expect([rows.result, rows.before, rows.remove]).toEqual([true, true, true]);
+    expect([rows.lines, rows.ask, rows.practice, rows.learn]).toEqual(Array(4).fill(false));
+  });
+
+  it("a file that cannot be read while a step runs: Stop stays", () => {
+    for (const job of ["look", "learn"] as const) {
+      const running = { job, value: 0.4 };
+      const rows = handRows(view({ state: state({ look: null, problem: "Damaged.", running }) }));
+      expect([rows.lines, rows.learn]).toEqual([job === "look", job === "learn"]);
+    }
   });
 
   it("no base model: only the download", () => {
@@ -1215,6 +1232,16 @@ describe("the question before a delete", () => {
 
 describe("the page", () => {
   const body = () => render(HandwritingPage, { props: { onAccount: () => {} } }).body.replace(/<!--[\s\S]*?-->/g, "");
+
+  it("shows why a file cannot be read, with the result and Delete", async () => {
+    await open(state({ look: null, model: true, problem: "The file is damaged." }));
+    const html = body();
+    // For the eyes and for VoiceOver.
+    expect(html.split("The file is damaged.")).toHaveLength(3);
+    expect(html).toContain("Export...");
+    expect(html).toContain("Delete...");
+    for (const not of ["Look for Lines", "Practice", "Learn My Handwriting", "Retry"]) expect(html).not.toContain(not);
+  });
 
   it("shows the terms with the download and nothing of the later steps", async () => {
     await open(state({ base: false, look: null }));

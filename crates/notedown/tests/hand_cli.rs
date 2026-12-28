@@ -116,7 +116,7 @@ mod hand {
     fn nothing() -> Value {
         json!({
             "base": false, "model": false, "before": false, "look": null, "learning": false,
-            "stored": false,
+            "stored": false, "problem": null,
         })
     }
 
@@ -179,8 +179,24 @@ mod hand {
         assert_eq!(status(data)["look"], look(5, all, 6));
     }
 
+    const NEWER: &str = r#"{"version": 2, "purple walrus": 1}"#;
+
+    fn damaged(name: &str) -> String {
+        format!(
+            "The file {name} of your handwriting is damaged. Delete the handwriting data and \
+             start again."
+        )
+    }
+
+    fn newer(name: &str) -> String {
+        format!(
+            "The file {name} of your handwriting comes from a newer Notedown. Update Notedown to \
+             use it."
+        )
+    }
+
     #[test]
-    fn a_damaged_look_is_none_and_a_newer_one_an_error() {
+    fn a_damaged_look_is_none_and_a_newer_one_a_problem() {
         let (data, hand) = setup();
         let file = data.path().join("hand/me/look.json");
         // It is still there to delete.
@@ -190,10 +206,48 @@ mod hand {
         assert_eq!(status(data.path()), no_look);
         std::fs::write(&file, SECRET).unwrap();
         assert_eq!(status(data.path()), no_look);
-        std::fs::write(&file, r#"{"version": 2}"#).unwrap();
-        let out = run(data.path(), &["status"], "");
-        assert_eq!(out.status.code(), Some(1));
-        assert!(stderr(&out).contains("a version that this notedown does not know"));
+        std::fs::write(&file, NEWER).unwrap();
+        no_look["problem"] = json!(newer("look.json"));
+        assert_eq!(status(data.path()), no_look);
+        assert_eq!(std::fs::read(&file).unwrap(), NEWER.as_bytes());
+    }
+
+    #[test]
+    fn answers_that_cannot_be_read_leave_the_models_and_the_delete() {
+        let (data, hand) = setup();
+        let data = data.path();
+        hand.keep_model(b"one").unwrap();
+        hand.keep_model(TINY).unwrap();
+        hand.answer("a", Some(Answer::LeaveOut)).unwrap();
+        let file = data.join("hand/me/answers.json");
+        for (bytes, problem) in [
+            (SECRET, damaged("answers.json")),
+            (NEWER, newer("answers.json")),
+        ] {
+            std::fs::write(&file, bytes).unwrap();
+            let mut wanted = json!({
+                "base": false, "model": true, "before": true, "look": null, "learning": false,
+                "stored": true, "problem": problem,
+            });
+            // Also when there is no look yet.
+            assert_eq!(status(data), wanted);
+            hand.save_look(&look(5, json!([]), 6)).unwrap();
+            let _learning = hand.lock().unwrap();
+            wanted["learning"] = json!(true);
+            assert_eq!(status(data), wanted);
+            drop(_learning);
+            std::fs::remove_file(data.join("hand/me/look.json")).unwrap();
+
+            // What needs the answers says the same.
+            let answer = json!({"id": "a", "text": "b"}).to_string();
+            refused(&run(data, &["answer"], answer), &problem);
+            refused(&run(data, &["practice", "--count", "1"], ""), &problem);
+            assert_eq!(std::fs::read(&file).unwrap(), bytes.as_bytes());
+        }
+        // The model still writes, and all of it can be deleted.
+        ask(data, &["write"], &json!({"text": "abc", "seed": 1}));
+        ask(data, &["delete"], &json!(null));
+        assert_eq!(status(data), nothing());
     }
 
     #[test]

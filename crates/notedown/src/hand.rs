@@ -81,6 +81,8 @@ struct Status {
     learning: bool,
     /// There is something that Delete removes, also when all of the above is missing.
     stored: bool,
+    /// Why there is no look: a file cannot be read. It says what to do.
+    problem: Option<String>,
 }
 
 /// A look as it is printed and kept. In look.json `ask` has every line to ask about; the
@@ -281,23 +283,31 @@ impl Account {
             Err(Error::Damaged { .. }) => None,
             other => other?,
         };
+        // Also without a look: a new one needs them.
+        let answers = self.hand.answers()?;
         let Some(mut look) = value.and_then(|v| serde_json::from_value::<LookJson>(v).ok()) else {
             return Ok(None);
         };
-        look.apply(&self.hand.answers()?);
+        look.apply(&answers);
         Ok(Some(look))
     }
 
     fn status(&self, base: bool) -> Result<Status> {
         // Before the models: when no learning runs, its model is already in place.
         let learning = self.hand.is_learning()?;
+        // The model and the delete work without the look and the answers.
+        let (look, problem) = match self.last_look() {
+            Ok(look) => (look, None),
+            Err(e) => (None, Some(e.to_string())),
+        };
         Ok(Status {
             base,
             model: self.hand.has_model(),
             before: self.hand.has_before(),
-            look: self.last_look()?,
+            look,
             learning,
             stored: self.hand.has_stored()?,
+            problem,
         })
     }
 

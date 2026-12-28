@@ -687,7 +687,7 @@ mod tests {
                 assert_eq!(matches!(e, Error::Version { .. }), is_version);
                 assert_eq!(matches!(e, Error::Damaged { .. }), !is_version);
                 let shown = format!("{e} {e:?}");
-                assert!(shown.contains(".json") && shown.contains("nothing was changed"));
+                assert!(shown.contains(".json") && shown.contains("Notedown") == is_version);
                 assert!(!shown.contains("walrus"));
             }
             assert_eq!(fs::read(hand.path(ANSWERS)).unwrap(), bytes.as_bytes());

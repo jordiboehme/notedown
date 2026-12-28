@@ -47,7 +47,7 @@
     const problem = Object.values(problems).at(-1);
     if (problem !== undefined) return problem;
     if (hand.learnEnd === "stopped") return HAND_TEXT.stopped;
-    if (hand.unread !== null) return rows.notice?.text ?? "";
+    if (hand.unread !== null || hand.state?.problem) return rows.notice?.text ?? "";
     return rows.readable ?? counts ?? "";
   });
 

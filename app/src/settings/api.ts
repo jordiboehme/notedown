@@ -209,6 +209,8 @@ export interface HandState {
   learning: boolean;
   /** There is something to delete, for example only a drawn line. */
   stored: boolean;
+  /** Why the look cannot be read, and what to do. The model and the delete still work. */
+  problem: string | null;
   /** The step that the app runs; value goes from 0 to 1. */
   running: { job: HandJob; value: number } | null;
 }

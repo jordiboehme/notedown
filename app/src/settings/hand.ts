@@ -88,7 +88,8 @@ export interface HandView {
 
 /** What the page shows and which buttons work. */
 export interface HandRows {
-  /** Instead of all sections while the state is not known; above them when a new read failed.
+  /** Instead of all sections while the state is not known; above them when a new read failed or
+   * a file cannot be read.
    * `logIn`: the Account page is the next step. */
   notice: { text: string; tone: "secondary" | "bad"; retry: boolean; logIn: boolean } | null;
   /** The sections. */
@@ -135,7 +136,11 @@ export function handRows({ state, unread, loggedIn, learned, learnEnd, deleting 
     };
   } else if (unread !== null) {
     notice = { text: `${unread} ${HAND_TEXT.old}`, tone: "bad", retry: true, logIn: false };
+  } else if (state.problem !== null) {
+    notice = { text: state.problem, tone: "bad", retry: false, logIn: false };
   }
+  // The steps need the file that cannot be read. One that runs keeps its Stop.
+  const works = base && (state?.problem ?? null) === null;
   let learnNote = HAND_TEXT.learn;
   if (state?.learning && running?.job !== "learn") learnNote = HAND_TEXT.elsewhere;
   else if (look !== null && missing > 0) learnNote = HAND_TEXT.few(look.good);
@@ -143,10 +148,10 @@ export function handRows({ state, unread, loggedIn, learned, learnEnd, deleting 
   return {
     notice,
     base: state !== null && !base,
-    lines: base,
-    ask: base && look !== null && look.ask.length > 0,
-    practice: base,
-    learn: base && look !== null,
+    lines: works || (base && running?.job === "look"),
+    ask: works && look !== null && look.ask.length > 0,
+    practice: works,
+    learn: (works && look !== null) || (base && running?.job === "learn"),
     result: model,
     remove: state?.stored ?? false,
     counts: look && HAND_TEXT.counts(look),

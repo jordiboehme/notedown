@@ -63,8 +63,8 @@ pub struct Collected {
     /// changed since, and the pages with a text that cannot be used: the strokes changed or
     /// cannot be read, the page is not in the note file, or its OCR failed or was cut off.
     pub waiting: usize,
-    /// The notes without a readable file: a missing file, a server that does not answer, a
-    /// refused token and a broken note alike. A note without pages in the store is not opened
+    /// The notes without a readable file: a missing file, a broken note, or one that the server
+    /// cannot read. A note without pages in the store is not opened
     /// and does not count: it has no text to pair.
     pub unreadable: usize,
 }
@@ -82,8 +82,9 @@ pub fn line_id(strokes: &[Stroke]) -> String {
 }
 
 /// The written lines of account `slug`. `progress` gets the notes done and all notes, after
-/// each note. A note file that is missing or broken does not stop the others; a corrupt file of
-/// the text store is an error.
+/// each note. A note file that is missing or broken does not stop the others. A corrupt file of
+/// the text store is an error, and so is a server that does not answer, refuses the token or has
+/// no folder: it stops at the first note, as each other one would fail too.
 pub fn collect(
     source: &dyn ServerData,
     store: &TextStore,
@@ -95,7 +96,7 @@ pub fn collect(
     let mut found = Collected::default();
     for (i, note) in notes.iter().enumerate() {
         if !note.deleted && !note.unscoped && !note.pages.is_empty() {
-            match open(source, slug, &note.path) {
+            match open(source, slug, &note.path)? {
                 Some(nb) => add_note(&nb, note, &mut found),
                 None => found.unreadable += 1,
             }
@@ -107,12 +108,20 @@ pub fn collect(
     Ok(found)
 }
 
-fn open(source: &dyn ServerData, slug: &str, path: &str) -> Option<Notebook> {
+/// `None` for a file that is missing or broken.
+fn open(source: &dyn ServerData, slug: &str, path: &str) -> Result<Option<Notebook>, Error> {
+    use notedown_pipeline::Error as Failed;
     match source.note(slug, path) {
         Ok(NoteBytes::Found(bytes)) => {
-            Notebook::from_bytes(bytes, VersionPolicy::AllowUnknown).ok()
+            Ok(Notebook::from_bytes(bytes, VersionPolicy::AllowUnknown).ok())
         }
-        _ => None,
+        Err(
+            e @ (Failed::NoAnswer(_)
+            | Failed::TokenRefused(_)
+            | Failed::NotConnected(_)
+            | Failed::NoFolder(_)),
+        ) => Err(e.into()),
+        _ => Ok(None),
     }
 }
 

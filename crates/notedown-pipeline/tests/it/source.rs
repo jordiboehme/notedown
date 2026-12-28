@@ -280,6 +280,32 @@ fn a_missing_server_folder_is_nothing_known() {
     assert!(!b.more);
 }
 
+/// One note that cannot be read is not the whole folder.
+#[test]
+fn a_folder_that_is_not_there_is_no_single_note() {
+    let d = setup();
+    d.put("test1", "NOTE/Note");
+    let path = "NOTE/Note/test1.note";
+    let src = FolderSource::shared(&d.data);
+    let file = d.data.join("accounts").join(SLUG).join("files").join(path);
+    std::fs::remove_file(&file).unwrap();
+    assert!(matches!(src.note(SLUG, path), Ok(NoteBytes::Missing)));
+    // A name that is a link to itself cannot be opened at all.
+    std::os::unix::fs::symlink(&file, &file).unwrap();
+    let e = src.note(SLUG, path).unwrap_err();
+    assert!(!matches!(e, Error::NoFolder(_)), "{e:?}");
+    // The share is not mounted: its place is empty, or not there.
+    let away = d.data.with_extension("away");
+    std::fs::rename(&d.data, &away).unwrap();
+    let e = src.note(SLUG, path).unwrap_err();
+    assert!(matches!(e, Error::NoFolder(_)), "{e:?}");
+    std::fs::create_dir(&d.data).unwrap();
+    let e = src.note(SLUG, path).unwrap_err();
+    assert!(matches!(e, Error::NoFolder(_)), "{e:?}");
+    std::fs::remove_dir(&d.data).unwrap();
+    std::fs::rename(&away, &d.data).unwrap();
+}
+
 /// Every path, its kind, size, modification time and bytes.
 fn tree(root: &Path) -> Vec<(PathBuf, bool, u64, u64, Vec<u8>)> {
     fn walk(dir: &Path, root: &Path, out: &mut Vec<(PathBuf, bool, u64, u64, Vec<u8>)>) {

@@ -15,6 +15,7 @@ use notedown_cloud::auth::{Accounts, expected_login_hash, md5_hex, revoke_all_to
 use notedown_cloud::config::{Config, PushMode, SyncMode};
 use notedown_cloud::journal::Journal;
 use notedown_cloud::server::{AppState, bind, serve_until_with};
+use notedown_pipeline::Error;
 use notedown_pipeline::cursor;
 use notedown_pipeline::rest::RestSource;
 use notedown_pipeline::setup::Setup;
@@ -330,6 +331,64 @@ fn a_server_that_goes_away_is_nothing_known() {
     assert!(src.note_exists(SLUG, "NOTE/Note/test1.note").is_err());
     assert!(src.digests(SLUG).is_err());
     assert!(src.journal(SLUG, 1, 10).is_err());
+}
+
+/// What a note read says when the server as a whole does not answer, and when only the note
+/// fails.
+#[test]
+fn a_note_error_tells_the_server_from_the_note() {
+    const PATH: &str = "NOTE/Note/a.note";
+    let mut rig = Rig::new();
+    rig.connect(SLUG);
+    rig.d.put("test1", "NOTE/Note");
+    let src = rig.source();
+    assert!(matches!(src.note(SLUG, PATH), Ok(NoteBytes::Missing)));
+    let e = src.note("anna", PATH).unwrap_err();
+    assert!(matches!(e, Error::NotConnected(_)), "no token: {e:?}");
+    write_token(
+        &rig.tokens(),
+        "anna",
+        &login(&rig.server.url(), "jordi@example.org", "secret"),
+    );
+    let e = src.note("anna", PATH).unwrap_err();
+    assert!(matches!(e, Error::NotConnected(_)), "another's: {e:?}");
+    revoke_all_tokens(&rig.d.data, SLUG).unwrap();
+    // Once by the answer, once by what is known of the token.
+    for _ in 0..2 {
+        let e = src.note(SLUG, PATH).unwrap_err();
+        assert!(matches!(e, Error::TokenRefused(_)), "{e:?}");
+    }
+    rig.connect(SLUG);
+    let src = rig.source();
+    assert!(src.note(SLUG, PATH).is_ok());
+    rig.server.stop();
+    // With a token that is known, and before the first answer.
+    for src in [src, rig.source()] {
+        let e = src.note(SLUG, PATH).unwrap_err();
+        assert!(matches!(e, Error::NoAnswer(_)), "{e:?}");
+    }
+
+    let token = fake_token(SLUG, "n");
+    let error = |account_works: bool, status: &'static str| {
+        let fake = Fake::start(move |head| {
+            if account_works && target(head).starts_with("/rest/v1/account") {
+                return account_json(SLUG);
+            }
+            json_answer(status, serde_json::json!({"error": "internal"}))
+        });
+        let (src, _local) = fake_source(&fake, &[(SLUG, &token)]);
+        src.note(SLUG, PATH).unwrap_err()
+    };
+    // Not even the account can be asked for: another server, or one that is broken.
+    for status in ["200 OK", "500 Internal Server Error"] {
+        let e = error(false, status);
+        assert!(matches!(e, Error::NoAnswer(_)), "{status}: {e:?}");
+    }
+    // What a proxy says while the server behind it is off.
+    let e = error(true, "502 Bad Gateway");
+    assert!(matches!(e, Error::NoAnswer(_)), "{e:?}");
+    let e = error(true, "500 Internal Server Error");
+    assert!(matches!(e, Error::Read(_)), "only this note: {e:?}");
 }
 
 #[test]

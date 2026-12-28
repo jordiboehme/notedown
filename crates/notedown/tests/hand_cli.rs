@@ -376,6 +376,18 @@ mod hand {
     }
 
     #[test]
+    fn without_the_folder_of_the_notes_there_is_an_error_and_not_an_empty_answer() {
+        let (data, _) = setup();
+        let data = data.path();
+        add_note(data);
+        std::fs::remove_dir_all(data.join("accounts/me/files")).unwrap();
+        refused(
+            &run(data, &["practice", "--count", "3"], ""),
+            "The folder with the notes is not there. Connect it and try again.",
+        );
+    }
+
+    #[test]
     fn without_the_base_model_nothing_is_looked_for_or_learned() {
         let (data, hand) = setup();
         hand.keep_model(TINY).unwrap();

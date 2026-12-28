@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use notedown_cloud::appdata::Digest;
 use notedown_hand::{Collected, Error, Stroke, collect, ink_lines};
@@ -18,6 +19,12 @@ const SLUG: &str = "me";
 /// A server that only has note files, by path.
 #[derive(Default)]
 struct Server(BTreeMap<String, Vec<u8>>);
+
+/// A server that fails as a whole after its first note. It counts how often it is asked.
+struct Failing {
+    error: fn() -> notedown_pipeline::Error,
+    asked: AtomicUsize,
+}
 
 fn no<T>() -> notedown_pipeline::Result<T> {
     Err(notedown_pipeline::Error::Read("not in this test".into()))
@@ -44,6 +51,36 @@ impl ServerData for Server {
                 .0
                 .get(path)
                 .map_or(NoteBytes::Missing, |b| NoteBytes::Found(b.clone()))),
+        }
+    }
+    fn note_exists(&self, _: &str, _: &str) -> notedown_pipeline::Result<Option<bool>> {
+        no()
+    }
+    fn digests(&self, _: &str) -> notedown_pipeline::Result<Vec<Digest>> {
+        no()
+    }
+    fn journal(&self, _: &str, _: u64, _: usize) -> notedown_pipeline::Result<JournalBatch> {
+        no()
+    }
+}
+
+impl ServerData for Failing {
+    fn describe(&self) -> String {
+        "a failing server".into()
+    }
+    fn accounts(&self) -> notedown_pipeline::Result<Vec<ServerAccount>> {
+        no()
+    }
+    fn records(&self, _: &str) -> notedown_pipeline::Result<Records> {
+        no()
+    }
+    fn record(&self, _: &str, _: &str) -> notedown_pipeline::Result<Option<Record>> {
+        no()
+    }
+    fn note(&self, _: &str, _: &str) -> notedown_pipeline::Result<NoteBytes> {
+        match self.asked.fetch_add(1, Ordering::Relaxed) {
+            0 => Ok(NoteBytes::Found(fixture())),
+            _ => Err((self.error)()),
         }
     }
     fn note_exists(&self, _: &str, _: &str) -> notedown_pipeline::Result<Option<bool>> {
@@ -287,6 +324,49 @@ fn a_note_that_cannot_be_read_does_not_stop_the_others() {
     let found = run_with(server, &notes, &mut |_, _| {});
     assert_eq!(counts(&found), [texts().len(), 1, 0, 2]);
     assert_eq!(found.lines[0].note, "Title of z");
+}
+
+/// Collects from five notes of `server`. Gives the error and how often it was asked.
+fn stopped(error: fn() -> notedown_pipeline::Error) -> (Error, usize) {
+    let data = tempfile::tempdir().unwrap();
+    let lock = WriterLock::take(data.path()).unwrap();
+    let store = TextStore::open_writer(data.path(), SLUG, &lock).unwrap();
+    for key in ["a", "b", "c", "d", "e"] {
+        store.save_note(&lock, &note(key, vec![page()])).unwrap();
+    }
+    let asked = AtomicUsize::new(0);
+    let server = Failing { error, asked };
+    let found = collect(&server, &store, SLUG, &mut |_, _| {});
+    (found.unwrap_err(), server.asked.into_inner())
+}
+
+#[test]
+fn a_server_that_fails_as_a_whole_stops_at_the_first_note() {
+    use notedown_pipeline::Error as Server;
+    let private = "http://secret.example.org";
+    for (error, wanted) in [
+        (
+            (|| Server::NoAnswer("http://secret.example.org: no answer".into())) as fn() -> Server,
+            "The server cannot be reached. Try again when it is on.",
+        ),
+        (
+            || Server::TokenRefused("http://secret.example.org refused it".into()),
+            "The server no longer accepts the OCR's login. Connect the OCR again, then try again.",
+        ),
+        (
+            || Server::NotConnected("no token for http://secret.example.org".into()),
+            "The OCR has no login for this account. Connect the OCR again, then try again.",
+        ),
+        (
+            || Server::NoFolder("/Volumes/secret".into()),
+            "The folder with the notes is not there. Connect it and try again.",
+        ),
+    ] {
+        let (error, asked) = stopped(error);
+        assert_eq!(error.to_string(), wanted);
+        assert!(!format!("{error:?}").contains(private));
+        assert_eq!(asked, 2, "{wanted}");
+    }
 }
 
 #[test]

@@ -33,6 +33,15 @@ pub enum Error {
     Corrupt { path: std::path::PathBuf },
     #[error("the text store cannot be read")]
     Store,
+    /// Without its address, as the next two.
+    #[error("The server cannot be reached. Try again when it is on.")]
+    NoServer,
+    #[error("The folder with the notes is not there. Connect it and try again.")]
+    NoFolder,
+    #[error("The server no longer accepts the OCR's login. Connect the OCR again, then try again.")]
+    LoginRefused,
+    #[error("The OCR has no login for this account. Connect the OCR again, then try again.")]
+    NoLogin,
     /// A file of the private folder that is no valid JSON or not of the expected shape. It stays
     /// as it is.
     #[error(
@@ -115,6 +124,10 @@ impl From<notedown_pipeline::Error> for Error {
         match e {
             notedown_pipeline::Error::Io { path, source } => Error::Io { path, source },
             notedown_pipeline::Error::Corrupt { path, .. } => Error::Corrupt { path },
+            notedown_pipeline::Error::NoAnswer(_) => Error::NoServer,
+            notedown_pipeline::Error::NoFolder(_) => Error::NoFolder,
+            notedown_pipeline::Error::TokenRefused(_) => Error::LoginRefused,
+            notedown_pipeline::Error::NotConnected(_) => Error::NoLogin,
             _ => Error::Store,
         }
     }

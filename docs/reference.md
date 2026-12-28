@@ -466,6 +466,9 @@ error never holds a text or strokes.
   `strokes`), `leftOut`, `waiting` (pages that wait for OCR), `unreadable` (notes that cannot be read),
   `landscape` (pages that give no lines because they are landscape), `practice` (practice sentences and
   drawn lines) and `rare` (letters and digits that the good lines hold too few times).
+- `look`, `practice` and `learn` read the notes from the server. When it cannot be reached, when it refuses
+  the token or when its folder is not there, they stop at the first note with an error and save nothing. The
+  last look stays. A single note that is missing or broken only counts as `unreadable`.
 - `answer` gives the right text of a line or leaves the line out. With only the `id` it takes the answer
   back.
 - `practice` prints sentences to copy by hand, the most useful for the rare letters first.

@@ -458,8 +458,9 @@ error never holds a text or strokes.
   or is damaged. Then `look` is `null`, the file stays as it is, and the commands that need it fail with the
   same sentence. A look that is damaged is no problem: `look` is `null` until you look again.
 - `pull` downloads the base model (15 MB) to the folder of the OCR models. It comes from Ductus and
-  learned from the IAM handwriting database. It is for non-commercial use, and so is the model that
-  learns your hand.
+  learned from the IAM handwriting database, which is free for non-commercial research. The Ductus
+  README says that the model follows the same terms. The model that learns your hand starts from it, so
+  the same terms apply.
 - `look` finds the written lines in the notes that OCR has read and checks them. The fields: `good` (lines
   to learn from), `ask` (lines whose text may be wrong, each with `id`, `text`, `note`, `page` and
   `strokes`), `leftOut`, `waiting` (pages that wait for OCR), `unreadable` (notes that cannot be read),

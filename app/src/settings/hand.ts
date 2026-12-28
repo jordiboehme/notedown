@@ -14,7 +14,7 @@ export const HAND_TEXT = {
   old: "This page shows what was read before.",
   size: "15 MB",
   terms:
-    "The base model comes from Ductus and learned from the IAM handwriting database. It is for non-commercial use, and so is the model that learns your hand.",
+    "The base model comes from Ductus and learned from the IAM handwriting database, which is free for non-commercial research. The same terms apply to the model that learns your hand.",
   look: "Notedown looks for written lines in your notes and checks which ones are good to learn from. This happens on your Mac.",
   counts: (look: HandLook) =>
     `${count(look.good, "good line", "good lines")}, ${look.ask.length} to look at, ${look.leftOut} left out`,
@@ -59,7 +59,8 @@ export const HAND_TEXT = {
   hardToRead: "This one is hard to read. Write it again for another try.",
   try: "Each time it looks a little different.",
   tryField: "Your own text",
-  export: "Saves the model as a file. It can imitate your handwriting, so keep it private. It is for non-commercial use.",
+  export:
+    "Saves the model as a file. It can imitate your handwriting, so keep it private. The terms of the base model apply: non-commercial research.",
   exported: (path: string) => `Saved to ${path}`,
   swap: "Two learnings can differ. The model in use is kept, so you can change back.",
   remove: "Removes all that Notedown learned from your handwriting.",

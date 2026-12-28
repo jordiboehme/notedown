@@ -2098,6 +2098,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "notedown-hand"
+version = "0.2.3"
+dependencies = [
+ "notedown-pipeline",
+]
+
+[[package]]
 name = "notedown-note"
 version = "0.2.3"
 dependencies = [

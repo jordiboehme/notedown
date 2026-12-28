@@ -1,0 +1,11 @@
+[package]
+name = "notedown-hand"
+description = "Pairs the pen strokes of a page with its text in notedown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+notedown-pipeline.workspace = true

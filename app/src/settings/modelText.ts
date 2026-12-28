@@ -5,7 +5,7 @@ import { formatBytes } from "./format";
 import type { LicenceFile } from "./api";
 
 export const MODEL_TEXT = {
-  note: "Qwen3.5-4B reads your notes on your Mac. Your notes never leave it.",
+  note: "Qwen3.5-4B reads your notes on your Mac.",
   size: "About 3.6 GB",
 };
 

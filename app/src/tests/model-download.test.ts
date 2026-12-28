@@ -31,7 +31,7 @@ const ModelDownload = (await import("../settings/parts/ModelDownload.svelte")).d
 
 describe("the model rows", () => {
   it("name the new model and its size", () => {
-    expect(MODEL_TEXT.note).toBe("Qwen3.5-4B reads your notes on your Mac. Your notes never leave it.");
+    expect(MODEL_TEXT.note).toBe("Qwen3.5-4B reads your notes on your Mac.");
     expect(MODEL_TEXT.size).toBe("About 3.6 GB");
   });
 

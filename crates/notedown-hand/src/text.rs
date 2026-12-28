@@ -1,15 +1,17 @@
 //! The text of a block, as the lines that were written.
 
-/// HTML tags that are removed. Anything else in angle brackets is text.
-const TAGS: &[&str] = &[
-    "a",
-    "b",
+/// HTML tags inside a line. They are removed, so that a word stays whole.
+const INLINE_TAGS: &[&str] = &[
+    "a", "b", "br", "code", "del", "em", "i", "img", "input", "mark", "s", "span", "strike",
+    "strong", "sub", "sup", "u",
+];
+
+/// HTML tags of blocks. They leave a space, so that words stay apart. Anything
+/// in angle brackets that is in neither list is text.
+const BLOCK_TAGS: &[&str] = &[
     "blockquote",
-    "br",
-    "code",
-    "del",
+    "caption",
     "div",
-    "em",
     "h1",
     "h2",
     "h3",
@@ -17,27 +19,17 @@ const TAGS: &[&str] = &[
     "h5",
     "h6",
     "hr",
-    "i",
-    "img",
-    "input",
     "li",
-    "mark",
     "ol",
     "p",
     "pre",
-    "s",
-    "span",
-    "strike",
-    "strong",
-    "sub",
-    "sup",
     "table",
     "tbody",
     "td",
+    "tfoot",
     "th",
     "thead",
     "tr",
-    "u",
     "ul",
 ];
 
@@ -60,7 +52,8 @@ pub fn text_lines(block: &str) -> Vec<String> {
         .collect()
 }
 
-/// Removes the known tags. `<br>` and `</li>` become a line break.
+/// Removes the known tags. `<br>` and `</li>` become a line break, the other
+/// block tags a space.
 fn without_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -71,6 +64,8 @@ fn without_tags(text: &str) -> String {
             Some((name, closing, length)) => {
                 if name == "br" || (name == "li" && closing) {
                     out.push('\n');
+                } else if BLOCK_TAGS.contains(&name) {
+                    out.push(' ');
                 }
                 rest = &rest[length..];
             }
@@ -94,7 +89,10 @@ fn tag(text: &str) -> Option<(&'static str, bool, usize)> {
         .find(|c: char| !c.is_ascii_alphanumeric())
         .unwrap_or(inner.len());
     let (name, after) = inner.split_at(length);
-    let name = TAGS.iter().find(|t| t.eq_ignore_ascii_case(name))?;
+    let name = INLINE_TAGS
+        .iter()
+        .chain(BLOCK_TAGS)
+        .find(|t| t.eq_ignore_ascii_case(name))?;
     if !after.starts_with(|c: char| c == '>' || c == '/' || c.is_whitespace()) {
         return None;
     }
@@ -127,21 +125,18 @@ fn plain(line: &str) -> String {
     line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// What follows the Markdown mark at the start of `line`: a heading, a quote,
-/// a list item or a task box.
+/// What follows the Markdown mark at the start of `line`: a heading, a bullet
+/// or a task box. The number of a list item and `>` were most often written by
+/// hand, so they are text.
 fn after_mark(line: &str) -> Option<&str> {
     let (mark, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let heading = (1..=6).contains(&mark.len()) && mark.bytes().all(|b| b == b'#');
-    // At most 3 digits: a year at the start of a line is text.
-    let number = mark
-        .strip_suffix(['.', ')'])
-        .is_some_and(|n| (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
     // `[ ]` has a space inside.
     let task = ["[ ]", "[x]", "[X]"]
         .iter()
         .find_map(|task| line.strip_prefix(task))
         .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
-    if heading || number || matches!(mark, ">" | "-" | "*" | "+") {
+    if heading || matches!(mark, "-" | "*" | "+" | "\u{2022}") {
         Some(rest.trim_start())
     } else {
         task.map(str::trim_start)
@@ -241,13 +236,55 @@ mod tests {
     }
 
     #[test]
+    fn block_tags_keep_words_apart() {
+        assert_eq!(text_lines("<tr><td>Milk</td><td>2</td></tr>"), ["Milk 2"]);
+        assert_eq!(text_lines("<p>one</p><p>two</p>"), ["one two"]);
+        for tag in [
+            "td",
+            "th",
+            "tr",
+            "table",
+            "thead",
+            "tbody",
+            "tfoot",
+            "caption",
+            "p",
+            "div",
+            "h1",
+            "h6",
+            "blockquote",
+            "pre",
+            "hr",
+            "ul",
+            "ol",
+            "li",
+        ] {
+            assert_eq!(text_lines(&format!("a<{tag}>b")), ["a b"], "{tag}");
+        }
+    }
+
+    #[test]
+    fn inline_tags_do_not_split_a_word() {
+        assert_eq!(text_lines("<b>M</b>ilk"), ["Milk"]);
+        assert_eq!(text_lines("H<sub>2</sub>O <em>n</em>ow"), ["H2O now"]);
+    }
+
+    #[test]
     fn marks_only_count_at_the_start_and_with_a_space() {
         assert_eq!(
-            text_lines("> - [ ] one\n12. two\n+ three"),
-            ["one", "two", "three"]
+            text_lines("- [ ] one\n# two\n###### three\n* four\n+ five\n\u{2022} six\n[x] seven"),
+            ["one", "two", "three", "four", "five", "six", "seven"]
         );
-        assert_eq!(text_lines("#1 -5 >2 2026. 3 - 4"), ["#1 -5 >2 2026. 3 - 4"]);
-        assert_eq!(text_lines("2026. A year"), ["2026. A year"]);
+        assert_eq!(text_lines("#1 -5 *a 3 - 4"), ["#1 -5 *a 3 - 4"]);
         assert_eq!(text_lines("__new__ [x] y"), ["new [x] y"]);
+    }
+
+    #[test]
+    fn list_numbers_and_quote_signs_were_written_and_stay() {
+        assert_eq!(
+            text_lines("1. Milk\n2) Eggs\n> quoted\n&gt; too"),
+            ["1. Milk", "2) Eggs", "> quoted", "> too"]
+        );
+        assert_eq!(text_lines("- 1. Milk"), ["1. Milk"]);
     }
 }

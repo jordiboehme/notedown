@@ -17,6 +17,7 @@ describe("the About page", () => {
   it("about footer names Qwen", () => {
     expect(ABOUT.footer).toEqual([
       "Powered by llama.cpp, Qwen and PaddlePaddle models",
+      "Handwriting by Gargot and Ductus by Daniel Yordanov, learned from the IAM database",
       "Created with love by Jordi Böhme, AGPL-3.0",
     ]);
     expect(ABOUT.footer.join(" ")).not.toMatch(/chandra/i);

@@ -846,17 +846,20 @@ describe("the page", () => {
     for (const not of ["Look for Lines", "Practice", "Learn My Handwriting", "Retry"]) expect(html).not.toContain(not);
   });
 
-  it("says at the export that the model is private and for non-commercial use", async () => {
+  it("says at the export that the model is private and for non-commercial research", async () => {
     await open(state({ model: true }));
     const html = body();
     expect(html).toContain("It can imitate your handwriting, so keep it private.");
-    expect(html).toContain("It is for non-commercial use.");
+    expect(html).toContain("The terms of the base model apply: non-commercial research.");
   });
 
   it("shows the terms with the download and nothing of the later steps", async () => {
     await open(state({ base: false, look: null }));
     const html = body();
     expect(html).toContain(HAND_TEXT.terms);
+    expect(html).toContain(
+      "which is free for non-commercial research. The same terms apply to the base model and to the model that learns",
+    );
     expect(html).toContain("15 MB");
     expect(html).not.toContain("Look for Lines");
     expect(html).not.toContain("Practice");

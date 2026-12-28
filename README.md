@@ -222,5 +222,6 @@ their licences before the download starts:
 The handwriting starts from one more model, 15 MB. Notedown downloads it when you ask for it. It is
 the base model of [Ductus](https://github.com/milar111/Ductus) by Daniel Yordanov (MIT license) and
 learned from the [IAM On-Line Handwriting Database](https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database).
-It is for non-commercial use, and so is the model that learns your hand. Thank you, Daniel, and thank
-you to the IAM researchers and everybody who wrote for them!
+The database is free for non-commercial research, and the Ductus README says that the model follows the
+same terms. The model that learns your hand starts from it, so the same terms apply. Thank you, Daniel,
+and thank you to the IAM researchers and everybody who wrote for them!

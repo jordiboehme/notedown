@@ -15,7 +15,6 @@ pub mod auth;
 pub mod config;
 pub mod device_backup;
 pub mod diag;
-pub mod hand;
 pub mod import;
 pub mod journal;
 pub mod localtime;
@@ -103,9 +102,42 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// For the removal of the own hand (`<data>/hand/<slug>`), the only part of `gargot-learn` that is
+/// used here and in `notedown-pipeline`.
+impl From<gargot_learn::Error> for Error {
+    fn from(e: gargot_learn::Error) -> Error {
+        match e {
+            gargot_learn::Error::Io { path, source } => Error::Io { path, source },
+            gargot_learn::Error::Link { path } => Error::HandLink(path),
+            gargot_learn::Error::Name => auth::invalid_slug(),
+            // Any other error of a removal, such as a folder in use on Windows.
+            other => Error::Io {
+                path: "hand".into(),
+                source: std::io::Error::other(other),
+            },
+        }
+    }
+}
+
 pub(crate) fn io_err(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     move |source| Error::Io {
         path: path.to_path_buf(),
         source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_errors_of_a_hand_removal_have_the_words_of_notedown() {
+        let data = tempfile::tempdir().unwrap();
+        let e = Error::from(gargot_learn::remove(data.path(), "../a").unwrap_err());
+        assert!(matches!(e, Error::Invalid { .. }));
+        assert_eq!(
+            e.to_string(),
+            "invalid account slug: use 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit"
+        );
     }
 }

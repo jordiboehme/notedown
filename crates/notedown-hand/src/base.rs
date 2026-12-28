@@ -3,22 +3,11 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use gargot::Model;
+use gargot_learn::{BASE, Base, Model};
 use notedown_ocr::error::OcrError;
 use notedown_ocr::model::{ModelFile, cache_dir, download_from};
-use sha2::{Digest, Sha256};
 
 use crate::Error;
-
-/// The base model of Gargot. It comes from Ductus and has other terms than the code.
-pub const BASE: ModelFile = ModelFile {
-    file_name: "ductus-base-1.fchw",
-    size: 14_739_181,
-    sha256: "8809b1fd281e7d27ce2fc771a75adbcb2a80c820534e70a6ad7c8cc655a4ffb7",
-};
-
-/// Where [`pull_base`] takes it from.
-pub const BASE_URL: &str = "https://github.com/jordiboehme/gargot/releases/download/model-ductus-base-1/ductus-base-1.fchw";
 
 /// The place of the base model: with the OCR models, not with the private data.
 pub fn base_path() -> Result<PathBuf, Error> {
@@ -34,20 +23,15 @@ pub fn load_base() -> Result<Model, Error> {
 /// Download the base model, unless the right one is there. `progress` gets the bytes done and
 /// all bytes. A download that was cut off goes on where it ended.
 pub fn pull_base(progress: &mut dyn FnMut(u64, u64)) -> Result<(), Error> {
-    pull(BASE_URL, &BASE, &base_path()?, progress)
+    pull(BASE.url, &BASE, &base_path()?, progress)
 }
 
-fn load(path: &Path, file: &ModelFile) -> Result<Model, Error> {
+fn load(path: &Path, base: &Base) -> Result<Model, Error> {
     let bytes = std::fs::read(path).map_err(|source| match source.kind() {
         ErrorKind::NotFound => Error::BaseMissing,
         _ => io_err(path, source),
     })?;
-    let right =
-        bytes.len() as u64 == file.size && const_hex::encode(Sha256::digest(&bytes)) == file.sha256;
-    if !right {
-        return Err(Error::BaseDamaged);
-    }
-    Model::from_bytes(&bytes).map_err(|_| Error::BaseDamaged)
+    Ok(base.open(&bytes)?)
 }
 
 fn io_err(path: &Path, source: std::io::Error) -> Error {
@@ -57,18 +41,23 @@ fn io_err(path: &Path, source: std::io::Error) -> Error {
 
 fn pull(
     url: &str,
-    file: &ModelFile,
+    base: &Base,
     path: &Path,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), Error> {
-    if load(path, file).is_ok() {
-        progress(file.size, file.size);
+    if load(path, base).is_ok() {
+        progress(base.size, base.size);
         return Ok(());
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
     }
-    download_from(url, file, path, &mut |_, done, all| progress(done, all)).map_err(|e| match e {
+    let file = ModelFile {
+        file_name: base.file_name,
+        size: base.size,
+        sha256: base.sha256,
+    };
+    download_from(url, &file, path, &mut |_, done, all| progress(done, all)).map_err(|e| match e {
         OcrError::Io(source) => io_err(path, source),
         OcrError::Checksum { .. } => Error::BaseDamaged,
         e => Error::Download(e),
@@ -81,12 +70,17 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
-    use crate::learn::tests::TINY;
 
-    const TINY_FILE: ModelFile = ModelFile {
+    /// A tiny model with random weights that knows only " abc.". It is tests/fixtures/tiny.fchw
+    /// of Gargot (https://github.com/jordiboehme/gargot, same author, MPL-2.0), made by its
+    /// tools/reference.py. It holds nothing of a person's hand.
+    const TINY: &[u8] = include_bytes!("../tests/fixtures/tiny.fchw");
+
+    const TINY_FILE: Base = Base {
         file_name: "tiny.fchw",
         size: TINY.len() as u64,
         sha256: "af20b85c41781be331db74e57a3eaf17d53a0d586ad535554c8bdfd08493413f",
+        url: "",
     };
 
     /// Answers one request with `status` and `body`, and gives its URL.

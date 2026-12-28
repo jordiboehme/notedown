@@ -4,7 +4,6 @@
 //! Texts and strokes are private. They come over stdin and leave only on stdout, as one JSON
 //! object per line. They are never in an argument or on stderr.
 
-use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,7 +11,7 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
-use notedown_hand::{Answer, Collected, Control, Error, HandFolder, Look, Model, Stroke};
+use notedown_hand::{Answer, Collected, Control, Error, HandFolder, LearnError, Look, Model};
 use notedown_pipeline::mcp::resolve_account;
 use notedown_pipeline::setup::{Setup, local_accounts};
 use notedown_pipeline::store::TextStore;
@@ -75,7 +74,7 @@ struct Status {
     base: bool,
     model: bool,
     before: bool,
-    look: Option<LookJson>,
+    look: Option<NotesLook>,
     learning: bool,
     /// There is something that Delete removes, also when all of the above is missing.
     stored: bool,
@@ -83,72 +82,37 @@ struct Status {
     problem: Option<String>,
 }
 
-/// A look as it is printed and kept. In look.json `ask` has every line to ask about; the
-/// answers that came later are applied when it is read.
+/// A look as it is printed and kept, with the numbers that only the notes have. In look.json
+/// `ask` has every line to ask about; the answers that came later are applied when it is read.
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LookJson {
-    good: usize,
-    ask: Vec<AskLine>,
-    left_out: usize,
+struct NotesLook {
+    #[serde(flatten)]
+    look: Look,
+    /// As in [`Collected`].
     waiting: usize,
+    /// As in [`Collected`].
     unreadable: usize,
+    /// As in [`Collected`].
     landscape: usize,
-    practice: usize,
-    rare: String,
 }
 
-#[derive(Serialize, Deserialize)]
-struct AskLine {
-    id: String,
-    text: String,
-    note: String,
-    page: usize,
-    strokes: Vec<Stroke>,
-}
-
-impl From<Look> for LookJson {
-    fn from(look: Look) -> LookJson {
-        let line = |line: notedown_hand::Line| AskLine {
-            id: line.id,
-            text: line.text,
-            note: line.note,
-            page: line.page,
-            strokes: rounded(line.strokes),
-        };
-        LookJson {
-            good: look.good,
-            ask: look.ask.into_iter().map(line).collect(),
-            left_out: look.left_out,
-            waiting: look.waiting,
-            unreadable: look.unreadable,
-            landscape: look.landscape,
-            practice: look.practice,
-            rare: look.rare.into_iter().collect(),
+impl NotesLook {
+    fn new(look: Look, lines: &Collected) -> NotesLook {
+        NotesLook {
+            look,
+            waiting: lines.waiting,
+            unreadable: lines.unreadable,
+            landscape: lines.landscape,
         }
     }
 }
 
-impl LookJson {
-    /// Counts the lines that have an answer now, without judging them again.
-    fn apply(&mut self, answers: &BTreeMap<String, Answer>) {
-        self.ask.retain(|line| {
-            match answers.get(&line.id) {
-                Some(Answer::Text(_)) => self.good += 1,
-                Some(Answer::LeaveOut) => self.left_out += 1,
-                None => return true,
-            }
-            false
-        });
+/// The message of an error. The ones of `gargot-learn` get the words of Notedown here.
+fn sentence(e: anyhow::Error) -> String {
+    match e.downcast::<LearnError>() {
+        Ok(e) => Error::from(e).to_string(),
+        Err(e) => e.to_string(),
     }
-}
-
-/// To 1 decimal: enough to show the ink.
-fn rounded(mut strokes: Vec<Stroke>) -> Vec<Stroke> {
-    for v in strokes.iter_mut().flatten().flatten() {
-        *v = (*v * 10.0).round() / 10.0;
-    }
-    strokes
 }
 
 #[derive(Deserialize)]
@@ -276,17 +240,17 @@ impl Account {
 
     /// The last look with the answers of now. `None` when there is none or it is damaged: it
     /// can be made again.
-    fn last_look(&self) -> Result<Option<LookJson>> {
+    fn last_look(&self) -> Result<Option<NotesLook>> {
         let value = match self.hand.look() {
-            Err(Error::Damaged { .. }) => None,
+            Err(LearnError::Damaged { .. }) => None,
             other => other?,
         };
         // Also without a look: a new one needs them.
         let answers = self.hand.answers()?;
-        let Some(mut look) = value.and_then(|v| serde_json::from_value::<LookJson>(v).ok()) else {
+        let Some(mut look) = value.and_then(|v| serde_json::from_value::<NotesLook>(v).ok()) else {
             return Ok(None);
         };
-        look.apply(&answers);
+        look.look.apply(&answers);
         Ok(Some(look))
     }
 
@@ -296,7 +260,7 @@ impl Account {
         // The model and the delete work without the look and the answers.
         let (look, problem) = match self.last_look() {
             Ok(look) => (look, None),
-            Err(e) => (None, Some(e.to_string())),
+            Err(e) => (None, Some(sentence(e))),
         };
         Ok(Status {
             base,
@@ -316,12 +280,12 @@ impl Account {
         let lines = self.lines_up_to(0.5, &mut progress)?;
         let answers = self.hand.answers()?;
         let look = progress.follow(0.5, |control| {
-            notedown_hand::look(&base, &lines, &answers, control)
+            notedown_hand::look(&base, &lines.lines, &answers, control)
         })?;
-        let mut look = LookJson::from(look);
+        let mut look = NotesLook::new(look, &lines);
         self.hand.save_look(&serde_json::to_value(&look)?)?;
         // Answers can have come while it judged.
-        look.apply(&self.hand.answers()?);
+        look.look.apply(&self.hand.answers()?);
         Ok(json!({ "look": look }))
     }
 
@@ -338,7 +302,7 @@ impl Account {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| time.as_nanos() as u64);
         let (model, went) = progress.follow(0.05, |control| {
-            notedown_hand::learn(&base, &lines, &answers, seed, control)
+            notedown_hand::learn(&base, &lines.lines, &answers, seed, control)
         })?;
         self.hand.keep_model(&model.to_bytes())?;
         Ok(json!({ "learned": {
@@ -349,7 +313,7 @@ impl Account {
     fn practice(&self, count: usize) -> Result<Value> {
         let lines = self.lines(&mut |_, _| {})?;
         let answers = self.hand.answers()?;
-        let (sentences, rare) = notedown_hand::practice(&lines, &answers, count);
+        let (sentences, rare) = notedown_hand::practice(&lines.lines, &answers, count);
         let rare: String = rare.into_iter().collect();
         Ok(json!({ "sentences": sentences, "rare": rare }))
     }
@@ -402,7 +366,7 @@ pub fn hand_command(args: HandArgs) -> Result<ExitCode> {
     // SIGTERM ends the process as it is: every file changes with a rename at the end.
     super::exit_with_parent(args.exit_with_parent);
     // One line for the app. The messages say it all, so the causes below them are left out.
-    run(args).map_err(|e| super::one_sentence(e.to_string()))?;
+    run(args).map_err(|e| super::one_sentence(sentence(e)))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -462,25 +426,21 @@ mod tests {
 
     #[test]
     fn a_look_is_printed_as_the_app_reads_it() {
-        let line = notedown_hand::Line {
-            id: "a".into(),
-            text: "one".into(),
-            strokes: vec![vec![[12.34, 0.05], [7.0, -1.26]]],
-            note: "Diary".into(),
-            page: 2,
-        };
-        let look = Look {
-            good: 1,
-            ask: vec![line],
-            left_out: 2,
+        let mut line = notedown_hand::Line::new("one", vec![vec![[12.34, 0.05], [7.0, -1.26]]]);
+        line.id = "a".into();
+        line.note = "Diary".into();
+        line.page = 2;
+        let look = json!({"good": 1, "ask": [], "leftOut": 2, "practice": 6, "rare": "JQ"});
+        let mut look: Look = serde_json::from_value(look).unwrap();
+        look.ask.push(line);
+        let lines = Collected {
             waiting: 3,
             unreadable: 4,
             landscape: 5,
-            practice: 6,
-            rare: vec!['J', 'Q'],
+            ..Collected::default()
         };
         assert_eq!(
-            serde_json::to_value(LookJson::from(look)).unwrap(),
+            serde_json::to_value(NotesLook::new(look, &lines)).unwrap(),
             json!({
                 "good": 1, "leftOut": 2, "waiting": 3, "unreadable": 4, "landscape": 5,
                 "practice": 6, "rare": "JQ",
@@ -490,6 +450,16 @@ mod tests {
                 }],
             })
         );
+    }
+
+    #[test]
+    fn the_errors_of_gargot_learn_get_the_words_of_notedown() {
+        let e = anyhow::Error::from(LearnError::Gone);
+        assert_eq!(
+            sentence(e),
+            "The handwriting data was deleted meanwhile. Nothing was saved."
+        );
+        assert_eq!(sentence(anyhow!("another one")), "another one");
     }
 
     #[test]

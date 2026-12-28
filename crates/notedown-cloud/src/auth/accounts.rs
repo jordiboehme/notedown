@@ -9,11 +9,11 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::fsutil::{fsync_dir, is_same_file, json_bytes, write_atomic};
 use crate::journal::{Event, EventBody, Journal, Origin, new_op_id};
-use crate::{Error, Result, hand, io_err};
+use crate::{Error, Result, io_err};
 
 /// `<data>/pipeline/<slug>`: the note text of an account (`notedown-pipeline`). It belongs to
 /// the account: `remove` deletes it and `create` drops one that was left. So do they with
-/// `<data>/hand/<slug>`, the own hand ([`hand::HAND_DIR`]).
+/// `<data>/hand/<slug>`, the own hand (`gargot-learn`).
 pub const PIPELINE_DIR: &str = "pipeline";
 
 pub const ACCOUNT_FILE: &str = "account.json";
@@ -127,13 +127,13 @@ pub fn validate_slug(slug: &str) -> Result<()> {
         && slug
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-    if ok {
-        Ok(())
-    } else {
-        Err(Error::Invalid {
-            what: "account slug",
-            message: "use 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit".into(),
-        })
+    if ok { Ok(()) } else { Err(invalid_slug()) }
+}
+
+pub(crate) fn invalid_slug() -> Error {
+    Error::Invalid {
+        what: "account slug",
+        message: "use 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit".into(),
     }
 }
 
@@ -248,7 +248,7 @@ impl Accounts {
         }
         // A folder without `account.json` is reused. The handwriting and the note text of the
         // same slug belong to a removed account: delete them, so the new one never gets them.
-        hand::remove(&self.data, slug)?;
+        gargot_learn::remove(&self.data, slug)?;
         let left = self.pipeline.join(slug);
         match std::fs::remove_dir_all(&left) {
             Ok(()) => {}
@@ -455,7 +455,7 @@ impl Accounts {
             ),
         }
         // So does the handwriting.
-        if let Err(e) = hand::remove(&self.data, slug) {
+        if let Err(e) = gargot_learn::remove(&self.data, slug).map_err(Error::from) {
             eprintln!(
                 "notedown cloud: account {slug} is removed, but its handwriting data could not \
                  be deleted: {e}"
@@ -491,7 +491,7 @@ impl Accounts {
     /// that a crash or a failed delete left. Errors are only logged. Returns how many were deleted.
     /// Those of their handwriting (`hand/.removed-*`) go too, uncounted.
     pub fn sweep_tombstones(&self) -> usize {
-        for e in hand::sweep(&self.data) {
+        for e in gargot_learn::sweep(&self.data).into_iter().map(Error::from) {
             eprintln!("notedown cloud: cannot delete removed handwriting data: {e}");
         }
         let Ok(entries) = std::fs::read_dir(&self.root) else {

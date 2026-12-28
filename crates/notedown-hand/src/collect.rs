@@ -1,17 +1,16 @@
 //! The written lines of an account: the text of its pages with the strokes that wrote it.
 
 use std::collections::HashSet;
-use std::fmt;
 
+use gargot_learn::{Area, Line, Stroke, pair};
 use notedown_note::{Notebook, RecordKind, StrokeRecord, StrokeStatus, VersionPolicy};
 use notedown_pipeline::model::{NoteState, PageOcrState, PageState};
 use notedown_pipeline::page::{page_index, stroke_entries};
 use notedown_pipeline::region::block_rect;
 use notedown_pipeline::source::{NoteBytes, ServerData};
 use notedown_pipeline::store::TextStore;
-use sha2::{Digest, Sha256};
 
-use crate::{Error, Stroke, pair};
+use crate::{Error, text_lines};
 
 /// The labels of blocks that hold written lines.
 const LABELS: [&str; 3] = ["Text", "List-Group", "Section-Header"];
@@ -21,30 +20,6 @@ const NOT_PEN: [u32; 6] = [1, 157, 158, 201, 202, 254];
 
 /// The most characters of a line. A longer text is most often several lines in one.
 const MAX_CHARS: usize = 130;
-
-/// A written line of an account.
-#[derive(Clone)]
-pub struct Line {
-    /// The [`line_id`] of its strokes.
-    pub id: String,
-    pub text: String,
-    /// In pen order.
-    pub strokes: Vec<Stroke>,
-    /// The title of its note.
-    pub note: String,
-    /// The page number in the note, from 1.
-    pub page: usize,
-}
-
-/// Without text, strokes and title: they must not reach a log.
-impl fmt::Debug for Line {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Line")
-            .field("id", &self.id)
-            .field("page", &self.page)
-            .finish_non_exhaustive()
-    }
-}
 
 /// What [`collect`] found.
 #[derive(Debug, Default)]
@@ -67,18 +42,6 @@ pub struct Collected {
     /// cannot read. A note without pages in the store is not opened
     /// and does not count: it has no text to pair.
     pub unreadable: usize,
-}
-
-/// The id of a line: the same strokes always have the same.
-pub fn line_id(strokes: &[Stroke]) -> String {
-    let mut hash = Sha256::new();
-    for stroke in strokes {
-        hash.update((stroke.len() as u64).to_le_bytes());
-        for v in stroke.iter().flatten() {
-            hash.update((*v as f32).to_le_bytes());
-        }
-    }
-    const_hex::encode(&hash.finalize()[..8])
 }
 
 /// The written lines of account `slug`. `progress` gets the notes done and all notes, after
@@ -179,15 +142,18 @@ fn add_page(
             continue;
         }
         let rect = block_rect(block.bbox, size.width, size.height, size.landscape);
-        for pair in pair(&block.text, rect, &strokes) {
+        let area = Area {
+            x0: rect.x0.into(),
+            y0: rect.y0.into(),
+            x1: rect.x1.into(),
+            y1: rect.y1.into(),
+        };
+        for pair in pair(text_lines(&block.text), area, &strokes) {
             if pair.text.chars().count() <= MAX_CHARS {
-                lines.push(Line {
-                    id: line_id(&pair.strokes),
-                    text: pair.text,
-                    strokes: pair.strokes,
-                    note: note.title.clone(),
-                    page: index + 1,
-                });
+                let mut line = Line::new(pair.text, pair.strokes);
+                line.note = note.title.clone();
+                line.page = index + 1;
+                lines.push(line);
             }
         }
     }
@@ -214,40 +180,6 @@ fn written(records: &[StrokeRecord]) -> Vec<Stroke> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn strokes() -> Vec<Stroke> {
-        vec![vec![[1.0, 2.0], [3.5, 4.0]], vec![[5.0, 6.0]]]
-    }
-
-    #[test]
-    fn the_id_of_a_line_is_that_of_its_points() {
-        let id = line_id(&strokes());
-        // SHA-256 of 2, 1.0, 2.0, 3.5, 4.0, 1, 5.0, 6.0 (lengths as u64, points as f32).
-        assert_eq!(id, "de04b0fbae3fcd00");
-        assert_eq!(id, line_id(&strokes()));
-        let mut moved = strokes();
-        moved[0][1][0] += 0.5;
-        assert_ne!(id, line_id(&moved));
-        // The same points in other strokes.
-        let split = vec![vec![[1.0, 2.0]], vec![[3.5, 4.0], [5.0, 6.0]]];
-        assert_ne!(id, line_id(&split));
-    }
-
-    #[test]
-    fn debug_of_a_line_has_no_content() {
-        let line = Line {
-            id: "0011223344556677".into(),
-            text: "secret words".into(),
-            strokes: vec![vec![[1234.5, 6789.5]]],
-            note: "private title".into(),
-            page: 3,
-        };
-        let shown = format!("{line:?}");
-        for content in ["secret", "private", "1234", "6789"] {
-            assert!(!shown.contains(content), "{shown}");
-        }
-        assert!(shown.contains("0011223344556677"));
-    }
 
     #[test]
     fn only_live_ink_of_a_pen_is_written() {

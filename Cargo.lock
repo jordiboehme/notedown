@@ -1127,6 +1127,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "gargot-learn"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3caf4d9f7725f39dc8836925b36a80c5ea1aedc3bedce8c1905136230b97ca39"
+dependencies = [
+ "gargot",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "gemm"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2069,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "notedown"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2093,13 +2107,14 @@ dependencies = [
 
 [[package]]
 name = "notedown-cloud"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
  "const-hex",
  "dirs",
  "futures-util",
+ "gargot-learn",
  "hmac",
  "jiff",
  "md-5",
@@ -2126,7 +2141,7 @@ dependencies = [
 
 [[package]]
 name = "notedown-convert"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "const-hex",
@@ -2142,24 +2157,20 @@ dependencies = [
 
 [[package]]
 name = "notedown-hand"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
- "const-hex",
- "gargot",
+ "gargot-learn",
  "notedown-cloud",
  "notedown-note",
  "notedown-ocr",
  "notedown-pipeline",
- "serde",
- "serde_json",
- "sha2",
  "tempfile",
  "thiserror 2.0.24",
 ]
 
 [[package]]
 name = "notedown-note"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
  "const-hex",
@@ -2175,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "notedown-ocr"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "const-hex",
  "dirs",
@@ -2190,11 +2201,12 @@ dependencies = [
 
 [[package]]
 name = "notedown-pipeline"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "const-hex",
+ "gargot-learn",
  "notedown-cloud",
  "notedown-convert",
  "notedown-note",

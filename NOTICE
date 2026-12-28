@@ -21,9 +21,11 @@ The source code in this repository includes no third-party code.
 The Handwriting page of the app and `notedown hand` download one model on
 request: the base model of Ductus (https://github.com/milar111/Ductus),
 Copyright (c) 2026 Daniel Yordanov, MIT license. It learned from the IAM
-On-Line Handwriting Database. The model is for non-commercial use, and so is a
-model that learned a hand from it. Notedown does not ship it. Daniel Yordanov
-and the IAM researchers are not part of notedown and don't endorse it.
+On-Line Handwriting Database, which is free for non-commercial research. The
+Ductus README says that the model follows the same terms. A model that learns
+a hand starts from it, so the same terms apply. Notedown does not ship the
+base model. Daniel Yordanov and the IAM researchers are not part of notedown
+and don't endorse it.
 
 The binary releases do include third-party code. Every release has Rust
 crates. The macOS builds also have llama.cpp and the code it bundles. The

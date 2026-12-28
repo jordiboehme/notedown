@@ -179,6 +179,35 @@ mod hand {
         assert_eq!(status(data)["look"], look(5, all, 6));
     }
 
+    /// Made in the format of Notedown 0.3.0.
+    const LOOK_0_3_0: &str = include_str!("../../notedown-hand/tests/fixtures/look-0.3.0.json");
+
+    #[test]
+    fn a_look_of_0_3_0_keeps_its_numbers() {
+        let (data, hand) = setup();
+        let data = data.path();
+        hand.claim().unwrap();
+        let file = data.join("hand/me/look.json");
+        std::fs::write(&file, LOOK_0_3_0).unwrap();
+        let old: Value = serde_json::from_str(LOOK_0_3_0).unwrap();
+        let mut wanted = old["look"].clone();
+        for (field, number) in [("waiting", 4), ("unreadable", 1), ("landscape", 2)] {
+            assert_eq!(wanted[field], number, "{field}");
+        }
+        assert_eq!(status(data)["look"], wanted);
+
+        // An answer changes only the numbers of the lines, and not the file.
+        ask(
+            data,
+            &["answer"],
+            &json!({"id": "99ee88dd77cc66bb", "text": "b"}),
+        );
+        wanted["good"] = json!(53);
+        wanted["ask"].as_array_mut().unwrap().remove(2);
+        assert_eq!(status(data)["look"], wanted);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), LOOK_0_3_0);
+    }
+
     const NEWER: &str = r#"{"version": 2, "purple walrus": 1}"#;
 
     fn damaged(name: &str) -> String {

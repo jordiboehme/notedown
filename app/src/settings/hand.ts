@@ -1,0 +1,175 @@
+import type { HandLearned, HandLine, HandLook, HandState, Stroke } from "./api";
+
+// The texts of the Handwriting page, what it shows in each state, the ink as an SVG path and
+// the counts after an answer. handState.svelte.ts keeps the state and runs the commands.
+
+/** The good lines that a learning needs (notedown-hand, ENOUGH). */
+const ENOUGH = 50;
+
+/** How hand.rs starts the text of a step that is done although its state could not be read. */
+export const STEP_IS_DONE = "The step is done,";
+
+const count = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;
+
+export const HAND_TEXT = {
+  reading: "Looking at your handwriting...",
+  size: "15 MB",
+  terms:
+    "The base model comes from Ductus and learned from the IAM handwriting database. It is for non-commercial use, and so is the model that learns your hand.",
+  look: "Notedown looks for written lines in your notes and checks which ones are good to learn from. Your notes never leave your Mac.",
+  counts: (look: HandLook) =>
+    `${count(look.good, "good line", "good lines")}, ${look.ask.length} to look at, ${look.leftOut} left out`,
+  missing: (lines: number, unsure: boolean) =>
+    `You need ${count(lines, "more good line", "more good lines")}. ${
+      unsure ? "Look at the unsure ones or copy some practice sentences." : "Copy some practice sentences."
+    }`,
+  /** Why lines of some notes are not there; null when nothing is missing. */
+  notUsed: ({ unreadable, landscape, waiting }: HandLook): string | null => {
+    const parts: string[] = [];
+    if (unreadable > 0) parts.push(`${count(unreadable, "note", "notes")} could not be read.`);
+    if (landscape > 0) {
+      parts.push(`${count(landscape, "landscape page was", "landscape pages were")} left out.`);
+    }
+    if (waiting > 0) {
+      parts.push(`${count(waiting, "page waits for its", "pages wait for their")} text. Look again later.`);
+    }
+    return parts.length > 0 ? parts.join(" ") : null;
+  },
+  ask: "Correct the text if it is wrong, then press Right. Leave out what is no normal writing.",
+  allSeen: "You looked at all lines.",
+  ink: (text: string) => `Your handwriting. The text that was read: ${text}`,
+  sampleInk: (text: string) => `In your handwriting: ${text}`,
+  warning:
+    "The new model can imitate your handwriting. Only let it learn a hand whose owner agrees, and keep the file private.",
+  learn: "This takes about 10 minutes. You can use your Mac meanwhile.",
+  elsewhere: "A learning runs that this window did not start. Open this page again when it is done.",
+  stopped: "The learning was stopped.",
+  kept: "The handwriting model from before is still in place.",
+  readable: ({ readable, words }: HandLearned) => `${readable} of ${words} test words can be read`,
+  firstSample: "Notedown can write like me.",
+  writing: "Writing...",
+  hardToRead: "This one is hard to read. Write it again for another try.",
+  try: "Each time it looks a little different.",
+  export: "Saves the model as a file. It can imitate your handwriting, so keep it private.",
+  exported: (path: string) => `Saved to ${path}`,
+  swap: "Two learnings can differ. The model in use is kept, so you can change back.",
+  remove: "Removes all that Notedown learned from your handwriting.",
+  removeQuestion:
+    "Delete your handwriting? Notedown deletes your answers, the lines you drew and the handwriting models of this account. Your notes stay.",
+  removing: "Deleting...",
+};
+
+/** What the rows depend on. */
+export interface HandView {
+  /** null until it is read, and when it cannot be read. */
+  state: HandState | null;
+  /** Why the state could not be read. */
+  unread: string | null;
+  loggedIn: boolean;
+  learned: HandLearned | null;
+  /** How the last learning ended when it gave no model. */
+  learnEnd: "failed" | "stopped" | null;
+  deleting: boolean;
+}
+
+/** What the page shows and which buttons work. */
+export interface HandRows {
+  /** Instead of all sections, while the state is not known. */
+  notice: { text: string; tone: "secondary" | "bad"; retry: boolean } | null;
+  /** The sections. */
+  base: boolean;
+  lines: boolean;
+  ask: boolean;
+  learn: boolean;
+  result: boolean;
+  remove: boolean;
+  counts: string | null;
+  missing: string | null;
+  notUsed: string | null;
+  running: HandState["running"];
+  /** A learning that the app did not start. */
+  elsewhere: boolean;
+  /** Nothing was learned yet: the warning shows. */
+  firstTime: boolean;
+  /** A learning gave no model, and the one before is still in use. */
+  kept: boolean;
+  readable: string | null;
+  before: boolean;
+  /** Download and Look for Lines work. */
+  canStart: boolean;
+  canLearn: boolean;
+  canSwap: boolean;
+}
+
+export function handRows({ state, unread, loggedIn, learned, learnEnd, deleting }: HandView): HandRows {
+  const look = state?.look ?? null;
+  const base = state?.base ?? false;
+  const model = state?.model ?? false;
+  const running = state?.running ?? null;
+  const canStart = state !== null && running === null && !deleting;
+  const missing = look === null ? 0 : ENOUGH - look.good;
+  let notice: HandRows["notice"] = null;
+  if (state === null) {
+    const failed = unread !== null && loggedIn;
+    notice = { text: unread ?? HAND_TEXT.reading, tone: failed ? "bad" : "secondary", retry: failed };
+  }
+  return {
+    notice,
+    base: state !== null && !base,
+    lines: base,
+    ask: base && look !== null && look.ask.length > 0,
+    learn: base && look !== null,
+    result: model,
+    remove: look !== null || model || (state?.before ?? false),
+    counts: look && HAND_TEXT.counts(look),
+    missing: look && missing > 0 ? HAND_TEXT.missing(missing, look.ask.length > 0) : null,
+    notUsed: look && HAND_TEXT.notUsed(look),
+    running,
+    elsewhere: (state?.learning ?? false) && running?.job !== "learn",
+    firstTime: !model,
+    kept: model && learnEnd !== null,
+    readable: model && learned ? HAND_TEXT.readable(learned) : null,
+    before: model && (state?.before ?? false),
+    canStart,
+    canLearn: canStart && look !== null && missing <= 0 && !state?.learning,
+    canSwap: state !== null && !deleting && !state.learning && running?.job !== "learn",
+  };
+}
+
+const short = (n: number) => String(Math.round(n * 1000) / 1000);
+
+/** The strokes as one SVG path, and a view box around them with some room for the pen. */
+export function svgPath(strokes: Stroke[]): { d: string; viewBox: string } {
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  let d = "";
+  for (const stroke of strokes) {
+    // A line to its own start: the round pen makes a dot of it.
+    const points = stroke.length === 1 ? [stroke[0], stroke[0]] : stroke;
+    points.forEach(([x, y], i) => {
+      d += `${i === 0 ? "M" : "L"}${short(x)} ${short(y)}`;
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    });
+  }
+  if (d === "") return { d, viewBox: "0 0 1 1" };
+  const [width, height] = [right - left, bottom - top];
+  const pad = Math.max(height * 0.1, width * 0.01) || 1;
+  return { d, viewBox: [left - pad, top - pad, width + 2 * pad, height + 2 * pad].map(short).join(" ") };
+}
+
+/** Where an answer counts: a right text makes a good line. */
+export type Counted = "good" | "leftOut";
+
+/** The look after an answer for a line, counted as `notedown hand status` does it. */
+export function answered(look: HandLook, id: string, as: Counted): HandLook {
+  const ask = look.ask.filter((line) => line.id !== id);
+  return ask.length === look.ask.length ? look : { ...look, ask, [as]: look[as] + 1 };
+}
+
+/** The look after the answer for `line` was taken back; the line is at `index` again. */
+export function takenBack(look: HandLook, line: HandLine, index: number, as: Counted): HandLook {
+  if (look.ask.some((other) => other.id === line.id)) return look;
+  return { ...look, ask: look.ask.toSpliced(index, 0, line), [as]: look[as] - 1 };
+}

@@ -8,6 +8,7 @@ export type PageId =
   | "supernote"
   | "agents"
   | "ocr"
+  | "handwriting"
   | "server"
   | "account"
   | "setup"
@@ -63,6 +64,13 @@ export const PAGES: Page[] = [
     icon: "M4 8.5V5a1 1 0 0 1 1-1h3.5 M15.5 4H19a1 1 0 0 1 1 1v3.5 M20 15.5V19a1 1 0 0 1-1 1h-3.5 M8.5 20H5a1 1 0 0 1-1-1v-3.5 M8 10h8 M8 14h5",
   },
   {
+    id: "handwriting",
+    title: "Handwriting",
+    group: "Your notes",
+    color: "#a2845e",
+    icon: "M5 15.5L15.5 5a2 2 0 0 1 3 3L8 18.5l-4 1z M12.5 20h7.5",
+  },
+  {
     id: "server",
     title: "Server",
     group: "Connection",
@@ -95,9 +103,9 @@ export const PAGES: Page[] = [
 /** The sidebar blocks, top to bottom; the first and the last have no heading. */
 export const GROUPS: { title: string | null; pages: Page[] }[] = [
   { title: null, pages: PAGES.slice(0, 2) },
-  { title: "Your notes", pages: PAGES.slice(2, 5) },
-  { title: "Connection", pages: PAGES.slice(5, 7) },
-  { title: null, pages: PAGES.slice(7) },
+  { title: "Your notes", pages: PAGES.slice(2, 6) },
+  { title: "Connection", pages: PAGES.slice(6, 8) },
+  { title: null, pages: PAGES.slice(8) },
 ];
 
 export function isPageId(id: unknown): id is PageId {

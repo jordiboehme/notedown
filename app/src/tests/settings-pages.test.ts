@@ -9,6 +9,7 @@ describe("the settings pages", () => {
       "Supernote",
       "Agents",
       "OCR",
+      "Handwriting",
       "Server",
       "Account",
       "Setup",
@@ -16,7 +17,7 @@ describe("the settings pages", () => {
     ]);
     expect(GROUPS.map((g) => [g.title, g.pages.map((p) => p.id)])).toEqual([
       [null, ["general", "notifications"]],
-      ["Your notes", ["supernote", "agents", "ocr"]],
+      ["Your notes", ["supernote", "agents", "ocr", "handwriting"]],
       ["Connection", ["server", "account"]],
       [null, ["setup", "about"]],
     ]);
@@ -37,5 +38,6 @@ describe("the settings pages", () => {
     expect(pageById("general").color).toBe("#8e8e93");
     expect(pageById("about").color).toBe("#8e8e93");
     expect(pageById("agents").color).toBe("#30b0c7");
+    expect(pageById("handwriting").color).toBe("#a2845e");
   });
 });

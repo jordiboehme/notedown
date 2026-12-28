@@ -21,6 +21,7 @@
   import AccountPage from "./pages/AccountPage.svelte";
   import AgentsPage from "./pages/AgentsPage.svelte";
   import GeneralPage from "./pages/GeneralPage.svelte";
+  import HandwritingPage from "./pages/HandwritingPage.svelte";
   import NotificationsPage from "./pages/NotificationsPage.svelte";
   import OcrPage from "./pages/OcrPage.svelte";
   import ServerPage from "./pages/ServerPage.svelte";
@@ -143,6 +144,7 @@
       {:else if page === "supernote"}<SupernotePage {now} onSetup={() => show("setup")} />
       {:else if page === "agents"}<AgentsPage {now} />
       {:else if page === "ocr"}<OcrPage {now} />
+      {:else if page === "handwriting"}<HandwritingPage />
       {:else if page === "server"}<ServerPage />
       {:else if page === "account"}<AccountPage />
       {:else if page === "setup"}<SetupPage onOpen={open} />

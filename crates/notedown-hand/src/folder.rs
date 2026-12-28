@@ -194,9 +194,14 @@ impl HandFolder {
         )
     }
 
-    /// Replace the look. The old file is not read, so this also repairs a damaged one.
+    /// Replace the look. A file of a newer version is refused and stays as it is. A damaged one
+    /// is replaced: it is only the result of the last look and can be made again.
     pub fn save_look(&self, look: &serde_json::Value) -> Result<(), Error> {
         let _lock = self.start_write()?;
+        match self.look() {
+            Ok(_) | Err(Error::Damaged { .. }) => {}
+            Err(e) => return Err(e),
+        }
         self.write_json(
             LOOK,
             &LookFile {
@@ -245,8 +250,9 @@ impl HandFolder {
 
     /// Whether [`swap_models`](Self::swap_models) has a model to go back to.
     pub fn has_before(&self) -> bool {
-        // The second one is a swap that was killed before its last step.
-        self.path(BEFORE).is_file() || self.path(ASIDE).is_file()
+        // The second file is a swap that was killed before its last step.
+        matches!(self.exists(), Ok(true))
+            && (self.path(BEFORE).is_file() || self.path(ASIDE).is_file())
     }
 
     /// Take the lock for a learning. Fails at once when another learning of this account has it.
@@ -275,17 +281,21 @@ impl HandFolder {
         self.dir.join(name)
     }
 
-    /// Whether the account has a folder. A symlink in its place is an error: what it points to
-    /// is not ours.
+    /// Whether the account has a folder. A symlink in place of `<data>/hand` or of the account
+    /// folder is an error: what it points to is not ours. Links above are fine, the data folder
+    /// can be kept elsewhere.
     fn exists(&self) -> Result<bool, Error> {
-        match std::fs::symlink_metadata(&self.dir) {
-            Ok(meta) if meta.is_symlink() => Err(Error::Symlink {
-                path: self.dir.clone(),
-            }),
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(io_err(&self.dir)(e)),
+        for dir in [&self.root, &self.dir] {
+            match std::fs::symlink_metadata(dir) {
+                Ok(meta) if meta.is_symlink() => {
+                    return Err(Error::Symlink { path: dir.clone() });
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(io_err(dir)(e)),
+            }
         }
+        Ok(true)
     }
 
     /// Before every change: the write lock, the private folder, no leftovers.
@@ -346,6 +356,9 @@ impl HandFolder {
     }
 
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
+        if !self.exists()? {
+            return Ok(None);
+        }
         let path = self.path(name);
         match std::fs::read(&path) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -628,24 +641,151 @@ mod tests {
         assert!(data.path().exists());
     }
 
+    /// The error must name `link`.
+    #[cfg(unix)]
+    fn assert_symlink<T>(result: Result<T, Error>, link: &Path) {
+        match result {
+            Err(Error::Symlink { path }) => assert_eq!(path, link),
+            Err(e) => panic!("another error: {e}"),
+            Ok(_) => panic!("the link was followed"),
+        }
+    }
+
+    /// A folder of somebody else with the files of an account in it, mode 0755.
+    #[cfg(unix)]
+    fn foreign(dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(ANSWERS), r#"{"version":1,"answers":{}}"#).unwrap();
+        fs::write(dir.join(DRAWN), r#"{"version":1,"lines":[]}"#).unwrap();
+        fs::write(dir.join(LOOK), r#"{"version":1,"look":1}"#).unwrap();
+        fs::write(dir.join(MINE), b"not ours").unwrap();
+        fs::write(dir.join(BEFORE), b"not ours before").unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Every path below `dir` with its mode and its bytes.
+    #[cfg(unix)]
+    fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
+        let mut all = BTreeMap::from([(dir.to_path_buf(), (mode(dir), Vec::new()))]);
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                all.extend(snapshot(&path));
+            } else {
+                all.insert(path.clone(), (mode(&path), fs::read(&path).unwrap()));
+            }
+        }
+        all
+    }
+
+    /// `<data>/hand` or the account folder is a link to a foreign folder.
+    #[cfg(unix)]
+    fn linked(root_is_link: bool) -> (tempfile::TempDir, HandFolder, PathBuf, PathBuf) {
+        let (data, hand) = setup();
+        let target = data.path().join("elsewhere");
+        let link = if root_is_link {
+            foreign(&target.join("anna"));
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+            hand.root.clone()
+        } else {
+            foreign(&target);
+            fs::create_dir(&hand.root).unwrap();
+            hand.dir.clone()
+        };
+        symlink(&target, &link).unwrap();
+        (data, hand, target, link)
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_symlink_in_place_of_the_folder_is_never_followed() {
-        let (data, hand) = setup();
-        let other = data.path().join("other");
-        fs::create_dir(&other).unwrap();
-        fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(other.join(MINE), b"not ours").unwrap();
-        fs::create_dir(data.path().join("hand")).unwrap();
-        symlink(&other, &hand.dir).unwrap();
-        assert!(matches!(hand.delete(), Err(Error::Symlink { .. })));
+    fn delete_never_follows_a_link() {
+        for root_is_link in [true, false] {
+            let (_data, hand, target, link) = linked(root_is_link);
+            let start = snapshot(&target);
+            assert_symlink(hand.delete(), &link);
+            assert!(link.is_symlink());
+            assert_eq!(snapshot(&target), start);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_never_follows_a_link() {
+        for root_is_link in [true, false] {
+            let (_data, hand, target, link) = linked(root_is_link);
+            let start = snapshot(&target);
+            assert_symlink(hand.answer("a", text("b")), &link);
+            assert_symlink(hand.add_drawn(line("a")), &link);
+            assert_symlink(hand.save_look(&json!(2)), &link);
+            assert_symlink(hand.keep_model(b"new"), &link);
+            assert_symlink(hand.swap_models(), &link);
+            assert_eq!(snapshot(&target), start);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_never_follows_a_link() {
+        for root_is_link in [true, false] {
+            let (_data, hand, target, link) = linked(root_is_link);
+            let start = snapshot(&target);
+            assert_symlink(hand.lock(), &link);
+            assert_eq!(snapshot(&target), start);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_never_follows_a_link() {
+        for root_is_link in [true, false] {
+            let (_data, hand, _target, link) = linked(root_is_link);
+            assert_symlink(hand.answers(), &link);
+            assert_symlink(hand.drawn(), &link);
+            assert_symlink(hand.look(), &link);
+            assert_symlink(hand.model(), &link);
+            assert!(!hand.has_before());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_data_folder_can_be_a_link() {
+        let (data, _) = setup();
+        let real = data.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let link = data.path().join("link");
+        symlink(&real, &link).unwrap();
+        let hand = HandFolder::at(&link, "anna").unwrap();
+        hand.keep_model(b"one").unwrap();
+        assert_eq!(hand.model().unwrap().unwrap(), b"one");
+        hand.delete().unwrap();
+        assert!(!real.join("hand/anna").exists());
+    }
+
+    #[test]
+    fn a_newer_look_is_refused_and_stays() {
+        let (_data, hand) = setup();
+        hand.save_look(&json!(1)).unwrap();
+        let newer = format!(r#"{{"version": 2, "{SECRET}": 1}}"#);
+        fs::write(hand.path(LOOK), &newer).unwrap();
+        assert!(matches!(hand.look(), Err(Error::Version { .. })));
         assert!(matches!(
-            hand.keep_model(b"new"),
-            Err(Error::Symlink { .. })
+            hand.save_look(&json!(2)),
+            Err(Error::Version { .. })
         ));
-        assert!(hand.dir.is_symlink());
-        assert_eq!(fs::read(other.join(MINE)).unwrap(), b"not ours");
-        assert_eq!(mode(&other), 0o755);
+        assert_eq!(fs::read(hand.path(LOOK)).unwrap(), newer.as_bytes());
+    }
+
+    #[test]
+    fn a_damaged_look_is_an_error_until_it_is_replaced() {
+        let (_data, hand) = setup();
+        hand.save_look(&json!(1)).unwrap();
+        for damaged in [SECRET, r#"{"version": 1}"#] {
+            fs::write(hand.path(LOOK), damaged).unwrap();
+            assert!(matches!(hand.look(), Err(Error::Damaged { .. })));
+            hand.save_look(&json!(2)).unwrap();
+            assert_eq!(hand.look().unwrap(), Some(json!(2)));
+        }
     }
 
     #[test]

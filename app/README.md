@@ -121,6 +121,26 @@ without new pages: 1 min, 5 min (the default), 15 min or 1 hour. The app passes 
 pipeline as `--model-idle`, and a change starts only the pipeline again (`set_model_idle`). The
 model loads again for the next page.
 
+## The Handwriting page
+
+Notedown can learn the handwriting of the account from its notes. The page goes from top to bottom:
+
+1. Download the base model, 15 MB. The page shows its terms first.
+2. Look for Lines. It finds the written lines in the notes that the OCR has read, and Gargot checks
+   if the text fits the ink. 50 good lines are needed.
+3. Look at the unsure lines: correct the text, leave the line out or skip it.
+4. Practice: sentences with the letters that are still rare. Copy them into any note, or write them
+   on the page with a pen, a tablet or the trackpad.
+5. Learn My Handwriting. It takes about 10 minutes on an M5 and needs up to 1.4 GB of memory.
+6. Try a line, export the model or go back to the one before.
+
+The page runs `notedown hand` (`hand_*` commands, `src-tauri/src/hand.rs`). Texts and strokes go to
+it on stdin and never into its arguments. All of it is in `hand/<account>/` in the data folder, and
+only you can read that folder. Delete removes it. The notes stay.
+
+A model can imitate a handwriting. Only let it learn a hand whose owner agrees, and keep the file
+private.
+
 ## The Notifications page
 
 Desktop notifications are off by default. "Show notifications" on the Notifications page turns

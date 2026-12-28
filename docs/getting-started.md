@@ -349,6 +349,24 @@ Then ask Claude to "ingest my notes".
 
 Load it with `launchctl load ~/Library/LaunchAgents/de.notedown.ingest.plist`. `PATH` must hold `notedown`, `claude` and `jq`, because launchd starts with a short one. Claude Code must know the Crystalline MCP server. If its name is not `crystalline`, set `CRYSTALLINE_MCP` (see the top of the script). When one run fails, the script confirms nothing. The next night repeats the same changes, which is safe.
 
+## Your own handwriting
+
+The Mac app can learn your handwriting from your notes and write a line that looks like yours. Open Settings, Handwriting:
+
+1. **Download the base model** (15 MB). Every hand starts from it. It comes from [Ductus](https://github.com/milar111/Ductus) by Daniel Yordanov and learned from the IAM handwriting database. It is for non-commercial use, and so is the model that learns your hand.
+2. **Look for lines.** Notedown takes the lines that the OCR has read already and checks if the text fits the ink. You need at least 50 good lines.
+3. **Look at the unsure lines.** Correct the text or leave the line out. You can skip this step, but each line helps.
+4. **Practice.** Some letters are rare in your notes? Copy a few of the sentences into any note, one sentence per line. After the next sync and OCR look for lines again. With a pen or a tablet on the Mac you can write them on the page.
+5. **Learn.** This takes about 10 minutes. You can use your Mac meanwhile.
+
+Then try a line. Each time it looks a little different, like real writing. Two learnings differ too. You liked the last one more? Go back to it with one click.
+
+Good to know:
+
+- Notedown doesn't learn from lines with umlauts, accents or signs like `@` yet. It can still write umlauts and accents: it adds the marks to your letters. Landscape pages are left out too.
+- Everything happens on your Mac and stays in the folder `hand` of the data folder. Nothing is sent anywhere.
+- **The model can imitate your handwriting.** Only let it learn a hand whose owner agrees, and keep an exported file private. [Gargot](https://github.com/jordiboehme/gargot) 0.3.0 or later can write with the exported file.
+
 ## What to expect
 
 - Digests and to-dos sync with every sync of the device. Each change shows up in the journal (`digest.created`, `digest.updated`, `digest.deleted`, `task.created` and so on). The digests are in `accounts/me/digests/` and the to-dos in `accounts/me/tasks/`, as JSON files. A handwritten comment of a digest is a `.mark` file in `accounts/me/digests/marks/`.

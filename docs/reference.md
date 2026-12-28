@@ -430,8 +430,8 @@ read that folder. A model can imitate a handwriting, so learn only a hand whose 
 The folder of an account goes with the account. `notedown cloud account remove` deletes it, and so does
 the pipeline when the account was removed on the server or its name now belongs to a new account. A
 command that still runs then saves nothing. A symlink in place of `hand` or of the folder of an account
-is never followed: Notedown names it and leaves what is behind it as it is. An account with that name
-cannot be created until you remove the link.
+is never followed: Notedown names it and leaves what is behind it as it is. Until you remove the link, no
+new account can be created in its place (with a link at `hand`, no account at all).
 
 Every command takes `--data DIR` and `--account A`. `--account` can be left out when the data folder has
 only one account. Input comes as one JSON object on stdin, at most 4 MB. The output is one JSON object

@@ -16,11 +16,10 @@ pub struct Pair {
 }
 
 /// The box of a stroke as `[x0, y0, x1, y1]`. `None` for a stroke that is
-/// ignored: fewer than 2 points, all points equal or a number that is not
-/// finite.
+/// ignored: no points or a number that is not finite. One point is a dot.
 fn bounds(stroke: &Stroke) -> Option<[f64; 4]> {
     let first = stroke.first()?;
-    if stroke.iter().all(|p| p == first) || !stroke.iter().flatten().all(|v| v.is_finite()) {
+    if !stroke.iter().flatten().all(|v| v.is_finite()) {
         return None;
     }
     let start = [first[0], first[1], first[0], first[1]];
@@ -233,18 +232,36 @@ mod tests {
     }
 
     #[test]
+    fn a_dot_of_one_point_stays_at_its_place_in_the_pen_order() {
+        for dot in [vec![[120.0, 90.0]], vec![[120.0, 90.0], [120.0, 90.0]]] {
+            let mut page = rows(&[100.0, 160.0]);
+            page.insert(3, dot.clone());
+            let lines = ink_lines(&page);
+            assert_eq!(lines.len(), 2);
+            assert_eq!(lines[0].len(), 9);
+            assert_eq!(lines[0][3], dot);
+            let pairs = pair("one\ntwo", block(90.0, 180.0), &page);
+            assert_eq!(pairs.len(), 2);
+            assert_eq!(pairs[0].strokes, lines[0]);
+        }
+    }
+
+    #[test]
     fn broken_strokes_are_ignored() {
         let broken: Vec<Stroke> = vec![
             vec![],
-            vec![[1.0, 1.0]],
-            vec![[1.0, 1.0], [1.0, 1.0]],
-            vec![[f64::NAN, 1.0], [2.0, 2.0]],
-            vec![[1.0, 1.0], [2.0, f64::INFINITY]],
+            vec![[f64::NAN, 110.0]],
+            vec![[120.0, 110.0], [121.0, f64::NAN]],
+            vec![[120.0, 110.0], [f64::INFINITY, 111.0]],
+            vec![[120.0, f64::NEG_INFINITY]],
         ];
         assert!(ink_lines(&broken).is_empty());
         let mut page = rows(&[100.0]);
         page.extend(broken);
         assert_eq!(ink_lines(&page), [row(100.0, 0.0)]);
+        let pairs = pair("one", block(100.0, 120.0), &page);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].strokes, row(100.0, 0.0));
     }
 
     #[test]

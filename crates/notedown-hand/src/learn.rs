@@ -365,11 +365,15 @@ pub(crate) mod tests {
             line(sentence, ink(60, 30.0, 4.0)),
             // More letters than points.
             line("wrong", ink(6, 30.0, 5.0)),
+            line("wrong", ink(60, 30.0, 6.0)),
+            line("wrong", ink(60, 30.0, 7.0)),
         ];
         let answers = answers([
             (&lines[1], text("cab abc")),
             (&lines[2], Answer::LeaveOut),
             (&lines[5], text("abcabcabcabc")),
+            (&lines[6], text("")),
+            (&lines[7], text("a")),
         ]);
         let own = [
             drawn("cab cab", ink(60, 90.0, 0.0)),
@@ -385,10 +389,11 @@ pub(crate) mod tests {
         let control = Control::new();
         let look = look(&tiny(), &found, &answers, &own, &control).unwrap();
         assert_eq!(control.progress(), 1.0);
-        assert_eq!(look.good + look.ask.len() + look.left_out, 8);
-        // The first line alone has no sure verdict from random weights.
+        assert_eq!(look.good + look.ask.len() + look.left_out, 10);
+        // The first line alone has no sure verdict from random weights. The empty text and the
+        // very short one are too short to learn from.
         assert!((3..=4).contains(&look.good), "{look:?}");
-        assert!((4..=5).contains(&look.left_out), "{look:?}");
+        assert!((6..=7).contains(&look.left_out), "{look:?}");
         assert_eq!(look.practice, 3);
         assert_eq!((look.waiting, look.unreadable, look.landscape), (4, 5, 6));
     }
@@ -397,17 +402,28 @@ pub(crate) mod tests {
     fn look_gives_the_lines_to_ask_about() {
         // The same ink with two texts: the one that reads better may be right, the other is
         // wrong. Both are too near to each other to be sure.
-        let lines = vec![
+        let mut lines = vec![
+            line("bac", ink(60, 30.0, 1.0)),
             line("abc cab", ink(60, 30.0, 0.0)),
             line("bca abc", ink(60, 30.0, 0.0)),
         ];
+        for (line, page) in lines.iter_mut().zip(1..) {
+            line.page = page;
+        }
+        let answers = answers([(&lines[0], Answer::LeaveOut)]);
         let found = collected(lines);
-        let look = look(&tiny(), &found, &BTreeMap::new(), &[], &Control::new()).unwrap();
-        assert_eq!((look.good, look.ask.len(), look.left_out), (0, 1, 1));
+        let look = look(&tiny(), &found, &answers, &[], &Control::new()).unwrap();
+        assert_eq!((look.good, look.ask.len(), look.left_out), (0, 1, 2));
+        // The first line has no sample: the places of the samples are not those of the lines.
+        let list = samples(&found.lines, &answers, &[]).list;
+        let options = LearnOptions::default();
+        let judged = tiny().judge(&list, &options, &Control::new()).unwrap();
+        let place = judged.iter().position(|j| j.verdict == Verdict::Ask);
+        let wanted = &found.lines[1 + place.unwrap()];
         let asked = &look.ask[0];
-        assert!(found.lines.iter().any(|l| l.text == asked.text));
-        assert_eq!(asked.strokes, found.lines[0].strokes);
-        assert_eq!((&asked.note[..], asked.page), ("Diary", 2));
+        assert_eq!((&asked.text, asked.page), (&wanted.text, wanted.page));
+        assert_eq!((&asked.id, &asked.strokes), (&wanted.id, &wanted.strokes));
+        assert_eq!(asked.note, "Diary");
         // Neither the texts nor the title.
         let shown = format!("{look:?}");
         for content in ["cab", "bca", "Diary"] {

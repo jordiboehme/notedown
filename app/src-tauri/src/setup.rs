@@ -69,7 +69,7 @@ pub fn create_account(
 
 /// The rule of `cloud account add`: 1 to 64 of `a-z 0-9 - _`, starting with a letter or a
 /// digit. Checked here too, so no account name can pass for an option of the command.
-fn valid_slug(slug: &str) -> bool {
+pub(crate) fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 64
         && slug.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())

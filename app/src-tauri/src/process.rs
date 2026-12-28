@@ -181,6 +181,17 @@ pub fn run_with_password(
     run_feeding(spawn, args, Some(format!("{line}\n")), timeout)
 }
 
+/// [`run_bounded`] with `input` on the child's stdin. The input is never in its arguments and
+/// in no error.
+pub fn run_with_input(
+    spawn: &SpawnFn,
+    args: &[String],
+    input: String,
+    timeout: Duration,
+) -> Result<Output, String> {
+    run_feeding(spawn, args, Some(input), timeout)
+}
+
 /// [`run_bounded`] with `input` written to the child's stdin (else stdin is empty). The write
 /// runs on the waiting thread, so a child that does not read cannot hold the bound up: its
 /// SIGKILL closes the pipe and ends the write.

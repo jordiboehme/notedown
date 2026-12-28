@@ -624,7 +624,7 @@ fn text(path: &Path) -> String {
 }
 
 /// Waits until the process `pid` (a child of this one) has ended, without reaping it.
-fn wait_ended(pid: u32) {
+pub(crate) fn wait_ended(pid: u32) {
     let pid: libc::id_t = pid;
     loop {
         // SAFETY: an all-zero siginfo_t is a valid value; waitid only writes to it.

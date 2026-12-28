@@ -3,6 +3,7 @@
 //! The review's button, the File menu item and a note's context menu all run [`save`].
 
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -149,6 +150,16 @@ pub fn markdown_of(spawn: &SpawnFn, config: &AppConfig, key: &str) -> Result<Str
 /// the file is never half written. The temp file is removed when that fails. The folder is
 /// synced after the rename, so the new name survives a crash too.
 pub fn write_atomically(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
+    write_with_mode(path, text.as_ref(), 0o666)
+}
+
+/// [`write_atomically`] for a file that only its owner may read (mode 0600).
+pub fn write_private_atomically(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
+    write_with_mode(path, bytes.as_ref(), 0o600)
+}
+
+/// `mode` is the mode of a new file before the umask.
+fn write_with_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let not_saved = |e: std::io::Error| format!("The file {} was not saved: {e}", path.display());
     let dir = path.parent().unwrap_or(Path::new("."));
@@ -163,8 +174,9 @@ pub fn write_atomically(path: &Path, text: impl AsRef<[u8]>) -> Result<(), Strin
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(mode)
             .open(&temp)?;
-        file.write_all(text.as_ref())?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temp, path)

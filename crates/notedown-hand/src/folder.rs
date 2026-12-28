@@ -221,6 +221,11 @@ impl HandFolder {
         self.read(MINE)
     }
 
+    /// Whether there is a [`model`](Self::model), without reading it.
+    pub fn has_model(&self) -> bool {
+        matches!(self.exists(), Ok(true)) && self.path(MINE).is_file()
+    }
+
     /// Use a new model. The old one becomes the one before.
     pub fn keep_model(&self, bytes: &[u8]) -> Result<(), Error> {
         let _lock = self.start_write()?;
@@ -528,6 +533,7 @@ mod tests {
         assert!(hand.drawn().unwrap().is_empty());
         assert!(hand.look().unwrap().is_none());
         assert!(hand.model().unwrap().is_none());
+        assert!(!hand.has_model());
         assert!(!hand.has_before());
         assert!(!hand.is_learning().unwrap());
         hand.delete().unwrap();
@@ -776,6 +782,7 @@ mod tests {
             assert_symlink(hand.drawn(), &link);
             assert_symlink(hand.look(), &link);
             assert_symlink(hand.model(), &link);
+            assert!(!hand.has_model());
             assert!(!hand.has_before());
         }
     }
@@ -826,6 +833,7 @@ mod tests {
         let (_data, hand) = setup();
         hand.keep_model(b"one").unwrap();
         assert!(!hand.has_before());
+        assert!(hand.has_model());
         hand.keep_model(b"two").unwrap();
         assert!(hand.has_before());
         assert_eq!(hand.model().unwrap().unwrap(), b"two");

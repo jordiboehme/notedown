@@ -274,12 +274,14 @@ impl Account {
     }
 
     fn status(&self, base: bool) -> Result<Status> {
+        // Before the models: when no learning runs, its model is already in place.
+        let learning = self.hand.is_learning()?;
         Ok(Status {
             base,
-            model: self.hand.model()?.is_some(),
+            model: self.hand.has_model(),
             before: self.hand.has_before(),
             look: self.last_look()?,
-            learning: self.hand.is_learning()?,
+            learning,
         })
     }
 

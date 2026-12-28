@@ -231,6 +231,12 @@ describe("the texts", () => {
     );
   });
 
+  it("say of the look only what is true with a server on another machine", () => {
+    expect(HAND_TEXT.look).toBe(
+      "Notedown looks for written lines in your notes and checks which ones are good to learn from. This happens on your Mac.",
+    );
+  });
+
   it("hold no long dash", () => {
     const sources = import.meta.glob<string>(
       ["../settings/hand.ts", "../settings/handState.svelte.ts", "../settings/**/Hand*.svelte"],
@@ -619,6 +625,36 @@ describe("another account", () => {
     expect(hand.state).toBe(null);
     expect(hand.sample).toBe(null);
     expect(hand.unread).toBe("Log in first.");
+  });
+});
+
+describe("the question before a delete", () => {
+  it("is closed when the account changes and when the page opens again", async () => {
+    await open(state());
+    for (const next of ["other", "other"]) {
+      hand.asking = true;
+      const opening = store.openHand(next);
+      // At once, not only after the new state is there.
+      expect(hand.asking).toBe(false);
+      await opening;
+    }
+  });
+
+  it("is closed by the delete", async () => {
+    await open(state(), { hand_delete: refuse("The disk is full.") });
+    hand.asking = true;
+    await store.remove();
+    expect(hand.asking).toBe(false);
+  });
+
+  it("shows on the page only while it is asked", async () => {
+    await open(state());
+    const shown = () => render(HandwritingPage, { props: {} }).body.includes(HAND_TEXT.removeQuestion);
+    expect(shown()).toBe(false);
+    hand.asking = true;
+    expect(shown()).toBe(true);
+    await store.openHand("another");
+    expect(shown()).toBe(false);
   });
 });
 

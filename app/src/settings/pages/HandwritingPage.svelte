@@ -47,25 +47,19 @@
     return rows.readable ?? counts ?? "";
   });
 
-  let asking = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
   let cancelButton = $state<HTMLButtonElement>();
 
   async function ask() {
-    asking = true;
+    hand.asking = true;
     await tick();
     cancelButton?.focus();
   }
 
   async function cancel() {
-    asking = false;
+    hand.asking = false;
     await tick();
     deleteButton?.focus();
-  }
-
-  function confirm() {
-    asking = false;
-    void remove();
   }
 </script>
 
@@ -164,12 +158,12 @@
         <button
           type="button"
           class="button danger"
-          disabled={hand.deleting || asking}
+          disabled={hand.deleting || hand.asking}
           bind:this={deleteButton}
           onclick={ask}>Delete...</button
         >
       </Row>
-      {#if asking}
+      {#if hand.asking}
         <div
           class="confirm"
           role="alertdialog"
@@ -180,7 +174,7 @@
           <p id="delete-hand-question">{HAND_TEXT.removeQuestion}</p>
           <div class="answers">
             <button type="button" class="button" bind:this={cancelButton} onclick={cancel}>Cancel</button>
-            <button type="button" class="button strong" onclick={confirm}>Delete</button>
+            <button type="button" class="button strong" onclick={remove}>Delete</button>
           </div>
         </div>
       {/if}

@@ -61,6 +61,8 @@ class Hand {
   exported = $state<string | null>(null);
   /** The command that a button waits for. */
   busy = $state<"stop" | "swap" | "export" | null>(null);
+  /** The question before a delete is open. It is about this account only. */
+  asking = $state(false);
   deleting = $state(false);
 }
 
@@ -96,6 +98,7 @@ function reset(): void {
   hand.writing = false;
   hand.exported = null;
   hand.busy = null;
+  hand.asking = false;
   hand.deleting = false;
   epoch += 1;
   writes += 1;
@@ -213,6 +216,7 @@ function newModel(learned: HandLearned | null): void {
 
 /** The page opens, or the account changes; `now` names the account and its data folder. */
 export async function openHand(now: string): Promise<void> {
+  hand.asking = false;
   if (now !== place) {
     place = now;
     reset();
@@ -373,6 +377,7 @@ export async function exportModel(): Promise<void> {
 export async function remove(): Promise<void> {
   if (hand.deleting) return;
   const mine = epoch;
+  hand.asking = false;
   hand.deleting = true;
   await run("delete", async () => {
     const state = await handDelete();

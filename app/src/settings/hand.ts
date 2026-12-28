@@ -13,7 +13,7 @@ export const HAND_TEXT = {
   size: "15 MB",
   terms:
     "The base model comes from Ductus and learned from the IAM handwriting database. It is for non-commercial use, and so is the model that learns your hand.",
-  look: "Notedown looks for written lines in your notes and checks which ones are good to learn from. Your notes never leave your Mac.",
+  look: "Notedown looks for written lines in your notes and checks which ones are good to learn from. This happens on your Mac.",
   counts: (look: HandLook) =>
     `${count(look.good, "good line", "good lines")}, ${look.ask.length} to look at, ${look.leftOut} left out`,
   missing: (lines: number, unsure: boolean) =>

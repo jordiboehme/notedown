@@ -310,6 +310,25 @@ describe("createPen", () => {
     expect(drawing.strokes()).toEqual([dots(1, 2)]);
   });
 
+  it("a lost release: the pen can come back with another id", () => {
+    const { pen, drawing } = setup();
+    pen.down(at(1, { pointerType: "pen" }), corner);
+    pen.move(at(2, { pointerType: "pen" }), corner);
+    expect(pen.down(at(8, { pointerType: "pen", pointerId: 2 }), corner)).toBe(true);
+    pen.move(at(9, { pointerType: "pen", pointerId: 2 }), corner);
+    expect(drawing.strokes()).toEqual([dots(1, 2), dots(8, 9)]);
+  });
+
+  it("a hand on the paper does not disturb the pen, and a second finger not the first", () => {
+    for (const first of ["pen", "touch"]) {
+      const { pen, drawing } = setup();
+      pen.down(at(1, { pointerType: first }), corner);
+      expect(pen.down(at(50, { pointerType: "touch", pointerId: 2 }), corner)).toBe(false);
+      pen.move(at(2, { pointerType: first }), corner);
+      expect(drawing.strokes()).toEqual([dots(1, 2)]);
+    }
+  });
+
   it("a pointercancel ends the stroke", () => {
     const { pen, drawing } = setup();
     pen.down(at(1), corner);

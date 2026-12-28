@@ -30,7 +30,13 @@
 
   function down(event: PointerEvent) {
     // The pen can leave the area in the middle of a letter.
-    if (!disabled && pen.down(event, corner())) paper!.setPointerCapture(event.pointerId);
+    if (disabled || !pen.down(event, corner())) return;
+    try {
+      paper!.setPointerCapture(event.pointerId);
+    } catch {
+      // The pointer is gone already, and its release never comes here.
+      pen.end(event);
+    }
   }
 
   function move(event: PointerEvent) {

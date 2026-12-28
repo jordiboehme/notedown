@@ -226,6 +226,7 @@ export function penPoints(
 /** What the pen needs to know of a pointer event. */
 type Press = Parameters<typeof penPoints>[0] & {
   pointerId: number;
+  pointerType?: string;
   button: number;
   buttons: number;
   ctrlKey: boolean;
@@ -236,6 +237,7 @@ type Press = Parameters<typeof penPoints>[0] & {
 export function createPen(ink: { down(points: Stroke): void; move(points: Stroke): void; up(): void }) {
   /** The pointer that writes. */
   let id: number | null = null;
+  let type: string | undefined;
 
   function finish(): void {
     if (id !== null) ink.up();
@@ -245,13 +247,18 @@ export function createPen(ink: { down(points: Stroke): void; move(points: Stroke
   return {
     /** Whether a stroke starts. */
     down(event: Press, corner: Corner): boolean {
-      if (id !== null && event.pointerId !== id) return false;
+      if (id !== null && event.pointerId !== id) {
+        // There is one pen and one mouse: with a new id its release was lost. Fingers are many.
+        if (event.pointerType !== type || (type !== "pen" && type !== "mouse")) return false;
+        finish();
+      }
       const main = event.button === 0;
       // Another button can go down in the middle of a stroke.
       if (main || (event.buttons & 1) === 0) finish();
       // A Ctrl-click is a right click.
       if (!main || event.ctrlKey) return false;
       id = event.pointerId;
+      type = event.pointerType;
       ink.down(penPoints(event, corner));
       return true;
     },

@@ -14,10 +14,18 @@
   let way = $state<"supernote" | "pen">(hand.strokes.length > 0 ? "pen" : "supernote");
   const text = $derived(sentence());
   const problems = $derived(hand.problems);
-  const blocked = $derived(hand.deleting || hand.savingLine);
   const empty = $derived(hand.strokes.length === 0);
 
   let area = $state<DrawArea>();
+  let ways = $state<HTMLDivElement>();
+
+  /** Show Sentences goes away when they are there: the focus goes to the choice in its place. */
+  async function find() {
+    if (hand.finding) return;
+    await practise();
+    await tick();
+    if (document.activeElement === document.body) ways?.querySelector<HTMLElement>("[aria-checked=true]")?.focus();
+  }
 
   /** Does `step`. Without strokes its button is off and would lose the focus. */
   async function keepFocus(step: () => unknown) {
@@ -33,14 +41,14 @@
   tone={problems.practice ? "bad" : "secondary"}
 >
   {#if text === undefined}
-    <button type="button" class="button" disabled={hand.deleting || hand.finding} onclick={practise}
+    <button type="button" class="button" disabled={hand.deleting} aria-disabled={hand.finding || undefined} onclick={find}
       >Show Sentences</button
     >
   {/if}
 </Row>
 {#if hand.sentences}
   <div class="practice">
-    <div>
+    <div bind:this={ways}>
       <Segmented
         label="Where you write"
         value={way}
@@ -60,24 +68,38 @@
     {:else}
       <p>{HAND_TEXT.draw}</p>
       <p class="sentence" aria-live="polite">{text ?? ""}</p>
-      <DrawArea text={text ?? ""} strokes={hand.strokes} disabled={blocked || text === undefined} bind:this={area} />
+      <DrawArea
+        text={text ?? ""}
+        strokes={hand.strokes}
+        disabled={hand.deleting || hand.savingLine || text === undefined}
+        bind:this={area}
+      />
       {#if problems.draw}
         <p class="bad">{problems.draw}</p>
       {:else if hand.drawn > 0}
         <p>{HAND_TEXT.drawn(hand.drawn)}</p>
       {/if}
       <div class="answers">
-        <button type="button" class="button" disabled={blocked || empty} onclick={() => keepFocus(undoStroke)}
-          >Undo</button
+        <button
+          type="button"
+          class="button"
+          disabled={hand.deleting || empty}
+          aria-disabled={hand.savingLine || undefined}
+          onclick={() => keepFocus(undoStroke)}>Undo</button
         >
-        <button type="button" class="button" disabled={blocked || empty} onclick={() => keepFocus(clearDrawing)}
-          >Clear</button
+        <button
+          type="button"
+          class="button"
+          disabled={hand.deleting || empty}
+          aria-disabled={hand.savingLine || undefined}
+          onclick={() => keepFocus(clearDrawing)}>Clear</button
         >
         <span class="space"></span>
         <button
           type="button"
           class="button strong"
-          disabled={blocked || text === undefined || unfinished(text, hand.strokes)}
+          disabled={hand.deleting || text === undefined || unfinished(text, hand.strokes)}
+          aria-disabled={hand.savingLine || undefined}
           onclick={() => keepFocus(next)}>Next</button
         >
       </div>
@@ -99,6 +121,7 @@
     font-size: 11px;
     color: var(--secondary);
     overflow-wrap: anywhere;
+    text-wrap: pretty;
   }
 
   .bad {

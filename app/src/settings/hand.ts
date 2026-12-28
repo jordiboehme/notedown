@@ -10,6 +10,8 @@ const count = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : 
 
 export const HAND_TEXT = {
   reading: "Looking at your handwriting...",
+  /** After the reason why a new read failed. */
+  old: "This page shows what was read before.",
   size: "15 MB",
   terms:
     "The base model comes from Ductus and learned from the IAM handwriting database. It is for non-commercial use, and so is the model that learns your hand.",
@@ -18,7 +20,7 @@ export const HAND_TEXT = {
     `${count(look.good, "good line", "good lines")}, ${look.ask.length} to look at, ${look.leftOut} left out`,
   missing: (lines: number, unsure: boolean) =>
     `You need ${count(lines, "more good line", "more good lines")}. ${
-      unsure ? "Look at the unsure ones or copy some practice sentences." : "Copy some practice sentences."
+      unsure ? "Go through the lines to look at, or copy some practice sentences." : "Copy some practice sentences."
     }`,
   /** Why lines of some notes are not there; null when nothing is missing. */
   notUsed: ({ unreadable, landscape, waiting }: HandLook): string | null => {
@@ -32,7 +34,7 @@ export const HAND_TEXT = {
     }
     return parts.length > 0 ? parts.join(" ") : null;
   },
-  ask: "Correct the text if it is wrong, then press Right. Leave out what is no normal writing.",
+  ask: "Correct the text if it is wrong, then press Right. Leave out what is not normal writing.",
   allSeen: "You looked at all lines.",
   /** `rare`: null before the first look. */
   rare: (rare: string | null) =>
@@ -51,6 +53,8 @@ export const HAND_TEXT = {
   warning:
     "The new model can imitate your handwriting. Only let it learn a hand whose owner agrees, and keep the file private.",
   learn: "This takes about 10 minutes. You can use your Mac meanwhile.",
+  /** Why Learn is off. */
+  few: (good: number) => `Learning needs ${ENOUGH} good lines. You have ${good}.`,
   elsewhere: "A learning runs that this window did not start. Open this page again when it is done.",
   stopped: "The learning was stopped.",
   kept: "The handwriting model from before is still in place.",
@@ -59,6 +63,7 @@ export const HAND_TEXT = {
   writing: "Writing...",
   hardToRead: "This one is hard to read. Write it again for another try.",
   try: "Each time it looks a little different.",
+  tryField: "Your own text",
   export: "Saves the model as a file. It can imitate your handwriting, so keep it private.",
   exported: (path: string) => `Saved to ${path}`,
   swap: "Two learnings can differ. The model in use is kept, so you can change back.",
@@ -83,8 +88,9 @@ export interface HandView {
 
 /** What the page shows and which buttons work. */
 export interface HandRows {
-  /** Instead of all sections, while the state is not known. */
-  notice: { text: string; tone: "secondary" | "bad"; retry: boolean } | null;
+  /** Instead of all sections while the state is not known; above them when a new read failed.
+   * `logIn`: the Account page is the next step. */
+  notice: { text: string; tone: "secondary" | "bad"; retry: boolean; logIn: boolean } | null;
   /** The sections. */
   base: boolean;
   lines: boolean;
@@ -97,8 +103,8 @@ export interface HandRows {
   missing: string | null;
   notUsed: string | null;
   running: HandState["running"];
-  /** A learning that the app did not start. */
-  elsewhere: boolean;
+  /** Why Learn is off, how the last learning ended, or how long one takes. */
+  learnNote: string;
   /** Nothing was learned yet: the warning shows. */
   firstTime: boolean;
   /** A learning gave no model, and the one before is still in use. */
@@ -121,8 +127,19 @@ export function handRows({ state, unread, loggedIn, learned, learnEnd, deleting 
   let notice: HandRows["notice"] = null;
   if (state === null) {
     const failed = unread !== null && loggedIn;
-    notice = { text: unread ?? HAND_TEXT.reading, tone: failed ? "bad" : "secondary", retry: failed };
+    notice = {
+      text: unread ?? HAND_TEXT.reading,
+      tone: failed ? "bad" : "secondary",
+      retry: failed,
+      logIn: unread !== null && !loggedIn,
+    };
+  } else if (unread !== null) {
+    notice = { text: `${unread} ${HAND_TEXT.old}`, tone: "bad", retry: true, logIn: false };
   }
+  let learnNote = HAND_TEXT.learn;
+  if (state?.learning && running?.job !== "learn") learnNote = HAND_TEXT.elsewhere;
+  else if (look !== null && missing > 0) learnNote = HAND_TEXT.few(look.good);
+  else if (learnEnd === "stopped") learnNote = HAND_TEXT.stopped;
   return {
     notice,
     base: state !== null && !base,
@@ -136,7 +153,7 @@ export function handRows({ state, unread, loggedIn, learned, learnEnd, deleting 
     missing: look && missing > 0 ? HAND_TEXT.missing(missing, look.ask.length > 0) : null,
     notUsed: look && HAND_TEXT.notUsed(look),
     running,
-    elsewhere: (state?.learning ?? false) && running?.job !== "learn",
+    learnNote,
     firstTime: !model,
     kept: model && learnEnd !== null,
     readable: model && learned ? HAND_TEXT.readable(learned) : null,

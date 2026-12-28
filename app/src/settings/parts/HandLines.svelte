@@ -54,6 +54,7 @@
       autocorrect="off"
       spellcheck="false"
       disabled={hand.deleting}
+      readonly={hand.saving}
       bind:this={field}
       bind:value={hand.draft}
     />
@@ -64,14 +65,28 @@
       type="button"
       class="button"
       disabled={hand.deleting || hand.undo.length === 0}
+      aria-disabled={hand.saving || undefined}
       bind:this={undoButton}
       onclick={back}>Undo</button
     >
     {#if line}
       <span class="space"></span>
-      <button type="button" class="button" disabled={hand.deleting || lines.length < 2} onclick={skip}>Skip</button>
-      <button type="button" class="button" disabled={hand.deleting} onclick={leave}>Leave Out</button>
-      <button type="submit" class="button strong" disabled={hand.deleting || hand.draft.trim() === ""}>Right</button>
+      <button
+        type="button"
+        class="button"
+        disabled={hand.deleting || lines.length < 2}
+        aria-disabled={hand.saving || undefined}
+        onclick={skip}>Skip</button
+      >
+      <button type="button" class="button" disabled={hand.deleting} aria-disabled={hand.saving || undefined} onclick={leave}
+        >Leave Out</button
+      >
+      <button
+        type="submit"
+        class="button strong"
+        disabled={hand.deleting || hand.draft.trim() === ""}
+        aria-disabled={hand.saving || undefined}>Right</button
+      >
     {/if}
   </div>
 </form>
@@ -89,6 +104,7 @@
     font-size: 11px;
     color: var(--secondary);
     overflow-wrap: anywhere;
+    text-wrap: pretty;
   }
 
   .head {
@@ -114,6 +130,12 @@
     box-sizing: border-box;
     width: 100%;
     padding: 4px 8px;
+  }
+
+  /* Together with the buttons, which are marked while an answer is saved. */
+  .ask input:read-only:enabled {
+    color: var(--secondary);
+    transition: color 0s 0.15s;
   }
 
   .answers {

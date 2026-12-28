@@ -15,6 +15,8 @@
 
   // Settings > Handwriting: the base model, the lines of the notes, the lines to look at, the
   // practice, the learning and its result, each once the step before it is done.
+  let { onAccount }: { onAccount: () => void } = $props();
+
   const account = $derived(config.current?.account ?? null);
   const place = $derived(config.current && JSON.stringify([config.current.dataDir, account]));
 
@@ -29,7 +31,7 @@
   const rows = $derived(
     handRows({
       state: hand.state,
-      unread: hand.unread ?? config.problem,
+      unread: hand.unread ?? (hand.state === null ? config.problem : null),
       loggedIn: account !== null,
       learned: hand.learned,
       learnEnd: hand.learnEnd,
@@ -45,8 +47,36 @@
     const problem = Object.values(problems).at(-1);
     if (problem !== undefined) return problem;
     if (hand.learnEnd === "stopped") return HAND_TEXT.stopped;
+    if (hand.unread !== null) return rows.notice?.text ?? "";
     return rows.readable ?? counts ?? "";
   });
+
+  /** The button of each step: the one that starts it, or Stop. */
+  const steps: Partial<Record<HandJob, HTMLButtonElement | null>> = $state({});
+  const job = $derived(hand.state?.running?.job);
+
+  // The pressed button goes away when a step starts or ends: the focus goes to the button in its
+  // place, or to the next step after the download.
+  $effect.pre(() => {
+    void job;
+    untrack(() => {
+      const held = document.activeElement;
+      const step = (["pull", "look", "learn"] as const).find((one) => held !== null && steps[one] === held);
+      if (step !== undefined) void tick().then(() => held?.isConnected || focusStep(step));
+    });
+  });
+
+  function focusStep(first: HandJob) {
+    const next = [steps[first], steps.look, steps.pull].find((button) => button && !button.disabled);
+    next?.focus();
+  }
+
+  /** Its button goes away when the state is read. */
+  async function retry(now: string) {
+    await openHand(now);
+    await tick();
+    if (document.activeElement === document.body) focusStep("look");
+  }
 
   let deleteButton = $state<HTMLButtonElement>();
   let cancelButton = $state<HTMLButtonElement>();
@@ -62,13 +92,29 @@
     await tick();
     deleteButton?.focus();
   }
+
+  /** After the delete its button is gone: the focus goes to the first step. */
+  async function removeAll() {
+    await remove();
+    await tick();
+    if (document.activeElement !== document.body) return;
+    if (deleteButton) deleteButton.focus();
+    else focusStep("look");
+  }
 </script>
 
 {#snippet progress(job: HandJob, label: string)}
   {const value = $derived(hand.state?.running?.job === job ? hand.state.running.value : 0)}
   <progress max="1" {value} aria-label={label}></progress>
   <span class="value percent">{Math.floor(value * 100)} %</span>
-  <button type="button" class="button" disabled={hand.deleting || hand.busy !== null} onclick={stop}>Stop</button>
+  <button
+    type="button"
+    class="button"
+    disabled={hand.deleting}
+    aria-disabled={hand.busy !== null || undefined}
+    bind:this={steps[job]}
+    onclick={stop}>Stop</button
+  >
 {/snippet}
 
 <p class="said" aria-live="polite">{said}</p>
@@ -76,8 +122,10 @@
   {#if rows.notice}
     <Section title="Handwriting">
       <Row title="Status" note={rows.notice.text} tone={rows.notice.tone}>
-        {#if rows.notice.retry && place !== null}
-          <button type="button" class="button" onclick={() => void openHand(place)}>Retry</button>
+        {#if rows.notice.logIn}
+          <button type="button" class="button" onclick={onAccount}>Open Account</button>
+        {:else if rows.notice.retry && place !== null}
+          <button type="button" class="button" onclick={() => retry(place)}>Retry</button>
         {/if}
       </Row>
     </Section>
@@ -93,7 +141,13 @@
           {@render progress("pull", "Download")}
         {:else}
           <StatusDot level="bad" text="Not downloaded" />
-          <button type="button" class="button" disabled={!rows.canStart} onclick={() => start("pull")}>Download</button>
+          <button
+            type="button"
+            class="button"
+            disabled={!rows.canStart}
+            bind:this={steps.pull}
+            onclick={() => start("pull")}>Download</button
+          >
         {/if}
       </Row>
     </Section>
@@ -102,15 +156,22 @@
   {#if rows.lines}
     {const failed = $derived(problems.look)}
     <Section title="Your lines" footer={rows.notUsed ?? undefined}>
-      <Row title="Lines" note={failed ?? rows.counts ?? HAND_TEXT.look} tone={failed ? "bad" : "secondary"}>
+      <!-- The counts of the last look stay beside the error. -->
+      {const alone = $derived(rows.counts === null ? failed : undefined)}
+      <Row title="Lines" note={alone ?? rows.counts ?? HAND_TEXT.look} tone={alone ? "bad" : "secondary"}>
         {#if rows.running?.job === "look"}
           {@render progress("look", "Look for lines")}
         {:else}
-          <button type="button" class="button" disabled={!rows.canStart} onclick={() => start("look")}
-            >Look for Lines</button
+          <button
+            type="button"
+            class="button"
+            disabled={!rows.canStart}
+            bind:this={steps.look}
+            onclick={() => start("look")}>Look for Lines</button
           >
         {/if}
       </Row>
+      {#if failed && !alone}<Row title="Last look" note={failed} tone="bad" />{/if}
       {#if rows.missing}<Row title="More lines" note={rows.missing} />{/if}
     </Section>
   {/if}
@@ -128,19 +189,18 @@
       {#if rows.firstTime}<Banner message={HAND_TEXT.warning} />{/if}
       <Row
         title="Your handwriting"
-        note={problems.learn ??
-          (rows.elsewhere
-            ? HAND_TEXT.elsewhere
-            : hand.learnEnd === "stopped"
-              ? HAND_TEXT.stopped
-              : HAND_TEXT.learn)}
+        note={problems.learn ?? rows.learnNote}
         tone={problems.learn ? "bad" : "secondary"}
       >
         {#if rows.running?.job === "learn"}
           {@render progress("learn", "Learn your handwriting")}
         {:else}
-          <button type="button" class="button strong" disabled={!rows.canLearn} onclick={() => start("learn")}
-            >Learn My Handwriting</button
+          <button
+            type="button"
+            class="button strong"
+            disabled={!rows.canLearn}
+            bind:this={steps.learn}
+            onclick={() => start("learn")}>Learn My Handwriting</button
           >
         {/if}
       </Row>
@@ -179,7 +239,7 @@
           <p id="delete-hand-question">{HAND_TEXT.removeQuestion}</p>
           <div class="answers">
             <button type="button" class="button" bind:this={cancelButton} onclick={cancel}>Cancel</button>
-            <button type="button" class="button strong" onclick={remove}>Delete</button>
+            <button type="button" class="button strong" onclick={removeAll}>Delete</button>
           </div>
         </div>
       {/if}
@@ -188,6 +248,16 @@
 </Form>
 
 <style>
+  /* A button that waits for its command keeps the focus, so it is not off, only marked. Not at
+     once: most commands end sooner, and the buttons would flicker. */
+  :global(.settings .button[aria-disabled="true"]) {
+    opacity: 0.5;
+    box-shadow: none;
+    transition:
+      opacity 0s 0.15s,
+      box-shadow 0s 0.15s;
+  }
+
   .percent {
     min-width: 40px;
     font-variant-numeric: tabular-nums;

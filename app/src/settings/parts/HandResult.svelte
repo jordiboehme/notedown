@@ -20,7 +20,7 @@
 
 {#if hand.sample}
   <div class="sample">
-    <HandInk strokes={hand.sample.strokes} label={HAND_TEXT.sampleInk(hand.sample.text)} />
+    <HandInk strokes={hand.sample.strokes} label={HAND_TEXT.sampleInk(hand.sample.text)} letter={20} />
     {#if hand.sample.hardToRead}<p>{HAND_TEXT.hardToRead}</p>{/if}
   </div>
 {/if}
@@ -33,7 +33,7 @@
     <input
       type="text"
       aria-label="Text to write in your handwriting"
-      placeholder={hand.sample?.text ?? HAND_TEXT.firstSample}
+      placeholder={HAND_TEXT.tryField}
       maxlength="200"
       autocomplete="off"
       autocorrect="off"
@@ -41,23 +41,31 @@
       disabled={hand.deleting}
       bind:value={text}
     />
-    <button type="submit" class="button" disabled={hand.deleting || hand.writing}>Write</button>
+    <button type="submit" class="button" disabled={hand.deleting} aria-disabled={hand.writing || undefined}>Write</button>
   </Row>
 </form>
-{#if rows.readable}<Row title="Last learning" note={rows.readable} />{/if}
+{#if rows.readable}<Row title="Model in use" note={rows.readable} />{/if}
 <Row
   title="Export"
   note={problems.export ?? (hand.exported ? HAND_TEXT.exported(hand.exported) : HAND_TEXT.export)}
   tone={problems.export ? "bad" : hand.exported ? "good" : "secondary"}
 >
-  <button type="button" class="button" disabled={hand.deleting || hand.busy !== null} onclick={exportModel}
-    >Export...</button
+  <button
+    type="button"
+    class="button"
+    disabled={hand.deleting}
+    aria-disabled={hand.busy !== null || undefined}
+    onclick={exportModel}>Export...</button
   >
 </Row>
 {#if rows.before}
   <Row title="Model before" note={problems.swap ?? HAND_TEXT.swap} tone={problems.swap ? "bad" : "secondary"}>
-    <button type="button" class="button" disabled={!rows.canSwap || hand.busy !== null} onclick={swap}
-      >Use the One Before</button
+    <button
+      type="button"
+      class="button"
+      disabled={!rows.canSwap}
+      aria-disabled={hand.busy !== null || undefined}
+      onclick={swap}>Use the One Before</button
     >
   </Row>
 {/if}

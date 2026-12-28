@@ -46,13 +46,15 @@ interface Undo {
 /** All of it belongs to one account: a new field needs its line in `reset`. */
 class Hand {
   state = $state.raw<HandState | null>(null);
-  /** Why the state could not be read. */
+  /** Why the last read of the state failed. The state from before it stays. */
   unread = $state<string | null>(null);
   /** The error of each place, the newest at the end. It stays until its place is used again. */
   problems = $state.raw<Partial<Record<HandPlace, string>>>({});
   /** The line that is shown: its index in the lines to look at, and its text in the field. */
   at = $state(0);
   draft = $state("");
+  /** An answer is being saved. */
+  saving = $state(false);
   /** The answers since the last look, the last one at the end. */
   undo = $state.raw<Undo[]>([]);
   /** The sentences to copy, once the person asked for them, and the one to write here. */
@@ -65,7 +67,8 @@ class Hand {
   savingLine = $state(false);
   /** The drawn lines that were saved since the window opened. */
   drawn = $state(0);
-  /** Only known until the app quits. */
+  /** The numbers of the model in use. Only known until the app quits, and null when another
+   * model can be in use. */
   learned = $state.raw<HandLearned | null>(null);
   learnEnd = $state<"failed" | "stopped" | null>(null);
   sample = $state.raw<(HandWritten & { text: string }) | null>(null);
@@ -88,7 +91,6 @@ let epoch = 0;
 /** The last read of the state, and whether it still runs. An older one is dropped. */
 let lastRead = 0;
 let reading = false;
-let saving = false;
 /** Counts the answers and drawn lines that were sent, also the failed ones: they can be saved
  * all the same. */
 let answers = 0;
@@ -132,7 +134,7 @@ function reset(): void {
   writes += 1;
   finds += 1;
   written = [];
-  saving = false;
+  hand.saving = false;
   readAfterSave = false;
 }
 
@@ -157,6 +159,8 @@ function take(state: HandState): void {
   const id = lines()[hand.at]?.id;
   hand.state = state;
   hand.unread = null;
+  // A learning that this window did not start: it can change the model.
+  if (!state.model || (state.learning && state.running?.job !== "learn")) hand.learned = null;
   const index = lines().findIndex((line) => line.id === id);
   if (index < 0) show(0);
   else hand.at = index;
@@ -166,7 +170,7 @@ function take(state: HandState): void {
  * a later answer can be missing in the state, so it is read again. */
 function takeEnd(state: HandState, before: number): void {
   take(state);
-  if (saving) readAfterSave = true;
+  if (hand.saving) readAfterSave = true;
   else if (answers !== before) void read();
 }
 
@@ -179,7 +183,6 @@ async function read(): Promise<void> {
   } catch (error) {
     if (mine !== lastRead) return;
     reading = false;
-    hand.state = null;
     hand.unread = failure(error);
   }
 }
@@ -188,8 +191,9 @@ function setLook(change: (look: HandLook) => HandLook): void {
   if (hand.state?.look) hand.state = { ...hand.state, look: change(hand.state.look) };
 }
 
-/** Runs a command of the control `at`. An error shows there, and the state is read again. */
-async function run(at: HandPlace, command: () => Promise<void>): Promise<void> {
+/** Runs a command of the control `at`. An error shows there, and the state is read again after
+ * `failed`: when that fails too, the last state stays. */
+async function run(at: HandPlace, command: () => Promise<void>, failed?: () => void): Promise<void> {
   const mine = epoch;
   setProblem(at, null);
   try {
@@ -197,6 +201,7 @@ async function run(at: HandPlace, command: () => Promise<void>): Promise<void> {
   } catch (error) {
     if (mine !== epoch) return;
     setProblem(at, failure(error));
+    failed?.();
     await read();
   }
 }
@@ -224,6 +229,7 @@ function follow(): Promise<unknown> {
       if (hand.state) hand.state = { ...hand.state, running: null };
       if (job === "look" && done) newLook();
       if (job === "learn" && !done) hand.learnEnd = "failed";
+      if (job === "learn" && done) hand.learned = null;
       void read().then(() => {
         if (job === "learn" && done) newModel(null);
       });
@@ -282,7 +288,9 @@ export async function start(job: HandJob): Promise<void> {
   const again = reading;
   lastRead += 1;
   reading = false;
-  await run(job, COMMANDS[job]);
+  await run(job, COMMANDS[job], () => {
+    if (hand.state) hand.state = { ...hand.state, running: null };
+  });
   if (again && hand.problems[job] === undefined) await read();
 }
 
@@ -304,8 +312,8 @@ export async function stop(): Promise<void> {
 
 /** Saves an answer, one at a time, and then counts it with `count`. */
 async function save(answer: Parameters<typeof handAnswer>[0], count: () => void): Promise<void> {
-  if (saving || hand.deleting) return;
-  saving = true;
+  if (hand.saving || hand.deleting) return;
+  hand.saving = true;
   const mine = epoch;
   const before = hand.undo;
   await run("ask", async () => {
@@ -316,7 +324,7 @@ async function save(answer: Parameters<typeof handAnswer>[0], count: () => void)
       if (mine === epoch) {
         again = readAfterSave;
         readAfterSave = false;
-        saving = false;
+        hand.saving = false;
         answers += 1;
       }
     }
@@ -349,7 +357,7 @@ export const leaveOut = () => answer("leftOut");
 
 /** The next line without an answer; after the last one the first. */
 export function skip(): void {
-  if (!saving && !hand.deleting) show(hand.at + 1);
+  if (!hand.saving && !hand.deleting) show(hand.at + 1);
 }
 
 /** Takes the last answer back and shows its line again, with the text that was read. */
@@ -465,12 +473,17 @@ export async function swap(): Promise<void> {
   const mine = epoch;
   const before = answers;
   hand.busy = "swap";
-  await run("swap", async () => {
-    const state = await handSwap();
-    if (mine !== epoch) return;
-    takeEnd(state, before);
-    newModel(null);
-  });
+  await run(
+    "swap",
+    async () => {
+      const state = await handSwap();
+      if (mine !== epoch) return;
+      takeEnd(state, before);
+      newModel(null);
+    },
+    // The models can be swapped all the same.
+    () => (hand.learned = null),
+  );
   if (mine === epoch) hand.busy = null;
 }
 

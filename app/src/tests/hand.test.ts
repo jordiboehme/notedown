@@ -388,13 +388,19 @@ describe("unfinished", () => {
 describe("handRows", () => {
   it("not logged in: only the reason", () => {
     const rows = handRows(view({ state: null, unread: "Log in first.", loggedIn: false }));
-    expect(rows.notice).toEqual({ text: "Log in first.", tone: "secondary", retry: false });
+    expect(rows.notice).toEqual({ text: "Log in first.", tone: "secondary", retry: false, logIn: true });
     expect([rows.base, rows.lines, rows.ask, rows.learn, rows.result, rows.remove]).toEqual(Array(6).fill(false));
   });
 
   it("a state that cannot be read: the reason and a way to try again", () => {
     const rows = handRows(view({ state: null, unread: "No state." }));
-    expect(rows.notice).toEqual({ text: "No state.", tone: "bad", retry: true });
+    expect(rows.notice).toEqual({ text: "No state.", tone: "bad", retry: true, logIn: false });
+  });
+
+  it("a later read that fails: the reason, and the sections of the last state", () => {
+    const rows = handRows(view({ unread: "No state." }));
+    expect(rows.notice).toEqual({ text: `No state. ${HAND_TEXT.old}`, tone: "bad", retry: true, logIn: false });
+    expect([rows.lines, rows.ask, rows.learn]).toEqual([true, true, true]);
   });
 
   it("no base model: only the download", () => {
@@ -420,8 +426,9 @@ describe("handRows", () => {
   it("23 good lines: says how many are missing, Learn is off", () => {
     const rows = handRows(view({ state: state({ look: look({ good: 23 }) }) }));
     expect(rows.missing).toBe(
-      "You need 27 more good lines. Look at the unsure ones or copy some practice sentences.",
+      "You need 27 more good lines. Go through the lines to look at, or copy some practice sentences.",
     );
+    expect(rows.learnNote).toBe("Learning needs 50 good lines. You have 23.");
     expect(rows.learn).toBe(true);
     expect(rows.canLearn).toBe(false);
   });
@@ -431,6 +438,7 @@ describe("handRows", () => {
     expect(rows.counts).toBe("564 good lines, 194 to look at, 240 left out");
     expect(rows.missing).toBe(null);
     expect(rows.canLearn).toBe(true);
+    expect(rows.learnNote).toBe(HAND_TEXT.learn);
     expect(rows.firstTime).toBe(true);
     expect(rows.result).toBe(false);
     expect(rows.remove).toBe(true);
@@ -443,12 +451,12 @@ describe("handRows", () => {
     expect(rows.canStart).toBe(false);
     expect(rows.canLearn).toBe(false);
     expect(rows.canSwap).toBe(false);
-    expect(rows.elsewhere).toBe(false);
+    expect(rows.learnNote).toBe(HAND_TEXT.learn);
   });
 
   it("a learning that the app did not start is named", () => {
     const rows = handRows(view({ state: state({ learning: true }) }));
-    expect(rows.elsewhere).toBe(true);
+    expect(rows.learnNote).toBe(HAND_TEXT.elsewhere);
     expect(rows.canLearn).toBe(false);
   });
 
@@ -487,7 +495,7 @@ describe("the texts", () => {
   it("count in singular and plural", () => {
     expect(HAND_TEXT.counts(look({ good: 1, ask: [], leftOut: 0 }))).toBe("1 good line, 0 to look at, 0 left out");
     expect(HAND_TEXT.missing(1, true)).toBe(
-      "You need 1 more good line. Look at the unsure ones or copy some practice sentences.",
+      "You need 1 more good line. Go through the lines to look at, or copy some practice sentences.",
     );
     expect(HAND_TEXT.missing(2, false)).toBe("You need 2 more good lines. Copy some practice sentences.");
     expect(HAND_TEXT.drawn(1)).toBe(
@@ -614,6 +622,34 @@ describe("the lines to look at", () => {
     expect(hand.draft).toBe("typed");
   });
 
+  it("an answer that fails, and the read after it too: the lines and the typed text stay", async () => {
+    answers.hand_answer = refuse("The disk is full.");
+    answers.hand_status = refuse("The state could not be read.");
+    hand.draft = "typed";
+    await store.right();
+    await settle();
+    expect(hand.problems).toEqual({ ask: "The disk is full." });
+    expect(hand.unread).toBe("The state could not be read.");
+    expect(ids()).toHaveLength(3);
+    expect(hand.draft).toBe("typed");
+    answers.hand_status = state();
+    await store.openHand(`account-${account}`);
+    expect(hand.unread).toBe(null);
+    expect(hand.draft).toBe("typed");
+  });
+
+  it("an answer says that it is being saved, also when it fails", async () => {
+    for (const end of [() => Promise.resolve(null), refuse("The disk is full.")]) {
+      const slow = later<null>();
+      answers.hand_answer = () => slow.promise.then(end);
+      const saving = store.right();
+      expect(hand.saving).toBe(true);
+      slow.end(null);
+      await saving;
+      expect(hand.saving).toBe(false);
+    }
+  });
+
   it("a new look during an answer: the state is read again and nothing is counted twice", async () => {
     const slow = later<null>();
     answers.hand_answer = () => slow.promise;
@@ -726,6 +762,14 @@ describe("the steps", () => {
     expect(hand.state?.running).toBe(null);
     expect(sent("hand_status")).toHaveLength(1);
   });
+
+  it("a step that is refused does not run, also when the state cannot be read", async () => {
+    await open(state(), { hand_learn: refuse("No.") });
+    answers.hand_status = refuse("The state could not be read.");
+    await store.start("learn");
+    await settle();
+    expect(hand.state).toEqual(state());
+  });
 });
 
 describe("an answer while a step ends", () => {
@@ -837,6 +881,34 @@ describe("the result", () => {
     await settle();
     expect(hand.learned).toBe(null);
     expect(sent("hand_write").map((a) => a?.text)).toEqual(["Hello", "Hello"]);
+  });
+
+  it("a swap that fails: which model is in use is not known, so its numbers go", async () => {
+    const both = state({ model: true, before: true });
+    await open(both, { hand_swap: refuse("The state could not be read.") });
+    hand.learned = { used: 60, readable: 1, words: 80 };
+    await store.swap();
+    expect(hand.learned).toBe(null);
+  });
+
+  it("a learning that this window did not start takes the numbers away", async () => {
+    await open(state({ model: true }));
+    hand.learned = { used: 60, readable: 1, words: 80 };
+    answers.hand_status = state({ model: true, learning: true });
+    await store.openHand(`account-${account}`);
+    expect(hand.learned).toBe(null);
+  });
+
+  it("a learning that failed or was stopped keeps the numbers of the model in use", async () => {
+    await open(state({ model: true }), { hand_stop: state({ model: true }) });
+    const learned = { used: 60, readable: 1, words: 80 };
+    hand.learned = learned;
+    await store.start("learn");
+    await store.stop();
+    await store.start("learn");
+    event("hand-failed", { job: "learn", done: false, text: "No." });
+    await settle();
+    expect(hand.learned).toEqual(learned);
   });
 
   it("Export says where the file is; Cancel says nothing", async () => {
@@ -1132,7 +1204,7 @@ describe("the question before a delete", () => {
 
   it("shows on the page only while it is asked", async () => {
     await open(state());
-    const shown = () => render(HandwritingPage, { props: {} }).body.includes(HAND_TEXT.removeQuestion);
+    const shown = () => render(HandwritingPage, { props: { onAccount: () => {} } }).body.includes(HAND_TEXT.removeQuestion);
     expect(shown()).toBe(false);
     hand.asking = true;
     expect(shown()).toBe(true);
@@ -1142,7 +1214,7 @@ describe("the question before a delete", () => {
 });
 
 describe("the page", () => {
-  const body = () => render(HandwritingPage, { props: {} }).body.replace(/<!--[\s\S]*?-->/g, "");
+  const body = () => render(HandwritingPage, { props: { onAccount: () => {} } }).body.replace(/<!--[\s\S]*?-->/g, "");
 
   it("shows the terms with the download and nothing of the later steps", async () => {
     await open(state({ base: false, look: null }));
@@ -1192,6 +1264,44 @@ describe("the page", () => {
     await open(state());
     hand.draft = " ";
     expect(body()).toMatch(/<button[^>]*type="submit"[^>]*disabled[^>]*>Right<\/button>/);
+  });
+
+  it("while an answer is saved the field is read-only and the buttons are marked, not off", async () => {
+    await open(state());
+    const field = () => body().match(/<input[^>]*aria-label="Text of the line"[^>]*>/)![0];
+    expect(field()).not.toContain("readonly");
+    hand.saving = true;
+    const html = body();
+    expect(field()).toContain("readonly");
+    hand.saving = false;
+    for (const name of ["Skip", "Leave Out", "Right"]) {
+      const button = html.match(new RegExp(`<button([^>]*)>${name}</button>`))![1];
+      expect(button).toContain('aria-disabled="true"');
+      // A button that is off loses the focus.
+      expect(button.replace("aria-disabled", "")).not.toContain("disabled");
+    }
+  });
+
+  it("a look that failed shows the reason and the counts of the last one", async () => {
+    await open(state());
+    hand.problems = { look: "The notes could not be read." };
+    const html = body();
+    expect(html).toContain("The notes could not be read.");
+    expect(html).toContain(HAND_TEXT.counts(look()));
+  });
+
+  it("names the numbers after the model in use", async () => {
+    await open(state({ model: true }));
+    hand.learned = { used: 592, readable: 46, words: 80 };
+    expect(body()).toMatch(/Model in use<\/span>[\s\S]*46 of 80 test words can be read/);
+    hand.learned = null;
+    expect(body()).not.toContain("Model in use");
+  });
+
+  it("without a login it leads to the Account page", async () => {
+    answers = { hand_status: refuse("Log in first.") };
+    await store.openHand("nobody");
+    expect(body()).toContain("Open Account</button>");
   });
 
   it("every control is off while a delete runs", async () => {

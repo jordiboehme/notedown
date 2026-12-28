@@ -144,7 +144,7 @@
       {:else if page === "supernote"}<SupernotePage {now} onSetup={() => show("setup")} />
       {:else if page === "agents"}<AgentsPage {now} />
       {:else if page === "ocr"}<OcrPage {now} />
-      {:else if page === "handwriting"}<HandwritingPage />
+      {:else if page === "handwriting"}<HandwritingPage onAccount={() => show("account")} />
       {:else if page === "server"}<ServerPage />
       {:else if page === "account"}<AccountPage />
       {:else if page === "setup"}<SetupPage onOpen={open} />

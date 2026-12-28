@@ -29,6 +29,7 @@ struct Fake {
 /// once the file `looked` is there. A command with input keeps it in `stdin`. `hold <name>`
 /// waits for the file `release` when the file `<name>` is there, and makes `held` before. A held
 /// answer adds `answered` to the calls. `fail-once` and `fail-twice` each fail one `status`.
+/// With `refuse` a command with input fails, with `panic` every command panics in the app.
 fn fake(job: &str) -> Fake {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path().display();
@@ -58,6 +59,7 @@ status)
   ;;
 answer|draw)
   cat > "$D/stdin"
+  if [ -f "$D/refuse" ]; then echo "error: Not saved." >&2; exit 1; fi
   if [ -f "$D/hold-answer" ]; then hold hold-answer; echo "hand answered" >> "$D/calls"; fi
   echo '{{"ok":true}}'
   ;;
@@ -87,8 +89,12 @@ esac
     }));
     let events: Arc<Mutex<Vec<HandEvent>>> = Arc::default();
     let (reads, seen) = (config.clone(), events.clone());
+    let (spawn, panics) = (spawn_program(program), dir.path().join("panic"));
     let jobs = HandJobs::new(
-        spawn_program(program),
+        Arc::new(move |args: &[String]| {
+            assert!(!panics.exists(), "a crash (expected in this test)");
+            spawn(args)
+        }),
         TEST_GRACE,
         Arc::new(move || reads.lock().unwrap().clone()),
         Arc::new(move |event: &HandEvent| seen.lock().unwrap().push(event.clone())),
@@ -234,6 +240,7 @@ fn a_crash_sends_the_last_line_of_stderr() {
         fake.run(HandJob::Learn);
         let failed = HandEvent::Failed {
             job: HandJob::Learn,
+            done: false,
             text: text.into(),
         };
         assert_eq!(fake.events(), [failed]);
@@ -300,6 +307,7 @@ fn the_events_are_what_the_page_reads() {
     };
     let failed = HandEvent::Failed {
         job: HandJob::Pull,
+        done: true,
         text: "No.".into(),
     };
     for (event, name, payload) in [
@@ -317,7 +325,11 @@ fn the_events_are_what_the_page_reads() {
                 "learned": {"used": 3, "readable": 1, "words": 2},
             }),
         ),
-        (failed, "hand-failed", json!({"job": "pull", "text": "No."})),
+        (
+            failed,
+            "hand-failed",
+            json!({"job": "pull", "done": true, "text": "No."}),
+        ),
     ] {
         assert_eq!(event.payload(), (name, payload));
     }
@@ -640,5 +652,55 @@ fn a_status_that_fails_twice_says_that_the_step_is_done() {
     let text = "The step is done, but the state of your handwriting could not be read: No state."
         .to_owned();
     let job = HandJob::Learn;
-    assert_eq!(fake.events(), [HandEvent::Failed { job, text }]);
+    assert_eq!(
+        fake.events(),
+        [HandEvent::Failed {
+            job,
+            done: true,
+            text
+        }]
+    );
+}
+
+#[test]
+fn a_command_that_fails_or_panics_leaves_a_delete_possible() {
+    let fake = fake("");
+    fake.touch("refuse");
+    fake.jobs.answer("a", None, true).unwrap_err();
+    assert_eq!(lock(&fake.jobs.inner.run).writing, 0);
+
+    let panics = |work: fn(&HandJobs)| {
+        fake.touch("panic");
+        let jobs = fake.jobs.clone();
+        assert!(std::thread::spawn(move || work(&jobs)).join().is_err());
+        fs::remove_file(fake.dir.path().join("panic")).unwrap();
+    };
+    panics(|jobs| drop(jobs.answer("a", None, true)));
+    assert_eq!(lock(&fake.jobs.inner.run).writing, 0);
+    panics(|jobs| drop(jobs.delete()));
+    assert!(!lock(&fake.jobs.inner.run).deleting);
+    fake.jobs.delete().unwrap();
+}
+
+/// Read before the lock, a whole delete could run between the two.
+#[test]
+fn a_write_reads_its_account_under_the_lock() {
+    let fake = fake("");
+    let jobs: Arc<std::sync::OnceLock<HandJobs>> = Arc::default();
+    let held: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (asked, seen) = (jobs.clone(), held.clone());
+    let config = fake.config.clone();
+    let made = HandJobs::new(
+        fake.jobs.inner.spawn.clone(),
+        TEST_GRACE,
+        Arc::new(move || {
+            let run = &asked.get().unwrap().inner.run;
+            seen.lock().unwrap().push(run.try_lock().is_err());
+            config.lock().unwrap().clone()
+        }),
+        Arc::new(|_: &HandEvent| {}),
+    );
+    assert!(jobs.set(made).is_ok());
+    jobs.get().unwrap().answer("a", None, true).unwrap();
+    assert_eq!(*held.lock().unwrap(), [true]);
 }

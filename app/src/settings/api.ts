@@ -224,6 +224,13 @@ export interface HandWritten {
   hardToRead: boolean;
 }
 
+/** Why a step ended. done: the step itself went well, only the state could not be read after it. */
+export interface HandFailed {
+  job: HandJob;
+  done: boolean;
+  text: string;
+}
+
 export const HAND_PROGRESS_EVENT = "hand-progress";
 export const HAND_DONE_EVENT = "hand-done";
 export const HAND_FAILED_EVENT = "hand-failed";

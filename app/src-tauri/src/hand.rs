@@ -129,8 +129,10 @@ pub enum HandEvent {
         status: HandState,
         learned: Option<Learned>,
     },
+    /// `done`: the step itself went well, only the state could not be read after it.
     Failed {
         job: HandJob,
+        done: bool,
         text: String,
     },
 }
@@ -150,9 +152,10 @@ impl HandEvent {
                 HAND_DONE_EVENT,
                 json!({ "job": job, "status": status, "learned": learned }),
             ),
-            HandEvent::Failed { job, text } => {
-                (HAND_FAILED_EVENT, json!({ "job": job, "text": text }))
-            }
+            HandEvent::Failed { job, done, text } => (
+                HAND_FAILED_EVENT,
+                json!({ "job": job, "done": done, "text": text }),
+            ),
         }
     }
 }
@@ -209,6 +212,25 @@ impl Run {
     /// The job with the process `pid`, until it is over.
     fn of(&mut self, pid: u32) -> Option<&mut Running> {
         self.running.as_mut().filter(|r| r.pid == pid)
+    }
+}
+
+/// A write that runs. Dropped also by a panic, so a delete never waits for a dead one.
+struct Writing<'a>(&'a Inner);
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.run).writing -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
+/// The delete that runs. Dropped also by a panic.
+struct Deleting<'a>(&'a Inner);
+
+impl Drop for Deleting<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.run).deleting = false;
     }
 }
 
@@ -396,21 +418,12 @@ impl HandJobs {
     /// first, a write is waited for, and none starts meanwhile: each would make the folder
     /// again.
     pub fn delete(&self) -> Result<HandState, String> {
-        let place = self.inner.place()?;
         {
-            let mut run = lock(&self.inner.run);
-            if run.deleting {
-                return Err(DELETE_RUNS.to_owned());
-            }
-            run.deleting = true;
+            let (place, _deleting) = self.inner.start_delete()?;
+            self.inner.stop(|_| true)?;
+            self.inner.wait_for_writes()?;
+            self.inner.ask(&place, &["delete"], None, SHORT)?;
         }
-        let deleted = self
-            .inner
-            .stop(|_| true)
-            .and_then(|()| self.inner.wait_for_writes())
-            .and_then(|()| self.inner.ask(&place, &["delete"], None, SHORT));
-        lock(&self.inner.run).deleting = false;
-        deleted?;
         self.status()
     }
 
@@ -434,18 +447,8 @@ impl HandJobs {
 
     /// Runs a command that writes into the folder of the account. Refused during a delete.
     fn change(&self, action: &str, input: Option<&Value>) -> Result<(), String> {
-        let place = self.inner.place()?;
-        {
-            let mut run = lock(&self.inner.run);
-            if run.deleting {
-                return Err(DELETE_RUNS.to_owned());
-            }
-            run.writing += 1;
-        }
-        let done = self.inner.ask(&place, &[action], input, SHORT);
-        lock(&self.inner.run).writing -= 1;
-        self.inner.changed.notify_all();
-        done.map(drop)
+        let (place, _writing) = self.inner.start_write()?;
+        self.inner.ask(&place, &[action], input, SHORT).map(drop)
     }
 
     fn call(
@@ -549,7 +552,11 @@ impl Inner {
             self.end(place, None);
             return;
         }
-        let failed = |text| HandEvent::Failed { job, text };
+        let failed = |text| HandEvent::Failed {
+            job,
+            done: false,
+            text,
+        };
         let event = match status {
             // The readers end with the pipes. Something the job left behind can hold them, so
             // the wait is bounded.
@@ -565,10 +572,14 @@ impl Inner {
                         },
                         learned,
                     },
-                    Err(why) => failed(format!(
-                        "The step is done, but the state of your handwriting could not be read: \
-                         {why}"
-                    )),
+                    Err(why) => HandEvent::Failed {
+                        job,
+                        done: true,
+                        text: format!(
+                            "The step is done, but the state of your handwriting could not be \
+                             read: {why}"
+                        ),
+                    },
                 }
             }
             Ok(status) => {
@@ -653,6 +664,29 @@ impl Inner {
             Some(_) => Err(NOT_STOPPED.to_owned()),
             None => Ok(()),
         }
+    }
+
+    /// Counts a write until the guard is dropped. The account is read under the lock: a delete
+    /// cannot run between the two.
+    fn start_write(&self) -> Result<(Place, Writing<'_>), String> {
+        let mut run = lock(&self.run);
+        let place = self.place()?;
+        if run.deleting {
+            return Err(DELETE_RUNS.to_owned());
+        }
+        run.writing += 1;
+        Ok((place, Writing(self)))
+    }
+
+    /// Refuses jobs, writes and another delete until the guard is dropped.
+    fn start_delete(&self) -> Result<(Place, Deleting<'_>), String> {
+        let mut run = lock(&self.run);
+        let place = self.place()?;
+        if run.deleting {
+            return Err(DELETE_RUNS.to_owned());
+        }
+        run.deleting = true;
+        Ok((place, Deleting(self)))
     }
 
     /// Waits until no write runs. Each has its own time limit.

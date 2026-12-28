@@ -6,9 +6,6 @@ import type { HandLearned, HandLine, HandLook, HandState, Stroke } from "./api";
 /** The good lines that a learning needs (notedown-hand, ENOUGH). */
 const ENOUGH = 50;
 
-/** How hand.rs starts the text of a step that is done although its state could not be read. */
-export const STEP_IS_DONE = "The step is done,";
-
 const count = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;
 
 export const HAND_TEXT = {

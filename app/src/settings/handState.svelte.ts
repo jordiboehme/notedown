@@ -7,6 +7,7 @@ import {
   handAnswer,
   handDelete,
   handExport,
+  type HandFailed,
   type HandJob,
   type HandLearned,
   type HandLine,
@@ -21,7 +22,7 @@ import {
   handWrite,
   type HandWritten,
 } from "./api";
-import { answered, type Counted, HAND_TEXT, STEP_IS_DONE, takenBack } from "./hand";
+import { answered, type Counted, HAND_TEXT, takenBack } from "./hand";
 
 // What the Handwriting page knows, and its commands. It lives as long as the settings window,
 // so a page change loses nothing. The lines and samples are private: they are only here, in the
@@ -169,9 +170,8 @@ function follow(): Promise<unknown> {
       take(payload.status);
       if (payload.job === "learn") newModel(payload.learned);
     }),
-    listen<{ job: HandJob; text: string }>(HAND_FAILED_EVENT, ({ payload }) => {
-      const { job, text } = payload;
-      const done = text.startsWith(STEP_IS_DONE);
+    listen<HandFailed>(HAND_FAILED_EVENT, ({ payload }) => {
+      const { job, done, text } = payload;
       setProblem(job, text);
       if (hand.state) hand.state = { ...hand.state, running: null };
       if (job === "look" && done) hand.undo = [];

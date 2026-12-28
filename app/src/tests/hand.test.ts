@@ -383,7 +383,7 @@ describe("the steps", () => {
   it("a learning that fails says why, the model stays and the state is read again", async () => {
     await open(state({ model: true }));
     await store.start("learn");
-    event("hand-failed", { job: "learn", text: "The new model is no better." });
+    event("hand-failed", { job: "learn", done: false, text: "The new model is no better." });
     await settle();
     expect(hand.problems).toEqual({ learn: "The new model is no better." });
     expect(hand.learnEnd).toBe("failed");
@@ -394,7 +394,7 @@ describe("the steps", () => {
   it("the reason stays while the person goes on with the lines", async () => {
     await open(state({ model: true }));
     await store.start("learn");
-    event("hand-failed", { job: "learn", text: "The new model is no better." });
+    event("hand-failed", { job: "learn", done: false, text: "The new model is no better." });
     await settle();
     await store.right();
     await store.write("Hello");
@@ -408,7 +408,8 @@ describe("the steps", () => {
     await store.start("learn");
     event("hand-failed", {
       job: "learn",
-      text: "The step is done, but the state of your handwriting could not be read: gone",
+      done: true,
+      text: "The state could not be read.",
     });
     await settle();
     expect(hand.learnEnd).toBe(null);

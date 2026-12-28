@@ -1,21 +1,19 @@
-//! The own hand: pairs the pen strokes of a page with the text that was read
-//! from it, so that a handwriting can be learned from the two.
+//! The own hand: finds the written lines in the notes of an account, so that `gargot-learn` can
+//! learn a handwriting from them. The learning, the practice sentences and the private folder
+//! are in that crate.
 
 mod base;
 mod collect;
-mod folder;
-mod ink;
-mod learn;
-mod practice;
 mod text;
 
-pub use base::{BASE, BASE_URL, base_path, load_base, pull_base};
-pub use collect::{Collected, Line, collect, line_id};
-pub use folder::{Answer, HandFolder, HandLock};
-pub use gargot::{Control, Model};
-pub use ink::{Pair, Stroke, ink_lines, pair};
-pub use learn::{ENOUGH, Look, Went, learn, look, practice, threads, write};
-pub use practice::{known, sentences};
+pub use base::{base_path, load_base, pull_base};
+pub use collect::{Collected, collect};
+/// The items exported from here fail with this error. As an [`Error`] it has the words of Notedown.
+pub use gargot_learn::Error as LearnError;
+pub use gargot_learn::{
+    Answer, BASE, Control, ENOUGH, HandFolder, HandLock, Line, Look, Model, Pair, Stroke, Went,
+    ink_lines, known, learn, line_id, look, pair, practice, threads, write,
+};
 pub use text::text_lines;
 
 /// Errors of this crate. They never hold a text or strokes. Only [`Error::Write`] names
@@ -96,23 +94,41 @@ pub enum Error {
     LearnFailed,
     /// A typed text that cannot be written.
     #[error("{0} - change the text and try again")]
-    Write(gargot::WriteError),
+    Write(gargot_learn::WriteError),
 }
 
 fn file_name(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
     path.file_name().unwrap_or_default().to_string_lossy()
 }
 
-/// Without the message of Gargot: the texts here say what to do next.
-impl From<gargot::train::TrainError> for Error {
-    fn from(e: gargot::train::TrainError) -> Error {
-        use gargot::train::TrainError;
+/// The words of Notedown for the errors of `gargot-learn`.
+impl From<LearnError> for Error {
+    fn from(e: LearnError) -> Error {
         match e {
-            TrainError::Cancelled => Error::Stopped,
-            TrainError::TooLittle { found, .. } => Error::TooFew { good: found },
-            TrainError::NoGain => Error::NoGain,
-            TrainError::Unreadable => Error::Unreadable,
-            _ => Error::LearnFailed,
+            LearnError::Io { path, source } => Error::Io { path, source },
+            LearnError::Damaged { path } => Error::Damaged { path },
+            LearnError::Version { path } => Error::Version { path },
+            LearnError::Name => Error::Slug,
+            LearnError::NoModelBefore => Error::NoModelBefore,
+            LearnError::Learning => Error::Learning,
+            LearnError::Link { path } => Error::Symlink { path },
+            LearnError::Busy { path } => Error::Io {
+                path,
+                source: std::io::ErrorKind::ResourceBusy.into(),
+            },
+            LearnError::Gone => Error::Gone,
+            LearnError::BaseDamaged => Error::BaseDamaged,
+            LearnError::TooFew { good } => Error::TooFew { good },
+            LearnError::Stopped => Error::Stopped,
+            LearnError::NoGain => Error::NoGain,
+            LearnError::Unreadable => Error::Unreadable,
+            LearnError::LearnFailed => Error::LearnFailed,
+            LearnError::Write(e) => Error::Write(e),
+            // The version is pinned: a new error shows up with an update of the crate.
+            other => Error::Io {
+                path: "hand".into(),
+                source: std::io::Error::other(other),
+            },
         }
     }
 }
@@ -127,6 +143,100 @@ impl From<notedown_pipeline::Error> for Error {
             notedown_pipeline::Error::TokenRefused(_) => Error::LoginRefused,
             notedown_pipeline::Error::NotConnected(_) => Error::NoLogin,
             _ => Error::Store,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error as IoError, ErrorKind};
+    use std::path::PathBuf;
+
+    use gargot_learn::{Error as Learn, WriteError};
+
+    use super::*;
+
+    /// The app shows these sentences.
+    #[test]
+    fn the_errors_of_gargot_learn_have_the_words_of_notedown() {
+        let path = || PathBuf::from("data/hand/me/look.json");
+        for (error, wanted) in [
+            (
+                Learn::Io {
+                    path: path(),
+                    source: IoError::new(ErrorKind::PermissionDenied, "not allowed"),
+                },
+                "data/hand/me/look.json: not allowed",
+            ),
+            (
+                Learn::Damaged { path: path() },
+                "The file look.json of your handwriting is damaged. Delete the handwriting data \
+                 and start again.",
+            ),
+            (
+                Learn::Version { path: path() },
+                "The file look.json of your handwriting comes from a newer Notedown. Update \
+                 Notedown to use it.",
+            ),
+            (
+                Learn::Name,
+                "invalid account slug: use 1 to 64 of a-z, 0-9, - and _, starting with a letter \
+                 or digit",
+            ),
+            (
+                Learn::NoModelBefore,
+                "There is no model before this one. Learn again to get one.",
+            ),
+            (
+                Learn::Learning,
+                "A learning of this account runs already. Wait until it is done or stop it.",
+            ),
+            (
+                Learn::Link { path: path() },
+                "data/hand/me/look.json: the folder is a symlink, nothing was changed",
+            ),
+            // Only on Windows, where Notedown does not run.
+            (
+                Learn::Busy { path: path() },
+                "data/hand/me/look.json: resource busy",
+            ),
+            (
+                Learn::Gone,
+                "The handwriting data was deleted meanwhile. Nothing was saved.",
+            ),
+            (
+                Learn::BaseDamaged,
+                "The base model is damaged. Download it again.",
+            ),
+            (
+                Learn::TooFew { good: 7 },
+                "7 good lines are there, 50 are needed.",
+            ),
+            (
+                Learn::Stopped,
+                "It was stopped. You can start it again at any time.",
+            ),
+            (
+                Learn::NoGain,
+                "The new model is no better at this hand than the base model. Add more lines and \
+                 learn again.",
+            ),
+            (
+                Learn::Unreadable,
+                "The words of the new model cannot be read. Check the lines it asks about, add \
+                 more lines and learn again.",
+            ),
+            (
+                Learn::LearnFailed,
+                "The learning failed and gave no model. Learn again.",
+            ),
+            (
+                Learn::Write(WriteError::TooLong(201)),
+                "the line has 201 characters, at most 200 can be written - change the text and \
+                 try again",
+            ),
+        ] {
+            assert_eq!(Error::from(error).to_string(), wanted);
         }
     }
 }

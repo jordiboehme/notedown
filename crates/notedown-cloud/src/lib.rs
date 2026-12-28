@@ -15,7 +15,6 @@ pub mod auth;
 pub mod config;
 pub mod device_backup;
 pub mod diag;
-pub mod hand;
 pub mod import;
 pub mod journal;
 pub mod localtime;
@@ -102,6 +101,22 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// For the removal of the own hand (`<data>/hand/<slug>`), the only part of `gargot-learn` that is
+/// used here and in `notedown-pipeline`.
+impl From<gargot_learn::Error> for Error {
+    fn from(e: gargot_learn::Error) -> Error {
+        match e {
+            gargot_learn::Error::Io { path, source } => Error::Io { path, source },
+            gargot_learn::Error::Link { path } => Error::HandLink(path),
+            // Any other error of a removal, such as a folder in use on Windows.
+            other => Error::Io {
+                path: "hand".into(),
+                source: std::io::Error::other(other),
+            },
+        }
+    }
+}
 
 pub(crate) fn io_err(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     move |source| Error::Io {

@@ -53,8 +53,9 @@ unicase = "=2.10.0"
 notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
 rmcp = { version = "=3.17.0", default-features = false, features = ["server", "transport-io", "macros"] }
 schemars = "=1.2.3"
-# Learns a handwriting from pen strokes.
-gargot = { version = "=0.3.0", features = ["train"] }
+# Learns a handwriting from pen strokes. Only notedown-hand takes the feature `learn`: without it
+# gargot is not in the build, and so not in the one for the Raspberry Pi.
+gargot-learn = { version = "=0.1.0", default-features = false }
 # Page OCR from rezzer, pinned to a commit on its main branch.
 pagevision = { git = "https://github.com/jordiboehme/rezzer", rev = "4ed6e451888b4eb226c30f95e05051e5b0ae5232", default-features = false }
 

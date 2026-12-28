@@ -395,7 +395,8 @@ jobs:
             echo "cargo tree printed nothing, so the check proves nothing"
             exit 1
           fi
-          if printf '%s\n' "$tree" | grep -E 'llama-cpp|notedown-ocr|notedown-pipeline|notedown-convert|notedown-hand|pagevision|candle|gargot'; then
+          # "gargot v": gargot-learn is in it, for the removal of a hand, but without gargot.
+          if printf '%s\n' "$tree" | grep -E 'llama-cpp|notedown-ocr|notedown-pipeline|notedown-convert|notedown-hand|pagevision|candle|gargot v'; then
             echo "the Pi build pulls in OCR"
             exit 1
           fi

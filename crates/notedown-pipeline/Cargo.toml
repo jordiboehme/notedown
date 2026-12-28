@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 anyhow.workspace = true
 const-hex.workspace = true
+gargot-learn.workspace = true
 notedown-cloud.workspace = true
 notedown-convert.workspace = true
 notedown-note.workspace = true

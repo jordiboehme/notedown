@@ -230,6 +230,18 @@ fn a_page_with_a_block_around_its_ink_gives_its_lines() {
 }
 
 #[test]
+fn the_marks_of_the_ocr_are_not_in_the_lines() {
+    let mut page = page();
+    let marked: Vec<String> = texts().iter().map(|t| format!("- **{t}**")).collect();
+    for between in ["\n", "<br>"] {
+        page.blocks = vec![block("Text", &marked.join(between))];
+        let found = run_page(page.clone());
+        let kept: Vec<_> = found.lines.into_iter().map(|line| line.text).collect();
+        assert_eq!(kept, texts(), "{between:?}");
+    }
+}
+
+#[test]
 fn a_page_with_other_strokes_than_its_text_waits() {
     let mut changed = page();
     changed.stroke_list.pop();

@@ -14,6 +14,7 @@ tower-http.workspace = true
 serde.workspace = true
 sha2.workspace = true
 const-hex.workspace = true
+gargot-learn.workspace = true
 md-5.workspace = true
 rand.workspace = true
 subtle.workspace = true

@@ -3,7 +3,7 @@ import type { HandLearned, HandLine, HandLook, HandState, Stroke } from "./api";
 // The texts of the Handwriting page, what it shows in each state, the ink as an SVG path and
 // the counts after an answer. handState.svelte.ts keeps the state and runs the commands.
 
-/** The good lines that a learning needs (notedown-hand, ENOUGH). */
+/** The good lines that a learning needs (gargot-learn, ENOUGH). */
 const ENOUGH = 50;
 
 const count = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;

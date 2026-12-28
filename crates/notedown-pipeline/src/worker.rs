@@ -451,11 +451,14 @@ impl Worker {
     /// Deletes the tombstones under `<local>/pipeline` and `<local>/hand`; the ones that stay
     /// are said once.
     fn sweep(&self, lock: &WriterLock) {
-        let hands = notedown_cloud::hand::sweep(&self.setup.local);
+        let hands = gargot_learn::sweep(&self.setup.local);
         if hands.is_empty() {
             self.settled("sweep-hand");
         } else {
-            let list: Vec<String> = hands.iter().map(ToString::to_string).collect();
+            let list: Vec<String> = hands
+                .into_iter()
+                .map(|e| notedown_cloud::Error::from(e).to_string())
+                .collect();
             self.say_once(
                 "sweep-hand",
                 format!(
@@ -606,13 +609,13 @@ impl Worker {
     ) -> Result<(bool, bool)> {
         let local = &self.setup.local;
         // First: once the text is gone, nothing tells whose the handwriting is.
-        let had_hand = notedown_cloud::hand::remove(local, slug)?;
+        let had_hand = gargot_learn::remove(local, slug).map_err(notedown_cloud::Error::from)?;
         stores.remove(slug);
         self.remove_markdown(slug);
         let destroyed = TextStore::destroy(local, slug, lock)?;
         // Again: until the store was gone, a `notedown hand` still saw the old account and
         // could make its folder new. From now on it finds no account.
-        let made_again = notedown_cloud::hand::remove(local, slug)?;
+        let made_again = gargot_learn::remove(local, slug).map_err(notedown_cloud::Error::from)?;
         self.sweep(lock);
         Ok((destroyed, had_hand || made_again))
     }

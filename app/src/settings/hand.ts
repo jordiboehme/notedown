@@ -211,15 +211,65 @@ export function createDrawing() {
 }
 
 type Place = { clientX: number; clientY: number };
+type Corner = { left: number; top: number };
 
 /** The points of a pointer event from the corner of the area, also those that came since the
  * event before, where the web view tells them. */
 export function penPoints(
   event: Place & { getCoalescedEvents?: () => Place[] },
-  corner: { left: number; top: number },
+  corner: Corner,
 ): Stroke {
   const all = event.getCoalescedEvents?.() ?? [];
   return (all.length > 0 ? all : [event]).map(({ clientX, clientY }) => [clientX - corner.left, clientY - corner.top]);
+}
+
+/** What the pen needs to know of a pointer event. */
+type Press = Parameters<typeof penPoints>[0] & {
+  pointerId: number;
+  button: number;
+  buttons: number;
+  ctrlKey: boolean;
+};
+
+/** Turns pointer events into strokes. One pointer writes at a time, with its main button. The
+ * release can get lost, for example to a menu: then the next event of the pointer ends the stroke. */
+export function createPen(ink: { down(points: Stroke): void; move(points: Stroke): void; up(): void }) {
+  /** The pointer that writes. */
+  let id: number | null = null;
+
+  function finish(): void {
+    if (id !== null) ink.up();
+    id = null;
+  }
+
+  return {
+    /** Whether a stroke starts. */
+    down(event: Press, corner: Corner): boolean {
+      if (id !== null && event.pointerId !== id) return false;
+      const main = event.button === 0;
+      // Another button can go down in the middle of a stroke.
+      if (main || (event.buttons & 1) === 0) finish();
+      // A Ctrl-click is a right click.
+      if (!main || event.ctrlKey) return false;
+      id = event.pointerId;
+      ink.down(penPoints(event, corner));
+      return true;
+    },
+    /** False when the release of the pointer that writes was lost. */
+    move(event: Press, corner: Corner): boolean {
+      if (event.pointerId !== id) return true;
+      if ((event.buttons & 1) === 0) {
+        finish();
+        return false;
+      }
+      ink.move(penPoints(event, corner));
+      return true;
+    },
+    /** The pointer is up, cancelled or lost. */
+    end(event: { pointerId: number }): void {
+      if (event.pointerId === id) finish();
+    },
+  };
 }
 
 /** Too few points for the text: fewer than 3 for each letter. */

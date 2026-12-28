@@ -22,7 +22,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 
-const { HAND_TEXT, answered, createDrawing, handRows, penPoints, svgPath, takenBack, unfinished } = await import("../settings/hand");
+const { HAND_TEXT, answered, createDrawing, createPen, handRows, penPoints, svgPath, takenBack, unfinished } = await import("../settings/hand");
 const store = await import("../settings/handState.svelte");
 const { hand } = store;
 const HandwritingPage = (await import("../settings/pages/HandwritingPage.svelte")).default;
@@ -240,6 +240,107 @@ describe("penPoints", () => {
     const corner = { left: -5, top: 0 };
     expect(penPoints(at(1, 2), corner)).toEqual([[6, 2]]);
     expect(penPoints({ ...at(1, 2), getCoalescedEvents: () => [] }, corner)).toEqual([[6, 2]]);
+  });
+});
+
+describe("createPen", () => {
+  const corner = { left: 0, top: 0 };
+  /** A pointer event at (n, n). The main button is down unless `change` says else. */
+  const at = (n: number, change: object = {}) => ({
+    clientX: n,
+    clientY: n,
+    pointerId: 1,
+    button: 0,
+    buttons: 1,
+    ctrlKey: false,
+    ...change,
+  });
+  const hover = { button: -1, buttons: 0 };
+  const dots = (...places: number[]): Stroke => places.map((n) => [n, n]);
+
+  function setup() {
+    const drawing = createDrawing();
+    const pen = createPen({
+      down: (points) => points.forEach(([x, y], i) => (i === 0 ? drawing.down(x, y) : drawing.move(x, y))),
+      move: (points) => points.forEach(([x, y]) => drawing.move(x, y)),
+      up: drawing.up,
+    });
+    return { pen, drawing };
+  }
+
+  it("writes from the press to the release", () => {
+    const { pen, drawing } = setup();
+    expect(pen.down(at(1), corner)).toBe(true);
+    expect(pen.move(at(2, { button: -1 }), corner)).toBe(true);
+    pen.end(at(2, { buttons: 0 }));
+    pen.move(at(3, hover), corner);
+    pen.down(at(4), corner);
+    expect(drawing.strokes()).toEqual([dots(1, 2), dots(4)]);
+  });
+
+  it("a lost release: hover moves are no ink, and the pointer is given free", () => {
+    const { pen, drawing } = setup();
+    pen.down(at(1), corner);
+    pen.move(at(2), corner);
+    expect(pen.move(at(3, hover), corner)).toBe(false);
+    pen.move(at(4, hover), corner);
+    // Also when a button is down again that was not pressed here.
+    pen.move(at(5), corner);
+    expect(drawing.strokes()).toEqual([dots(1, 2)]);
+  });
+
+  it("a lost release: the next press starts a new stroke", () => {
+    const { pen, drawing } = setup();
+    pen.down(at(1), corner);
+    pen.move(at(2), corner);
+    expect(pen.down(at(8), corner)).toBe(true);
+    pen.move(at(9), corner);
+    expect(drawing.strokes()).toEqual([dots(1, 2), dots(8, 9)]);
+  });
+
+  it("a second pointer does not disturb the stroke", () => {
+    const { pen, drawing } = setup();
+    const other = { pointerId: 2 };
+    pen.down(at(1), corner);
+    expect(pen.down(at(50, other), corner)).toBe(false);
+    pen.move(at(51, other), corner);
+    pen.move(at(52, { ...other, ...hover }), corner);
+    pen.end(at(52, other));
+    pen.move(at(2), corner);
+    expect(drawing.strokes()).toEqual([dots(1, 2)]);
+  });
+
+  it("a pointercancel ends the stroke", () => {
+    const { pen, drawing } = setup();
+    pen.down(at(1), corner);
+    pen.end({ pointerId: 1 });
+    pen.move(at(2), corner);
+    expect(drawing.strokes()).toEqual([dots(1)]);
+  });
+
+  it("a right click during a stroke does not end it, the release of the main button does", () => {
+    const { pen, drawing } = setup();
+    pen.down(at(1), corner);
+    // The second button comes as a move, and as a press in some web views.
+    pen.move(at(2, { button: 2, buttons: 3 }), corner);
+    expect(pen.down(at(2, { button: 2, buttons: 3 }), corner)).toBe(false);
+    pen.move(at(3, { button: -1, buttons: 3 }), corner);
+    pen.move(at(4, { button: 0, buttons: 2 }), corner);
+    pen.move(at(5, { button: -1, buttons: 2 }), corner);
+    expect(drawing.strokes()).toEqual([dots(1, 2, 3)]);
+  });
+
+  it("a Ctrl-click and another button draw nothing, and end a stroke whose release was lost", () => {
+    for (const press of [{ ctrlKey: true }, { button: 2, buttons: 2 }]) {
+      const { pen, drawing } = setup();
+      expect(pen.down(at(1, press), corner)).toBe(false);
+      pen.move(at(2, press), corner);
+      expect(drawing.strokes()).toEqual([]);
+      pen.down(at(3), corner);
+      expect(pen.down(at(4, press), corner)).toBe(false);
+      pen.move(at(5), corner);
+      expect(drawing.strokes()).toEqual([dots(3)]);
+    }
   });
 });
 

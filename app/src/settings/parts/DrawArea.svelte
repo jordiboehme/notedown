@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Stroke } from "../api";
-  import { HAND_TEXT, penPoints, svgPath } from "../hand";
+  import { createPen, HAND_TEXT, svgPath } from "../hand";
   import { penDown, penMove, penUp } from "../handState.svelte";
 
   // Where a sentence is written with a pen or the trackpad: one line of paper that is as wide as
@@ -13,8 +13,7 @@
 
   let area = $state<HTMLDivElement>();
   let paper = $state<SVGSVGElement>();
-  /** The pointer that writes. Another finger or button does not disturb it. */
-  let pen: number | null = null;
+  const pen = createPen({ down: penDown, move: penMove, up: penUp });
 
   // A new line starts at the left.
   $effect(() => {
@@ -27,25 +26,18 @@
     area?.focus({ preventScroll: true });
   }
 
-  const points = (event: PointerEvent) => penPoints(event, paper!.getBoundingClientRect());
+  const corner = () => paper!.getBoundingClientRect();
 
   function down(event: PointerEvent) {
-    if (disabled || pen !== null || event.button !== 0) return;
     // The pen can leave the area in the middle of a letter.
-    paper!.setPointerCapture(event.pointerId);
-    pen = event.pointerId;
-    penDown(points(event));
+    if (!disabled && pen.down(event, corner())) paper!.setPointerCapture(event.pointerId);
   }
 
   function move(event: PointerEvent) {
-    if (event.pointerId === pen) penMove(points(event));
-  }
-
-  /** The pen is up, or its pointer is lost. */
-  function end(event: PointerEvent) {
-    if (event.pointerId !== pen) return;
-    pen = null;
-    penUp();
+    // Else the next click on a button would still go to the paper.
+    if (!pen.move(event, corner()) && paper!.hasPointerCapture(event.pointerId)) {
+      paper!.releasePointerCapture(event.pointerId);
+    }
   }
 </script>
 
@@ -60,9 +52,10 @@
     bind:this={paper}
     onpointerdown={down}
     onpointermove={move}
-    onpointerup={end}
-    onpointercancel={end}
-    onlostpointercapture={end}
+    onpointerup={pen.end}
+    onpointercancel={pen.end}
+    onlostpointercapture={pen.end}
+    oncontextmenu={(event) => event.preventDefault()}
   >
     <line x1="0" y1="110" x2="100%" y2="110" />
     {#each strokes as stroke, i (i)}<path d={svgPath([stroke]).d} />{/each}
@@ -70,7 +63,11 @@
 </div>
 
 <style>
+  /* The paper, 14px for the bar and the border: the bar never lies on the paper, and the page
+     does not jump when it comes. */
   .area {
+    box-sizing: border-box;
+    height: 176px;
     border: 1px solid var(--box-rim);
     border-radius: 6px;
     background: var(--color-paper);

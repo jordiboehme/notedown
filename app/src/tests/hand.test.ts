@@ -122,6 +122,16 @@ describe("svgPath", () => {
     expect(d).toBe("M0 0L10 20M30 5.25L100 0");
     expect(viewBox).toBe("-2 -2 104 24");
   });
+
+  it("never has a box without a size, also for very small ink", () => {
+    for (const size of [0.00001, 0.0004, 0.004, 0.02, 0.5]) {
+      for (const end of [[size, size], [size, 0], [0, size]] as Stroke) {
+        const [, , width, height] = svgPath([[[0, 0], end]]).viewBox.split(" ").map(Number);
+        expect(width).toBeGreaterThan(0);
+        expect(height).toBeGreaterThan(0);
+      }
+    }
+  });
 });
 
 describe("createDrawing", () => {

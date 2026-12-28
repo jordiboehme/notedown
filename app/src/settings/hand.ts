@@ -166,7 +166,8 @@ export function svgPath(strokes: Stroke[]): { d: string; viewBox: string } {
   }
   if (d === "") return { d, viewBox: "0 0 1 1" };
   const [width, height] = [right - left, bottom - top];
-  const pad = Math.max(height * 0.1, width * 0.01) || 1;
+  // Very small ink is shown like a dot: its own size would be rounded to nothing.
+  const pad = Math.max(width, height) < 0.1 ? 1 : Math.max(height * 0.1, width * 0.01);
   return { d, viewBox: [left - pad, top - pad, width + 2 * pad, height + 2 * pad].map(short).join(" ") };
 }
 

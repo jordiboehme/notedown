@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use gargot_learn::{Area, Line, Stroke, line_id, pair};
+use gargot_learn::{Area, Line, Stroke, pair};
 use notedown_note::{Notebook, RecordKind, StrokeRecord, StrokeStatus, VersionPolicy};
 use notedown_pipeline::model::{NoteState, PageOcrState, PageState};
 use notedown_pipeline::page::{page_index, stroke_entries};
@@ -150,13 +150,10 @@ fn add_page(
         };
         for pair in pair(text_lines(&block.text), area, &strokes) {
             if pair.text.chars().count() <= MAX_CHARS {
-                lines.push(Line {
-                    id: line_id(&pair.strokes),
-                    text: pair.text,
-                    strokes: pair.strokes,
-                    note: note.title.clone(),
-                    page: index + 1,
-                });
+                let mut line = Line::new(pair.text, pair.strokes);
+                line.note = note.title.clone();
+                line.page = index + 1;
+                lines.push(line);
             }
         }
     }

@@ -426,20 +426,13 @@ mod tests {
 
     #[test]
     fn a_look_is_printed_as_the_app_reads_it() {
-        let line = notedown_hand::Line {
-            id: "a".into(),
-            text: "one".into(),
-            strokes: vec![vec![[12.34, 0.05], [7.0, -1.26]]],
-            note: "Diary".into(),
-            page: 2,
-        };
-        let look = Look {
-            good: 1,
-            ask: vec![line],
-            left_out: 2,
-            practice: 6,
-            rare: "JQ".into(),
-        };
+        let mut line = notedown_hand::Line::new("one", vec![vec![[12.34, 0.05], [7.0, -1.26]]]);
+        line.id = "a".into();
+        line.note = "Diary".into();
+        line.page = 2;
+        let look = json!({"good": 1, "ask": [], "leftOut": 2, "practice": 6, "rare": "JQ"});
+        let mut look: Look = serde_json::from_value(look).unwrap();
+        look.ask.push(line);
         let lines = Collected {
             waiting: 3,
             unreadable: 4,

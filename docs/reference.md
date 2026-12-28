@@ -434,7 +434,7 @@ error never holds a text or strokes.
 
 | Command | Input | Output |
 |---|---|---|
-| `hand status` | | `{"base", "model", "before", "look", "learning"}` |
+| `hand status` | | `{"base", "model", "before", "look", "learning", "stored"}` |
 | `hand pull` | | `{"file", "done", "total"}` lines, then `{"ready": true}` |
 | `hand look` | | `{"progress": <0 to 1>}` lines, then `{"look": {...}}` |
 | `hand answer` | `{"id", "text"}`, `{"id", "leaveOut": true}` or `{"id"}` | `{"ok": true}` |
@@ -447,7 +447,8 @@ error never holds a text or strokes.
 
 - `status` creates and changes nothing. `base` says that the base model is there, `model` that a hand was
   learned, `before` that there is an older model to go back to and `learning` that a learning runs now.
-  `look` is the last look with the answers that came after it, or `null`.
+  `look` is the last look with the answers that came after it, or `null`. `stored` says that there is
+  something that `hand delete` removes, for example only a drawn line.
 - `pull` downloads the base model (15 MB) to the folder of the OCR models. It comes from Ductus and
   learned from the IAM handwriting database. It is for non-commercial use, and so is the model that
   learns your hand.

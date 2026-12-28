@@ -267,6 +267,25 @@ impl HandFolder {
         self.try_learning_lock()
     }
 
+    /// Whether there is anything that [`delete`](Self::delete) removes, also a damaged file.
+    /// Creates nothing.
+    pub fn has_stored(&self) -> Result<bool, Error> {
+        if !self.exists()? {
+            return Ok(false);
+        }
+        let files = match std::fs::read_dir(&self.dir) {
+            // Deleted meanwhile.
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            files => files.map_err(io_err(&self.dir))?,
+        };
+        for file in files {
+            if file.map_err(io_err(&self.dir))?.file_name() != LOCK {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether a learning of this account runs now. Creates nothing.
     pub fn is_learning(&self) -> Result<bool, Error> {
         if !self.exists()? {
@@ -536,8 +555,24 @@ mod tests {
         assert!(!hand.has_model());
         assert!(!hand.has_before());
         assert!(!hand.is_learning().unwrap());
+        assert!(!hand.has_stored().unwrap());
         hand.delete().unwrap();
         assert!(!data.path().join("hand").exists());
+    }
+
+    #[test]
+    fn every_file_but_the_lock_is_something_to_delete() {
+        let (_data, hand) = setup();
+        drop(hand.lock().unwrap());
+        assert_eq!(names(&hand), [LOCK]);
+        assert!(!hand.has_stored().unwrap());
+        // A temp file that a kill left behind holds a line too.
+        for name in [ANSWERS, DRAWN, LOOK, MINE, BEFORE, ".drawn.json.1.2.tmp"] {
+            fs::write(hand.path(name), "damaged").unwrap();
+            assert!(hand.has_stored().unwrap(), "{name}");
+            fs::remove_file(hand.path(name)).unwrap();
+        }
+        assert!(!hand.has_stored().unwrap());
     }
 
     #[test]

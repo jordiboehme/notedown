@@ -79,6 +79,8 @@ struct Status {
     before: bool,
     look: Option<LookJson>,
     learning: bool,
+    /// There is something that Delete removes, also when all of the above is missing.
+    stored: bool,
 }
 
 /// A look as it is printed and kept. In look.json `ask` has every line to ask about; the
@@ -282,6 +284,7 @@ impl Account {
             before: self.hand.has_before(),
             look: self.last_look()?,
             learning,
+            stored: self.hand.has_stored()?,
         })
     }
 

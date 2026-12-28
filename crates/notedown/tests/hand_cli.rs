@@ -114,7 +114,10 @@ mod hand {
     }
 
     fn nothing() -> Value {
-        json!({"base": false, "model": false, "before": false, "look": null, "learning": false})
+        json!({
+            "base": false, "model": false, "before": false, "look": null, "learning": false,
+            "stored": false,
+        })
     }
 
     fn line(id: &str, text: &str, page: usize) -> Value {
@@ -180,14 +183,30 @@ mod hand {
     fn a_damaged_look_is_none_and_a_newer_one_an_error() {
         let (data, hand) = setup();
         let file = data.path().join("hand/me/look.json");
+        // It is still there to delete.
+        let mut no_look = nothing();
+        no_look["stored"] = json!(true);
         hand.save_look(&json!({"good": 1})).unwrap();
-        assert_eq!(status(data.path()), nothing());
+        assert_eq!(status(data.path()), no_look);
         std::fs::write(&file, SECRET).unwrap();
-        assert_eq!(status(data.path()), nothing());
+        assert_eq!(status(data.path()), no_look);
         std::fs::write(&file, r#"{"version": 2}"#).unwrap();
         let out = run(data.path(), &["status"], "");
         assert_eq!(out.status.code(), Some(1));
         assert!(stderr(&out).contains("a version that this notedown does not know"));
+    }
+
+    #[test]
+    fn a_drawn_line_alone_is_stored_until_the_delete() {
+        let (data, _) = setup();
+        let data = data.path();
+        let drawn = json!({"text": SECRET, "strokes": [[[1, 2]]]});
+        ask(data, &["draw"], &drawn);
+        let mut only_drawn = nothing();
+        only_drawn["stored"] = json!(true);
+        assert_eq!(status(data), only_drawn);
+        ask(data, &["delete"], &json!(null));
+        assert_eq!(status(data), nothing());
     }
 
     #[test]

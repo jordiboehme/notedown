@@ -4,11 +4,13 @@
 mod collect;
 mod folder;
 mod ink;
+mod practice;
 mod text;
 
 pub use collect::{Collected, Line, collect, line_id};
 pub use folder::{Answer, Drawn, HandFolder, HandLock};
 pub use ink::{Pair, Stroke, ink_lines, pair};
+pub use practice::{known, sentences};
 pub use text::text_lines;
 
 /// Errors of this crate. They never hold a text or strokes.

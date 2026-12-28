@@ -12,6 +12,7 @@ const-hex.workspace = true
 gargot.workspace = true
 notedown-cloud.workspace = true
 notedown-note.workspace = true
+notedown-ocr.workspace = true
 notedown-pipeline.workspace = true
 serde.workspace = true
 serde_json.workspace = true

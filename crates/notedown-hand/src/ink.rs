@@ -17,7 +17,7 @@ pub struct Pair {
 
 /// The box of a stroke as `[x0, y0, x1, y1]`. `None` for a stroke that is
 /// ignored: no points or a number that is not finite. One point is a dot.
-fn bounds(stroke: &Stroke) -> Option<[f64; 4]> {
+pub(crate) fn bounds(stroke: &Stroke) -> Option<[f64; 4]> {
     let first = stroke.first()?;
     if !stroke.iter().flatten().all(|v| v.is_finite()) {
         return None;

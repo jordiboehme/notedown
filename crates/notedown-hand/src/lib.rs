@@ -1,19 +1,24 @@
 //! The own hand: pairs the pen strokes of a page with the text that was read
 //! from it, so that a handwriting can be learned from the two.
 
+mod base;
 mod collect;
 mod folder;
 mod ink;
+mod learn;
 mod practice;
 mod text;
 
+pub use base::{BASE, BASE_URL, base_path, load_base, pull_base};
 pub use collect::{Collected, Line, collect, line_id};
 pub use folder::{Answer, Drawn, HandFolder, HandLock};
 pub use ink::{Pair, Stroke, ink_lines, pair};
+pub use learn::{ENOUGH, Look, Went, learn, look, threads, write};
 pub use practice::{known, sentences};
 pub use text::text_lines;
 
-/// Errors of this crate. They never hold a text or strokes.
+/// Errors of this crate. They never hold a text or strokes. Only [`Error::Write`] names
+/// characters: those of a typed text that cannot be written.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -44,6 +49,49 @@ pub enum Error {
     Learning,
     #[error("{path}: the folder is a symlink, nothing was changed")]
     Symlink { path: std::path::PathBuf },
+    #[error("The base model is missing. Download it first.")]
+    BaseMissing,
+    /// Its size, its SHA-256 or its content is wrong.
+    #[error("The base model is damaged. Download it again.")]
+    BaseDamaged,
+    #[error("The base model could not be downloaded. Check the internet connection and try again.")]
+    Download(#[source] notedown_ocr::error::OcrError),
+    #[error("There is no folder for the base model. Set NOTEDOWN_MODEL_DIR to one.")]
+    NoModelFolder,
+    /// Too few good lines to learn from.
+    #[error("{good} good lines are there, {} are needed.", crate::ENOUGH)]
+    TooFew { good: usize },
+    /// The work was cancelled.
+    #[error("It was stopped. You can start it again at any time.")]
+    Stopped,
+    #[error(
+        "The new model is no better at this hand than the base model. Add more lines and learn again."
+    )]
+    NoGain,
+    #[error(
+        "The words of the new model cannot be read. Check the lines it asks about, add more lines and learn again."
+    )]
+    Unreadable,
+    /// The learned model has impossible numbers, or a cause that this notedown does not know.
+    #[error("The learning failed and gave no model. Learn again.")]
+    LearnFailed,
+    /// A typed text that cannot be written.
+    #[error("{0} - change the text and try again")]
+    Write(gargot::WriteError),
+}
+
+/// Without the message of Gargot: the texts here say what to do next.
+impl From<gargot::train::TrainError> for Error {
+    fn from(e: gargot::train::TrainError) -> Error {
+        use gargot::train::TrainError;
+        match e {
+            TrainError::Cancelled => Error::Stopped,
+            TrainError::TooLittle { found, .. } => Error::TooFew { good: found },
+            TrainError::NoGain => Error::NoGain,
+            TrainError::Unreadable => Error::Unreadable,
+            _ => Error::LearnFailed,
+        }
+    }
 }
 
 impl From<notedown_pipeline::Error> for Error {

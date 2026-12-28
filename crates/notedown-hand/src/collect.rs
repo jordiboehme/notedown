@@ -23,6 +23,7 @@ const NOT_PEN: [u32; 6] = [1, 157, 158, 201, 202, 254];
 const MAX_CHARS: usize = 130;
 
 /// A written line of an account.
+#[derive(Clone)]
 pub struct Line {
     /// The [`line_id`] of its strokes.
     pub id: String,

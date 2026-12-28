@@ -2146,6 +2146,7 @@ dependencies = [
  "gargot",
  "notedown-cloud",
  "notedown-note",
+ "notedown-ocr",
  "notedown-pipeline",
  "serde",
  "serde_json",

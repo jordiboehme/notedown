@@ -262,6 +262,29 @@ impl HandFolder {
         self.try_learning_lock()
     }
 
+    /// Whether a learning of this account runs now. Creates nothing.
+    pub fn is_learning(&self) -> Result<bool, Error> {
+        if !self.exists()? {
+            return Ok(false);
+        }
+        // `lock` holds the write lock while it takes the learning lock. So this probe never
+        // stands in its way.
+        let path = self.root.join(LOCK);
+        let Some(write) = open_existing(&path)? else {
+            return Ok(false);
+        };
+        write.lock_shared().map_err(io_err(&path))?;
+        let path = self.path(LOCK);
+        let Some(learning) = open_existing(&path)? else {
+            return Ok(false);
+        };
+        match learning.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(e)) => Err(io_err(&path)(e)),
+        }
+    }
+
     /// Remove the folder of this account with everything in it. Refused while a learning runs.
     pub fn delete(&self) -> Result<(), Error> {
         if !self.exists()? {
@@ -429,6 +452,15 @@ fn open_lock(path: &Path) -> Result<File, Error> {
     opts.open(path).map_err(io_err(path))
 }
 
+/// A lock file to read, `None` when there is none.
+fn open_existing(path: &Path) -> Result<Option<File>, Error> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_err(path)(e)),
+    }
+}
+
 fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     move |source| Error::Io {
         path: path.to_path_buf(),
@@ -497,6 +529,7 @@ mod tests {
         assert!(hand.look().unwrap().is_none());
         assert!(hand.model().unwrap().is_none());
         assert!(!hand.has_before());
+        assert!(!hand.is_learning().unwrap());
         hand.delete().unwrap();
         assert!(!data.path().join("hand").exists());
     }
@@ -913,5 +946,33 @@ mod tests {
         drop(again.lock().unwrap());
         again.delete().unwrap();
         assert!(!hand.dir.exists());
+    }
+
+    #[test]
+    fn a_learning_is_seen_without_a_change() {
+        let (data, hand) = setup();
+        let other = HandFolder::at(data.path(), "anna").unwrap();
+        hand.answer("a", text("b")).unwrap();
+        let before = names(&hand);
+        assert!(!other.is_learning().unwrap());
+        assert_eq!(names(&hand), before);
+        let lock = hand.lock().unwrap();
+        assert!(other.is_learning().unwrap());
+        drop(lock);
+        assert!(!other.is_learning().unwrap());
+    }
+
+    /// A probe takes the learning lock for a moment. A learning that starts then must not fail.
+    #[test]
+    fn asking_never_stops_a_learning_from_starting() {
+        let (data, hand) = setup();
+        drop(hand.lock().unwrap());
+        let other = HandFolder::at(data.path(), "anna").unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| (0..300).for_each(|_| assert!(other.is_learning().is_ok())));
+            for _ in 0..100 {
+                drop(hand.lock().unwrap());
+            }
+        });
     }
 }

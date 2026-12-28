@@ -12,8 +12,9 @@ mod text;
 pub use base::{BASE, BASE_URL, base_path, load_base, pull_base};
 pub use collect::{Collected, Line, collect, line_id};
 pub use folder::{Answer, Drawn, HandFolder, HandLock};
+pub use gargot::{Control, Model};
 pub use ink::{Pair, Stroke, ink_lines, pair};
-pub use learn::{ENOUGH, Look, Went, learn, look, threads, write};
+pub use learn::{ENOUGH, Look, Went, learn, look, practice, threads, write};
 pub use practice::{known, sentences};
 pub use text::text_lines;
 

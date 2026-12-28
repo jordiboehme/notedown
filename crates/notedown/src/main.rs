@@ -19,6 +19,9 @@ use notedown_ocr::model;
 #[cfg(feature = "ocr")]
 use notedown_ocr::{OcrEngine, OcrError, OcrOptions, PageOcr, VisionEngine};
 
+#[cfg(feature = "ocr")]
+mod hand;
+
 #[derive(Parser)]
 #[command(
     name = "notedown",
@@ -62,6 +65,10 @@ enum Command {
     /// pipeline.toml, so the pipeline on this machine reads the server over the network
     #[cfg(feature = "ocr")]
     Connect(ConnectArgs),
+    /// Learn the handwriting of an account from its notes and write with it. For the Mac app:
+    /// every answer is JSON
+    #[cfg(feature = "ocr")]
+    Hand(hand::HandArgs),
 }
 
 #[cfg(feature = "ocr")]
@@ -2771,6 +2778,8 @@ fn main() -> ExitCode {
         Command::Mcp(a) => mcp_command(a),
         #[cfg(feature = "ocr")]
         Command::Connect(a) => connect_command(a),
+        #[cfg(feature = "ocr")]
+        Command::Hand(a) => hand::hand_command(a),
     };
     let _ = std::io::stdout().flush();
     match result {

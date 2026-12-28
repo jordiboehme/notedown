@@ -6,7 +6,7 @@ use gargot::train::{LearnOptions, Learned, Sample, Verdict, rare_letters};
 use gargot::{Control, Model, Options, WrittenLine};
 
 use crate::ink::bounds;
-use crate::{Answer, Collected, Drawn, Error, Line, Stroke, known};
+use crate::{Answer, Collected, Drawn, Error, Line, Stroke, known, sentences};
 
 /// So many good lines are needed to learn. Gargot has the same limit.
 pub const ENOUGH: usize = 50;
@@ -181,6 +181,18 @@ pub fn learn(
     Ok((model, went))
 }
 
+/// Up to `count` sentences to copy by hand, and the letters and digits that the lines hold too
+/// few times. The lines are not judged, so this needs no model.
+pub fn practice(
+    lines: &Collected,
+    answers: &BTreeMap<String, Answer>,
+    drawn: &[Drawn],
+    count: usize,
+) -> (Vec<&'static str>, Vec<char>) {
+    let have = samples(&lines.lines, answers, drawn).list;
+    (sentences(&have, count), rare_letters(&have))
+}
+
 /// Write one line. Another seed gives another try.
 pub fn write(model: &Model, text: &str, seed: u64) -> Result<WrittenLine, Error> {
     let options = Options::default().seed(seed).threads(threads());
@@ -200,7 +212,7 @@ pub(crate) mod tests {
     use gargot::train::TrainError;
 
     use super::*;
-    use crate::{line_id, sentences};
+    use crate::line_id;
 
     /// A tiny model with random weights that knows only " abc.". It is tests/fixtures/tiny.fchw
     /// of Gargot (https://github.com/jordiboehme/gargot, same author, MPL-2.0), made by its
@@ -441,6 +453,27 @@ pub(crate) mod tests {
         assert!(!look.rare.contains(&'a') && !look.rare.contains(&'b'));
         // The line with it cannot be learned from.
         assert!(look.rare.contains(&'z'));
+    }
+
+    #[test]
+    fn practice_is_for_the_letters_that_are_rare() {
+        let lines = vec![
+            line(&"j".repeat(15), ink(60, 30.0, 0.0)),
+            line(&"q".repeat(15), ink(60, 30.0, 1.0)),
+            line("wrong", ink(60, 30.0, 2.0)),
+        ];
+        let answers = answers([
+            (&lines[1], Answer::LeaveOut),
+            (&lines[2], text(&"z".repeat(15))),
+        ]);
+        let own = [drawn(&"x".repeat(15), ink(60, 90.0, 0.0))];
+        let (chosen, rare) = practice(&collected(lines), &answers, &own, 3);
+        let have = ["j", "z", "x"].map(|s| Sample::new(s.repeat(15), vec![]));
+        assert_eq!(chosen, sentences(&have, 3));
+        assert_ne!(chosen, sentences(&[], 3));
+        for (letter, wanted) in [('j', false), ('z', false), ('x', false), ('q', true)] {
+            assert_eq!(rare.contains(&letter), wanted, "{letter}");
+        }
     }
 
     #[test]

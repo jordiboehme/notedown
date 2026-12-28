@@ -15,6 +15,7 @@ pub mod auth;
 pub mod config;
 pub mod device_backup;
 pub mod diag;
+pub mod hand;
 pub mod import;
 pub mod journal;
 pub mod localtime;
@@ -84,6 +85,10 @@ pub enum Error {
     /// restore never follows or moves a symlink.
     #[error("the recycle bin slot {0} is or holds a symlink")]
     RecycleSlotDamaged(String),
+    /// A symlink in place of `<data>/hand` or of the folder of an account in it. It is never
+    /// followed, so the handwriting data behind it stays.
+    #[error("{} is a link: Notedown does not delete the handwriting data behind it, remove the link yourself", .0.display())]
+    HandLink(std::path::PathBuf),
     #[error("cannot listen on {addr}: {source}")]
     Bind {
         addr: std::net::SocketAddr,

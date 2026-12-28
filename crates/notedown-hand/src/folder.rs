@@ -9,27 +9,32 @@
 //! file. Every change holds the write lock `<data>/hand/.lock` for a moment. It is outside of
 //! the account folders, so that [`HandFolder::delete`] never removes a lock that another
 //! process waits for.
+//!
+//! The folder can be removed at any time, with its account or by another process, and the next
+//! account can have the same name. So the first write of a [`HandFolder`], or
+//! [`HandFolder::claim`], keeps the lock file of the folder open. Each later write checks under
+//! the write lock that the folder still has this very file, else it is [`Error::Gone`].
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use notedown_cloud::auth::validate_slug;
-use notedown_cloud::fsutil::{create_dirs_below, fsync_dir, rename_durable, write_atomic_in};
+use notedown_cloud::fsutil::{create_dirs_below, is_same_file, rename_durable, write_atomic_in};
+use notedown_cloud::hand::{self, HAND_DIR, LOCK_FILE as LOCK, WriteLock};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{Error, Stroke};
 
-const HAND_DIR: &str = "hand";
 const ANSWERS: &str = "answers.json";
 const DRAWN: &str = "drawn.json";
 const LOOK: &str = "look.json";
 const MINE: &str = "mine.fchw";
 const BEFORE: &str = "before.fchw";
-const LOCK: &str = ".lock";
 /// A new model before it gets the name [`MINE`].
 const NEW: &str = ".new.fchw";
 /// The model in use while [`HandFolder::swap_models`] works.
@@ -105,14 +110,17 @@ struct LookFile {
     look: serde_json::Value,
 }
 
-/// The private folder of one account.
+/// The private folder of one account. A clone writes into the same folder as the first.
 #[derive(Debug, Clone)]
 pub struct HandFolder {
     data: PathBuf,
+    slug: String,
     /// `<data>/hand`
     root: PathBuf,
     /// `<data>/hand/<slug>`
     dir: PathBuf,
+    /// The lock file of the folder that the first write found or made.
+    claimed: Arc<OnceLock<File>>,
 }
 
 /// Held by the one learning of an account. It is free again when this is dropped or the
@@ -131,9 +139,17 @@ impl HandFolder {
         let root = data.join(HAND_DIR);
         Ok(HandFolder {
             data: data.to_path_buf(),
+            slug: slug.to_string(),
             dir: root.join(slug),
             root,
+            claimed: Arc::default(),
         })
+    }
+
+    /// From now on this writes only into the folder that is there now; a missing one is made.
+    /// Call it before anything is read that a later write depends on.
+    pub fn claim(&self) -> Result<(), Error> {
+        self.start_write().map(drop)
     }
 
     /// The answers by line id.
@@ -267,9 +283,12 @@ impl HandFolder {
         self.try_learning_lock()
     }
 
-    /// Whether there is anything that [`delete`](Self::delete) removes, also a damaged file.
-    /// Creates nothing.
+    /// Whether there is anything that [`delete`](Self::delete) removes, also a damaged file and
+    /// what a failed delete left. Creates nothing.
     pub fn has_stored(&self) -> Result<bool, Error> {
+        if hand::has_leftover(&self.data, &self.slug).map_err(|e| cloud_err(e, &self.root))? {
+            return Ok(true);
+        }
         if !self.exists()? {
             return Ok(false);
         }
@@ -311,17 +330,17 @@ impl HandFolder {
 
     /// Remove the folder of this account with everything in it. Refused while a learning runs.
     pub fn delete(&self) -> Result<(), Error> {
-        if !self.exists()? {
+        if !self.exists()? && !self.has_stored()? {
             return Ok(());
         }
-        let _lock = self.write_lock()?;
-        if !self.exists()? {
-            return Ok(());
+        let lock = self.write_lock()?;
+        if self.exists()? {
+            // No learning can start after this check: it needs the write lock.
+            drop(self.try_learning_lock()?);
         }
-        // No learning can start after this check: it needs the write lock.
-        drop(self.try_learning_lock()?);
-        std::fs::remove_dir_all(&self.dir).map_err(io_err(&self.dir))?;
-        fsync_dir(&self.root).map_err(|e| cloud_err(e, &self.root))
+        hand::remove_locked(&self.data, &self.slug, &lock)
+            .map(drop)
+            .map_err(|e| cloud_err(e, &self.dir))
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -332,36 +351,37 @@ impl HandFolder {
     /// folder is an error: what it points to is not ours. Links above are fine, the data folder
     /// can be kept elsewhere.
     fn exists(&self) -> Result<bool, Error> {
-        for dir in [&self.root, &self.dir] {
-            match std::fs::symlink_metadata(dir) {
-                Ok(meta) if meta.is_symlink() => {
-                    return Err(Error::Symlink { path: dir.clone() });
-                }
-                Ok(_) => {}
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-                Err(e) => return Err(io_err(dir)(e)),
-            }
-        }
-        Ok(true)
+        hand::exists(&self.data, &self.slug).map_err(|e| cloud_err(e, &self.dir))
     }
 
-    /// Before every change: the write lock, the private folder, no leftovers.
-    fn start_write(&self) -> Result<File, Error> {
-        self.exists()?;
+    /// Before every change: the write lock, the private folder, no leftovers. [`Error::Gone`]
+    /// when the folder is not the claimed one any more; then nothing is created.
+    fn start_write(&self) -> Result<WriteLock, Error> {
+        if !self.exists()? && self.claimed.get().is_some() {
+            return Err(Error::Gone);
+        }
         let lock = self.write_lock()?;
         self.exists()?;
-        self.private_dir(&self.dir)?;
+        let path = self.path(LOCK);
+        match self.claimed.get() {
+            Some(file) => match is_same_file(file, &path).map_err(io_err(&path))? {
+                Some(true) => self.private_dir(&self.dir)?,
+                _ => return Err(Error::Gone),
+            },
+            None => {
+                self.private_dir(&self.dir)?;
+                // Clones start one after the other here: this one holds the write lock.
+                let _ = self.claimed.set(open_lock(&path)?);
+            }
+        }
         self.clean()?;
         Ok(lock)
     }
 
     /// Waits for its turn. The other side holds it only for one change.
-    fn write_lock(&self) -> Result<File, Error> {
+    fn write_lock(&self) -> Result<WriteLock, Error> {
         self.private_dir(&self.root)?;
-        let path = self.root.join(LOCK);
-        let file = open_lock(&path)?;
-        file.lock().map_err(io_err(&path))?;
-        Ok(file)
+        hand::write_lock(&self.data).map_err(|e| cloud_err(e, &self.root))
     }
 
     fn try_learning_lock(&self) -> Result<HandLock, Error> {
@@ -466,14 +486,7 @@ fn is_temp(name: &str) -> bool {
 }
 
 fn open_lock(path: &Path) -> Result<File, Error> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path).map_err(io_err(path))
+    hand::open_lock(path).map_err(|e| cloud_err(e, path))
 }
 
 /// A lock file to read, `None` when there is none.
@@ -492,10 +505,11 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     }
 }
 
-/// The file functions of notedown-cloud fail only with an I/O error.
+/// The functions of notedown-cloud that are used here fail only with an I/O error or a link.
 fn cloud_err(e: notedown_cloud::Error, path: &Path) -> Error {
     match e {
         notedown_cloud::Error::Io { path, source } => Error::Io { path, source },
+        notedown_cloud::Error::HandLink(path) => Error::Symlink { path },
         other => io_err(path)(std::io::Error::other(other.to_string())),
     }
 }
@@ -989,6 +1003,54 @@ mod tests {
         drop(again.lock().unwrap());
         again.delete().unwrap();
         assert!(!hand.dir.exists());
+    }
+
+    /// All writes of a process, by name.
+    fn writes(hand: &HandFolder) -> [(&'static str, Result<(), Error>); 7] {
+        [
+            ("answer", hand.answer("a", text("b"))),
+            ("take back", hand.answer("a", None)),
+            ("draw", hand.add_drawn(line("c"))),
+            ("look", hand.save_look(&json!(1))),
+            ("model", hand.keep_model(b"old")),
+            ("swap", hand.swap_models()),
+            ("lock", hand.lock().map(drop)),
+        ]
+    }
+
+    #[test]
+    fn a_process_from_before_a_removal_never_brings_the_folder_back() {
+        let (data, hand) = setup();
+        let _learning = hand.lock().unwrap();
+        // The account is removed while it learns.
+        assert!(hand::remove(data.path(), "anna").unwrap());
+        for (name, result) in writes(&hand) {
+            assert!(matches!(result, Err(Error::Gone)), "{name}");
+            assert!(!hand.dir.exists(), "{name}");
+        }
+        // The next account of that name has its own.
+        let next = HandFolder::at(data.path(), "anna").unwrap();
+        next.keep_model(b"new").unwrap();
+        let before = names(&next);
+        for (name, result) in writes(&hand) {
+            assert!(matches!(result, Err(Error::Gone)), "{name}");
+            assert_eq!(names(&next), before, "{name}");
+        }
+        assert_eq!(next.model().unwrap().unwrap(), b"new");
+        // It learns while the old one still runs.
+        drop(next.lock().unwrap());
+    }
+
+    #[test]
+    fn a_process_from_before_a_delete_never_brings_the_folder_back() {
+        let (data, look) = setup();
+        look.save_look(&json!(1)).unwrap();
+        HandFolder::at(data.path(), "anna")
+            .unwrap()
+            .delete()
+            .unwrap();
+        assert!(matches!(look.save_look(&json!(2)), Err(Error::Gone)));
+        assert!(!look.dir.exists());
     }
 
     #[test]

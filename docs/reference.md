@@ -427,6 +427,12 @@ that both use gets `(2)` for one of them.
 the Mac app. All of it stays on this computer, in `hand/<account>/` in the data folder, and only you can
 read that folder. A model can imitate a handwriting, so learn only a hand whose owner agrees.
 
+The folder of an account goes with the account. `notedown cloud account remove` deletes it, and so does
+the pipeline when the account was removed on the server or its name now belongs to a new account. A
+command that still runs then saves nothing. A symlink in place of `hand` or of the folder of an account
+is never followed: Notedown names it and leaves what is behind it as it is. An account with that name
+cannot be created until you remove the link.
+
 Every command takes `--data DIR` and `--account A`. `--account` can be left out when the data folder has
 only one account. Input comes as one JSON object on stdin, at most 4 MB. The output is one JSON object
 per line on stdout. An error is one line `error: <sentence>` on stderr, and the exit code is not 0. An

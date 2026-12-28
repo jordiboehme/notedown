@@ -733,6 +733,113 @@ fn account_remove_deletes_the_pipeline_text_and_create_drops_a_leftover() {
     assert!(!text.exists());
 }
 
+/// `<data>/hand/<slug>` with a model and an answer in it.
+fn add_hand(data: &std::path::Path, slug: &str) -> std::path::PathBuf {
+    let dir = data.join("hand").join(slug);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("mine.fchw"), slug).unwrap();
+    std::fs::write(dir.join("answers.json"), "{}").unwrap();
+    dir
+}
+
+/// The names in `<data>/hand` without its lock.
+fn hands(data: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(data.join("hand"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != ".lock")
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn account_remove_deletes_the_handwriting_and_create_drops_a_leftover() {
+    let d = data();
+    let accounts = Accounts::new(d.path());
+    accounts.create("jordi", "jordi@example.org", "pw").unwrap();
+    // An account without a handwriting gets no folder for it.
+    accounts.create("ben", "ben@example.org", "pw").unwrap();
+    accounts.remove("ben", &journal(&d)).unwrap();
+    assert!(!d.path().join("hand").exists());
+
+    add_hand(d.path(), "jordi");
+    add_hand(d.path(), "jordi-2");
+    accounts.remove("jordi", &journal(&d)).unwrap();
+    // Only that of the account, and no tombstone is left.
+    assert_eq!(hands(d.path()), ["jordi-2"]);
+    assert_eq!(
+        std::fs::read(d.path().join("hand/jordi-2/mine.fchw")).unwrap(),
+        b"jordi-2"
+    );
+    // One that was left is dropped on create.
+    add_hand(d.path(), "jordi");
+    accounts.create("jordi", "jordi@example.org", "pw").unwrap();
+    assert_eq!(hands(d.path()), ["jordi-2"]);
+    // A refused create deletes nothing.
+    add_hand(d.path(), "jordi");
+    assert!(accounts.create("jordi", "x@example.org", "pw").is_err());
+    assert!(accounts.create("../hand", "x@example.org", "pw").is_err());
+    assert_eq!(hands(d.path()), ["jordi", "jordi-2"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_the_handwriting_is_never_followed() {
+    for root_is_link in [true, false] {
+        let d = data();
+        let accounts = Accounts::new(d.path());
+        accounts.create("jordi", "jordi@example.org", "pw").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let kept = add_hand(outside.path(), "jordi");
+        let link = if root_is_link {
+            let link = d.path().join("hand");
+            std::os::unix::fs::symlink(outside.path().join("hand"), &link).unwrap();
+            link
+        } else {
+            std::fs::create_dir(d.path().join("hand")).unwrap();
+            let link = d.path().join("hand/jordi");
+            std::os::unix::fs::symlink(&kept, &link).unwrap();
+            link
+        };
+        let untouched = || {
+            assert!(link.is_symlink());
+            assert_eq!(std::fs::read(kept.join("mine.fchw")).unwrap(), b"jordi");
+            assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 2);
+            let beside = std::fs::read_dir(outside.path().join("hand")).unwrap();
+            assert_eq!(beside.count(), 1);
+        };
+        // The account goes, and the link is only named.
+        accounts.remove("jordi", &journal(&d)).unwrap();
+        assert!(accounts.get("jordi").unwrap().is_none());
+        untouched();
+        // A new account must not get what is behind it.
+        let e = accounts
+            .create("jordi", "jordi@example.org", "pw")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains(link.to_str().unwrap()) && e.contains("link"),
+            "{e}"
+        );
+        assert!(accounts.get("jordi").unwrap().is_none());
+        untouched();
+    }
+}
+
+#[test]
+fn a_leftover_of_a_removed_handwriting_is_swept() {
+    let d = data();
+    let accounts = Accounts::new(d.path());
+    accounts.create("jordi", "jordi@example.org", "pw").unwrap();
+    add_hand(d.path(), "jordi");
+    // Left by a crash. The other names are not ours.
+    add_hand(d.path(), ".removed-ben-0123456789abcdef");
+    add_hand(d.path(), ".removed-by-me");
+    accounts.sweep_tombstones();
+    assert_eq!(hands(d.path()), [".removed-by-me", "jordi"]);
+}
+
 #[test]
 fn removing_an_account_journals_its_user_id() {
     let d = data();

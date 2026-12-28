@@ -9,10 +9,11 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::fsutil::{fsync_dir, is_same_file, json_bytes, write_atomic};
 use crate::journal::{Event, EventBody, Journal, Origin, new_op_id};
-use crate::{Error, Result, io_err};
+use crate::{Error, Result, hand, io_err};
 
 /// `<data>/pipeline/<slug>`: the note text of an account (`notedown-pipeline`). It belongs to
-/// the account: `remove` deletes it and `create` drops one that was left.
+/// the account: `remove` deletes it and `create` drops one that was left. So do they with
+/// `<data>/hand/<slug>`, the own hand ([`hand::HAND_DIR`]).
 pub const PIPELINE_DIR: &str = "pipeline";
 
 pub const ACCOUNT_FILE: &str = "account.json";
@@ -169,6 +170,7 @@ pub struct AccountLock {
 /// The accounts of one data folder.
 #[derive(Debug, Clone)]
 pub struct Accounts {
+    data: PathBuf,
     root: PathBuf,
     /// `<data>/pipeline`.
     pipeline: PathBuf,
@@ -178,6 +180,7 @@ impl Accounts {
     /// `data_dir` is the data folder; accounts live in `<data>/accounts`.
     pub fn new(data_dir: &Path) -> Accounts {
         Accounts {
+            data: data_dir.to_path_buf(),
             root: data_dir.join("accounts"),
             pipeline: data_dir.join(PIPELINE_DIR),
         }
@@ -243,8 +246,9 @@ impl Accounts {
         if self.get(slug)?.is_some() {
             return Err(Error::AccountExists(slug.to_string()));
         }
-        // A folder without `account.json` is reused. A note text store of the same slug
-        // belongs to a removed account: delete it, so its notes never show up in the new one.
+        // A folder without `account.json` is reused. The handwriting and the note text of the
+        // same slug belong to a removed account: delete them, so the new one never gets them.
+        hand::remove(&self.data, slug)?;
         let left = self.pipeline.join(slug);
         match std::fs::remove_dir_all(&left) {
             Ok(()) => {}
@@ -392,7 +396,8 @@ impl Accounts {
     }
 
     /// Delete the account folder with everything in it (files, digests, devices), under the
-    /// store lock and the account lock, and then the account's note text (`pipeline/<slug>`).
+    /// store lock and the account lock, and then the account's note text (`pipeline/<slug>`)
+    /// and its handwriting (`hand/<slug>`).
     /// The `account.removed` event, with the user id, is appended to `journal` first; if that
     /// fails, nothing is removed.
     pub fn remove(&self, slug: &str, journal: &Journal) -> Result<()> {
@@ -449,6 +454,13 @@ impl Accounts {
                 text.display()
             ),
         }
+        // So does the handwriting.
+        if let Err(e) = hand::remove(&self.data, slug) {
+            eprintln!(
+                "notedown cloud: account {slug} is removed, but its handwriting data could not \
+                 be deleted: {e}"
+            );
+        }
         Ok(())
     }
 
@@ -477,7 +489,11 @@ impl Accounts {
 
     /// Delete the tombstones of removed accounts and of their note text (`accounts/.removed-*`)
     /// that a crash or a failed delete left. Errors are only logged. Returns how many were deleted.
+    /// Those of their handwriting (`hand/.removed-*`) go too, uncounted.
     pub fn sweep_tombstones(&self) -> usize {
+        for e in hand::sweep(&self.data) {
+            eprintln!("notedown cloud: cannot delete removed handwriting data: {e}");
+        }
         let Ok(entries) = std::fs::read_dir(&self.root) else {
             return 0;
         };

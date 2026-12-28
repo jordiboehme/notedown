@@ -243,6 +243,19 @@ impl Account {
         Ok(Account { data, slug, hand })
     }
 
+    /// Before anything that ends in a write: the folder is claimed, and the account is still
+    /// there after it. So a command that began before the account was removed, or before a
+    /// delete, saves nothing after it.
+    fn claim(&self) -> Result<()> {
+        self.hand.claim()?;
+        self.still_there()
+    }
+
+    fn still_there(&self) -> Result<()> {
+        resolve_account(&self.data, Some(&self.slug))?;
+        Ok(())
+    }
+
     /// The written lines of the notes. `progress` gets the notes done and all notes.
     fn lines(&self, progress: &mut dyn FnMut(usize, usize)) -> Result<Collected> {
         let setup = Setup::load(&self.data)?;
@@ -290,6 +303,7 @@ impl Account {
 
     fn look(&self) -> Result<Value> {
         let base = notedown_hand::load_base()?;
+        self.claim()?;
         let mut progress = Progress::start();
         let lines = self.lines_up_to(0.5, &mut progress)?;
         let (answers, drawn) = (self.hand.answers()?, self.hand.drawn()?);
@@ -306,6 +320,7 @@ impl Account {
     fn learn(&self) -> Result<Value> {
         // Held to the end: a second learning is refused before any work.
         let _lock = self.hand.lock()?;
+        self.still_there()?;
         let base = notedown_hand::load_base()?;
         let mut progress = Progress::start();
         let lines = self.lines_up_to(0.05, &mut progress)?;
@@ -387,6 +402,11 @@ fn run(args: HandArgs) -> Result<()> {
     let HandArgs { data, account, .. } = args;
     let account = account.as_deref();
     let open = |data| Account::open(data, account);
+    let writer = |data| {
+        let account = open(data)?;
+        account.claim()?;
+        anyhow::Ok(account)
+    };
     let ok = json!({ "ok": true });
     let answer = match args.action {
         HandAction::Status => {
@@ -396,6 +416,8 @@ fn run(args: HandArgs) -> Result<()> {
         HandAction::Pull => pull()?,
         HandAction::Look => open(data)?.look()?,
         HandAction::Answer => {
+            // Before the input: it is for the account that is there now.
+            let account = writer(data)?;
             let AnswerInput {
                 id,
                 text,
@@ -407,19 +429,20 @@ fn run(args: HandArgs) -> Result<()> {
                 (None, true) => Some(Answer::LeaveOut),
                 (None, false) => None,
             };
-            open(data)?.hand.answer(&id, answer)?;
+            account.hand.answer(&id, answer)?;
             ok
         }
         HandAction::Practice { count } => open(data)?.practice(count)?,
         HandAction::Draw => {
+            let account = writer(data)?;
             let line: Drawn = input()?;
-            open(data)?.hand.add_drawn(line)?;
+            account.hand.add_drawn(line)?;
             ok
         }
         HandAction::Learn => open(data)?.learn()?,
         HandAction::Write => open(data)?.write(&input()?)?,
         HandAction::Swap => {
-            open(data)?.hand.swap_models()?;
+            writer(data)?.hand.swap_models()?;
             ok
         }
         HandAction::Delete => {

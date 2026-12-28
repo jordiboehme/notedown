@@ -510,7 +510,7 @@ enum AccountAction {
     },
     /// List the accounts
     List,
-    /// Delete an account with all its files and its note text
+    /// Delete an account with all its files, its note text and its handwriting data
     Remove {
         slug: String,
         /// Confirm the deletion
@@ -2073,7 +2073,7 @@ fn account_command(data: &Path, action: AccountAction) -> Result<ExitCode> {
         AccountAction::Remove { slug, yes } => {
             if !yes {
                 return Err(anyhow!(
-                    "this deletes account {slug} with all its files and its note text; add --yes to confirm"
+                    "this deletes account {slug} with all its files, its note text and its handwriting data; add --yes to confirm"
                 ));
             }
             if accounts.get(&slug)?.is_none() {

@@ -280,7 +280,7 @@ The same API lets an app browse, upload, rename, move and delete the files of an
 
 **Update the Mac before the server.** The server writes journal lines with the origin `app` for the changes of an app. An older pipeline skips them.
 
-**When the Mac deletes note text.** Only when the account is gone on the server, or when its name now belongs to a new account. A refused token, a locked account or a server that can't be reached only stop the reading. The Mac keeps the text it has.
+**When the Mac deletes note text.** Together with the handwriting data of the account, and only when the account is gone on the server, or when its name now belongs to a new account. A refused token, a locked account or a server that can't be reached only stop the reading. The Mac keeps the text it has.
 
 **Both machines need the right time (NTP).** The Mac waits until a page has been quiet for a while. It measures that by the time the server wrote the page. If the clocks differ a lot, the Mac reads too early or too late.
 

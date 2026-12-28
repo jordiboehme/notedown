@@ -406,6 +406,36 @@ mod hand {
         assert!(!data.join("hand/me").exists());
     }
 
+    /// The input is of the old person, so it must not get to the new one.
+    #[test]
+    fn a_command_from_before_a_removed_account_writes_nothing() {
+        let (data, hand) = setup();
+        let accounts = notedown_cloud::auth::Accounts::new(data.path());
+        let journal = notedown_cloud::journal::Journal::open(data.path()).unwrap();
+        let answer = json!({"id": "a", "text": SECRET});
+        let drawn = json!({"text": SECRET, "strokes": [[[1, 2]]]});
+        for (action, input) in [("answer", &answer), ("draw", &drawn)] {
+            // It waits for its input.
+            let mut child = start(data.path(), &[action]);
+            let started = std::time::Instant::now();
+            while !data.path().join("hand/me/.lock").exists() {
+                assert!(child.try_wait().unwrap().is_none(), "{action} ended");
+                assert!(started.elapsed().as_secs() < 60, "{action} claims nothing");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            accounts.remove("me", &journal).unwrap();
+            accounts.create("me", "me@example.org", "secret").unwrap();
+            write_stdin(&mut child, input.to_string().as_bytes());
+            let out = child.wait_with_output().unwrap();
+            refused(
+                &out,
+                "The handwriting data was deleted meanwhile. Nothing was saved.",
+            );
+            assert!(!data.path().join("hand/me").exists(), "{action}");
+        }
+        assert!(!hand.has_stored().unwrap());
+    }
+
     #[test]
     fn a_closed_stdout_does_not_stop_the_work() {
         let (data, hand) = setup();

@@ -50,6 +50,9 @@ pub enum Error {
     Learning,
     #[error("{path}: the folder is a symlink, nothing was changed")]
     Symlink { path: std::path::PathBuf },
+    /// The folder that this process began with was deleted, with the account or by the person.
+    #[error("The handwriting data was deleted meanwhile. Nothing was saved.")]
+    Gone,
     #[error("The base model is missing. Download it first.")]
     BaseMissing,
     /// Its size, its SHA-256 or its content is wrong.

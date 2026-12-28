@@ -172,6 +172,9 @@ pub fn tell(kind: WindowKind, opening: &Opening, open: bool) -> Option<Tell> {
 
 /// The width of the panel in logical pixels.
 pub const PANEL_WIDTH: f64 = 340.0;
+/// Room for the title bar in points: Tauri compares only the content of a window with the
+/// screen. A title bar has 28 to 32.
+const TITLE_BAR: f64 = 36.0;
 
 /// What is visible, as the app showed and hid it, and when a blur last hid the panel. Kept
 /// here and not asked from the windows: right after `hide()` a window may still say visible.
@@ -339,7 +342,10 @@ fn build_window(
             // Only the app's own pages load; a new window (a middle click, Open Link in New
             // Window) never opens.
             .on_navigation(move |url| own_page(url, dev.as_ref()))
-            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+            // On a small laptop screen the window opens lower: all of it fits between the menu
+            // bar and the Dock, and its page scrolls.
+            .prevent_overflow_with_margin(tauri::LogicalSize::new(0.0, TITLE_BAR));
     let builder = match kind {
         WindowKind::Settings => builder
             .title("Notedown Settings")

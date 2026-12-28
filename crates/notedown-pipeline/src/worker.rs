@@ -250,6 +250,15 @@ pub struct Worker {
     markdown: RefCell<BTreeMap<String, markdown::Writer>>,
 }
 
+/// The end of "its note text ...": `had_hand` when its handwriting data went too.
+fn deleted_text(had_hand: bool) -> &'static str {
+    if had_hand {
+        "and its handwriting data are deleted"
+    } else {
+        "is deleted"
+    }
+}
+
 impl Worker {
     /// A worker with a loaded `engine`.
     pub fn new(setup: &Setup, engine: Box<dyn OcrEngine>) -> Worker {
@@ -439,8 +448,23 @@ impl Worker {
         };
     }
 
-    /// Deletes the tombstones under `<local>/pipeline`; the ones that stay are said once.
+    /// Deletes the tombstones under `<local>/pipeline` and `<local>/hand`; the ones that stay
+    /// are said once.
     fn sweep(&self, lock: &WriterLock) {
+        let hands = notedown_cloud::hand::sweep(&self.setup.local);
+        if hands.is_empty() {
+            self.settled("sweep-hand");
+        } else {
+            let list: Vec<String> = hands.iter().map(ToString::to_string).collect();
+            self.say_once(
+                "sweep-hand",
+                format!(
+                    "notedown pipeline: deleted handwriting data cannot be removed from the disk \
+                     ({}); it is tried again at the next start or removal",
+                    list.join("; ")
+                ),
+            );
+        }
         let swept = TextStore::sweep_all(&self.setup.local, lock);
         if swept.failed.is_empty() {
             self.settled("sweep");
@@ -467,7 +491,8 @@ impl Worker {
     /// - No owner but text: on one machine it is the account's own (creating and removing an
     ///   account there delete the text); on two machines nobody can tell, so the account is
     ///   skipped until the owner file is copied or the store is deleted.
-    /// - Another owner: the slug belongs to a new account. The old text is deleted.
+    /// - Another owner: the slug belongs to a new account. The old handwriting and the old
+    ///   text are deleted; until both are gone the new account is not read.
     fn owner_check(
         &self,
         lock: &WriterLock,
@@ -481,14 +506,12 @@ impl Worker {
         match owner {
             Some(id) if id == account.user_id => {}
             Some(old) => {
-                stores.remove(slug);
-                self.remove_markdown(slug);
-                TextStore::destroy(&self.setup.local, slug, lock)?;
-                self.sweep(lock);
+                let (_, had_hand) = self.remove_data(lock, stores, slug)?;
                 self.say(&format!(
                     "notedown pipeline: account {slug} belongs to a new user id ({}, was \
-                     {old}); its old note text is deleted",
-                    account.user_id
+                     {old}); its old note text {}",
+                    account.user_id,
+                    deleted_text(had_hand)
                 ));
                 let text = TextStore::open_writer(&self.setup.local, slug, lock)?;
                 text.set_owner(account.user_id, lock)?;
@@ -560,7 +583,7 @@ impl Worker {
                             &topic,
                             format!(
                                 "notedown pipeline: account {slug} was removed on the server, \
-                                 but its note text cannot be deleted yet: {e}"
+                                 but its data here cannot be deleted yet: {e}"
                             ),
                         );
                         break;
@@ -572,9 +595,32 @@ impl Worker {
         done
     }
 
-    /// One `account.removed` event of account `slug`: deletes the store when it is of the
-    /// removed user id and the server does not list the slug with that id (a crash between
-    /// the server's record and its removal leaves the account alive). A slug left out of the
+    /// Deletes the handwriting, the Markdown files and the text store of account `slug`. The
+    /// caller has checked that they are of an account that is gone. Returns whether there was a
+    /// store and whether there was handwriting.
+    fn remove_data(
+        &self,
+        lock: &WriterLock,
+        stores: &mut BTreeMap<String, TextStore>,
+        slug: &str,
+    ) -> Result<(bool, bool)> {
+        let local = &self.setup.local;
+        // First: once the text is gone, nothing tells whose the handwriting is.
+        let had_hand = notedown_cloud::hand::remove(local, slug)?;
+        stores.remove(slug);
+        self.remove_markdown(slug);
+        let destroyed = TextStore::destroy(local, slug, lock)?;
+        // Again: until the store was gone, a `notedown hand` still saw the old account and
+        // could make its folder new. From now on it finds no account.
+        let made_again = notedown_cloud::hand::remove(local, slug)?;
+        self.sweep(lock);
+        Ok((destroyed, had_hand || made_again))
+    }
+
+    /// One `account.removed` event of account `slug`: deletes the handwriting (`hand/<slug>`)
+    /// and the store when the store is of the removed user id and the server does not list the
+    /// slug with that id (a crash between the server's record and its removal leaves the
+    /// account alive). A slug left out of the
     /// list counts as gone only when the source knows it ([`ServerData::knows_gone`]); else
     /// the removal waits. A store without owner counts as the removed one only on one
     /// machine, and only when the server lists no account of that slug. A missing store is not
@@ -620,14 +666,11 @@ impl Worker {
         if listed.is_none() && !self.setup.source.knows_gone(slug) {
             return Ok(Outcome::Wait);
         }
-        stores.remove(slug);
-        self.remove_markdown(slug);
-        let destroyed = TextStore::destroy(&self.setup.local, slug, lock)?;
-        self.sweep(lock);
+        let (destroyed, had_hand) = self.remove_data(lock, stores, slug)?;
         if destroyed {
             self.say(&format!(
-                "notedown pipeline: account {slug} was removed on the server; its note text is \
-                 deleted"
+                "notedown pipeline: account {slug} was removed on the server; its note text {}",
+                deleted_text(had_hand)
             ));
         }
         Ok(Outcome::Done)

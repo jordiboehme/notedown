@@ -52,6 +52,8 @@ backup for that reason.
   pages next to its Markdown.
 - **Note text for your AI agent.** New pages turn into text while you still hold the pen. Agents read
   it over MCP.
+- **Your own handwriting, learned.** Notedown can learn your handwriting from your notes and write a
+  line that looks like yours. Your Mac does it alone, in about 10 minutes.
 - **Everything local.** OCR runs with Metal on your Mac. Nothing leaves your machine.
 
 ```mermaid
@@ -66,8 +68,7 @@ The Markdown follows the frontmatter conventions of [Crystalline](https://github
 so your notes become knowledge your agents can search, link and build on. Office files and PDFs go
 through [Rezzer](https://github.com/jordiboehme/rezzer), the same way.
 
-Next: a new vision engine that reads layout and content in two steps. Star the repo if you want to
-see where this goes.
+Star the repo if you want to see where this goes.
 
 ## Run it in your homelab
 
@@ -217,3 +218,9 @@ their licences before the download starts:
 
 - Qwen3.5-4B (Qwen team, Alibaba Cloud): Apache-2.0
 - PP-DocLayoutV3 and PP-OCRv6 (PaddlePaddle Authors): Apache-2.0
+
+The handwriting starts from one more model, 15 MB. Notedown downloads it when you ask for it. It is
+the base model of [Ductus](https://github.com/milar111/Ductus) by Daniel Yordanov (MIT license) and
+learned from the [IAM On-Line Handwriting Database](https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database).
+It is for non-commercial use, and so is the model that learns your hand. Thank you, Daniel, and thank
+you to the IAM researchers and everybody who wrote for them!

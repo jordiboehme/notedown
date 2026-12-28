@@ -67,7 +67,7 @@ pub fn fsync_dir(dir: &Path) -> Result<()> {
 /// `path` is gone. A lock taken on a file that was deleted or replaced meanwhile excludes
 /// nobody; the lock functions check with this after the lock is held.
 #[cfg(unix)]
-pub(crate) fn is_same_file(file: &std::fs::File, path: &Path) -> std::io::Result<Option<bool>> {
+pub fn is_same_file(file: &std::fs::File, path: &Path) -> std::io::Result<Option<bool>> {
     use std::os::unix::fs::MetadataExt;
     let open = file.metadata()?;
     match std::fs::metadata(path) {
@@ -80,7 +80,7 @@ pub(crate) fn is_same_file(file: &std::fs::File, path: &Path) -> std::io::Result
 /// The server runs on unix only. Here the check is weaker: it sees a missing path, not a file
 /// that was replaced.
 #[cfg(not(unix))]
-pub(crate) fn is_same_file(_file: &std::fs::File, path: &Path) -> std::io::Result<Option<bool>> {
+pub fn is_same_file(_file: &std::fs::File, path: &Path) -> std::io::Result<Option<bool>> {
     Ok(path.exists().then_some(true))
 }
 

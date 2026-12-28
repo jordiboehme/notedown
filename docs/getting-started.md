@@ -216,6 +216,8 @@ After `notedown cloud import --replace` every file gets a new id. The old versio
 
 **Back up.** The data folder holds everything: accounts, files, journal, recycle bin and logs. Back it up like any other folder (Time Machine is fine). Stop the server first if you want a backup that's exactly in sync.
 
+If Notedown has learned your handwriting, the data folder holds the model too (in `hand`). It can imitate your handwriting, and a backup or a synced copy keeps it. Delete in the app does not remove it there.
+
 ## PDFs of your notes
 
 The server keeps a PDF of every note in `share/` in the data folder, for example `~/notedown-data/share/me/`. You don't need to set anything for it. To use another folder, set `render_dir` in `server.toml`, for example `render_dir = "~/Documents/Supernote PDFs"`. `~` alone is your home folder. The folder must exist. The path must start with `/` or `~` and point outside the data folder, or the server doesn't start. To turn the PDFs off, set `render_dir = ""`. There is one subfolder per account, with the same folders as on the device. Two notes that would get the same PDF name (for example `a.note` and `a.NOTE`) get two PDFs. The note that had its PDF first keeps `a.pdf`. The other one gets its full name, as `a.NOTE.pdf`. When both notes are new, the one whose name sorts first gets `a.pdf`. A changed note is rendered again a few seconds after the sync. A moved or deleted note moves or deletes its PDF. Other files in that folder are never touched. To render everything again, run `notedown cloud render --data <data folder> --all`. For one note without the server, run `notedown render <file.note> --pdf`.
@@ -280,7 +282,7 @@ The same API lets an app browse, upload, rename, move and delete the files of an
 
 **Update the Mac before the server.** The server writes journal lines with the origin `app` for the changes of an app. An older pipeline skips them.
 
-**When the Mac deletes note text.** Only when the account is gone on the server, or when its name now belongs to a new account. A refused token, a locked account or a server that can't be reached only stop the reading. The Mac keeps the text it has.
+**When the Mac deletes note text.** Together with the handwriting data of the account, and only when the account is gone on the server, or when its name now belongs to a new account. A refused token, a locked account or a server that can't be reached only stop the reading. The Mac keeps the text it has.
 
 **Both machines need the right time (NTP).** The Mac waits until a page has been quiet for a while. It measures that by the time the server wrote the page. If the clocks differ a lot, the Mac reads too early or too late.
 
@@ -348,6 +350,24 @@ Then ask Claude to "ingest my notes".
 ```
 
 Load it with `launchctl load ~/Library/LaunchAgents/de.notedown.ingest.plist`. `PATH` must hold `notedown`, `claude` and `jq`, because launchd starts with a short one. Claude Code must know the Crystalline MCP server. If its name is not `crystalline`, set `CRYSTALLINE_MCP` (see the top of the script). When one run fails, the script confirms nothing. The next night repeats the same changes, which is safe.
+
+## Your own handwriting
+
+The Mac app can learn your handwriting from your notes and write a line that looks like yours. Open Settings, Handwriting:
+
+1. **Download the base model** (15 MB). Every hand starts from it. It comes from [Ductus](https://github.com/milar111/Ductus) by Daniel Yordanov and learned from the IAM handwriting database. It is for non-commercial use, and so is the model that learns your hand.
+2. **Look for lines.** Notedown takes the lines that the OCR has read already and checks if the text fits the ink. You need at least 50 good lines.
+3. **Look at the unsure lines.** Correct the text or leave the line out. You can skip this step, but each line helps.
+4. **Practice.** Some letters are rare in your notes? Copy a few of the sentences into any note, one sentence per line. After the next sync and OCR look for lines again.
+5. **Learn.** This takes about 10 minutes. You can use your Mac meanwhile.
+
+Then try a line. Each time it looks a little different, like real writing. Two learnings differ too. You liked the last one more? Go back to it with one click.
+
+Good to know:
+
+- Notedown doesn't learn from lines with umlauts, accents or signs like `@` yet. It can still write umlauts and accents: it adds the marks to your letters. Landscape pages are left out too.
+- Everything happens on your Mac and stays in the folder `hand` of the data folder. Nothing is sent anywhere. Delete removes it from that folder, but not from a [backup or a synced copy](#daily-use).
+- **The model can imitate your handwriting.** Only let it learn a hand whose owner agrees, and keep an exported file private. [Gargot](https://github.com/jordiboehme/gargot) 0.3.0 or later can write with the exported file.
 
 ## What to expect
 

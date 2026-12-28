@@ -757,6 +757,187 @@ fn a_reused_slug_is_checked_by_run_once_too() {
     assert_eq!(owner_of(local.path(), SLUG), Some(SECOND_ID));
 }
 
+/// `<local>/hand/<slug>` with a model in it.
+fn add_hand(local: &Path, slug: &str) -> PathBuf {
+    let dir = local.join("hand").join(slug);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("mine.fchw"), slug).unwrap();
+    dir
+}
+
+#[test]
+fn a_removed_account_loses_its_handwriting_by_the_event() {
+    let (d, local) = two_folders();
+    d.put("test1", "NOTE/Note");
+    let said = Said::default();
+    let (mut w, clock) = continuous(&load(local.path()), &said);
+    w.run(stop_at(&clock, clock.now_ms() + 1)).unwrap();
+    let hand = add_hand(local.path(), SLUG);
+    let other = add_hand(local.path(), "other");
+    // The server's own folder is not that of the pipeline.
+    let on_server = add_hand(&d.data, "other");
+    w.run(stop_at(&clock, clock.now_ms() + 5_000)).unwrap();
+    assert!(hand.is_dir(), "a live account keeps it");
+
+    remove_account(&d.data, SLUG);
+    w.run(stop_at(&clock, clock.now_ms() + 5_000)).unwrap();
+    assert!(!hand.exists(), "{:?}", said.lines());
+    assert_eq!(
+        said.count("its note text and its handwriting data are deleted"),
+        1
+    );
+    assert!(!store_dir(local.path(), SLUG).exists());
+    assert!(other.is_dir() && on_server.is_dir());
+    let names = std::fs::read_dir(local.path().join("hand")).unwrap();
+    let left = names.filter(|e| e.as_ref().unwrap().file_name() != ".lock");
+    assert_eq!(left.count(), 1, "no tombstone");
+}
+
+#[test]
+fn a_reused_slug_never_gets_the_old_handwriting() {
+    let (d, local) = two_folders();
+    d.put("test1", "NOTE/Note");
+    let s = load(local.path());
+    let run = || {
+        Worker::new(&s, Box::new(engine_reading("hello")))
+            .with_messages(Said::default().sink())
+            .run_once(true)
+            .unwrap()
+    };
+    run();
+    let hand = add_hand(local.path(), SLUG);
+    let other = add_hand(local.path(), "other");
+    remove_account(&d.data, SLUG);
+    create_account(&d.data, SLUG);
+    run();
+    assert_eq!(owner_of(local.path(), SLUG), Some(SECOND_ID));
+    assert!(!hand.exists());
+    assert!(other.is_dir());
+    // That of the new account stays.
+    add_hand(local.path(), SLUG);
+    run();
+    assert!(hand.is_dir());
+}
+
+/// Messages of a worker, and a `notedown hand` that makes the folder again while the worker
+/// removes the account: a manifest that cannot be read makes it say something between the two
+/// removals.
+fn hand_in_between(local: &Path, said: &Said) -> Arc<dyn Fn(&str) + Send + Sync> {
+    std::fs::create_dir(store_dir(local, SLUG).join("markdown.json")).unwrap();
+    let (local, sink) = (local.to_path_buf(), said.sink());
+    Arc::new(move |s: &str| {
+        if s.contains("its Markdown files cannot all be removed") {
+            add_hand(&local, SLUG);
+        }
+        sink(s);
+    })
+}
+
+#[test]
+fn a_reused_slug_never_gets_a_hand_made_while_the_old_account_goes() {
+    let (d, local) = two_folders();
+    d.put("test1", "NOTE/Note");
+    let s = load(local.path());
+    Worker::new(&s, Box::new(engine_reading("hello")))
+        .run_once(true)
+        .unwrap();
+    remove_account(&d.data, SLUG);
+    create_account(&d.data, SLUG);
+    let said = Said::default();
+    let sink = hand_in_between(local.path(), &said);
+    Worker::new(&s, Box::new(engine_reading("hello")))
+        .with_messages(sink)
+        .run_once(true)
+        .unwrap();
+    assert_eq!(said.count("its Markdown files cannot all be removed"), 1);
+    assert_eq!(owner_of(local.path(), SLUG), Some(SECOND_ID));
+    assert!(!local.path().join("hand").join(SLUG).exists());
+}
+
+#[test]
+fn a_removed_account_leaves_no_hand_made_while_it_goes() {
+    let (d, local) = two_folders();
+    d.put("test1", "NOTE/Note");
+    let s = load(local.path());
+    let said = Said::default();
+    let (mut w, clock) = continuous(&s, &said);
+    w.run(stop_at(&clock, clock.now_ms() + 5_000)).unwrap();
+    let mut w = w.with_messages(hand_in_between(local.path(), &said));
+    remove_account(&d.data, SLUG);
+    w.run(stop_at(&clock, clock.now_ms() + 5_000)).unwrap();
+    assert_eq!(said.count("its Markdown files cannot all be removed"), 1);
+    assert!(!store_dir(local.path(), SLUG).exists());
+    assert!(!local.path().join("hand").join(SLUG).exists());
+}
+
+/// A link stands for any failure: it is never followed, so the handwriting cannot be deleted.
+#[test]
+fn a_failed_removal_of_the_handwriting_is_said_and_tried_again() {
+    let (d, local) = two_folders();
+    d.put("test1", "NOTE/Note");
+    let s = load(local.path());
+    let said = Said::default();
+    let (mut w, clock) = continuous(&s, &said);
+    w.run(stop_at(&clock, clock.now_ms() + 1)).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let kept = add_hand(outside.path(), SLUG);
+    let link = local.path().join("hand");
+    std::os::unix::fs::symlink(outside.path().join("hand"), &link).unwrap();
+
+    remove_account(&d.data, SLUG);
+    let removal = last_seq(&d.data);
+    w.run(stop_at(&clock, clock.now_ms() + 5_000)).unwrap();
+    assert_eq!(said.count(link.to_str().unwrap()), 1, "{:?}", said.lines());
+    assert_eq!(said.count(&removed_message(SLUG)), 0);
+    assert!(kept.join("mine.fchw").is_file());
+    assert!(cursor::read(local.path(), SLUG).unwrap() < removal);
+
+    std::fs::remove_file(&link).unwrap();
+    let hand = add_hand(local.path(), SLUG);
+    // A restart reads the removal again.
+    let (mut w, clock) = continuous(&s, &said);
+    w.run(stop_at(&clock, clock.now_ms() + 5_000)).unwrap();
+    assert!(!hand.exists(), "{:?}", said.lines());
+    assert!(!store_dir(local.path(), SLUG).exists());
+    assert_eq!(cursor::read(local.path(), SLUG).unwrap(), last_seq(&d.data));
+    assert!(kept.join("mine.fchw").is_file());
+}
+
+/// The new owner gets nothing before the old handwriting is gone.
+#[test]
+fn a_reused_slug_waits_until_the_old_handwriting_is_gone() {
+    let (d, local) = two_folders();
+    d.put("test1", "NOTE/Note");
+    let s = load(local.path());
+    let said = Said::default();
+    let (mut w, clock) = continuous(&s, &said);
+    w.run(stop_at(&clock, clock.now_ms() + 1)).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let kept = add_hand(outside.path(), SLUG);
+    let link = local.path().join("hand");
+    std::os::unix::fs::symlink(outside.path().join("hand"), &link).unwrap();
+    remove_account(&d.data, SLUG);
+    create_account(&d.data, SLUG);
+    // Past the removal, so only the owner check can act.
+    cursor::write(local.path(), SLUG, last_seq(&d.data)).unwrap();
+    let (mut w, clock) = continuous(&s, &said);
+    w.run(stop_at(&clock, clock.now_ms() + 5_000)).unwrap();
+    assert_eq!(owner_of(local.path(), SLUG), Some(FIRST_ID));
+    assert!(
+        said.count(link.to_str().unwrap()) >= 1,
+        "{:?}",
+        said.lines()
+    );
+    assert!(kept.join("mine.fchw").is_file());
+
+    std::fs::remove_file(&link).unwrap();
+    let hand = add_hand(local.path(), SLUG);
+    let (mut w, clock) = continuous(&s, &said);
+    w.run(stop_at(&clock, clock.now_ms() + 5_000)).unwrap();
+    assert_eq!(owner_of(local.path(), SLUG), Some(SECOND_ID));
+    assert!(!hand.exists());
+}
+
 #[test]
 fn an_old_removal_does_not_delete_a_reused_slug() {
     let (d, local) = two_folders();

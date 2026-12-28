@@ -164,6 +164,81 @@ export const SETTINGS_PAGE_EVENT = "settings-page";
 /** A new state of the updater (update.rs). */
 export const UPDATE_STATE_EVENT = "update-state";
 
+/** The points of a pen, from down to up. */
+export type Stroke = [x: number, y: number][];
+
+/** A written line whose text may be wrong. The page counts from 1. */
+export interface HandLine {
+  id: string;
+  text: string;
+  note: string;
+  page: number;
+  strokes: Stroke[];
+}
+
+/** The last look for lines, with the answers that came after it. */
+export interface HandLook {
+  /** The lines to learn from. */
+  good: number;
+  /** The lines that wait for an answer. */
+  ask: HandLine[];
+  leftOut: number;
+  /** Pages that wait for the OCR. */
+  waiting: number;
+  /** Notes that could not be read. */
+  unreadable: number;
+  landscape: number;
+  /** Practice sentences. */
+  practice: number;
+  /** The letters that the good lines hold too few times. */
+  rare: string;
+}
+
+/** The steps of the handwriting that take long; one runs at a time (hand.rs HandJob). */
+export type HandJob = "pull" | "look" | "learn";
+
+/** The own hand of the account (hand.rs HandState). */
+export interface HandState {
+  /** The base model is there. */
+  base: boolean;
+  /** A model of the hand is there, and one from before it. */
+  model: boolean;
+  before: boolean;
+  look: HandLook | null;
+  /** A learning runs, also one that the app did not start. */
+  learning: boolean;
+  /** There is something to delete, for example only an answer. */
+  stored: boolean;
+  /** Why the look cannot be read, and what to do. The model and the delete still work. */
+  problem: string | null;
+  /** The step that the app runs; value goes from 0 to 1. */
+  running: { job: HandJob; value: number } | null;
+}
+
+/** How a learning went: the lines it used and the test words that can be read. */
+export interface HandLearned {
+  used: number;
+  readable: number;
+  words: number;
+}
+
+/** A text in the own hand. A capital letter is 1.0 high. */
+export interface HandWritten {
+  strokes: Stroke[];
+  hardToRead: boolean;
+}
+
+/** Why a step ended. done: the step itself went well, only the state could not be read after it. */
+export interface HandFailed {
+  job: HandJob;
+  done: boolean;
+  text: string;
+}
+
+export const HAND_PROGRESS_EVENT = "hand-progress";
+export const HAND_DONE_EVENT = "hand-done";
+export const HAND_FAILED_EVENT = "hand-failed";
+
 /** The config after a change, and a sentence when an old login stayed in the Keychain. */
 export interface ConfigAnswer {
   config: AppConfig;
@@ -278,6 +353,28 @@ export const setMarkdownDir = (dir: string) => invoke<string | null>("set_markdo
 export const setModelIdle = (minutes: number) => invoke<AppConfig>("set_model_idle", { minutes });
 /** Opens the Markdown folder in the Finder (it is made first when it is not there yet). */
 export const showMarkdownDir = () => invoke("show_markdown_dir");
+
+export const handStatus = () => invoke<HandState>("hand_status");
+/** Start a step; its progress and its end come as events. */
+export const handPull = () => invoke<void>("hand_pull");
+export const handLook = () => invoke<void>("hand_look");
+export const handLearn = () => invoke<void>("hand_learn");
+/** Ends the running step without an event. */
+export const handStop = () => invoke<HandState>("hand_stop");
+/** Keeps the right text of a line or leaves it out; only the id takes the answer back. */
+export const handAnswer = (answer: { id: string; text?: string; leaveOut?: true }) =>
+  invoke<void>("hand_answer", answer);
+/** Sentences to copy by hand, for the letters that are still rare. Reads all notes. */
+export const handPractice = (count: number) =>
+  invoke<{ sentences: string[]; rare: string }>("hand_practice", { count });
+/** Writes a text in the own hand. Another seed writes it another way. */
+export const handWrite = (text: string, seed: number) => invoke<HandWritten>("hand_write", { text, seed });
+/** Uses the model before the last learning again. */
+export const handSwap = () => invoke<HandState>("hand_swap");
+/** Deletes the answers and the models of the account. */
+export const handDelete = () => invoke<HandState>("hand_delete");
+/** Asks where to save the model; answers the path, or null for Cancel. */
+export const handExport = () => invoke<string | null>("hand_export");
 
 /** What the updater knows now. */
 export const updateState = () => invoke<UpdateState>("update_state");

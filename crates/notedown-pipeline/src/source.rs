@@ -23,7 +23,9 @@ pub trait ServerData: Send + Sync {
     fn record(&self, slug: &str, key: &str) -> Result<Option<Record>>;
     /// `Missing` only when the account's `files/` exists and the note does not; `NotAFile` when
     /// something that is not a file is at its path; a missing account is `Err`. Any `Err` is
-    /// "nothing known": the worker skips the note and counts no try.
+    /// "nothing known": the worker skips the note and counts no try. [`Error::NoAnswer`],
+    /// [`Error::TokenRefused`], [`Error::NotConnected`] and [`Error::NoFolder`] are of the whole
+    /// server or account: each other note would fail too.
     fn note(&self, slug: &str, path: &str) -> Result<NoteBytes>;
     /// A cheap check without the bytes: `Some(false)` as for `Missing`, `None` when nothing is
     /// known.
@@ -144,7 +146,15 @@ impl ServerData for FolderSource {
     }
 
     fn note(&self, slug: &str, path: &str) -> Result<NoteBytes> {
-        read::note(&self.root, slug, path).map_err(from_cloud)
+        read::note(&self.root, slug, path).map_err(|e| {
+            // Asked only now: a share can go away at any time.
+            let files = self.root.join("accounts").join(slug).join("files");
+            if files.is_dir() {
+                from_cloud(e)
+            } else {
+                Error::NoFolder(files)
+            }
+        })
     }
 
     fn note_exists(&self, slug: &str, path: &str) -> Result<Option<bool>> {

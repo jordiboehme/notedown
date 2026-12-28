@@ -119,6 +119,14 @@ fn chain(e: &dyn std::error::Error) -> String {
     text
 }
 
+/// `e` as an error of the whole server, not of what was asked for. The text stays.
+fn whole(e: Error) -> Error {
+    match e {
+        Error::Read(message) => Error::NoAnswer(message),
+        e => e,
+    }
+}
+
 impl RestSource {
     /// The server at `url` (`http://host:port`); `tokens`: the folder of `<slug>.token` files;
     /// `local`: the pipeline's local folder, for messages.
@@ -203,7 +211,7 @@ impl RestSource {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 self.entries().remove(slug);
-                return Err(Error::Read(format!(
+                return Err(Error::NotConnected(format!(
                     "no token for account {slug} in {}; run notedown connect {} --data {}",
                     self.tokens.display(),
                     self.url,
@@ -258,11 +266,11 @@ impl RestSource {
         if let Some(message) = self.refusal(slug, &state) {
             return Err(match state {
                 State::Refused(_) => Error::TokenRefused(message),
-                _ => Error::Read(message),
+                _ => Error::NotConnected(message),
             });
         }
         match state {
-            State::Removed if !journal => Err(Error::Read(format!(
+            State::Removed if !journal => Err(Error::NotConnected(format!(
                 "account {slug} was removed on the server"
             ))),
             State::Unchecked => Err(Error::Read(format!(
@@ -281,9 +289,9 @@ impl RestSource {
         let body = self.body(path, resp)?;
         if status != StatusCode::OK {
             let (e, noted) = self.failure(slug, token, path, status, &body);
-            return if noted { Ok(None) } else { Err(e) };
+            return if noted { Ok(None) } else { Err(whole(e)) };
         }
-        let account: ServerAccount = self.parse(path, &body)?;
+        let account: ServerAccount = self.parse(path, &body).map_err(whole)?;
         if account.slug != slug {
             self.set_state(slug, token, State::Elsewhere(Some(account.slug)));
             return Ok(None);
@@ -316,7 +324,7 @@ impl RestSource {
     /// route, so a network that comes and goes gives one message, not one per poll.
     fn no_answer(&self, path: &str) -> Error {
         let route = path.split('?').next().unwrap_or(path);
-        Error::Read(format!(
+        Error::NoAnswer(format!(
             "{}{PREFIX}{route}: no answer from the server",
             self.url
         ))
@@ -360,18 +368,21 @@ impl RestSource {
             (410, Some("account_removed")) => {
                 self.set_state(slug, token, State::Removed);
                 (
-                    Error::Read(format!("account {slug} was removed on the server")),
+                    Error::NotConnected(format!("account {slug} was removed on the server")),
                     true,
                 )
             }
-            (_, code) => (
-                Error::Read(format!(
+            (number, code) => {
+                let e = Error::Read(format!(
                     "{}{PREFIX}{path}: the server answered {status}{}",
                     self.url,
                     code.map(|c| format!(" ({c})")).unwrap_or_default()
-                )),
-                false,
-            ),
+                ));
+                // What a proxy says for a server that is off, and 503 also for one that has
+                // lost the files of the account.
+                let away = matches!(number, 502..=504);
+                (if away { whole(e) } else { e }, false)
+            }
         }
     }
 
@@ -497,7 +508,11 @@ impl ServerData for RestSource {
     /// `Found` only for a 200 with the note header and all the bytes `Content-Length`
     /// announced; `Missing` and `NotAFile` only for the API's own JSON answers.
     fn note(&self, slug: &str, path: &str) -> Result<NoteBytes> {
-        let token = self.token_for(slug, false)?;
+        let token = self.token_for(slug, false).map_err(|e| match e {
+            // The token file is there but cannot be read.
+            e @ Error::Io { .. } => Error::NotConnected(e.to_string()),
+            e => e,
+        })?;
         let route = format!("/note?path={}", encode(path));
         let resp = self.send(&self.notes, &token, &route, false)?;
         let status = resp.status();

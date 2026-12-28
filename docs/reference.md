@@ -421,6 +421,67 @@ that both use gets `(2)` for one of them.
 - Files are written through a temp file and a rename, so a reader never sees half a file. A temp file
   left by a crash is removed at the next start.
 
+## Own hand
+
+`notedown hand` learns the handwriting of an account from its notes and writes with it. It is made for
+the Mac app. All of it stays on this computer, in `hand/<account>/` in the data folder, and only you can
+read that folder. A model can imitate a handwriting, so learn only a hand whose owner agrees.
+
+The folder of an account goes with the account. `notedown cloud account remove` deletes it, and so does
+the pipeline when the account was removed on the server or its name now belongs to a new account. A
+command that still runs then saves nothing. A symlink in place of `hand` or of the folder of an account
+is never followed: Notedown names it and leaves what is behind it as it is. Until you remove the link, no
+new account can be created in its place (with a link at `hand`, no account at all).
+
+Every command takes `--data DIR` and `--account A`. `--account` can be left out when the data folder has
+only one account. Input comes as one JSON object on stdin, at most 4 MB. The output is one JSON object
+per line on stdout. An error is one line `error: <sentence>` on stderr, and the exit code is not 0. An
+error never holds a text or strokes.
+
+| Command | Input | Output |
+|---|---|---|
+| `hand status` | | `{"base", "model", "before", "look", "learning", "stored", "problem"}` |
+| `hand pull` | | `{"file", "done", "total"}` lines, then `{"ready": true}` |
+| `hand look` | | `{"progress": <0 to 1>}` lines, then `{"look": {...}}` |
+| `hand answer` | `{"id", "text"}`, `{"id", "leaveOut": true}` or `{"id"}` | `{"ok": true}` |
+| `hand practice --count N` | | `{"sentences": [...], "rare": "JKQ"}` |
+| `hand learn` | | `{"progress": <0 to 1>}` lines, then `{"learned": {"used", "readable", "words"}}` |
+| `hand write` | `{"text", "seed"}` | `{"strokes": [...], "hardToRead": <bool>}` |
+| `hand swap` | | `{"ok": true}` |
+| `hand delete` | | `{"ok": true}` |
+
+- `status` creates and changes nothing. `base` says that the base model is there, `model` that a hand was
+  learned, `before` that there is an older model to go back to and `learning` that a learning runs now.
+  `look` is the last look with the answers that came after it, or `null`. `stored` says that there is
+  something that `hand delete` removes, for example only an answer. `problem` is `null`, or a sentence
+  that says why the look or the answers cannot be read and what to do: a file comes from a newer Notedown
+  or is damaged. Then `look` is `null`, the file stays as it is, and the commands that need it fail with the
+  same sentence. A look that is damaged is no problem: `look` is `null` until you look again.
+- `pull` downloads the base model (15 MB) to the folder of the OCR models. It comes from Ductus and
+  learned from the IAM handwriting database. It is for non-commercial use, and so is the model that
+  learns your hand.
+- `look` finds the written lines in the notes that OCR has read and checks them. The fields: `good` (lines
+  to learn from), `ask` (lines whose text may be wrong, each with `id`, `text`, `note`, `page` and
+  `strokes`), `leftOut`, `waiting` (pages that wait for OCR), `unreadable` (notes that cannot be read),
+  `landscape` (pages that give no lines because they are landscape), `practice` (practice
+  sentences) and `rare` (letters and digits that the good lines hold too few times).
+- `look`, `practice` and `learn` read the notes from the server. When it cannot be reached, when it refuses
+  the token or when its folder is not there, they stop at the first note with an error and save nothing. The
+  last look stays. A single note that is missing or broken only counts as `unreadable`.
+- `answer` gives the right text of a line or leaves the line out. With only the `id` it takes the answer
+  back.
+- `practice` prints sentences to copy by hand, the most useful for the rare letters first.
+- `learn` needs 50 good lines and takes minutes. The old model stays until the new one is ready. Only one
+  learning per account runs at a time.
+- `write` writes one line of at most 200 characters. `strokes` is a list of strokes, each a list of `[x, y]`
+  points. Another `seed` gives another try. A capital letter is 1.0 high, the letters stand on y = 0, and y
+  goes down.
+- `swap` changes the model in use with the one before. `delete` removes everything in the folder of the
+  account.
+
+All of them take a hidden `--exit-with-parent <pid>`, like `backup-device`. The build without OCR has no
+`hand`.
+
 ## Format documentation and tests
 
 The `.note` format is documented in the [note format](note-format.md). The parser in `crates/notedown-note` is a

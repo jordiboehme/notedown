@@ -54,6 +54,18 @@ pub enum Error {
     /// how.
     #[error("{0}")]
     TokenRefused(String),
+    /// The server as a whole gives no answer: no connection, a timeout, or another program in
+    /// its place. Every other call would fail too.
+    #[error("{0}")]
+    NoAnswer(String),
+    /// There is no token to read the account with: none was made, it is of another account,
+    /// or the account was removed. Every other call for the account would fail too.
+    #[error("{0}")]
+    NotConnected(String),
+    /// The folder with the files of an account is not there: a share that is not mounted, or
+    /// not completely.
+    #[error("{} is missing; is the server folder mounted?", .0.display())]
+    NoFolder(std::path::PathBuf),
     /// A data folder that is the server's own and has no `accounts/` yet.
     #[error("no accounts in {} yet; create one with `notedown cloud account add`", .0.display())]
     NoAccounts(std::path::PathBuf),

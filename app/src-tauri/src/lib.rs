@@ -2,6 +2,7 @@
 
 pub mod commands;
 pub mod config;
+pub mod hand;
 pub mod import_job;
 pub mod library;
 pub mod login;
@@ -38,6 +39,7 @@ use std::sync::{Arc, mpsc};
 
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 
+use hand::{HandEvent, HandJobs};
 use import_job::{AppHost as ImportHost, ImportJobs, JobEvent};
 use library::{LIBRARY_EVENT, Library, LibraryEvent};
 use model::{ModelControl, ModelEvent};
@@ -157,6 +159,7 @@ pub fn run() {
                 pipeline_grace: ChildKind::Pipeline.grace(),
             }));
             app.manage(model_control(app.handle().clone(), sidecar_spawn.clone()));
+            app.manage(hand_jobs(app.handle().clone(), sidecar_spawn.clone()));
             app.manage(setup::Sidecar(sidecar_spawn.clone()));
             app.manage(Arc::new(search::Searches::default()));
             let poller = status_poller(sidecar_spawn.clone(), reader, processes.clone(), notify);
@@ -283,6 +286,17 @@ pub fn run() {
             commands::model_remove,
             commands::model_licences,
             commands::model_clean_old,
+            commands::hand_status,
+            commands::hand_pull,
+            commands::hand_look,
+            commands::hand_learn,
+            commands::hand_stop,
+            commands::hand_answer,
+            commands::hand_practice,
+            commands::hand_write,
+            commands::hand_swap,
+            commands::hand_delete,
+            commands::hand_export,
             commands::library_state,
             commands::library_list,
             commands::library_entry,
@@ -566,8 +580,8 @@ pub fn reprobe_outside(app: &AppHandle) {
     });
 }
 
-/// Stops both children, the model download and the setup's backup or import for good, all at
-/// once.
+/// Stops both children, the model download, the handwriting step and the setup's backup or
+/// import for good, all at once.
 fn stop_for_good(app: &AppHandle) {
     if let Some(poller) = app.try_state::<Poller>() {
         poller.stop();
@@ -581,10 +595,14 @@ fn stop_for_good(app: &AppHandle) {
         review.quit();
     }
     let model = app.try_state::<ModelControl>().map(|m| m.inner().clone());
+    let hand = app.try_state::<HandJobs>().map(|h| h.inner().clone());
     let jobs = app.try_state::<ImportJobs>().map(|j| j.inner().clone());
     std::thread::scope(|s| {
         if let Some(model) = model {
             s.spawn(move || model.quit());
+        }
+        if let Some(hand) = hand {
+            s.spawn(move || hand.quit());
         }
         // An import that Quit ends does not start the server again.
         if let Some(jobs) = jobs {
@@ -615,6 +633,27 @@ fn model_control(app: AppHandle, spawn: process::SpawnFn) -> ModelControl {
         spawn,
         MODEL_GRACE,
         Arc::new(move |event: &ModelEvent| {
+            let _ = tx.send(event.clone());
+        }),
+    )
+}
+
+/// The handwriting steps. Their events only go into a channel; a thread of its own sends them
+/// to the settings window alone: they hold texts and strokes.
+fn hand_jobs(app: AppHandle, spawn: process::SpawnFn) -> HandJobs {
+    let config = app.state::<commands::ConfigState>().reader();
+    let (tx, rx) = mpsc::channel::<HandEvent>();
+    std::thread::spawn(move || {
+        for event in rx {
+            let (name, payload) = event.payload();
+            let _ = app.emit_to(WindowKind::Settings.label(), name, payload);
+        }
+    });
+    HandJobs::new(
+        spawn,
+        hand::HAND_GRACE,
+        Arc::new(move || config.current()),
+        Arc::new(move |event: &HandEvent| {
             let _ = tx.send(event.clone());
         }),
     )
@@ -964,7 +1003,7 @@ mod tests {
         names.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    const SETTINGS_ONLY: [&str; 47] = [
+    const SETTINGS_ONLY: [&str; 58] = [
         "get_config",
         "set_mode",
         "set_start_view",
@@ -983,6 +1022,17 @@ mod tests {
         "model_licences",
         "model_clean_old",
         "model_state",
+        "hand_status",
+        "hand_pull",
+        "hand_look",
+        "hand_learn",
+        "hand_stop",
+        "hand_answer",
+        "hand_practice",
+        "hand_write",
+        "hand_swap",
+        "hand_delete",
+        "hand_export",
         "mcp_info",
         "process_logs",
         "open_link",
@@ -1142,7 +1192,7 @@ mod tests {
     #[test]
     fn the_handler_list_is_the_manifest() {
         assert_eq!(handler_commands(), manifest_commands());
-        assert_eq!(handler_commands().len(), 85);
+        assert_eq!(handler_commands().len(), 96);
     }
 
     #[test]
@@ -1175,6 +1225,17 @@ mod tests {
             "model_remove",
             "model_licences",
             "model_clean_old",
+            "hand_status",
+            "hand_pull",
+            "hand_look",
+            "hand_learn",
+            "hand_stop",
+            "hand_answer",
+            "hand_practice",
+            "hand_write",
+            "hand_swap",
+            "hand_delete",
+            "hand_export",
             "library_state",
             "library_list",
             "library_entry",

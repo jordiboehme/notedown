@@ -8,6 +8,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::config::{self, AppConfig, Mode, NotificationChoices, StartView};
+use crate::hand::{HandJob, HandJobs, HandState};
 use crate::import_job::{self, BackupFolder, ImportJobs, JobKind};
 use crate::library::{
     Choice, Entry, Found, Job, Key, Library, Listed, RecyclePage, StateView, UploadAsk,
@@ -781,6 +782,7 @@ pub async fn set_mode(
     gate: State<'_, Arc<LoginGate>>,
     library: State<'_, Library>,
     jobs: State<'_, ImportJobs>,
+    hand: State<'_, HandJobs>,
     mode: Mode,
     data_dir: Option<PathBuf>,
     server_url: Option<String>,
@@ -789,6 +791,7 @@ pub async fn set_mode(
     let processes = processes.inner().clone();
     let serve_info = processes.serve_info();
     let reader = state.reader();
+    let hand = hand.inner().clone();
     // The start reads the config inside its lock: the newest place wins.
     set_mode_then(
         &state,
@@ -798,7 +801,10 @@ pub async fn set_mode(
         mode,
         data_dir,
         server_url,
-        move || processes.start_with(|| reader.current()),
+        move || {
+            hand.follow_account();
+            processes.start_with(|| reader.current());
+        },
         &serve_info,
         move || {
             use tauri_plugin_autostart::ManagerExt;
@@ -991,6 +997,7 @@ pub async fn log_in(
     gate: State<'_, Arc<LoginGate>>,
     library: State<'_, Library>,
     jobs: State<'_, ImportJobs>,
+    hand: State<'_, HandJobs>,
     email: String,
     password: String,
 ) -> Result<ConfigAnswer, String> {
@@ -1000,8 +1007,9 @@ pub async fn log_in(
     let library = library.inner().clone();
     let serve_info = processes.serve_info();
     let password = Password::new(password);
+    let hand = hand.inner().clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        log_in_to(
+        let saved = log_in_to(
             &gate,
             &state,
             &serve_info,
@@ -1010,7 +1018,9 @@ pub async fn log_in(
             &email,
             &password,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+        hand.follow_account();
+        saved
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1318,14 +1328,18 @@ pub async fn log_out(
     gate: State<'_, Arc<LoginGate>>,
     library: State<'_, Library>,
     jobs: State<'_, ImportJobs>,
+    hand: State<'_, HandJobs>,
 ) -> Result<AppConfig, String> {
     let server = jobs.use_server()?;
     let state = config.inner().clone();
     let gate = gate.inner().clone();
     let library = library.inner().clone();
     let serve_info = processes.serve_info();
+    let hand = hand.inner().clone();
     let after = tauri::async_runtime::spawn_blocking(move || {
-        log_out_of(&gate, &KeychainStore::new(), &state, &library, &serve_info)
+        let after = log_out_of(&gate, &KeychainStore::new(), &state, &library, &serve_info);
+        hand.follow_account();
+        after
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1357,6 +1371,7 @@ pub async fn create_account(
     library: State<'_, Library>,
     sidecar: State<'_, Sidecar>,
     jobs: State<'_, ImportJobs>,
+    hand: State<'_, HandJobs>,
     slug: String,
     email: String,
     password: String,
@@ -1368,8 +1383,9 @@ pub async fn create_account(
     let spawn = sidecar.0.clone();
     let serve_info = processes.serve_info();
     let password = Password::new(password);
+    let hand = hand.inner().clone();
     let answer = tauri::async_runtime::spawn_blocking(move || {
-        setup::create_and_log_in(
+        let answer = setup::create_and_log_in(
             &spawn,
             &gate,
             &state,
@@ -1379,7 +1395,9 @@ pub async fn create_account(
             &slug,
             &email,
             &password,
-        )
+        );
+        hand.follow_account();
+        answer
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -2040,6 +2058,104 @@ pub async fn model_clean_old(model: State<'_, ModelControl>) -> Result<ModelStat
     tauri::async_runtime::spawn_blocking(move || model.clean_old())
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Runs `work` with the handwriting jobs off the main thread: every call waits for a program or
+/// for the disk.
+async fn with_hand<T: Send + 'static>(
+    hand: State<'_, HandJobs>,
+    work: impl FnOnce(&HandJobs) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let hand = hand.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || work(&hand))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The own hand of the logged-in account as it is now, and the running step.
+#[tauri::command]
+pub async fn hand_status(hand: State<'_, HandJobs>) -> Result<HandState, String> {
+    with_hand(hand, HandJobs::status).await
+}
+
+/// Downloads the base model. The progress and the end come as events, as for the look and the
+/// learning. Refused while one of the three runs.
+#[tauri::command]
+pub async fn hand_pull(hand: State<'_, HandJobs>) -> Result<(), String> {
+    with_hand(hand, |hand| hand.start(HandJob::Pull)).await
+}
+
+/// Looks for the written lines in the notes.
+#[tauri::command]
+pub async fn hand_look(hand: State<'_, HandJobs>) -> Result<(), String> {
+    with_hand(hand, |hand| hand.start(HandJob::Look)).await
+}
+
+/// Learns the hand from the good lines.
+#[tauri::command]
+pub async fn hand_learn(hand: State<'_, HandJobs>) -> Result<(), String> {
+    with_hand(hand, |hand| hand.start(HandJob::Learn)).await
+}
+
+/// Ends the running step without an event, then says what is there.
+#[tauri::command]
+pub async fn hand_stop(hand: State<'_, HandJobs>) -> Result<HandState, String> {
+    with_hand(hand, HandJobs::stop).await
+}
+
+/// Keeps the answer for a line: its right text, or `leave_out`. With neither the answer is
+/// taken back.
+#[tauri::command]
+pub async fn hand_answer(
+    hand: State<'_, HandJobs>,
+    id: String,
+    text: Option<String>,
+    leave_out: Option<bool>,
+) -> Result<(), String> {
+    with_hand(hand, move |hand| {
+        hand.answer(&id, text.as_deref(), leave_out.unwrap_or(false))
+    })
+    .await
+}
+
+/// At most `count` sentences to copy by hand, and the rare letters.
+#[tauri::command]
+pub async fn hand_practice(
+    hand: State<'_, HandJobs>,
+    count: usize,
+) -> Result<serde_json::Value, String> {
+    with_hand(hand, move |hand| hand.practice(count)).await
+}
+
+/// Writes a line in the own hand.
+#[tauri::command]
+pub async fn hand_write(
+    hand: State<'_, HandJobs>,
+    text: String,
+    seed: u64,
+) -> Result<serde_json::Value, String> {
+    with_hand(hand, move |hand| hand.write(&text, seed)).await
+}
+
+/// Uses the model before the last learning again. Refused while a learning runs.
+#[tauri::command]
+pub async fn hand_swap(hand: State<'_, HandJobs>) -> Result<HandState, String> {
+    with_hand(hand, HandJobs::swap).await
+}
+
+/// Ends the running step, then deletes the answers and the models.
+#[tauri::command]
+pub async fn hand_delete(hand: State<'_, HandJobs>) -> Result<HandState, String> {
+    with_hand(hand, HandJobs::delete).await
+}
+
+/// Saves the model to a place the person picks; the answer is its path, `null` for Cancel.
+#[tauri::command]
+pub async fn hand_export(app: AppHandle) -> Result<Option<String>, String> {
+    let saved = tauri::async_runtime::spawn_blocking(move || crate::hand::export(&app))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(saved.map(|path| path.display().to_string()))
 }
 
 /// What the import commands refuse without a backup folder in the setup record.

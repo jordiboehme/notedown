@@ -857,7 +857,9 @@ describe("the page", () => {
     await open(state({ base: false, look: null }));
     const html = body();
     expect(html).toContain(HAND_TEXT.terms);
-    expect(html).toContain("which is free for non-commercial research. The same terms apply to the model");
+    expect(html).toContain(
+      "which is free for non-commercial research. The same terms apply to the base model and to the model that learns",
+    );
     expect(html).toContain("15 MB");
     expect(html).not.toContain("Look for Lines");
     expect(html).not.toContain("Practice");

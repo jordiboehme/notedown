@@ -109,6 +109,7 @@ impl From<gargot_learn::Error> for Error {
         match e {
             gargot_learn::Error::Io { path, source } => Error::Io { path, source },
             gargot_learn::Error::Link { path } => Error::HandLink(path),
+            gargot_learn::Error::Name => auth::invalid_slug(),
             // Any other error of a removal, such as a folder in use on Windows.
             other => Error::Io {
                 path: "hand".into(),
@@ -122,5 +123,21 @@ pub(crate) fn io_err(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> E
     move |source| Error::Io {
         path: path.to_path_buf(),
         source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_errors_of_a_hand_removal_have_the_words_of_notedown() {
+        let data = tempfile::tempdir().unwrap();
+        let e = Error::from(gargot_learn::remove(data.path(), "../a").unwrap_err());
+        assert!(matches!(e, Error::Invalid { .. }));
+        assert_eq!(
+            e.to_string(),
+            "invalid account slug: use 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit"
+        );
     }
 }

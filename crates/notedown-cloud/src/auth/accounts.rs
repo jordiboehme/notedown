@@ -127,13 +127,13 @@ pub fn validate_slug(slug: &str) -> Result<()> {
         && slug
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-    if ok {
-        Ok(())
-    } else {
-        Err(Error::Invalid {
-            what: "account slug",
-            message: "use 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit".into(),
-        })
+    if ok { Ok(()) } else { Err(invalid_slug()) }
+}
+
+pub(crate) fn invalid_slug() -> Error {
+    Error::Invalid {
+        what: "account slug",
+        message: "use 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit".into(),
     }
 }
 

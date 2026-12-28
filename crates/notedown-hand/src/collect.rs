@@ -50,11 +50,20 @@ impl fmt::Debug for Line {
 pub struct Collected {
     /// By note path, page, block and line. Each ink is in it once.
     pub lines: Vec<Line>,
-    /// The pages whose text belongs to their strokes, so that the two were paired.
+    /// The pages that are up to date: read to the end, from just the strokes they have now.
+    /// Also those that give no line, for example ink without a block. Pages in `landscape`
+    /// and pages with neither ink nor text are not in it.
     pub pages: usize,
-    /// The pages whose text is not up to date with their strokes or not complete.
+    /// The pages with ink that are up to date but landscape. They give no lines: the points
+    /// of their strokes are in the frame of the portrait page, the boxes of their blocks in
+    /// that of the landscape page. There is no sample yet to check how the two fit.
+    pub landscape: usize,
+    /// The pages with ink that wait for OCR, because they were never read or their strokes
+    /// changed since, and the pages with a text that cannot be used: the strokes changed or
+    /// cannot be read, the page is not in the note file, or its OCR failed or was cut off.
     pub waiting: usize,
-    /// The notes that could not be read.
+    /// The notes without a readable file: a missing file, a server that does not answer, a
+    /// refused token and a broken note alike.
     pub unreadable: usize,
 }
 
@@ -71,7 +80,8 @@ pub fn line_id(strokes: &[Stroke]) -> String {
 }
 
 /// The written lines of account `slug`. `progress` gets the notes done and all notes, after
-/// each note. A note or page that cannot be read does not stop the others.
+/// each note. A note file that is missing or broken does not stop the others; a corrupt file of
+/// the text store is an error.
 pub fn collect(
     source: &dyn ServerData,
     store: &TextStore,
@@ -122,6 +132,10 @@ fn add_note(nb: &Notebook, note: &NoteState, found: &mut Collected) {
         }
         match ink {
             Some((i, records)) if is_current(page, &records, i) => {
+                if has_ink && nb.pages[i].landscape {
+                    found.landscape += 1;
+                    continue;
+                }
                 found.pages += 1;
                 add_page(nb, i, &records, note, page, &mut found.lines);
             }

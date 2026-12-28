@@ -68,6 +68,11 @@ fn open(bytes: &[u8]) -> Notebook {
 
 /// The fixture saved once more with an empty page `P-blank` before its own page.
 fn with_a_blank_page_first() -> Vec<u8> {
+    with_a_page_first("<PAGEID:P-blank><ORIENTATION:1000><TOTALPATH:0>")
+}
+
+/// The fixture saved once more with the page block `page` before its own page.
+fn with_a_page_first(page: &str) -> Vec<u8> {
     let mut bytes = fixture();
     let nb = open(&bytes);
     let mut append = |text: String| {
@@ -76,8 +81,8 @@ fn with_a_blank_page_first() -> Vec<u8> {
         bytes.extend_from_slice(text.as_bytes());
         at
     };
-    let blank = append("<PAGEID:P-blank><ORIENTATION:1000><TOTALPATH:0>".into());
-    let mut footer = format!("<PAGE1:{blank}><PAGE2:{}>", nb.pages[0].address);
+    let first = append(page.into());
+    let mut footer = format!("<PAGE1:{first}><PAGE2:{}>", nb.pages[0].address);
     for (key, value) in nb.footer.iter().filter(|(key, _)| *key != "PAGE1") {
         footer.push_str(&format!("<{key}:{value}>"));
     }
@@ -304,6 +309,37 @@ fn a_page_is_found_by_its_id_after_pages_were_reordered() {
     let found = run_with(server, &[note("a", vec![page()])], &mut |_, _| {});
     assert_eq!(counts(&found), [texts().len(), 1, 0, 0]);
     assert!(found.lines.iter().all(|l| l.page == 2));
+}
+
+#[test]
+fn a_landscape_page_gives_no_lines() {
+    // The same ink on a landscape page `P-wide`, then the page of the fixture.
+    let ink = open(&fixture()).pages[0]
+        .totalpath
+        .as_ref()
+        .unwrap()
+        .address;
+    let bytes = with_a_page_first(&format!(
+        "<PAGEID:P-wide><ORIENTATION:1090><TOTALPATH:{ink}>"
+    ));
+    assert!(open(&bytes).pages[0].landscape);
+    let wide = |state| PageState {
+        page_id: "P-wide".into(),
+        state,
+        ..page()
+    };
+    let run = |pages| {
+        let server = Server([("a.note".to_string(), bytes.clone())].into());
+        run_with(server, &[note("a", pages)], &mut |_, _| {})
+    };
+    let found = run(vec![wide(PageOcrState::Done), page()]);
+    assert_eq!(counts(&found), [texts().len(), 1, 0, 0]);
+    assert!(found.lines.iter().all(|l| l.page == 2));
+    assert_eq!(found.landscape, 1);
+    // One that is not up to date waits like any other.
+    let found = run(vec![wide(PageOcrState::Pending)]);
+    assert_eq!(counts(&found), [0, 0, 1, 0]);
+    assert_eq!(found.landscape, 0);
 }
 
 #[test]

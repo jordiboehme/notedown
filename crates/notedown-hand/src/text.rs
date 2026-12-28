@@ -43,13 +43,49 @@ const ENTITIES: &[(&str, char)] = &[
     ("nbsp", '\u{a0}'),
 ];
 
+/// The characters that a backslash escapes in Markdown: the ASCII punctuation.
+const PUNCTUATION: &[u8; 32] = b"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+
+/// The first of 32 noncharacters. They stand for the escaped punctuation, so
+/// that it is neither a mark, a tag nor an entity.
+const ESCAPED: u32 = 0xfdd0;
+
 /// The lines of the OCR text of a block, without Markdown and HTML.
 pub fn text_lines(block: &str) -> Vec<String> {
-    without_tags(block)
+    without_tags(&escaped(block))
         .lines()
         .map(plain)
         .filter(|line| !line.is_empty())
         .collect()
+}
+
+/// Replaces each backslash escape by the stand-in of its character.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let stand_in = chars
+            .peek()
+            .filter(|_| c == '\\')
+            .and_then(|next| PUNCTUATION.iter().position(|&p| char::from(p) == *next))
+            .and_then(|i| char::from_u32(ESCAPED + i as u32));
+        match stand_in {
+            Some(stand_in) => {
+                out.push(stand_in);
+                chars.next();
+            }
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// The escaped character that `c` stands for, else `c`.
+fn unescaped(c: char) -> char {
+    u32::from(c)
+        .checked_sub(ESCAPED)
+        .and_then(|i| PUNCTUATION.get(i as usize))
+        .map_or(c, |&p| char::from(p))
 }
 
 /// Removes the known tags. `<br>` and `</li>` become a line break, the other
@@ -107,7 +143,9 @@ fn tag(text: &str) -> Option<(&'static str, bool, usize)> {
 
 /// One line as it was written.
 fn plain(line: &str) -> String {
-    let mut line = line.trim_start();
+    // A backslash at the end is a Markdown line break.
+    let line = line.trim_end();
+    let mut line = line.strip_suffix('\\').unwrap_or(line).trim_start();
     while let Some(rest) = after_mark(line) {
         line = rest;
     }
@@ -119,7 +157,7 @@ fn plain(line: &str) -> String {
             '\u{2018}'..='\u{201b}' => '\'',
             '\u{201c}'..='\u{201f}' => '"',
             '\u{2012}'..='\u{2015}' => '-',
-            c => c,
+            c => unescaped(c),
         })
         .collect();
     line.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -286,5 +324,41 @@ mod tests {
             ["1. Milk", "2) Eggs", "> quoted", "> too"]
         );
         assert_eq!(text_lines("- 1. Milk"), ["1. Milk"]);
+    }
+
+    #[test]
+    fn a_backslash_at_the_end_of_a_line_is_a_line_break() {
+        assert_eq!(
+            text_lines("first line\\\nsecond line"),
+            ["first line", "second line"]
+        );
+        assert_eq!(
+            text_lines("one\\  \r\ntwo \\\t<br>three\\"),
+            ["one", "two", "three"]
+        );
+        assert!(text_lines("\\").is_empty());
+        assert!(text_lines("a\n\\\n- \\\n-\\ ").len() == 1);
+    }
+
+    #[test]
+    fn an_escaped_character_is_written_text() {
+        assert_eq!(text_lines(r"\*a\* \#1 b\\c"), [r"*a* #1 b\c"]);
+        assert_eq!(text_lines(r"a\\"), [r"a\"]);
+        assert_eq!(text_lines(r"a\\\"), [r"a\"]);
+        assert_eq!(
+            text_lines("\\- milk\n\\# 5\n\\[x] y\n- milk"),
+            ["- milk", "# 5", "[x] y", "milk"]
+        );
+        assert_eq!(text_lines(r"\<b>a \<br> b"), ["<b>a <br> b"]);
+        assert_eq!(text_lines(r"\&amp; \`x\` \_\_y"), ["&amp; `x` __y"]);
+        let all = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+        let escaped: String = all.chars().flat_map(|c| ['\\', c]).collect();
+        assert_eq!(text_lines(&escaped), [all]);
+    }
+
+    #[test]
+    fn any_other_backslash_stays() {
+        let text = "a\\b \\1 \\ c \\\u{e9}";
+        assert_eq!(text_lines(text), [text]);
     }
 }

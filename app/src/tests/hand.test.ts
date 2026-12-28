@@ -446,6 +446,79 @@ describe("the steps", () => {
   });
 });
 
+describe("an answer while a step ends", () => {
+  /** What the program says before and after the answer for the first line. */
+  const old = state({ model: true, before: true });
+  const now = state({ model: true, before: true, look: look({ good: 565, ask: [line(2), line(3)] }) });
+
+  for (const job of ["look", "learn", "pull"] as const) {
+    it(`an old state of a ${job} that is done does not bring the line back`, async () => {
+      await open(old);
+      await store.start(job);
+      await store.right();
+      answers.hand_status = now;
+      event("hand-done", { job, status: old, learned: null });
+      await settle();
+      expect(hand.state).toEqual(now);
+      expect(hand.draft).toBe("made up line 2");
+      expect(sent("hand_status")).toHaveLength(1);
+    });
+  }
+
+  it("nor does the state of a stop", async () => {
+    const gone = later<HandState>();
+    await open(old, { hand_stop: () => gone.promise });
+    await store.start("learn");
+    const stopping = store.stop();
+    await store.right();
+    answers.hand_status = now;
+    gone.end(old);
+    await stopping;
+    await settle();
+    expect(hand.state).toEqual(now);
+    expect(sent("hand_status")).toHaveLength(1);
+  });
+
+  it("nor does the state of a swap", async () => {
+    const swapped = later<HandState>();
+    await open(old, { hand_swap: () => swapped.promise });
+    const swapping = store.swap();
+    await store.right();
+    answers.hand_status = now;
+    swapped.end(old);
+    await swapping;
+    await settle();
+    expect(hand.state).toEqual(now);
+    expect(sent("hand_status")).toHaveLength(1);
+  });
+
+  it("an answer that is still being saved is waited for", async () => {
+    await open(old);
+    await store.start("learn");
+    const slow = later<null>();
+    answers.hand_answer = () => slow.promise;
+    const saving = store.right();
+    event("hand-done", { job: "learn", status: old, learned: null });
+    await settle();
+    expect(sent("hand_status")).toEqual([]);
+    answers.hand_status = now;
+    slow.end(null);
+    await saving;
+    await settle();
+    expect(hand.state).toEqual(now);
+    expect(sent("hand_status")).toHaveLength(1);
+  });
+
+  it("an answer from before the step needs no new read", async () => {
+    await open(old);
+    await store.right();
+    await store.start("learn");
+    event("hand-done", { job: "learn", status: now, learned: null });
+    await settle();
+    expect(sent("hand_status")).toEqual([]);
+  });
+});
+
 describe("the result", () => {
   it("writes the same text again with another seed", async () => {
     await open(state({ model: true }));

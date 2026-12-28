@@ -28,8 +28,8 @@ import { answered, type Counted, HAND_TEXT, takenBack } from "./hand";
 // so a page change loses nothing. The lines and samples are private: they are only here, in the
 // memory of the window, and are forgotten with a delete and for another account.
 //
-// The state is read when the page opens, after a failed step and after an error, never on a
-// timer. The answers are counted here.
+// The state is read when the page opens, after a failed step, after an error, and when a step
+// ends while an answer is saved, never on a timer. The answers are counted here.
 
 /** Where an error shows: at its step or its control. */
 export type HandPlace = HandJob | "ask" | "write" | "export" | "swap" | "delete";
@@ -74,6 +74,12 @@ let epoch = 0;
 let lastRead = 0;
 let reading = false;
 let saving = false;
+/** Counts the answers that were sent, also the failed ones: they can be saved all the same. */
+let answers = 0;
+/** `answers` at the start of the step that runs. */
+let answersAtStart = 0;
+/** A state came while an answer was being saved: it is read again after the answer. */
+let readAfterSave = false;
 let writes = 0;
 let seed = 0;
 
@@ -94,6 +100,7 @@ function reset(): void {
   epoch += 1;
   writes += 1;
   saving = false;
+  readAfterSave = false;
 }
 
 /** Shows an error at its place, or none any more. */
@@ -120,6 +127,14 @@ function take(state: HandState): void {
   const index = lines().findIndex((line) => line.id === id);
   if (index < 0) show(0);
   else hand.at = index;
+}
+
+/** Takes the state that a command or a step read at its end. `before` is `answers` at its start:
+ * a later answer can be missing in the state, so it is read again. */
+function takeEnd(state: HandState, before: number): void {
+  take(state);
+  if (saving) readAfterSave = true;
+  else if (answers !== before) void read();
 }
 
 async function read(): Promise<void> {
@@ -167,7 +182,7 @@ function follow(): Promise<unknown> {
       if (payload.job === "pull") hand.problems = {};
       else setProblem(payload.job, null);
       if (payload.job === "look") hand.undo = [];
-      take(payload.status);
+      takeEnd(payload.status, answersAtStart);
       if (payload.job === "learn") newModel(payload.learned);
     }),
     listen<HandFailed>(HAND_FAILED_EVENT, ({ payload }) => {
@@ -221,6 +236,7 @@ const COMMANDS = { pull: handPull, look: handLook, learn: handLearn };
 export async function start(job: HandJob): Promise<void> {
   if (hand.state === null || hand.state.running !== null || hand.deleting) return;
   hand.state = { ...hand.state, running: { job, value: 0 } };
+  answersAtStart = answers;
   if (job === "learn") hand.learnEnd = null;
   // A read from before the start does not know the step: it is made again.
   const again = reading;
@@ -234,13 +250,14 @@ export async function stop(): Promise<void> {
   const job = hand.state?.running?.job;
   if (job === undefined || hand.busy !== null || hand.deleting) return;
   const mine = epoch;
+  const before = answers;
   hand.busy = "stop";
   await run(job, async () => {
     const state = await handStop();
     if (mine !== epoch) return;
     // Else the learning ended by itself meanwhile, and its event came.
     if (job === "learn" && hand.state?.running) hand.learnEnd = "stopped";
-    take(state);
+    takeEnd(state, before);
   });
   if (mine === epoch) hand.busy = null;
 }
@@ -252,14 +269,23 @@ async function save(answer: Parameters<typeof handAnswer>[0], count: () => void)
   const mine = epoch;
   const before = hand.undo;
   await run("ask", async () => {
-    await handAnswer(answer);
+    let again = false;
+    try {
+      await handAnswer(answer);
+    } finally {
+      if (mine === epoch) {
+        again = readAfterSave;
+        readAfterSave = false;
+        saving = false;
+        answers += 1;
+      }
+    }
     if (mine !== epoch) return;
     // After a new look only the program knows whether the answer is in the counts.
-    const again = reading || hand.undo !== before;
+    again ||= reading || hand.undo !== before;
     if (hand.undo === before) count();
     if (again) await read();
   });
-  if (mine === epoch) saving = false;
 }
 
 function answer(as: Counted, text?: string): Promise<void> {
@@ -320,11 +346,12 @@ export async function write(text: string): Promise<void> {
 export async function swap(): Promise<void> {
   if (hand.busy !== null || hand.deleting) return;
   const mine = epoch;
+  const before = answers;
   hand.busy = "swap";
   await run("swap", async () => {
     const state = await handSwap();
     if (mine !== epoch) return;
-    take(state);
+    takeEnd(state, before);
     newModel(null);
   });
   if (mine === epoch) hand.busy = null;

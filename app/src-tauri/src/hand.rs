@@ -36,12 +36,15 @@ pub const HAND_FAILED_EVENT: &str = "hand-failed";
 pub const JOB_RUNS: &str = "Another handwriting step is running.";
 /// What Use the One Before hears while a model is learned.
 pub const LEARNING: &str = "Your handwriting is being learned. Wait until it is done or stop it.";
-/// What a job or a second Delete hears while everything is deleted.
+/// What a job, a write or a second Delete hears while everything is deleted.
 pub const DELETE_RUNS: &str = "Your handwriting is being deleted.";
 /// What Export hears without a model.
 pub const NO_MODEL: &str = "There is no model of your handwriting yet. Learn it first.";
+/// What Export hears when the account changed while its dialog was open.
+pub const OTHER_ACCOUNT: &str = "The account changed. Nothing was exported.";
 
 const QUITTING: &str = "Notedown is quitting.";
+const NOT_WRITTEN: &str = "An answer is still being saved. Try again.";
 const NOT_STOPPED: &str = "The running step could not be stopped. Try again.";
 
 /// The file name that Export proposes.
@@ -172,7 +175,7 @@ struct Inner {
     config: ReadConfig,
     sink: Sink,
     run: Mutex<Run>,
-    /// Signals the end of a job's process and the end of the job.
+    /// Signals the end of a job's process, of a job and of a write.
     changed: Condvar,
 }
 
@@ -182,6 +185,9 @@ struct Run {
     running: Option<Running>,
     /// The jobs that are over. A status from before the end of a job is old.
     ended: u64,
+    /// The answers, drawn lines and swaps that are being written. A delete waits for them.
+    writing: usize,
+    /// No job and no write starts meanwhile.
     deleting: bool,
     /// After Quit nothing starts.
     quitting: bool,
@@ -356,7 +362,7 @@ impl HandJobs {
     /// takes the answer back.
     pub fn answer(&self, id: &str, text: Option<&str>, leave_out: bool) -> Result<(), String> {
         let input = json!({ "id": id, "text": text, "leaveOut": leave_out });
-        self.call(&["answer"], Some(&input), SHORT).map(drop)
+        self.change("answer", Some(&input))
     }
 
     /// `{"sentences", "rare"}`: at most `count` sentences to copy.
@@ -367,7 +373,7 @@ impl HandJobs {
     /// Adds a line that was drawn in the app.
     pub fn draw(&self, text: &str, strokes: &[Vec<[f64; 2]>]) -> Result<(), String> {
         let input = json!({ "text": text, "strokes": strokes });
-        self.call(&["draw"], Some(&input), SHORT).map(drop)
+        self.change("draw", Some(&input))
     }
 
     /// `{"strokes", "hardToRead"}`: `text` in the own hand.
@@ -382,12 +388,13 @@ impl HandJobs {
         if lock(&self.inner.run).running.as_ref().is_some_and(learning) {
             return Err(LEARNING.to_owned());
         }
-        self.call(&["swap"], None, SHORT)?;
+        self.change("swap", None)?;
         self.status()
     }
 
     /// Deletes the answers, the drawn lines and the models of the account. A running job ends
-    /// first and none starts meanwhile: a look would make the folder again.
+    /// first, a write is waited for, and none starts meanwhile: each would make the folder
+    /// again.
     pub fn delete(&self) -> Result<HandState, String> {
         let place = self.inner.place()?;
         {
@@ -400,6 +407,7 @@ impl HandJobs {
         let deleted = self
             .inner
             .stop(|_| true)
+            .and_then(|()| self.inner.wait_for_writes())
             .and_then(|()| self.inner.ask(&place, &["delete"], None, SHORT));
         lock(&self.inner.run).deleting = false;
         deleted?;
@@ -407,15 +415,37 @@ impl HandJobs {
     }
 
     /// Writes the model of the account to the place that `ask` answers (the save dialog;
-    /// `None` for Cancel), readable only for its owner.
+    /// `None` for Cancel), readable only for its owner. The dialog can be open for long, so the
+    /// account and the model are checked again after it.
     pub fn export(&self, ask: impl FnOnce() -> Option<PathBuf>) -> Result<Option<PathBuf>, String> {
-        let model = self.inner.place()?.model()?;
+        let place = self.inner.place()?;
+        place.model()?;
         let Some(target) = ask() else {
             return Ok(None);
         };
+        if !self.inner.is_place(&place) {
+            return Err(OTHER_ACCOUNT.to_owned());
+        }
+        let model = place.model()?;
         let bytes = std::fs::read(&model).map_err(|e| not_read(&model, &e))?;
         save_markdown::write_private_atomically(&target, bytes)?;
         Ok(Some(target))
+    }
+
+    /// Runs a command that writes into the folder of the account. Refused during a delete.
+    fn change(&self, action: &str, input: Option<&Value>) -> Result<(), String> {
+        let place = self.inner.place()?;
+        {
+            let mut run = lock(&self.inner.run);
+            if run.deleting {
+                return Err(DELETE_RUNS.to_owned());
+            }
+            run.writing += 1;
+        }
+        let done = self.inner.ask(&place, &[action], input, SHORT);
+        lock(&self.inner.run).writing -= 1;
+        self.inner.changed.notify_all();
+        done.map(drop)
     }
 
     fn call(
@@ -525,7 +555,8 @@ impl Inner {
             // the wait is bounded.
             Ok(status) if status.success() => {
                 let learned = learned_rx.recv_timeout(DRAIN).ok().flatten();
-                match self.ask_status(place) {
+                // Asked twice: a step that is done must not look failed.
+                match self.ask_status(place).or_else(|_| self.ask_status(place)) {
                     Ok(hand) => HandEvent::Done {
                         job,
                         status: HandState {
@@ -534,7 +565,10 @@ impl Inner {
                         },
                         learned,
                     },
-                    Err(why) => failed(why),
+                    Err(why) => failed(format!(
+                        "The step is done, but the state of your handwriting could not be read: \
+                         {why}"
+                    )),
                 }
             }
             Ok(status) => {
@@ -614,11 +648,20 @@ impl Inner {
             return Ok(());
         }
         // A job that ended by itself still reads its lines and asks for the status.
-        run = self.wait_while(run, DRAIN + SHORT + GONE_WAIT, |r| r.of(pid).is_some());
+        run = self.wait_while(run, DRAIN + 2 * SHORT + GONE_WAIT, |r| r.of(pid).is_some());
         match run.of(pid) {
             Some(_) => Err(NOT_STOPPED.to_owned()),
             None => Ok(()),
         }
+    }
+
+    /// Waits until no write runs. Each has its own time limit.
+    fn wait_for_writes(&self) -> Result<(), String> {
+        let run = self.wait_while(lock(&self.run), SHORT + GONE_WAIT, |r| r.writing > 0);
+        if run.writing > 0 {
+            return Err(NOT_WRITTEN.to_owned());
+        }
+        Ok(())
     }
 
     fn wait_while<'a>(

@@ -27,7 +27,8 @@ struct Fake {
 
 /// `pull`, `look` and `learn` run `job`. `status` names its account as `of` and has `look: 1`
 /// once the file `looked` is there. A command with input keeps it in `stdin`. `hold <name>`
-/// waits for the file `release` when the file `<name>` is there, and makes `held` before.
+/// waits for the file `release` when the file `<name>` is there, and makes `held` before. A held
+/// answer adds `answered` to the calls. `fail-once` and `fail-twice` each fail one `status`.
 fn fake(job: &str) -> Fake {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path().display();
@@ -50,9 +51,16 @@ status)
   LOOK=null
   if [ -f "$D/looked" ]; then LOOK=1; fi
   hold hold-status
+  for f in fail-once fail-twice; do
+    if mv "$D/$f" "$D/failed" 2>/dev/null; then echo "error: No state." >&2; exit 1; fi
+  done
   echo "{{\"base\":true,\"look\":$LOOK,\"of\":\"$6\"}}"
   ;;
-answer|draw) cat > "$D/stdin"; echo '{{"ok":true}}' ;;
+answer|draw)
+  cat > "$D/stdin"
+  if [ -f "$D/hold-answer" ]; then hold hold-answer; echo "hand answered" >> "$D/calls"; fi
+  echo '{{"ok":true}}'
+  ;;
 write)
   cat > "$D/stdin"
   if [ -f "$D/refuse" ]; then echo "error: Please change the text." >&2; exit 1; fi
@@ -546,4 +554,91 @@ fn export_needs_a_model_and_never_follows_a_link() {
         fs::remove_file(&place).unwrap();
         fs::rename(&aside, &place).unwrap();
     }
+}
+
+#[test]
+fn nothing_is_written_while_everything_is_deleted() {
+    let fake = fake("");
+    fake.touch("hold-delete");
+    let jobs = fake.jobs.clone();
+    let deleting = std::thread::spawn(move || jobs.delete());
+    fake.until("no delete", |f| f.dir.path().join("held").exists());
+    let refused = [
+        fake.jobs.answer("a", Some(SECRET), false),
+        fake.jobs.draw(SECRET, &[]),
+        fake.jobs.swap().map(drop),
+    ];
+    fake.touch("release");
+    deleting.join().unwrap().unwrap();
+    assert_eq!(refused, [(); 3].map(|()| Err(DELETE_RUNS.to_owned())));
+    assert_eq!(fake.actions(), ["delete", "status"]);
+    // After it they work again.
+    fake.jobs.answer("a", None, true).unwrap();
+}
+
+#[test]
+fn delete_waits_for_an_answer_that_is_being_written() {
+    let fake = fake("");
+    fake.touch("hold-answer");
+    let jobs = fake.jobs.clone();
+    let answering = std::thread::spawn(move || jobs.answer("a", Some(SECRET), false));
+    fake.until("no answer", |f| f.dir.path().join("held").exists());
+    let jobs = fake.jobs.clone();
+    let deleting = std::thread::spawn(move || jobs.delete());
+    fake.until("no delete", |f| {
+        lock(&f.jobs.inner.run).deleting || deleting.is_finished()
+    });
+    fake.touch("release");
+    answering.join().unwrap().unwrap();
+    deleting.join().unwrap().unwrap();
+    assert_eq!(fake.actions(), ["answer", "answered", "delete", "status"]);
+}
+
+#[test]
+fn export_looks_again_after_the_dialog() {
+    let fake = fake("");
+    let dir = add_model(&fake);
+    let target = fake.dir.path().join("my-hand.fchw");
+
+    let other = fake.jobs.export(|| {
+        fake.log_in(Some("ben"));
+        Some(target.clone())
+    });
+    assert_eq!(other, Err(OTHER_ACCOUNT.to_owned()));
+    fake.log_in(Some("anna"));
+
+    let link = fake.jobs.export(|| {
+        let aside = fake.dir.path().join("aside");
+        fs::rename(dir.join("mine.fchw"), &aside).unwrap();
+        symlink(&aside, dir.join("mine.fchw")).unwrap();
+        Some(target.clone())
+    });
+    assert!(link.unwrap_err().contains("is a link"));
+    assert!(!target.exists());
+}
+
+const LEARNS: &str = r#"echo '{"learned":{"readable":81,"used":564,"words":160}}'"#;
+
+#[test]
+fn a_status_that_fails_once_does_not_lose_the_learning() {
+    let fake = fake(LEARNS);
+    fake.touch("fail-once");
+    fake.run(HandJob::Learn);
+    let events = fake.events();
+    let [HandEvent::Done { learned, .. }] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(learned.as_ref().unwrap().used, 564);
+}
+
+#[test]
+fn a_status_that_fails_twice_says_that_the_step_is_done() {
+    let fake = fake(LEARNS);
+    fake.touch("fail-once");
+    fake.touch("fail-twice");
+    fake.run(HandJob::Learn);
+    let text = "The step is done, but the state of your handwriting could not be read: No state."
+        .to_owned();
+    let job = HandJob::Learn;
+    assert_eq!(fake.events(), [HandEvent::Failed { job, text }]);
 }

@@ -11,7 +11,7 @@ mod text;
 
 pub use base::{BASE, BASE_URL, base_path, load_base, pull_base};
 pub use collect::{Collected, Line, collect, line_id};
-pub use folder::{Answer, Drawn, HandFolder, HandLock};
+pub use folder::{Answer, HandFolder, HandLock};
 pub use gargot::{Control, Model};
 pub use ink::{Pair, Stroke, ink_lines, pair};
 pub use learn::{ENOUGH, Look, Went, learn, look, practice, threads, write};
@@ -59,8 +59,6 @@ pub enum Error {
         "invalid account slug: use 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit"
     )]
     Slug,
-    #[error("a drawn line has a point that is not a number, nothing was changed")]
-    Point,
     #[error("There is no model before this one. Learn again to get one.")]
     NoModelBefore,
     #[error("A learning of this account runs already. Wait until it is done or stop it.")]

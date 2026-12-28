@@ -39,7 +39,6 @@ const COMMANDS: &[&str] = &[
     "hand_stop",
     "hand_answer",
     "hand_practice",
-    "hand_draw",
     "hand_write",
     "hand_swap",
     "hand_delete",

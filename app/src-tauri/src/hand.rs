@@ -188,7 +188,7 @@ struct Run {
     running: Option<Running>,
     /// The jobs that are over. A status from before the end of a job is old.
     ended: u64,
-    /// The answers, drawn lines and swaps that are being written. A delete waits for them.
+    /// The answers and swaps that are being written. A delete waits for them.
     writing: usize,
     /// No job and no write starts meanwhile.
     deleting: bool,
@@ -392,12 +392,6 @@ impl HandJobs {
         self.call(&["practice", "--count", &count.to_string()], None, PRACTICE)
     }
 
-    /// Adds a line that was drawn in the app.
-    pub fn draw(&self, text: &str, strokes: &[Vec<[f64; 2]>]) -> Result<(), String> {
-        let input = json!({ "text": text, "strokes": strokes });
-        self.change("draw", Some(&input))
-    }
-
     /// `{"strokes", "hardToRead"}`: `text` in the own hand.
     pub fn write(&self, text: &str, seed: u64) -> Result<Value, String> {
         let input = json!({ "text": text, "seed": seed });
@@ -414,9 +408,8 @@ impl HandJobs {
         self.status()
     }
 
-    /// Deletes the answers, the drawn lines and the models of the account. A running job ends
-    /// first, a write is waited for, and none starts meanwhile: each would make the folder
-    /// again.
+    /// Deletes the answers and the models of the account. A running job ends first, a write is
+    /// waited for, and none starts meanwhile: each would make the folder again.
     pub fn delete(&self) -> Result<HandState, String> {
         {
             let (place, _deleting) = self.inner.start_delete()?;

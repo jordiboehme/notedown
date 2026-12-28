@@ -65,7 +65,7 @@
     outline: 3px solid color-mix(in srgb, var(--accent), transparent 50%);
   }
 
-  /* As in the drawing area: without the bar nothing says that there is more. */
+  /* Always there: without the bar nothing says that there is more. */
   .paper::-webkit-scrollbar {
     height: 14px;
   }

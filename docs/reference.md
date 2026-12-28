@@ -445,7 +445,6 @@ error never holds a text or strokes.
 | `hand look` | | `{"progress": <0 to 1>}` lines, then `{"look": {...}}` |
 | `hand answer` | `{"id", "text"}`, `{"id", "leaveOut": true}` or `{"id"}` | `{"ok": true}` |
 | `hand practice --count N` | | `{"sentences": [...], "rare": "JKQ"}` |
-| `hand draw` | `{"text", "strokes"}` | `{"ok": true}` |
 | `hand learn` | | `{"progress": <0 to 1>}` lines, then `{"learned": {"used", "readable", "words"}}` |
 | `hand write` | `{"text", "seed"}` | `{"strokes": [...], "hardToRead": <bool>}` |
 | `hand swap` | | `{"ok": true}` |
@@ -454,7 +453,7 @@ error never holds a text or strokes.
 - `status` creates and changes nothing. `base` says that the base model is there, `model` that a hand was
   learned, `before` that there is an older model to go back to and `learning` that a learning runs now.
   `look` is the last look with the answers that came after it, or `null`. `stored` says that there is
-  something that `hand delete` removes, for example only a drawn line. `problem` is `null`, or a sentence
+  something that `hand delete` removes, for example only an answer. `problem` is `null`, or a sentence
   that says why the look or the answers cannot be read and what to do: a file comes from a newer Notedown
   or is damaged. Then `look` is `null`, the file stays as it is, and the commands that need it fail with the
   same sentence. A look that is damaged is no problem: `look` is `null` until you look again.
@@ -464,20 +463,19 @@ error never holds a text or strokes.
 - `look` finds the written lines in the notes that OCR has read and checks them. The fields: `good` (lines
   to learn from), `ask` (lines whose text may be wrong, each with `id`, `text`, `note`, `page` and
   `strokes`), `leftOut`, `waiting` (pages that wait for OCR), `unreadable` (notes that cannot be read),
-  `landscape` (pages that give no lines because they are landscape), `practice` (practice sentences and
-  drawn lines) and `rare` (letters and digits that the good lines hold too few times).
+  `landscape` (pages that give no lines because they are landscape), `practice` (practice
+  sentences) and `rare` (letters and digits that the good lines hold too few times).
 - `look`, `practice` and `learn` read the notes from the server. When it cannot be reached, when it refuses
   the token or when its folder is not there, they stop at the first note with an error and save nothing. The
   last look stays. A single note that is missing or broken only counts as `unreadable`.
 - `answer` gives the right text of a line or leaves the line out. With only the `id` it takes the answer
   back.
 - `practice` prints sentences to copy by hand, the most useful for the rare letters first.
-- `draw` adds a line that was written with a pen in the app. `strokes` is a list of strokes, each a list of
-  `[x, y]` points.
 - `learn` needs 50 good lines and takes minutes. The old model stays until the new one is ready. Only one
   learning per account runs at a time.
-- `write` writes one line of at most 200 characters. Another `seed` gives another try. A capital letter is
-  1.0 high, the letters stand on y = 0, and y goes down.
+- `write` writes one line of at most 200 characters. `strokes` is a list of strokes, each a list of `[x, y]`
+  points. Another `seed` gives another try. A capital letter is 1.0 high, the letters stand on y = 0, and y
+  goes down.
 - `swap` changes the model in use with the one before. `delete` removes everything in the folder of the
   account.
 

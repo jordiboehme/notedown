@@ -358,7 +358,7 @@ The Mac app can learn your handwriting from your notes and write a line that loo
 1. **Download the base model** (15 MB). Every hand starts from it. It comes from [Ductus](https://github.com/milar111/Ductus) by Daniel Yordanov and learned from the IAM handwriting database. It is for non-commercial use, and so is the model that learns your hand.
 2. **Look for lines.** Notedown takes the lines that the OCR has read already and checks if the text fits the ink. You need at least 50 good lines.
 3. **Look at the unsure lines.** Correct the text or leave the line out. You can skip this step, but each line helps.
-4. **Practice.** Some letters are rare in your notes? Copy a few of the sentences into any note, one sentence per line. After the next sync and OCR look for lines again. With a pen or a tablet on the Mac you can write them on the page.
+4. **Practice.** Some letters are rare in your notes? Copy a few of the sentences into any note, one sentence per line. After the next sync and OCR look for lines again.
 5. **Learn.** This takes about 10 minutes. You can use your Mac meanwhile.
 
 Then try a line. Each time it looks a little different, like real writing. Two learnings differ too. You liked the last one more? Go back to it with one click.

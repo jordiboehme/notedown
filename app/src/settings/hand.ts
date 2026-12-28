@@ -1,7 +1,7 @@
 import type { HandLearned, HandLine, HandLook, HandState, Stroke } from "./api";
 
-// The texts of the Handwriting page, what it shows in each state, the ink as an SVG path, the
-// strokes of a pen and the counts after an answer. handState.svelte.ts keeps the state and runs the commands.
+// The texts of the Handwriting page, what it shows in each state, the ink as an SVG path and
+// the counts after an answer. handState.svelte.ts keeps the state and runs the commands.
 
 /** The good lines that a learning needs (notedown-hand, ENOUGH). */
 const ENOUGH = 50;
@@ -43,11 +43,6 @@ export const HAND_TEXT = {
       : `Sentences with letters that are still rare in your lines${rare === null ? "." : `: ${[...rare].join(" ")}`}`,
   finding: "Looking for sentences...",
   copy: "Copy these into any note, one sentence per line. After the next sync and OCR, press Look for Lines again.",
-  draw: "Write exactly this sentence in one line, with a tablet, a pen or the trackpad. Next saves it when all of it is there.",
-  area: "Drawing area",
-  strokes: (n: number) => (n === 0 ? "Nothing is written yet" : `Your writing: ${count(n, "stroke", "strokes")}`),
-  drawn: (lines: number) =>
-    `${count(lines, "line", "lines")} saved in this visit. The numbers on this page change after the next Look for Lines.`,
   ink: (text: string) => `Your handwriting. The text that was read: ${text}`,
   sampleInk: (text: string) => `In your handwriting: ${text}`,
   warning:
@@ -69,7 +64,7 @@ export const HAND_TEXT = {
   swap: "Two learnings can differ. The model in use is kept, so you can change back.",
   remove: "Removes all that Notedown learned from your handwriting.",
   removeQuestion:
-    "Delete your handwriting? Notedown deletes your answers, the lines you drew and the handwriting models of this account. Your notes stay.",
+    "Delete your handwriting? Notedown deletes your answers and the handwriting models of this account. Your notes stay.",
   removing: "Deleting...",
 };
 
@@ -191,121 +186,6 @@ export function svgPath(strokes: Stroke[]): { d: string; viewBox: string } {
   // Very small ink is shown like a dot: its own size would be rounded to nothing.
   const pad = Math.max(width, height) < 0.1 ? 1 : Math.max(height * 0.1, width * 0.01);
   return { d, viewBox: [left - pad, top - pad, width + 2 * pad, height + 2 * pad].map(short).join(" ") };
-}
-
-/** The strokes of a pen, in the order they were written. */
-export function createDrawing() {
-  let done: Stroke[] = [];
-  /** The stroke while the pen is down. */
-  let open: Stroke | null = null;
-
-  function move(x: number, y: number): void {
-    if (open === null || !Number.isFinite(x) || !Number.isFinite(y)) return;
-    const last = open.at(-1);
-    if (last === undefined || last[0] !== x || last[1] !== y) open.push([x, y]);
-  }
-
-  /** The pen is up, or its pointer is lost. */
-  function up(): void {
-    if (open !== null && open.length > 0) done = [...done, open];
-    open = null;
-  }
-
-  return {
-    down(x: number, y: number): void {
-      up();
-      open = [];
-      move(x, y);
-    },
-    move,
-    up,
-    /** Removes the last stroke. */
-    undo(): void {
-      up();
-      done = done.slice(0, -1);
-    },
-    clear(): void {
-      done = [];
-      open = null;
-    },
-    /** A finished stroke is the same array each time; the open one is a copy. */
-    strokes: (): Stroke[] => (open !== null && open.length > 0 ? [...done, [...open]] : done),
-  };
-}
-
-type Place = { clientX: number; clientY: number };
-type Corner = { left: number; top: number };
-
-/** The points of a pointer event from the corner of the area, also those that came since the
- * event before, where the web view tells them. */
-export function penPoints(
-  event: Place & { getCoalescedEvents?: () => Place[] },
-  corner: Corner,
-): Stroke {
-  const all = event.getCoalescedEvents?.() ?? [];
-  return (all.length > 0 ? all : [event]).map(({ clientX, clientY }) => [clientX - corner.left, clientY - corner.top]);
-}
-
-/** What the pen needs to know of a pointer event. */
-type Press = Parameters<typeof penPoints>[0] & {
-  pointerId: number;
-  pointerType?: string;
-  button: number;
-  buttons: number;
-  ctrlKey: boolean;
-};
-
-/** Turns pointer events into strokes. One pointer writes at a time, with its main button. The
- * release can get lost, for example to a menu: then the next event of the pointer ends the stroke. */
-export function createPen(ink: { down(points: Stroke): void; move(points: Stroke): void; up(): void }) {
-  /** The pointer that writes. */
-  let id: number | null = null;
-  let type: string | undefined;
-
-  function finish(): void {
-    if (id !== null) ink.up();
-    id = null;
-  }
-
-  return {
-    /** Whether a stroke starts. */
-    down(event: Press, corner: Corner): boolean {
-      if (id !== null && event.pointerId !== id) {
-        // There is one pen and one mouse: with a new id its release was lost. Fingers are many.
-        if (event.pointerType !== type || (type !== "pen" && type !== "mouse")) return false;
-        finish();
-      }
-      const main = event.button === 0;
-      // Another button can go down in the middle of a stroke.
-      if (main || (event.buttons & 1) === 0) finish();
-      // A Ctrl-click is a right click.
-      if (!main || event.ctrlKey) return false;
-      id = event.pointerId;
-      type = event.pointerType;
-      ink.down(penPoints(event, corner));
-      return true;
-    },
-    /** False when the release of the pointer that writes was lost. */
-    move(event: Press, corner: Corner): boolean {
-      if (event.pointerId !== id) return true;
-      if ((event.buttons & 1) === 0) {
-        finish();
-        return false;
-      }
-      ink.move(penPoints(event, corner));
-      return true;
-    },
-    /** The pointer is up, cancelled or lost. */
-    end(event: { pointerId: number }): void {
-      if (event.pointerId === id) finish();
-    },
-  };
-}
-
-/** Too few points for the text: fewer than 3 for each letter. */
-export function unfinished(text: string, strokes: Stroke[]): boolean {
-  const letters = [...text.replace(/\s/g, "")].length;
-  return strokes.reduce((sum, stroke) => sum + stroke.length, 0) < 3 * letters;
 }
 
 /** Where an answer counts: a right text makes a good line. */

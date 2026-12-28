@@ -57,7 +57,7 @@ status)
   done
   echo "{{\"base\":true,\"look\":$LOOK,\"of\":\"$6\"}}"
   ;;
-answer|draw)
+answer)
   cat > "$D/stdin"
   if [ -f "$D/refuse" ]; then echo "error: Not saved." >&2; exit 1; fi
   if [ -f "$D/hold-answer" ]; then hold hold-answer; echo "hand answered" >> "$D/calls"; fi
@@ -366,11 +366,6 @@ fn input_goes_over_stdin_only() {
         sent(&fake),
         json!({"id": "a1", "text": null, "leaveOut": true})
     );
-    fake.jobs.draw(SECRET, &[vec![[1.5, 2.0]]]).unwrap();
-    assert_eq!(
-        sent(&fake),
-        json!({"text": SECRET, "strokes": [[[1.5, 2.0]]]})
-    );
     let line = fake.jobs.write(SECRET, 7).unwrap();
     assert_eq!(sent(&fake), json!({"text": SECRET, "seed": 7}));
     assert_eq!(line["hardToRead"], false);
@@ -380,10 +375,7 @@ fn input_goes_over_stdin_only() {
         fake.jobs.write(SECRET, 7).unwrap_err(),
         "Please change the text."
     );
-    assert_eq!(
-        fake.actions(),
-        ["answer", "answer", "draw", "write", "write"]
-    );
+    assert_eq!(fake.actions(), ["answer", "answer", "write", "write"]);
     assert!(!fake.read("calls").contains("walrus"));
 }
 
@@ -467,7 +459,6 @@ fn nothing_runs_without_a_login() {
             jobs.stop().unwrap_err(),
             jobs.answer("a", None, false).unwrap_err(),
             jobs.practice(1).unwrap_err(),
-            jobs.draw("a", &[]).unwrap_err(),
             jobs.write("a", 1).unwrap_err(),
             jobs.swap().unwrap_err(),
             jobs.delete().unwrap_err(),
@@ -480,7 +471,7 @@ fn nothing_runs_without_a_login() {
         (Some("../anna"), BAD_SLUG),
     ] {
         fake.log_in(account);
-        assert_eq!(all(&fake), vec![why; 12]);
+        assert_eq!(all(&fake), vec![why; 11]);
     }
     assert_eq!(fake.read("calls"), "");
 }
@@ -577,12 +568,11 @@ fn nothing_is_written_while_everything_is_deleted() {
     fake.until("no delete", |f| f.dir.path().join("held").exists());
     let refused = [
         fake.jobs.answer("a", Some(SECRET), false),
-        fake.jobs.draw(SECRET, &[]),
         fake.jobs.swap().map(drop),
     ];
     fake.touch("release");
     deleting.join().unwrap().unwrap();
-    assert_eq!(refused, [(); 3].map(|()| Err(DELETE_RUNS.to_owned())));
+    assert_eq!(refused, [(); 2].map(|()| Err(DELETE_RUNS.to_owned())));
     assert_eq!(fake.actions(), ["delete", "status"]);
     // After it they work again.
     fake.jobs.answer("a", None, true).unwrap();

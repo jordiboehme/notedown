@@ -2127,16 +2127,6 @@ pub async fn hand_practice(
     with_hand(hand, move |hand| hand.practice(count)).await
 }
 
-/// Adds a line that was drawn in the app.
-#[tauri::command]
-pub async fn hand_draw(
-    hand: State<'_, HandJobs>,
-    text: String,
-    strokes: Vec<Vec<[f64; 2]>>,
-) -> Result<(), String> {
-    with_hand(hand, move |hand| hand.draw(&text, &strokes)).await
-}
-
 /// Writes a line in the own hand.
 #[tauri::command]
 pub async fn hand_write(
@@ -2153,7 +2143,7 @@ pub async fn hand_swap(hand: State<'_, HandJobs>) -> Result<HandState, String> {
     with_hand(hand, HandJobs::swap).await
 }
 
-/// Ends the running step, then deletes the answers, the drawn lines and the models.
+/// Ends the running step, then deletes the answers and the models.
 #[tauri::command]
 pub async fn hand_delete(hand: State<'_, HandJobs>) -> Result<HandState, String> {
     with_hand(hand, HandJobs::delete).await

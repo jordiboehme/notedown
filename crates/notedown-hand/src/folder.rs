@@ -28,10 +28,9 @@ use notedown_cloud::hand::{self, HAND_DIR, LOCK_FILE as LOCK, WriteLock};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{Error, Stroke};
+use crate::Error;
 
 const ANSWERS: &str = "answers.json";
-const DRAWN: &str = "drawn.json";
 const LOOK: &str = "look.json";
 const MINE: &str = "mine.fchw";
 const BEFORE: &str = "before.fchw";
@@ -72,20 +71,6 @@ impl fmt::Debug for Answer {
     }
 }
 
-/// A line that the person wrote for the learning, with its text.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct Drawn {
-    pub text: String,
-    pub strokes: Vec<Stroke>,
-}
-
-impl fmt::Debug for Drawn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (chars, strokes) = (self.text.chars().count(), self.strokes.len());
-        write!(f, "Drawn({chars} characters, {strokes} strokes)")
-    }
-}
-
 /// Read before the rest of a file: another version can have another shape.
 #[derive(Deserialize)]
 struct Head {
@@ -96,12 +81,6 @@ struct Head {
 struct AnswersFile {
     version: u32,
     answers: BTreeMap<String, Answer>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct DrawnFile {
-    version: u32,
-    lines: Vec<Drawn>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -133,7 +112,7 @@ pub struct HandLock {
 
 impl HandFolder {
     /// The folder of the account `slug`. Creates nothing: without a folder there are no
-    /// answers, no lines, no look and no model.
+    /// answers, no look and no model.
     pub fn at(data: &Path, slug: &str) -> Result<HandFolder, Error> {
         validate_slug(slug).map_err(|_| Error::Slug)?;
         let root = data.join(HAND_DIR);
@@ -177,35 +156,6 @@ impl HandFolder {
             &AnswersFile {
                 version: VERSION,
                 answers,
-            },
-        )
-    }
-
-    /// The drawn lines in the order they were added.
-    pub fn drawn(&self) -> Result<Vec<Drawn>, Error> {
-        let file: Option<DrawnFile> = self.read_json(DRAWN)?;
-        Ok(file.map(|f| f.lines).unwrap_or_default())
-    }
-
-    pub fn add_drawn(&self, line: Drawn) -> Result<(), Error> {
-        // JSON has no NaN: it would be written as null and the file could never be read again.
-        if !line
-            .strokes
-            .iter()
-            .flatten()
-            .flatten()
-            .all(|v| v.is_finite())
-        {
-            return Err(Error::Point);
-        }
-        let _lock = self.start_write()?;
-        let mut lines = self.drawn()?;
-        lines.push(line);
-        self.write_json(
-            DRAWN,
-            &DrawnFile {
-                version: VERSION,
-                lines,
             },
         )
     }
@@ -473,16 +423,14 @@ fn is_temp(name: &str) -> bool {
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     name == NEW
         || name == ASIDE
-        || [ANSWERS, DRAWN, LOOK, BEFORE, NEW, ASIDE]
-            .iter()
-            .any(|file| {
-                name.strip_prefix('.')
-                    .and_then(|n| n.strip_prefix(file))
-                    .and_then(|n| n.strip_prefix('.'))
-                    .and_then(|n| n.strip_suffix(".tmp"))
-                    .and_then(|n| n.split_once('.'))
-                    .is_some_and(|(pid, counter)| number(pid) && number(counter))
-            })
+        || [ANSWERS, LOOK, BEFORE, NEW, ASIDE].iter().any(|file| {
+            name.strip_prefix('.')
+                .and_then(|n| n.strip_prefix(file))
+                .and_then(|n| n.strip_prefix('.'))
+                .and_then(|n| n.strip_suffix(".tmp"))
+                .and_then(|n| n.split_once('.'))
+                .is_some_and(|(pid, counter)| number(pid) && number(counter))
+        })
 }
 
 fn open_lock(path: &Path) -> Result<File, Error> {
@@ -534,13 +482,6 @@ mod tests {
         Some(Answer::Text(s.into()))
     }
 
-    fn line(s: &str) -> Drawn {
-        Drawn {
-            text: s.into(),
-            strokes: vec![vec![[1.5, 2.0], [3.0, 4.25]], vec![[7.0, 8.0]]],
-        }
-    }
-
     fn names(hand: &HandFolder) -> Vec<String> {
         let mut names: Vec<_> = fs::read_dir(&hand.dir)
             .unwrap()
@@ -563,7 +504,6 @@ mod tests {
     fn an_account_without_a_folder_is_empty_and_reading_creates_nothing() {
         let (data, hand) = setup();
         assert!(hand.answers().unwrap().is_empty());
-        assert!(hand.drawn().unwrap().is_empty());
         assert!(hand.look().unwrap().is_none());
         assert!(hand.model().unwrap().is_none());
         assert!(!hand.has_model());
@@ -580,13 +520,28 @@ mod tests {
         drop(hand.lock().unwrap());
         assert_eq!(names(&hand), [LOCK]);
         assert!(!hand.has_stored().unwrap());
-        // A temp file that a kill left behind holds a line too.
-        for name in [ANSWERS, DRAWN, LOOK, MINE, BEFORE, ".drawn.json.1.2.tmp"] {
+        // A temp file that a kill left behind holds an answer too.
+        for name in [ANSWERS, LOOK, MINE, BEFORE, ".answers.json.1.2.tmp"] {
             fs::write(hand.path(name), "damaged").unwrap();
             assert!(hand.has_stored().unwrap(), "{name}");
             fs::remove_file(hand.path(name)).unwrap();
         }
         assert!(!hand.has_stored().unwrap());
+    }
+
+    /// A test version before the first release kept drawn lines in this file.
+    #[test]
+    fn a_file_that_is_not_known_is_left_alone_and_goes_with_the_delete() {
+        let (_data, hand) = setup();
+        hand.claim().unwrap();
+        let old = hand.path("drawn.json");
+        fs::write(&old, SECRET).unwrap();
+        assert!(hand.has_stored().unwrap());
+        hand.answer("a", text("b")).unwrap();
+        assert_eq!(hand.answers().unwrap().len(), 1);
+        assert_eq!(fs::read(&old).unwrap(), SECRET.as_bytes());
+        hand.delete().unwrap();
+        assert!(!hand.dir.exists());
     }
 
     #[test]
@@ -608,7 +563,6 @@ mod tests {
             fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
         }
         hand.answer("a", text("b")).unwrap();
-        hand.add_drawn(line("c")).unwrap();
         hand.save_look(&json!({"slant": 1})).unwrap();
         hand.keep_model(b"one").unwrap();
         hand.keep_model(b"two").unwrap();
@@ -618,7 +572,7 @@ mod tests {
         assert_eq!(mode(&root.join(LOCK)), 0o600);
         assert_eq!(
             names(&hand),
-            [LOCK, ANSWERS, BEFORE, DRAWN, LOOK, MINE].map(String::from)
+            [LOCK, ANSWERS, BEFORE, LOOK, MINE].map(String::from)
         );
         for name in names(&hand) {
             assert_eq!(mode(&hand.path(&name)), 0o600, "{name}");
@@ -642,8 +596,6 @@ mod tests {
         hand.answer("two", Some(Answer::LeaveOut)).unwrap();
         hand.answer("three", text("gone")).unwrap();
         hand.answer("three", None).unwrap();
-        hand.add_drawn(line("first")).unwrap();
-        hand.add_drawn(line("second")).unwrap();
         hand.save_look(&json!({"slant": 1})).unwrap();
 
         let again = HandFolder::at(data.path(), "anna").unwrap();
@@ -651,7 +603,6 @@ mod tests {
         assert_eq!(answers.len(), 2);
         assert_eq!(answers["one"], Answer::Text("hello".into()));
         assert_eq!(answers["two"], Answer::LeaveOut);
-        assert_eq!(again.drawn().unwrap(), [line("first"), line("second")]);
         assert_eq!(again.look().unwrap(), Some(json!({"slant": 1})));
 
         let on_disk: serde_json::Value =
@@ -676,13 +627,10 @@ mod tests {
             (newer, true),
         ] {
             fs::write(hand.path(ANSWERS), &bytes).unwrap();
-            fs::write(hand.path(DRAWN), &bytes).unwrap();
             for e in [
                 hand.answers().unwrap_err(),
                 hand.answer("b", text("c")).unwrap_err(),
                 hand.answer("b", None).unwrap_err(),
-                hand.drawn().unwrap_err(),
-                hand.add_drawn(line("c")).unwrap_err(),
             ] {
                 assert_eq!(matches!(e, Error::Version { .. }), is_version);
                 assert_eq!(matches!(e, Error::Damaged { .. }), !is_version);
@@ -691,25 +639,14 @@ mod tests {
                 assert!(!shown.contains("walrus"));
             }
             assert_eq!(fs::read(hand.path(ANSWERS)).unwrap(), bytes.as_bytes());
-            assert_eq!(fs::read(hand.path(DRAWN)).unwrap(), bytes.as_bytes());
         }
     }
 
     #[test]
-    fn a_point_that_is_no_number_is_refused() {
-        let (_data, hand) = setup();
-        hand.add_drawn(line("good")).unwrap();
-        let mut bad = line("bad");
-        bad.strokes[1][0][1] = f64::NAN;
-        assert!(matches!(hand.add_drawn(bad), Err(Error::Point)));
-        assert_eq!(hand.drawn().unwrap(), [line("good")]);
-    }
-
-    #[test]
-    fn debug_output_shows_only_counts() {
+    fn debug_output_shows_only_the_count() {
         assert_eq!(
-            format!("{:?} {:?}", Answer::Text(SECRET.into()), line(SECRET)),
-            "Text(13 characters) Drawn(13 characters, 2 strokes)"
+            format!("{:?}", Answer::Text(SECRET.into())),
+            "Text(13 characters)"
         );
     }
 
@@ -744,7 +681,6 @@ mod tests {
     fn foreign(dir: &Path) {
         fs::create_dir_all(dir).unwrap();
         fs::write(dir.join(ANSWERS), r#"{"version":1,"answers":{}}"#).unwrap();
-        fs::write(dir.join(DRAWN), r#"{"version":1,"lines":[]}"#).unwrap();
         fs::write(dir.join(LOOK), r#"{"version":1,"look":1}"#).unwrap();
         fs::write(dir.join(MINE), b"not ours").unwrap();
         fs::write(dir.join(BEFORE), b"not ours before").unwrap();
@@ -803,7 +739,6 @@ mod tests {
             let (_data, hand, target, link) = linked(root_is_link);
             let start = snapshot(&target);
             assert_symlink(hand.answer("a", text("b")), &link);
-            assert_symlink(hand.add_drawn(line("a")), &link);
             assert_symlink(hand.save_look(&json!(2)), &link);
             assert_symlink(hand.keep_model(b"new"), &link);
             assert_symlink(hand.swap_models(), &link);
@@ -828,7 +763,6 @@ mod tests {
         for root_is_link in [true, false] {
             let (_data, hand, _target, link) = linked(root_is_link);
             assert_symlink(hand.answers(), &link);
-            assert_symlink(hand.drawn(), &link);
             assert_symlink(hand.look(), &link);
             assert_symlink(hand.model(), &link);
             assert!(!hand.has_model());
@@ -976,13 +910,11 @@ mod tests {
                     let hand = HandFolder::at(data, "anna").unwrap();
                     for i in 0..5 {
                         hand.answer(&format!("{t}-{i}"), text("x")).unwrap();
-                        hand.add_drawn(line("y")).unwrap();
                     }
                 });
             }
         });
         assert_eq!(hand.answers().unwrap().len(), 20);
-        assert_eq!(hand.drawn().unwrap().len(), 20);
     }
 
     #[test]
@@ -1006,11 +938,10 @@ mod tests {
     }
 
     /// All writes of a process, by name.
-    fn writes(hand: &HandFolder) -> [(&'static str, Result<(), Error>); 7] {
+    fn writes(hand: &HandFolder) -> [(&'static str, Result<(), Error>); 6] {
         [
             ("answer", hand.answer("a", text("b"))),
             ("take back", hand.answer("a", None)),
-            ("draw", hand.add_drawn(line("c"))),
             ("look", hand.save_look(&json!(1))),
             ("model", hand.keep_model(b"old")),
             ("swap", hand.swap_models()),

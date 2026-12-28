@@ -6,7 +6,6 @@ import {
   HAND_PROGRESS_EVENT,
   handAnswer,
   handDelete,
-  handDraw,
   handExport,
   type HandFailed,
   type HandJob,
@@ -23,19 +22,18 @@ import {
   handSwap,
   handWrite,
   type HandWritten,
-  type Stroke,
 } from "./api";
-import { answered, type Counted, createDrawing, HAND_TEXT, takenBack, unfinished } from "./hand";
+import { answered, type Counted, HAND_TEXT, takenBack } from "./hand";
 
 // What the Handwriting page knows, and its commands. It lives as long as the settings window,
-// so a page change loses nothing. The lines, samples and drawings are private: they are only
+// so a page change loses nothing. The lines and samples are private: they are only
 // here, in the memory of the window, and are forgotten with a delete and for another account.
 //
 // The state is read when the page opens, after a failed step, after an error, and when a step
-// ends while an answer or a drawn line is saved, never on a timer. The answers are counted here.
+// ends while an answer is saved, never on a timer. The answers are counted here.
 
 /** Where an error shows: at its step or its control. */
-export type HandPlace = HandJob | "ask" | "practice" | "draw" | "write" | "export" | "swap" | "delete";
+export type HandPlace = HandJob | "ask" | "practice" | "write" | "export" | "swap" | "delete";
 
 interface Undo {
   line: HandLine;
@@ -57,16 +55,9 @@ class Hand {
   saving = $state(false);
   /** The answers since the last look, the last one at the end. */
   undo = $state.raw<Undo[]>([]);
-  /** The sentences to copy, once the person asked for them, and the one to write here. */
+  /** The sentences to copy, once the person asked for them. */
   sentences = $state.raw<string[] | null>(null);
-  sentenceAt = $state(0);
   finding = $state(false);
-  /** What is written here and not saved yet. */
-  strokes = $state.raw<Stroke[]>([]);
-  /** A drawn line is being saved. */
-  savingLine = $state(false);
-  /** The drawn lines that were saved since the window opened. */
-  drawn = $state(0);
   /** The numbers of the model in use. Only known until the app quits, and null when another
    * model can be in use. */
   learned = $state.raw<HandLearned | null>(null);
@@ -91,8 +82,7 @@ let epoch = 0;
 /** The last read of the state, and whether it still runs. An older one is dropped. */
 let lastRead = 0;
 let reading = false;
-/** Counts the answers and drawn lines that were sent, also the failed ones: they can be saved
- * all the same. */
+/** Counts the answers that were sent, also the failed ones: they can be saved all the same. */
 let answers = 0;
 /** `answers` at the start of the step that runs. */
 let answersAtStart = 0;
@@ -104,9 +94,6 @@ let seed = 0;
 const SENTENCES = 10;
 /** Counts the reads of the sentences. An older one is dropped. */
 let finds = 0;
-const drawing = createDrawing();
-/** The sentences of the drawn lines, in the order they were saved. */
-let written: string[] = [];
 
 function reset(): void {
   hand.state = null;
@@ -116,12 +103,7 @@ function reset(): void {
   hand.draft = "";
   hand.undo = [];
   hand.sentences = null;
-  hand.sentenceAt = 0;
   hand.finding = false;
-  drawing.clear();
-  hand.strokes = [];
-  hand.savingLine = false;
-  hand.drawn = 0;
   hand.learned = null;
   hand.learnEnd = null;
   hand.sample = null;
@@ -133,7 +115,6 @@ function reset(): void {
   epoch += 1;
   writes += 1;
   finds += 1;
-  written = [];
   hand.saving = false;
   readAfterSave = false;
 }
@@ -371,26 +352,15 @@ export async function undo(): Promise<void> {
   });
 }
 
-/** The sentence to write here; undefined while more are read. */
-export const sentence = (): string | undefined => hand.sentences?.[hand.sentenceAt];
-
-/** Reads the sentences to copy. A sentence that is being written stays the one to write. */
+/** Reads the sentences to copy. */
 export async function practise(): Promise<void> {
   if (hand.deleting) return;
   const mine = (finds += 1);
-  // Not again: the last one, and those that are saved while this read runs.
-  const from = Math.max(0, written.length - 1);
   hand.finding = true;
   setProblem("practice", null);
   try {
-    // More than are shown, as some are left out.
-    const found = await handPractice(2 * SENTENCES);
-    if (mine !== finds) return;
-    const now = hand.strokes.length > 0 ? sentence() : undefined;
-    const not = [now, ...written.slice(from)];
-    const others = found.sentences.filter((one) => !not.includes(one));
-    hand.sentences = (now === undefined ? others : [now, ...others]).slice(0, SENTENCES);
-    hand.sentenceAt = 0;
+    const found = await handPractice(SENTENCES);
+    if (mine === finds) hand.sentences = found.sentences;
   } catch (error) {
     if (mine !== finds) return;
     setProblem("practice", failure(error));
@@ -398,54 +368,6 @@ export async function practise(): Promise<void> {
   } finally {
     if (mine === finds) hand.finding = false;
   }
-}
-
-/** Nothing changes the drawing while it is saved or deleted. */
-function draw(change: () => void): void {
-  if (hand.savingLine || hand.deleting) return;
-  change();
-  hand.strokes = drawing.strokes();
-}
-
-export const penDown = (points: Stroke) =>
-  draw(() => points.forEach(([x, y], i) => (i === 0 ? drawing.down(x, y) : drawing.move(x, y))));
-
-export const penMove = (points: Stroke) => draw(() => points.forEach(([x, y]) => drawing.move(x, y)));
-
-export function penUp(): void {
-  drawing.up();
-  hand.strokes = drawing.strokes();
-}
-
-export const undoStroke = () => draw(drawing.undo);
-export const clearDrawing = () => draw(drawing.clear);
-
-/** Saves the drawn line and goes on with another sentence. */
-export async function next(): Promise<void> {
-  const text = sentence();
-  if (text === undefined || hand.savingLine || hand.deleting) return;
-  penUp();
-  if (unfinished(text, hand.strokes)) return;
-  const mine = epoch;
-  hand.savingLine = true;
-  await run("draw", async () => {
-    try {
-      await handDraw(text, hand.strokes);
-    } finally {
-      if (mine === epoch) answers += 1;
-    }
-    if (mine !== epoch) return;
-    drawing.clear();
-    hand.strokes = [];
-    hand.drawn += 1;
-    written.push(text);
-    hand.sentenceAt += 1;
-    if (hand.state) hand.state = { ...hand.state, stored: true };
-    // The state that is being read can be from before the line.
-    if (reading) void read();
-    if (sentence() === undefined) void practise();
-  });
-  if (mine === epoch) hand.savingLine = false;
 }
 
 /** Writes `text` in the own hand, each time in another way. */

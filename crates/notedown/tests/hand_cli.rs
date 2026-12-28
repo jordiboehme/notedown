@@ -250,17 +250,24 @@ mod hand {
         assert_eq!(status(data), nothing());
     }
 
+    /// A test version before the first release kept drawn lines in this file.
     #[test]
-    fn a_drawn_line_alone_is_stored_until_the_delete() {
-        let (data, _) = setup();
+    fn an_old_file_with_drawn_lines_is_ignored_until_the_delete() {
+        let (data, hand) = setup();
         let data = data.path();
-        let drawn = json!({"text": SECRET, "strokes": [[[1, 2]]]});
-        ask(data, &["draw"], &drawn);
-        let mut only_drawn = nothing();
-        only_drawn["stored"] = json!(true);
-        assert_eq!(status(data), only_drawn);
+        hand.claim().unwrap();
+        add_note(data);
+        let old = data.join("hand/me/drawn.json");
+        std::fs::write(&old, SECRET).unwrap();
+        let mut only_old = nothing();
+        only_old["stored"] = json!(true);
+        assert_eq!(status(data), only_old);
+        ask(data, &["practice", "--count", "1"], &json!(null));
+        ask(data, &["answer"], &json!({"id": "a", "text": "b"}));
+        assert!(old.exists());
         ask(data, &["delete"], &json!(null));
         assert_eq!(status(data), nothing());
+        assert!(!old.exists());
     }
 
     #[test]
@@ -276,25 +283,12 @@ mod hand {
                 "answer",
                 json!({"id": "a", "text": SECRET, "leaveOut": true}).to_string(),
             ),
-            (
-                "draw",
-                format!(r#"{{"text": "{SECRET}", "strokes": [[[1e999, 1]]]}}"#),
-            ),
-            (
-                "draw",
-                json!({"text": SECRET, "strokes": [[[null, 1]]]}).to_string(),
-            ),
-            (
-                "draw",
-                json!({"text": SECRET, "strokes": [[[1]]]}).to_string(),
-            ),
             ("write", json!({"text": SECRET, "seed": -1}).to_string()),
         ] {
             let out = run(data.path(), &[action], &input);
             refused(&out, "the input is not valid");
         }
         assert!(hand.answers().unwrap().is_empty());
-        assert!(hand.drawn().unwrap().is_empty());
     }
 
     #[test]
@@ -314,21 +308,15 @@ mod hand {
 
     #[test]
     fn practice_is_for_the_letters_that_are_missing() {
-        let (data, hand) = setup();
+        let (data, _) = setup();
         let data = data.path();
-        // The note has at least 15 "j", the drawn line as many "q".
+        // The note has at least 15 "j".
         add_note(data);
-        let drawn = json!({"text": "q".repeat(15), "strokes": [[[1.25, 2], [3, 4]]]});
-        assert_eq!(ask(data, &["draw"], &drawn), json!({"ok": true}));
-        assert_eq!(
-            hand.drawn().unwrap()[0].strokes,
-            [[[1.25, 2.0], [3.0, 4.0]]]
-        );
 
         let found = ask(data, &["practice", "--count", "3"], &json!(null));
         assert_eq!(found["sentences"].as_array().unwrap().len(), 3);
         let rare = found["rare"].as_str().unwrap();
-        for (letter, wanted) in [('j', false), ('q', false), ('z', true), ('J', true)] {
+        for (letter, wanted) in [('j', false), ('q', true), ('z', true), ('J', true)] {
             assert_eq!(rare.contains(letter), wanted, "{letter} in {rare}");
         }
     }
@@ -482,26 +470,23 @@ mod hand {
         let accounts = notedown_cloud::auth::Accounts::new(data.path());
         let journal = notedown_cloud::journal::Journal::open(data.path()).unwrap();
         let answer = json!({"id": "a", "text": SECRET});
-        let drawn = json!({"text": SECRET, "strokes": [[[1, 2]]]});
-        for (action, input) in [("answer", &answer), ("draw", &drawn)] {
-            // It waits for its input.
-            let mut child = start(data.path(), &[action]);
-            let started = std::time::Instant::now();
-            while !data.path().join("hand/me/.lock").exists() {
-                assert!(child.try_wait().unwrap().is_none(), "{action} ended");
-                assert!(started.elapsed().as_secs() < 60, "{action} claims nothing");
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            accounts.remove("me", &journal).unwrap();
-            accounts.create("me", "me@example.org", "secret").unwrap();
-            write_stdin(&mut child, input.to_string().as_bytes());
-            let out = child.wait_with_output().unwrap();
-            refused(
-                &out,
-                "The handwriting data was deleted meanwhile. Nothing was saved.",
-            );
-            assert!(!data.path().join("hand/me").exists(), "{action}");
+        // It waits for its input.
+        let mut child = start(data.path(), &["answer"]);
+        let started = std::time::Instant::now();
+        while !data.path().join("hand/me/.lock").exists() {
+            assert!(child.try_wait().unwrap().is_none(), "it ended");
+            assert!(started.elapsed().as_secs() < 60, "it claims nothing");
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        accounts.remove("me", &journal).unwrap();
+        accounts.create("me", "me@example.org", "secret").unwrap();
+        write_stdin(&mut child, answer.to_string().as_bytes());
+        let out = child.wait_with_output().unwrap();
+        refused(
+            &out,
+            "The handwriting data was deleted meanwhile. Nothing was saved.",
+        );
+        assert!(!data.path().join("hand/me").exists());
         assert!(!hand.has_stored().unwrap());
     }
 

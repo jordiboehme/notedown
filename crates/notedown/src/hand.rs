@@ -12,7 +12,7 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
-use notedown_hand::{Answer, Collected, Control, Drawn, Error, HandFolder, Look, Model, Stroke};
+use notedown_hand::{Answer, Collected, Control, Error, HandFolder, Look, Model, Stroke};
 use notedown_pipeline::mcp::resolve_account;
 use notedown_pipeline::setup::{Setup, local_accounts};
 use notedown_pipeline::store::TextStore;
@@ -59,15 +59,13 @@ enum HandAction {
         #[arg(long, value_name = "N")]
         count: usize,
     },
-    /// Add a line that was drawn with a pen. stdin: {"text", "strokes"}
-    Draw,
     /// Learn the hand from the good lines. Takes minutes
     Learn,
     /// Write a line in the own hand. stdin: {"text", "seed"}
     Write,
     /// Use the model before the last learning again
     Swap,
-    /// Delete the answers, the drawn lines and the models of the account
+    /// Delete the answers and the models of the account
     Delete,
 }
 
@@ -316,9 +314,9 @@ impl Account {
         self.claim()?;
         let mut progress = Progress::start();
         let lines = self.lines_up_to(0.5, &mut progress)?;
-        let (answers, drawn) = (self.hand.answers()?, self.hand.drawn()?);
+        let answers = self.hand.answers()?;
         let look = progress.follow(0.5, |control| {
-            notedown_hand::look(&base, &lines, &answers, &drawn, control)
+            notedown_hand::look(&base, &lines, &answers, control)
         })?;
         let mut look = LookJson::from(look);
         self.hand.save_look(&serde_json::to_value(&look)?)?;
@@ -334,13 +332,13 @@ impl Account {
         let base = notedown_hand::load_base()?;
         let mut progress = Progress::start();
         let lines = self.lines_up_to(0.05, &mut progress)?;
-        let (answers, drawn) = (self.hand.answers()?, self.hand.drawn()?);
+        let answers = self.hand.answers()?;
         // Another one each time: with the same seed a failed learning fails again.
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| time.as_nanos() as u64);
         let (model, went) = progress.follow(0.05, |control| {
-            notedown_hand::learn(&base, &lines, &answers, &drawn, seed, control)
+            notedown_hand::learn(&base, &lines, &answers, seed, control)
         })?;
         self.hand.keep_model(&model.to_bytes())?;
         Ok(json!({ "learned": {
@@ -350,8 +348,8 @@ impl Account {
 
     fn practice(&self, count: usize) -> Result<Value> {
         let lines = self.lines(&mut |_, _| {})?;
-        let (answers, drawn) = (self.hand.answers()?, self.hand.drawn()?);
-        let (sentences, rare) = notedown_hand::practice(&lines, &answers, &drawn, count);
+        let answers = self.hand.answers()?;
+        let (sentences, rare) = notedown_hand::practice(&lines, &answers, count);
         let rare: String = rare.into_iter().collect();
         Ok(json!({ "sentences": sentences, "rare": rare }))
     }
@@ -443,12 +441,6 @@ fn run(args: HandArgs) -> Result<()> {
             ok
         }
         HandAction::Practice { count } => open(data)?.practice(count)?,
-        HandAction::Draw => {
-            let account = writer(data)?;
-            let line: Drawn = input()?;
-            account.hand.add_drawn(line)?;
-            ok
-        }
         HandAction::Learn => open(data)?.learn()?,
         HandAction::Write => open(data)?.write(&input()?)?,
         HandAction::Swap => {

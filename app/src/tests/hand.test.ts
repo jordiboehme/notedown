@@ -22,7 +22,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 
-const { HAND_TEXT, answered, createDrawing, createPen, handRows, penPoints, svgPath, takenBack, unfinished } = await import("../settings/hand");
+const { HAND_TEXT, answered, handRows, svgPath, takenBack } = await import("../settings/hand");
 const store = await import("../settings/handState.svelte");
 const { hand } = store;
 const HandwritingPage = (await import("../settings/pages/HandwritingPage.svelte")).default;
@@ -135,257 +135,6 @@ describe("svgPath", () => {
   });
 });
 
-describe("createDrawing", () => {
-  const drawn = (...points: [number, number][]) => {
-    const drawing = createDrawing();
-    points.forEach(([x, y], i) => (i === 0 ? drawing.down(x, y) : drawing.move(x, y)));
-    return drawing;
-  };
-
-  it("keeps two strokes apart, in the order of the pen", () => {
-    const drawing = drawn([10.5, 20.25], [11, 21]);
-    drawing.up();
-    drawing.down(3, 4);
-    drawing.move(5, 6);
-    drawing.up();
-    expect(drawing.strokes()).toEqual([
-      [
-        [10.5, 20.25],
-        [11, 21],
-      ],
-      [
-        [3, 4],
-        [5, 6],
-      ],
-    ]);
-  });
-
-  it("shows the stroke while the pen is down, and what was given out stays as it is", () => {
-    const drawing = drawn([1, 1]);
-    const seen = drawing.strokes();
-    drawing.move(2, 2);
-    expect(seen).toEqual([[[1, 1]]]);
-    expect(drawing.strokes()).toEqual([
-      [
-        [1, 1],
-        [2, 2],
-      ],
-    ]);
-  });
-
-  it("drops a point that is equal to the one before, not one that comes back later", () => {
-    expect(drawn([1, 1], [1, 1], [2, 1], [2, 1], [1, 1]).strokes()).toEqual([
-      [
-        [1, 1],
-        [2, 1],
-        [1, 1],
-      ],
-    ]);
-  });
-
-  it("a dot is a stroke", () => {
-    const drawing = drawn([1, 1]);
-    drawing.up();
-    expect(drawing.strokes()).toEqual([[[1, 1]]]);
-  });
-
-  it("a move without the pen down does nothing", () => {
-    const drawing = createDrawing();
-    drawing.move(1, 1);
-    expect(drawing.strokes()).toEqual([]);
-    drawing.down(1, 1);
-    drawing.up();
-    drawing.move(9, 9);
-    drawing.up();
-    expect(drawing.strokes()).toEqual([[[1, 1]]]);
-  });
-
-  it("drops points that are no numbers", () => {
-    const drawing = drawn([NaN, 1], [1, 1], [Infinity, 2], [2, -Infinity], [3, 3]);
-    drawing.up();
-    expect(drawing.strokes()).toEqual([
-      [
-        [1, 1],
-        [3, 3],
-      ],
-    ]);
-    drawing.down(NaN, NaN);
-    drawing.up();
-    expect(drawing.strokes()).toHaveLength(1);
-  });
-
-  it("Undo removes the last stroke, also one that is not done", () => {
-    const drawing = drawn([1, 1]);
-    drawing.up();
-    drawing.down(2, 2);
-    drawing.undo();
-    drawing.move(3, 3);
-    expect(drawing.strokes()).toEqual([[[1, 1]]]);
-    drawing.undo();
-    drawing.undo();
-    expect(drawing.strokes()).toEqual([]);
-  });
-
-  it("Clear removes all of them", () => {
-    const drawing = drawn([1, 1]);
-    drawing.up();
-    drawing.down(2, 2);
-    drawing.clear();
-    drawing.move(3, 3);
-    expect(drawing.strokes()).toEqual([]);
-  });
-});
-
-describe("penPoints", () => {
-  const at = (clientX: number, clientY: number) => ({ clientX, clientY });
-
-  it("gives all points of a fast pen, from the corner of the area", () => {
-    const event = { ...at(30, 40), getCoalescedEvents: () => [at(20.5, 30.25), at(30, 40)] };
-    expect(penPoints(event, { left: 10, top: 20 })).toEqual([
-      [10.5, 10.25],
-      [20, 20],
-    ]);
-  });
-
-  it("gives the point of the event when there is no more", () => {
-    const corner = { left: -5, top: 0 };
-    expect(penPoints(at(1, 2), corner)).toEqual([[6, 2]]);
-    expect(penPoints({ ...at(1, 2), getCoalescedEvents: () => [] }, corner)).toEqual([[6, 2]]);
-  });
-});
-
-describe("createPen", () => {
-  const corner = { left: 0, top: 0 };
-  /** A pointer event at (n, n). The main button is down unless `change` says else. */
-  const at = (n: number, change: object = {}) => ({
-    clientX: n,
-    clientY: n,
-    pointerId: 1,
-    button: 0,
-    buttons: 1,
-    ctrlKey: false,
-    ...change,
-  });
-  const hover = { button: -1, buttons: 0 };
-  const dots = (...places: number[]): Stroke => places.map((n) => [n, n]);
-
-  function setup() {
-    const drawing = createDrawing();
-    const pen = createPen({
-      down: (points) => points.forEach(([x, y], i) => (i === 0 ? drawing.down(x, y) : drawing.move(x, y))),
-      move: (points) => points.forEach(([x, y]) => drawing.move(x, y)),
-      up: drawing.up,
-    });
-    return { pen, drawing };
-  }
-
-  it("writes from the press to the release", () => {
-    const { pen, drawing } = setup();
-    expect(pen.down(at(1), corner)).toBe(true);
-    expect(pen.move(at(2, { button: -1 }), corner)).toBe(true);
-    pen.end(at(2, { buttons: 0 }));
-    pen.move(at(3, hover), corner);
-    pen.down(at(4), corner);
-    expect(drawing.strokes()).toEqual([dots(1, 2), dots(4)]);
-  });
-
-  it("a lost release: hover moves are no ink, and the pointer is given free", () => {
-    const { pen, drawing } = setup();
-    pen.down(at(1), corner);
-    pen.move(at(2), corner);
-    expect(pen.move(at(3, hover), corner)).toBe(false);
-    pen.move(at(4, hover), corner);
-    // Also when a button is down again that was not pressed here.
-    pen.move(at(5), corner);
-    expect(drawing.strokes()).toEqual([dots(1, 2)]);
-  });
-
-  it("a lost release: the next press starts a new stroke", () => {
-    const { pen, drawing } = setup();
-    pen.down(at(1), corner);
-    pen.move(at(2), corner);
-    expect(pen.down(at(8), corner)).toBe(true);
-    pen.move(at(9), corner);
-    expect(drawing.strokes()).toEqual([dots(1, 2), dots(8, 9)]);
-  });
-
-  it("a second pointer does not disturb the stroke", () => {
-    const { pen, drawing } = setup();
-    const other = { pointerId: 2 };
-    pen.down(at(1), corner);
-    expect(pen.down(at(50, other), corner)).toBe(false);
-    pen.move(at(51, other), corner);
-    pen.move(at(52, { ...other, ...hover }), corner);
-    pen.end(at(52, other));
-    pen.move(at(2), corner);
-    expect(drawing.strokes()).toEqual([dots(1, 2)]);
-  });
-
-  it("a lost release: the pen can come back with another id", () => {
-    const { pen, drawing } = setup();
-    pen.down(at(1, { pointerType: "pen" }), corner);
-    pen.move(at(2, { pointerType: "pen" }), corner);
-    expect(pen.down(at(8, { pointerType: "pen", pointerId: 2 }), corner)).toBe(true);
-    pen.move(at(9, { pointerType: "pen", pointerId: 2 }), corner);
-    expect(drawing.strokes()).toEqual([dots(1, 2), dots(8, 9)]);
-  });
-
-  it("a hand on the paper does not disturb the pen, and a second finger not the first", () => {
-    for (const first of ["pen", "touch"]) {
-      const { pen, drawing } = setup();
-      pen.down(at(1, { pointerType: first }), corner);
-      expect(pen.down(at(50, { pointerType: "touch", pointerId: 2 }), corner)).toBe(false);
-      pen.move(at(2, { pointerType: first }), corner);
-      expect(drawing.strokes()).toEqual([dots(1, 2)]);
-    }
-  });
-
-  it("a pointercancel ends the stroke", () => {
-    const { pen, drawing } = setup();
-    pen.down(at(1), corner);
-    pen.end({ pointerId: 1 });
-    pen.move(at(2), corner);
-    expect(drawing.strokes()).toEqual([dots(1)]);
-  });
-
-  it("a right click during a stroke does not end it, the release of the main button does", () => {
-    const { pen, drawing } = setup();
-    pen.down(at(1), corner);
-    // The second button comes as a move, and as a press in some web views.
-    pen.move(at(2, { button: 2, buttons: 3 }), corner);
-    expect(pen.down(at(2, { button: 2, buttons: 3 }), corner)).toBe(false);
-    pen.move(at(3, { button: -1, buttons: 3 }), corner);
-    pen.move(at(4, { button: 0, buttons: 2 }), corner);
-    pen.move(at(5, { button: -1, buttons: 2 }), corner);
-    expect(drawing.strokes()).toEqual([dots(1, 2, 3)]);
-  });
-
-  it("a Ctrl-click and another button draw nothing, and end a stroke whose release was lost", () => {
-    for (const press of [{ ctrlKey: true }, { button: 2, buttons: 2 }]) {
-      const { pen, drawing } = setup();
-      expect(pen.down(at(1, press), corner)).toBe(false);
-      pen.move(at(2, press), corner);
-      expect(drawing.strokes()).toEqual([]);
-      pen.down(at(3), corner);
-      expect(pen.down(at(4, press), corner)).toBe(false);
-      pen.move(at(5), corner);
-      expect(drawing.strokes()).toEqual([dots(3)]);
-    }
-  });
-});
-
-describe("unfinished", () => {
-  /** One stroke of `n` points. */
-  const ink = (n: number): Stroke[] => [Array.from({ length: n }, (_, x) => [x, 0])];
-
-  it("needs 3 points for each letter, without the spaces", () => {
-    expect(unfinished("ab cd", ink(11))).toBe(true);
-    expect(unfinished("ab cd", ink(12))).toBe(false);
-    expect(unfinished("ab cd", [...ink(6), ...ink(6)])).toBe(false);
-    expect(unfinished("ab cd", [])).toBe(true);
-  });
-});
-
 describe("handRows", () => {
   it("not logged in: only the reason", () => {
     const rows = handRows(view({ state: null, unread: "Log in first.", loggedIn: false }));
@@ -434,7 +183,7 @@ describe("handRows", () => {
     expect([rows.base, rows.learn, rows.result, rows.remove]).toEqual(Array(4).fill(false));
   });
 
-  it("only drawn lines, no look and no model: they can be deleted", () => {
+  it("no look and no model, but something is stored: it can be deleted", () => {
     for (const base of [true, false]) {
       expect(handRows(view({ state: state({ base, look: null }) })).remove).toBe(true);
     }
@@ -515,10 +264,6 @@ describe("the texts", () => {
       "You need 1 more good line. Go through the lines to look at, or copy some practice sentences.",
     );
     expect(HAND_TEXT.missing(2, false)).toBe("You need 2 more good lines. Copy some practice sentences.");
-    expect(HAND_TEXT.drawn(1)).toBe(
-      "1 line saved in this visit. The numbers on this page change after the next Look for Lines.",
-    );
-    expect(HAND_TEXT.drawn(2)).toMatch(/^2 lines saved in this visit\. /);
     expect(HAND_TEXT.rare("JQ4")).toBe("Sentences with letters that are still rare in your lines: J Q 4");
     expect(HAND_TEXT.copy).toBe(
       "Copy these into any note, one sentence per line. After the next sync and OCR, press Look for Lines again.",
@@ -540,10 +285,10 @@ describe("the texts", () => {
 
   it("hold no long dash", () => {
     const sources = import.meta.glob<string>(
-      ["../settings/hand.ts", "../settings/handState.svelte.ts", "../settings/**/{Hand*,DrawArea}.svelte"],
+      ["../settings/hand.ts", "../settings/handState.svelte.ts", "../settings/**/Hand*.svelte"],
       { query: "?raw", import: "default", eager: true },
     );
-    expect(Object.keys(sources).length).toBe(8);
+    expect(Object.keys(sources).length).toBe(7);
     for (const [path, source] of Object.entries(sources)) expect(source, path).not.toMatch(/[–—]/);
   });
 });
@@ -985,55 +730,13 @@ describe("Delete", () => {
 describe("the practice", () => {
   const sentences = ["ab", "cd", "ef"];
   const found = { sentences, rare: "JQ" };
-  /** Draws enough for a sentence of two letters. */
-  function drawSome() {
-    store.penDown([[1, 2]]);
-    store.penMove([1, 2, 3, 4, 5].map((n) => [n + 1.5, n]));
-    store.penUp();
-  }
-  const ink: Stroke[] = [[[1, 2], ...[1, 2, 3, 4, 5].map((n): [number, number] => [n + 1.5, n])]];
 
-  async function openPractice(now = state(), more: Record<string, unknown> = {}) {
-    await open(now, { hand_practice: found, ...more });
-    await store.practise();
-    calls.length = 0;
-  }
-
-  it("shows 10 sentences, also when one is left out", async () => {
-    const many = Array.from({ length: 30 }, (_, n) => String.fromCharCode(97 + n) + "x");
-    await openPractice(state(), { hand_practice: (args: Args) => ({ sentences: many.slice(0, args?.count as number), rare: "" }) });
-    expect(hand.sentences).toEqual(many.slice(0, 10));
-    drawSome();
-    await store.next();
-    await store.practise();
-    expect(hand.sentences).toEqual(many.slice(1, 11));
-    // The one that is being written counts too.
-    drawSome();
-    await store.practise();
-    expect(hand.sentences).toEqual(["bx", ...many.slice(2, 11)]);
-  });
-
-  it("sentences that were saved during a read do not come back with it", async () => {
-    await openPractice();
-    const slow = later<typeof found>();
-    answers.hand_practice = () => slow.promise;
-    const reading = store.practise();
-    for (let n = 0; n < 2; n += 1) {
-      drawSome();
-      await store.next();
-    }
-    slow.end({ sentences: ["ab", "cd", "gh"], rare: "" });
-    await reading;
-    expect(hand.sentences).toEqual(["gh"]);
-  });
-
-  it("asks for sentences only when the person wants them", async () => {
+  it("asks for 10 sentences, and only when the person wants them", async () => {
     await open(state(), { hand_practice: found });
     expect(sent("hand_practice")).toEqual([]);
     await store.practise();
-    expect(sent("hand_practice")).toEqual([{ count: 20 }]);
+    expect(sent("hand_practice")).toEqual([{ count: 10 }]);
     expect(hand.sentences).toEqual(sentences);
-    expect(store.sentence()).toBe("ab");
   });
 
   it("says why there are no sentences", async () => {
@@ -1044,82 +747,13 @@ describe("the practice", () => {
     expect(hand.finding).toBe(false);
   });
 
-  it("Next saves the strokes with exactly the sentence and shows another one", async () => {
-    await openPractice();
-    drawSome();
-    expect(hand.strokes).toEqual(ink);
-    await store.next();
-    expect(sent("hand_draw")).toEqual([{ text: "ab", strokes: ink }]);
-    expect(store.sentence()).toBe("cd");
-    expect(hand.strokes).toEqual([]);
-    expect(hand.drawn).toBe(1);
-    // The numbers change with a new look, the state is not asked for.
-    expect(sent("hand_status")).toEqual([]);
-  });
-
-  it("Next does nothing for a line that is not finished", async () => {
-    await openPractice();
-    store.penDown([[1, 2]]);
-    store.penUp();
-    await store.next();
-    expect(calls).toEqual([]);
-    expect(hand.strokes).toEqual([[[1, 2]]]);
-  });
-
-  it("a save that fails keeps the drawing and the sentence and says why", async () => {
-    await openPractice(state(), { hand_draw: refuse("The disk is full.") });
-    drawSome();
-    await store.next();
-    await settle();
-    expect(hand.problems).toEqual({ draw: "The disk is full." });
-    expect(hand.strokes).toEqual(ink);
-    expect(store.sentence()).toBe("ab");
-    expect(hand.drawn).toBe(0);
-    answers.hand_draw = null;
-    await store.next();
-    expect(hand.problems).toEqual({});
-    expect(hand.drawn).toBe(1);
-  });
-
-  it("while a line is saved the pen, Undo, Clear and a second Next do nothing", async () => {
-    await openPractice();
-    const slow = later<null>();
-    answers.hand_draw = () => slow.promise;
-    drawSome();
-    const saving = store.next();
-    drawSome();
-    store.undoStroke();
-    store.clearDrawing();
-    await store.next();
-    expect(hand.strokes).toEqual(ink);
-    slow.end(null);
-    await saving;
-    expect(sent("hand_draw")).toHaveLength(1);
-    expect(store.sentence()).toBe("cd");
-  });
-
-  it("after the last sentence it asks for more and does not show the same one again", async () => {
-    await openPractice(state(), { hand_practice: { sentences: ["ab"], rare: "" } });
-    answers.hand_practice = { sentences: ["ab", "gh"], rare: "" };
-    drawSome();
-    await store.next();
-    await settle();
-    expect(sent("hand_practice")).toHaveLength(1);
-    expect(store.sentence()).toBe("gh");
-  });
-
-  it("a new look brings new sentences, but the one that is being written stays", async () => {
-    await openPractice();
-    answers.hand_practice = { sentences: ["gh", "ab"], rare: "" };
-    drawSome();
+  it("a new look brings new sentences", async () => {
+    await open(state(), { hand_practice: found });
+    await store.practise();
+    answers.hand_practice = { sentences: ["gh"], rare: "" };
     event("hand-done", { job: "look", status: state(), learned: null });
     await settle();
-    expect(hand.sentences).toEqual(["ab", "gh"]);
-    expect(hand.strokes).toEqual(ink);
-    store.clearDrawing();
-    event("hand-done", { job: "look", status: state(), learned: null });
-    await settle();
-    expect(store.sentence()).toBe("gh");
+    expect(hand.sentences).toEqual(["gh"]);
   });
 
   it("a new look reads no sentences that nobody asked for", async () => {
@@ -1129,63 +763,32 @@ describe("the practice", () => {
     expect(sent("hand_practice")).toEqual([]);
   });
 
-  it("a saved line can be deleted at once, without a look and a model", async () => {
-    await openPractice(state({ look: null, stored: false }));
-    drawSome();
-    await store.next();
-    expect(handRows(view({ state: hand.state })).remove).toBe(true);
-  });
-
-  it("an old state of a step that ends after the save is read again", async () => {
-    const old = state({ look: null, stored: false });
-    await openPractice(old);
-    await store.start("pull");
-    drawSome();
-    await store.next();
-    answers.hand_status = state({ look: null });
-    event("hand-done", { job: "pull", status: old, learned: null });
-    await settle();
-    expect(hand.state?.stored).toBe(true);
-    expect(sent("hand_status")).toHaveLength(1);
-  });
-
-  it("a delete blocks the pen and takes the drawing and the sentences with it", async () => {
-    await openPractice();
-    drawSome();
+  it("a delete takes the sentences with it, and none are read meanwhile", async () => {
+    await open(state(), { hand_practice: found });
+    await store.practise();
     const gone = later<HandState>();
     answers.hand_delete = () => gone.promise;
     const deleting = store.remove();
     calls.length = 0;
-    drawSome();
-    store.undoStroke();
-    store.clearDrawing();
-    await store.next();
     await store.practise();
     expect(calls).toEqual([]);
-    expect(hand.strokes).toEqual(ink);
     gone.end(state({ look: null, stored: false }));
     await deleting;
-    expect(hand.strokes).toEqual([]);
     expect(hand.sentences).toBe(null);
-    expect(hand.drawn).toBe(0);
   });
 
-  it("another account gets nothing of the drawing, also when the save ends late", async () => {
-    await openPractice();
-    const slow = later<null>();
-    answers.hand_draw = () => slow.promise;
-    drawSome();
-    const saving = store.next();
+  it("another account gets no sentences of the one before, also when they come late", async () => {
+    await open(state(), { hand_practice: found });
+    await store.practise();
+    const slow = later<typeof found>();
+    answers.hand_practice = () => slow.promise;
+    const reading = store.practise();
     await store.openHand("someone else");
-    expect(hand.strokes).toEqual([]);
     expect(hand.sentences).toBe(null);
-    slow.end(null);
-    await saving;
-    expect(hand.drawn).toBe(0);
-    expect(hand.savingLine).toBe(false);
-    // A new stroke does not go on with the old ones.
-    store.penMove([[5, 5]]);
-    expect(hand.strokes).toEqual([]);
+    slow.end(found);
+    await reading;
+    expect(hand.sentences).toBe(null);
+    expect(hand.finding).toBe(false);
   });
 });
 
@@ -1279,19 +882,13 @@ describe("the page", () => {
     expect(html).toContain("Show Sentences");
   });
 
-  it("shows the sentences to copy, and a drawing that is not saved yet comes first", async () => {
+  it("shows the hint and the sentences in place of the button, and the hint can take the focus", async () => {
     await open(state(), { hand_practice: { sentences: ["ab", "cd"], rare: "JQ" } });
     await store.practise();
-    let html = body();
-    expect(html).toContain(HAND_TEXT.copy);
+    const html = body();
+    expect(html).toMatch(/<p tabindex="-1"[^>]*>Copy these into any note, /);
     expect(html).toMatch(/<li[^>]*>ab<\/li>\s*<li[^>]*>cd<\/li>/);
-    store.penDown([[1, 2]]);
-    store.penUp();
-    html = body();
-    expect(html).not.toContain(HAND_TEXT.copy);
-    expect(html).toContain('d="M1 2L1 2"');
-    expect(html).toMatch(/<button[^>]*disabled[^>]*>Next<\/button>/);
-    expect(html).toMatch(/<button(?![^>]*disabled)[^>]*>Undo<\/button>\s*<button(?![^>]*disabled)[^>]*>Clear<\/button>/);
+    expect(html).not.toContain("Show Sentences");
   });
 
   it("Right is off for an empty text", async () => {
@@ -1342,8 +939,6 @@ describe("the page", () => {
     await open(state({ model: true, before: true }), { hand_practice: { sentences: ["ab"], rare: "" } });
     await store.right();
     await store.practise();
-    store.penDown([[1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7]]);
-    store.penUp();
     hand.deleting = true;
     const controls = body().match(/<(button|input)\b[^>]*>/g) ?? [];
     hand.deleting = false;

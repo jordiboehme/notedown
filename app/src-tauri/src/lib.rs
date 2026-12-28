@@ -293,7 +293,6 @@ pub fn run() {
             commands::hand_stop,
             commands::hand_answer,
             commands::hand_practice,
-            commands::hand_draw,
             commands::hand_write,
             commands::hand_swap,
             commands::hand_delete,
@@ -1004,7 +1003,7 @@ mod tests {
         names.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    const SETTINGS_ONLY: [&str; 59] = [
+    const SETTINGS_ONLY: [&str; 58] = [
         "get_config",
         "set_mode",
         "set_start_view",
@@ -1030,7 +1029,6 @@ mod tests {
         "hand_stop",
         "hand_answer",
         "hand_practice",
-        "hand_draw",
         "hand_write",
         "hand_swap",
         "hand_delete",
@@ -1194,7 +1192,7 @@ mod tests {
     #[test]
     fn the_handler_list_is_the_manifest() {
         assert_eq!(handler_commands(), manifest_commands());
-        assert_eq!(handler_commands().len(), 97);
+        assert_eq!(handler_commands().len(), 96);
     }
 
     #[test]
@@ -1234,7 +1232,6 @@ mod tests {
             "hand_stop",
             "hand_answer",
             "hand_practice",
-            "hand_draw",
             "hand_write",
             "hand_swap",
             "hand_delete",

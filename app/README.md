@@ -129,8 +129,7 @@ Notedown can learn the handwriting of the account from its notes. The page goes 
 2. Look for Lines. It finds the written lines in the notes that the OCR has read, and Gargot checks
    if the text fits the ink. 50 good lines are needed.
 3. Look at the unsure lines: correct the text, leave the line out or skip it.
-4. Practice: sentences with the letters that are still rare. Copy them into any note, or write them
-   on the page with a pen, a tablet or the trackpad.
+4. Practice: sentences with the letters that are still rare. Copy them into any note.
 5. Learn My Handwriting. It takes about 10 minutes on an M5 and needs up to 1.4 GB of memory.
 6. Try a line, export the model or go back to the one before.
 

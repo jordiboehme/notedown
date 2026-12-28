@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use gargot::train::{LearnOptions, Learned, Sample, Verdict, rare_letters};
 use gargot::{Control, Model, Options, WrittenLine};
 
-use crate::ink::bounds;
-use crate::{Answer, Collected, Drawn, Error, Line, Stroke, known, sentences};
+use crate::{Answer, Collected, Error, Line, known, sentences};
 
 /// So many good lines are needed to learn. Gargot has the same limit.
 pub const ENOUGH: usize = 50;
@@ -15,7 +14,7 @@ pub const ENOUGH: usize = 50;
 const NAME: &str = "my hand";
 
 /// What the lines are good for. `good`, `ask` and `left_out` together are all lines of the
-/// notes and all drawn ones.
+/// notes.
 #[derive(Debug)]
 pub struct Look {
     /// The lines to learn from.
@@ -30,7 +29,7 @@ pub struct Look {
     pub unreadable: usize,
     /// As in [`Collected`].
     pub landscape: usize,
-    /// The lines that were read as a practice sentence, and the drawn ones.
+    /// The lines that were read as a practice sentence.
     pub practice: usize,
     /// The letters and digits that the good lines hold too few times.
     pub rare: Vec<char>,
@@ -47,30 +46,25 @@ pub struct Went {
     pub words: usize,
 }
 
-/// The samples for Gargot: first those of the notes, then the drawn ones.
+/// The samples for Gargot.
 struct Samples<'a> {
     list: Vec<Sample>,
-    /// The lines of the first samples. The samples after them are drawn.
+    /// The line of each sample.
     lines: Vec<&'a Line>,
     /// The lines that the person left out. They have no sample.
     left_out: usize,
-    /// How many samples have a practice sentence or are drawn.
+    /// How many samples have a practice sentence.
     practice: usize,
 }
 
 /// A line that the person left out gives no sample. An answer wins over a practice sentence,
-/// and both are checked, as are drawn lines. Gargot needs one unit for all: the drawn lines are
-/// scaled together, so that their median height is that of the notes.
-fn samples<'a>(
-    lines: &'a [Line],
-    answers: &BTreeMap<String, Answer>,
-    drawn: &[Drawn],
-) -> Samples<'a> {
+/// and both are checked.
+fn samples<'a>(lines: &'a [Line], answers: &BTreeMap<String, Answer>) -> Samples<'a> {
     let mut found = Samples {
         list: Vec::new(),
         lines: Vec::new(),
         left_out: 0,
-        practice: drawn.len(),
+        practice: 0,
     };
     for line in lines {
         let (text, checked) = match answers.get(&line.id) {
@@ -91,37 +85,7 @@ fn samples<'a>(
         found.list.push(sample);
         found.lines.push(line);
     }
-    let notes = median(found.list.iter().filter_map(|s| height(&s.strokes)));
-    let own = median(drawn.iter().filter_map(|d| height(&d.strokes)));
-    let scale = match (notes, own) {
-        (Some(notes), Some(own)) => notes / own,
-        _ => 1.0,
-    };
-    for line in drawn {
-        let mut strokes = line.strokes.clone();
-        for v in strokes.iter_mut().flatten().flatten() {
-            *v *= scale;
-        }
-        let sample = Sample::new(&line.text[..], strokes).checked(true);
-        found.list.push(sample);
-    }
     found
-}
-
-/// From the top to the bottom of a line. `None` when it is flat or empty.
-fn height(strokes: &[Stroke]) -> Option<f64> {
-    let (top, bottom) = strokes
-        .iter()
-        .filter_map(bounds)
-        .map(|b| (b[1], b[3]))
-        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
-    (bottom > top).then_some(bottom - top)
-}
-
-fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
-    let mut values: Vec<f64> = values.collect();
-    values.sort_by(f64::total_cmp);
-    values.get(values.len() / 2).copied()
 }
 
 /// Judge all lines. `control` shows how far it is and stops it.
@@ -129,19 +93,18 @@ pub fn look(
     base: &Model,
     lines: &Collected,
     answers: &BTreeMap<String, Answer>,
-    drawn: &[Drawn],
     control: &Control,
 ) -> Result<Look, Error> {
-    let samples = samples(&lines.lines, answers, drawn);
+    let samples = samples(&lines.lines, answers);
     let options = LearnOptions::default().threads(threads());
     let judged = base.judge(&samples.list, &options, control)?;
     let (mut good, mut ask, mut left_out) = (Vec::new(), Vec::new(), samples.left_out);
-    for (i, (sample, judged)) in samples.list.into_iter().zip(judged).enumerate() {
-        match (judged.verdict, samples.lines.get(i)) {
-            (Verdict::Use, _) => good.push(sample),
-            // Only a line of the notes without an answer: all others are checked, and Gargot
-            // never asks about those.
-            (Verdict::Ask, Some(line)) => ask.push(Line::clone(line)),
+    for ((sample, line), judged) in samples.list.into_iter().zip(samples.lines).zip(judged) {
+        match judged.verdict {
+            Verdict::Use => good.push(sample),
+            // Only a line without an answer: all others are checked, and Gargot never asks
+            // about those.
+            Verdict::Ask => ask.push(line.clone()),
             _ => left_out += 1,
         }
     }
@@ -166,11 +129,10 @@ pub fn learn(
     base: &Model,
     lines: &Collected,
     answers: &BTreeMap<String, Answer>,
-    drawn: &[Drawn],
     seed: u64,
     control: &Control,
 ) -> Result<(Model, Went), Error> {
-    let samples = samples(&lines.lines, answers, drawn);
+    let samples = samples(&lines.lines, answers);
     let options = LearnOptions::default().seed(seed).threads(threads());
     let Learned { model, report, .. } = base.learn(NAME, &samples.list, &options, control)?;
     let went = Went {
@@ -186,10 +148,9 @@ pub fn learn(
 pub fn practice(
     lines: &Collected,
     answers: &BTreeMap<String, Answer>,
-    drawn: &[Drawn],
     count: usize,
 ) -> (Vec<&'static str>, Vec<char>) {
-    let have = samples(&lines.lines, answers, drawn).list;
+    let have = samples(&lines.lines, answers).list;
     (sentences(&have, count), rare_letters(&have))
 }
 
@@ -212,7 +173,7 @@ pub(crate) mod tests {
     use gargot::train::TrainError;
 
     use super::*;
-    use crate::line_id;
+    use crate::{Stroke, line_id};
 
     /// A tiny model with random weights that knows only " abc.". It is tests/fixtures/tiny.fchw
     /// of Gargot (https://github.com/jordiboehme/gargot, same author, MPL-2.0), made by its
@@ -244,11 +205,6 @@ pub(crate) mod tests {
         }
     }
 
-    fn drawn(text: &str, strokes: Vec<Stroke>) -> Drawn {
-        let text = text.into();
-        Drawn { text, strokes }
-    }
-
     fn collected(lines: Vec<Line>) -> Collected {
         Collected {
             lines,
@@ -265,10 +221,6 @@ pub(crate) mod tests {
         Answer::Text(text.into())
     }
 
-    fn height_of(sample: &Sample) -> f64 {
-        height(&sample.strokes).unwrap()
-    }
-
     #[test]
     fn answers_change_the_samples() {
         let lines = [
@@ -280,7 +232,7 @@ pub(crate) mod tests {
             (&lines[1], Answer::LeaveOut),
             (&lines[2], text("read wrong")),
         ]);
-        let found = samples(&lines, &answers, &[]);
+        let found = samples(&lines, &answers);
         assert_eq!(found.left_out, 1);
         assert_eq!(found.practice, 0);
         assert_eq!(
@@ -306,7 +258,7 @@ pub(crate) mod tests {
         ];
         // An answer wins.
         let answers = answers([(&lines[1], text("my own")), (&lines[2], Answer::LeaveOut)]);
-        let found = samples(&lines, &answers, &[]);
+        let found = samples(&lines, &answers);
         assert_eq!(found.practice, 1);
         assert_eq!(found.left_out, 1);
         let texts: Vec<(&str, bool)> = found
@@ -315,54 +267,6 @@ pub(crate) mod tests {
             .map(|s| (&s.text[..], s.checked))
             .collect();
         assert_eq!(texts, [(sentence, true), ("my own", true)]);
-    }
-
-    #[test]
-    fn drawn_lines_get_the_size_of_the_notes() {
-        // Medians 30 and 100. The line that is left out does not count.
-        let lines = [
-            line("one", ink(40, 30.0, 0.0)),
-            line("two", ink(40, 20.0, 1.0)),
-            line("three", ink(40, 90.0, 2.0)),
-            line("four", ink(40, 1.0, 3.0)),
-        ];
-        let answers = answers([(&lines[3], Answer::LeaveOut)]);
-        let own = [
-            drawn("small", ink(40, 50.0, 0.0)),
-            drawn("usual", ink(40, 100.0, 0.0)),
-            drawn("large", ink(40, 200.0, 0.0)),
-        ];
-        let found = samples(&lines, &answers, &own);
-        assert_eq!(found.lines.len(), 3);
-        assert_eq!(found.practice, 3);
-        assert_eq!(height_of(&found.list[2]), 90.0);
-        let scaled = &found.list[3..];
-        assert!(scaled.iter().all(|s| s.checked));
-        assert_eq!(scaled[1].text, "usual");
-        for (sample, wanted) in scaled.iter().zip([15.0, 30.0, 60.0]) {
-            assert!((height_of(sample) - wanted).abs() < 1e-9);
-        }
-        // The width shrinks with the height.
-        let width = |s: &[Stroke]| s[1].last().unwrap()[0] - s[0][0][0];
-        let ratio = width(&scaled[1].strokes) / width(&own[1].strokes);
-        assert!((ratio - 0.3).abs() < 1e-9);
-    }
-
-    #[test]
-    fn drawn_lines_keep_their_size_when_there_is_none_to_match() {
-        let own = [drawn("mine", ink(40, 100.0, 0.0))];
-        // No line, and a flat one.
-        for lines in [vec![], vec![line("flat", ink(40, 0.0, 0.0))]] {
-            let found = samples(&lines, &BTreeMap::new(), &own);
-            assert_eq!(found.list.last().unwrap().strokes, own[0].strokes);
-        }
-        // A drawn line without a height.
-        let lines = [line("note", ink(40, 30.0, 0.0))];
-        for strokes in [vec![], ink(40, 0.0, 0.0)] {
-            let own = [drawn("mine", strokes)];
-            let found = samples(&lines, &BTreeMap::new(), &own);
-            assert_eq!(found.list[1].strokes, own[0].strokes);
-        }
     }
 
     #[test]
@@ -387,10 +291,6 @@ pub(crate) mod tests {
             (&lines[6], text("")),
             (&lines[7], text("a")),
         ]);
-        let own = [
-            drawn("cab cab", ink(60, 90.0, 0.0)),
-            drawn("cab cab", ink(60, 90.0, 0.0)),
-        ];
         let found = Collected {
             lines,
             waiting: 4,
@@ -399,14 +299,14 @@ pub(crate) mod tests {
             ..Collected::default()
         };
         let control = Control::new();
-        let look = look(&tiny(), &found, &answers, &own, &control).unwrap();
+        let look = look(&tiny(), &found, &answers, &control).unwrap();
         assert_eq!(control.progress(), 1.0);
-        assert_eq!(look.good + look.ask.len() + look.left_out, 10);
+        assert_eq!(look.good + look.ask.len() + look.left_out, 8);
         // The first line alone has no sure verdict from random weights. The empty text and the
         // very short one are too short to learn from.
-        assert!((3..=4).contains(&look.good), "{look:?}");
+        assert!((1..=2).contains(&look.good), "{look:?}");
         assert!((6..=7).contains(&look.left_out), "{look:?}");
-        assert_eq!(look.practice, 3);
+        assert_eq!(look.practice, 1);
         assert_eq!((look.waiting, look.unreadable, look.landscape), (4, 5, 6));
     }
 
@@ -424,10 +324,10 @@ pub(crate) mod tests {
         }
         let answers = answers([(&lines[0], Answer::LeaveOut)]);
         let found = collected(lines);
-        let look = look(&tiny(), &found, &answers, &[], &Control::new()).unwrap();
+        let look = look(&tiny(), &found, &answers, &Control::new()).unwrap();
         assert_eq!((look.good, look.ask.len(), look.left_out), (0, 1, 2));
         // The first line has no sample: the places of the samples are not those of the lines.
-        let list = samples(&found.lines, &answers, &[]).list;
+        let list = samples(&found.lines, &answers).list;
         let options = LearnOptions::default();
         let judged = tiny().judge(&list, &options, &Control::new()).unwrap();
         let place = judged.iter().position(|j| j.verdict == Verdict::Ask);
@@ -448,7 +348,7 @@ pub(crate) mod tests {
         let mut lines = vec![line("zzzzzzzzzzzzzzzzzzzz", ink(60, 30.0, 0.0))];
         lines.push(line("abab", ink(400, 30.0, 1.0)));
         let answers = answers([(&lines[1], text(&"ab".repeat(15)))]);
-        let look = look(&tiny(), &collected(lines), &answers, &[], &Control::new()).unwrap();
+        let look = look(&tiny(), &collected(lines), &answers, &Control::new()).unwrap();
         assert_eq!(look.good, 1);
         assert!(!look.rare.contains(&'a') && !look.rare.contains(&'b'));
         // The line with it cannot be learned from.
@@ -466,12 +366,11 @@ pub(crate) mod tests {
             (&lines[1], Answer::LeaveOut),
             (&lines[2], text(&"z".repeat(15))),
         ]);
-        let own = [drawn(&"x".repeat(15), ink(60, 90.0, 0.0))];
-        let (chosen, rare) = practice(&collected(lines), &answers, &own, 3);
-        let have = ["j", "z", "x"].map(|s| Sample::new(s.repeat(15), vec![]));
+        let (chosen, rare) = practice(&collected(lines), &answers, 3);
+        let have = ["j", "z"].map(|s| Sample::new(s.repeat(15), vec![]));
         assert_eq!(chosen, sentences(&have, 3));
         assert_ne!(chosen, sentences(&[], 3));
-        for (letter, wanted) in [('j', false), ('z', false), ('x', false), ('q', true)] {
+        for (letter, wanted) in [('j', false), ('z', false), ('q', true)] {
             assert_eq!(rare.contains(&letter), wanted, "{letter}");
         }
     }
@@ -479,20 +378,25 @@ pub(crate) mod tests {
     #[test]
     fn look_works_without_lines() {
         let nothing = Collected::default();
-        let look = look(&tiny(), &nothing, &BTreeMap::new(), &[], &Control::new()).unwrap();
+        let look = look(&tiny(), &nothing, &BTreeMap::new(), &Control::new()).unwrap();
         assert_eq!((look.good, look.ask.len(), look.left_out), (0, 0, 0));
         assert_eq!(look.rare.len(), 62);
     }
 
     #[test]
     fn too_few_lines_are_not_enough() {
-        let own: Vec<Drawn> = (0..3)
-            .map(|i| drawn("abc cab", ink(60 + i, 30.0, 0.0)))
+        let mut lines: Vec<Line> = (0..3)
+            .map(|i| line("wrong", ink(60 + i, 30.0, 0.0)))
+            .collect();
+        let answers = lines
+            .iter()
+            .map(|line| (line.id.clone(), text("abc cab")))
             .collect();
         // Not a word of this line may be in the error.
-        let found = collected(vec![line("secret", ink(60, 30.0, 0.0))]);
+        lines.push(line("secret", ink(70, 30.0, 0.0)));
+        let found = collected(lines);
         let control = Control::new();
-        let e = learn(&tiny(), &found, &BTreeMap::new(), &own, 1, &control).unwrap_err();
+        let e = learn(&tiny(), &found, &answers, 1, &control).unwrap_err();
         assert!(matches!(e, Error::TooFew { good: 3 }), "{e:?}");
         assert_eq!(e.to_string(), "3 good lines are there, 50 are needed.");
         assert!(!format!("{e:?}").contains("secret"));
@@ -504,9 +408,9 @@ pub(crate) mod tests {
         let control = Control::new();
         control.cancel();
         let none = BTreeMap::new();
-        let looked = look(&tiny(), &found, &none, &[], &control);
+        let looked = look(&tiny(), &found, &none, &control);
         assert!(matches!(looked, Err(Error::Stopped)));
-        let learned = learn(&tiny(), &found, &none, &[], 1, &control);
+        let learned = learn(&tiny(), &found, &none, 1, &control);
         assert!(matches!(learned, Err(Error::Stopped)));
     }
 
@@ -574,7 +478,7 @@ pub(crate) mod tests {
         println!("80 lines written after {:?}", started.elapsed());
         let found = collected(lines);
         let control = Control::new();
-        let (model, went) = learn(&base, &found, &BTreeMap::new(), &[], 1, &control).unwrap();
+        let (model, went) = learn(&base, &found, &BTreeMap::new(), 1, &control).unwrap();
         println!("{went:?} after {:?}", started.elapsed());
         assert_eq!(control.progress(), 1.0);
         assert!(went.used >= ENOUGH);

@@ -188,7 +188,7 @@ export interface HandLook {
   /** Notes that could not be read. */
   unreadable: number;
   landscape: number;
-  /** Practice sentences and drawn lines. */
+  /** Practice sentences. */
   practice: number;
   /** The letters that the good lines hold too few times. */
   rare: string;
@@ -207,7 +207,7 @@ export interface HandState {
   look: HandLook | null;
   /** A learning runs, also one that the app did not start. */
   learning: boolean;
-  /** There is something to delete, for example only a drawn line. */
+  /** There is something to delete, for example only an answer. */
   stored: boolean;
   /** Why the look cannot be read, and what to do. The model and the delete still work. */
   problem: string | null;
@@ -367,13 +367,11 @@ export const handAnswer = (answer: { id: string; text?: string; leaveOut?: true 
 /** Sentences to copy by hand, for the letters that are still rare. Reads all notes. */
 export const handPractice = (count: number) =>
   invoke<{ sentences: string[]; rare: string }>("hand_practice", { count });
-/** Adds a line that was written here: exactly the text, in CSS pixels of one scale. */
-export const handDraw = (text: string, strokes: Stroke[]) => invoke<void>("hand_draw", { text, strokes });
 /** Writes a text in the own hand. Another seed writes it another way. */
 export const handWrite = (text: string, seed: number) => invoke<HandWritten>("hand_write", { text, seed });
 /** Uses the model before the last learning again. */
 export const handSwap = () => invoke<HandState>("hand_swap");
-/** Deletes the answers, the drawn lines and the models of the account. */
+/** Deletes the answers and the models of the account. */
 export const handDelete = () => invoke<HandState>("hand_delete");
 /** Asks where to save the model; answers the path, or null for Cancel. */
 export const handExport = () => invoke<string | null>("hand_export");

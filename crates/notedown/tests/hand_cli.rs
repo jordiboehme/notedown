@@ -408,7 +408,10 @@ mod hand {
         assert_eq!(status(data.path())["learning"], true);
         for action in ["learn", "delete"] {
             let out = run(data.path(), &[action], "");
-            refused(&out, "a learning of this account runs already");
+            refused(
+                &out,
+                "A learning of this account runs already. Wait until it is done or stop it.",
+            );
         }
         drop(lock);
         assert_eq!(status(data.path())["learning"], false);
@@ -456,7 +459,7 @@ mod hand {
         let data = data.path();
         refused(
             &run(data, &["swap"], ""),
-            "there is no model before this one",
+            "There is no model before this one. Learn again to get one.",
         );
         hand.keep_model(b"one").unwrap();
         hand.keep_model(b"two").unwrap();

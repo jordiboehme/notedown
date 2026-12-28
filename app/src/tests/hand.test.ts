@@ -1243,6 +1243,13 @@ describe("the page", () => {
     for (const not of ["Look for Lines", "Practice", "Learn My Handwriting", "Retry"]) expect(html).not.toContain(not);
   });
 
+  it("says at the export that the model is private and for non-commercial use", async () => {
+    await open(state({ model: true }));
+    const html = body();
+    expect(html).toContain("It can imitate your handwriting, so keep it private.");
+    expect(html).toContain("It is for non-commercial use.");
+  });
+
   it("shows the terms with the download and nothing of the later steps", async () => {
     await open(state({ base: false, look: null }));
     const html = body();

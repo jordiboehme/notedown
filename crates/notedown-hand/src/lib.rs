@@ -61,9 +61,9 @@ pub enum Error {
     Slug,
     #[error("a drawn line has a point that is not a number, nothing was changed")]
     Point,
-    #[error("there is no model before this one")]
+    #[error("There is no model before this one. Learn again to get one.")]
     NoModelBefore,
-    #[error("a learning of this account runs already")]
+    #[error("A learning of this account runs already. Wait until it is done or stop it.")]
     Learning,
     #[error("{path}: the folder is a symlink, nothing was changed")]
     Symlink { path: std::path::PathBuf },

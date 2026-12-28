@@ -64,7 +64,7 @@ export const HAND_TEXT = {
   hardToRead: "This one is hard to read. Write it again for another try.",
   try: "Each time it looks a little different.",
   tryField: "Your own text",
-  export: "Saves the model as a file. It can imitate your handwriting, so keep it private.",
+  export: "Saves the model as a file. It can imitate your handwriting, so keep it private. It is for non-commercial use.",
   exported: (path: string) => `Saved to ${path}`,
   swap: "Two learnings can differ. The model in use is kept, so you can change back.",
   remove: "Removes all that Notedown learned from your handwriting.",

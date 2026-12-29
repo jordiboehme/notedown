@@ -4,7 +4,8 @@
 //! laid out text, the tree for VoiceOver. So egui never gets the password. The field edits a row of
 //! dots, and [`Secret`] makes the same change to the real text. The keys and the clipboard bring
 //! letters in events. Before the field reads the events, each letter goes to [`Secret`] and a
-//! stand-in takes its place, a character without a meaning that says which letter it was.
+//! stand-in takes its place, a character without a meaning that says which letter it was. The events
+//! of the keys that write these letters are taken away, too.
 //!
 //! What cannot be reached from here, because macOS, winit and eframe own it: the key events and the
 //! text of an input method before egui gets them, and the clipboard. Those copies are given back to
@@ -15,11 +16,12 @@ use std::ops::Range;
 
 use egui::accesskit::ActionData;
 use egui::text::CharIndex;
-use egui::{Event, Id, ImeEvent, Response, TextBuffer, Ui};
+use egui::{Event, Id, ImeEvent, Key, Modifiers, Response, TextBuffer, Ui};
 use notedown_app_core::login::Password;
 use zeroize::Zeroize;
 
 use super::field::Look;
+use super::{focus::id_of, text_menu};
 use crate::metrics;
 
 /// The text of a password field. It is not in `Debug`, and it is overwritten when it changes, when
@@ -53,6 +55,9 @@ impl fmt::Debug for Secret {
 
 /// A field for a password. It shows dots, nothing in it can be copied and there is no undo.
 ///
+/// Words are not to be seen from outside, so Option deletes and moves as Cmd does: up to the start or
+/// the end.
+///
 /// Line breaks do not go in, a password that is pasted often ends with one.
 pub fn password_field(ui: &mut Ui, name: &str, secret: &mut Secret) -> Response {
     let look = Look {
@@ -63,11 +68,19 @@ pub fn password_field(ui: &mut Ui, name: &str, secret: &mut Secret) -> Response 
         longest: usize::MAX,
         secret: true,
     };
-    let id = look.id(ui);
+    let id = id_of(ui, name);
     let hidden = &mut secret.0;
-    hidden.take_letters(ui, id);
-    let (output, response) = look.show(ui, hidden);
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    if focused {
+        clean_keys(ui, id);
+    }
+    hidden.take_letters(ui, id, focused);
+    let (output, response) = look.show(ui, id, hidden);
     hidden.arriving.zeroize();
+    if focused {
+        // A field drawn later can take the focus in this frame. The stand-ins are nothing for it.
+        ui.input_mut(|input| input.events.retain(|event| !brings_text(event)));
+    }
     // The history has only dots, and going back in it could not bring the letters back.
     // The state shares its history with the one that egui stored.
     let mut state = output.state;
@@ -95,8 +108,7 @@ const ROOM: usize = 128;
 
 impl Hidden {
     /// Takes the letters for the field `id` out of the events of this frame.
-    fn take_letters(&mut self, ui: &Ui, id: Id) {
-        let focused = ui.memory(|memory| memory.has_focus(id));
+    fn take_letters(&mut self, ui: &Ui, id: Id, focused: bool) {
         ui.input_mut(|input| {
             let mut count = 0;
             for event in &mut input.events {
@@ -113,6 +125,9 @@ impl Hidden {
             // egui keeps the events a second time, as they came.
             for event in &mut input.raw.events {
                 each_text(event, id, focused, Zeroize::zeroize);
+            }
+            if focused {
+                input.raw.events.retain(|event| !brings_text(event));
             }
         });
     }
@@ -171,6 +186,82 @@ impl Drop for Hidden {
     fn drop(&mut self) {
         self.wipe();
     }
+}
+
+/// Takes the keys that write letters out of the events of this frame, and those of undo: the history
+/// has only dots. The letters themselves come in events of their own.
+fn clean_keys(ui: &Ui, id: Id) {
+    // While the menu is open, Space chooses in it.
+    let menu = text_menu::is_open(ui, id);
+    let writes = |key: Key| writes(key) && !(menu && key == Key::Space);
+    let keep = |event: &mut Event| {
+        let Event::Key {
+            key,
+            pressed,
+            modifiers,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        let shortcut = modifiers.command || modifiers.ctrl;
+        if writes(*key) && !(shortcut && *pressed) {
+            return false;
+        }
+        if modifiers.command && matches!(key, Key::Z | Key::Y) {
+            return false;
+        }
+        if modifiers.ctrl && *key == Key::W {
+            // Deletes a word, and U deletes up to the start.
+            *key = Key::U;
+        }
+        let by_word = matches!(
+            key,
+            Key::Backspace | Key::Delete | Key::ArrowLeft | Key::ArrowRight
+        );
+        if by_word && modifiers.alt {
+            modifiers.alt = false;
+            *modifiers |= Modifiers::MAC_CMD | Modifiers::COMMAND;
+        }
+        true
+    };
+    ui.input_mut(|input| {
+        input.events.retain_mut(keep);
+        input.raw.events.retain_mut(keep);
+        input.keys_down.retain(|key| !writes(*key));
+    });
+}
+
+/// Whether the key writes a letter, a digit or a sign.
+fn writes(key: Key) -> bool {
+    // The names of letters and digits are the only ones with one character.
+    key.name().len() == 1
+        || matches!(
+            key,
+            Key::Space
+                | Key::Colon
+                | Key::Comma
+                | Key::Backslash
+                | Key::Slash
+                | Key::Pipe
+                | Key::Questionmark
+                | Key::Exclamationmark
+                | Key::OpenBracket
+                | Key::CloseBracket
+                | Key::OpenCurlyBracket
+                | Key::CloseCurlyBracket
+                | Key::Backtick
+                | Key::Minus
+                | Key::Period
+                | Key::Plus
+                | Key::Equals
+                | Key::Semicolon
+                | Key::Quote
+        )
+}
+
+fn brings_text(event: &Event) -> bool {
+    matches!(event, Event::Text(_) | Event::Paste(_) | Event::Ime(_))
 }
 
 /// Calls `f` with every text in `event` that would go into the field `id`.

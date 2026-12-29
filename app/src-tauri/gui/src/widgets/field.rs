@@ -1,10 +1,11 @@
 use egui::text::CCursorRange;
 use egui::{
-    Align2, CornerRadius, Frame, Id, Key, Margin, Response, Stroke, TextBuffer, TextEdit, Ui, pos2,
-    text_edit::TextEditOutput, vec2,
+    Align2, CornerRadius, Frame, Id, Key, Margin, Response, Sense, Stroke, TextBuffer, TextEdit,
+    Ui, UiBuilder, pos2, text_edit::TextEditOutput, vec2,
 };
 
-use super::{focus_ring, room, text_menu};
+use super::focus::id_of;
+use super::{focus_ring, one_line, room, text_menu, whole_text};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
@@ -62,7 +63,8 @@ impl<'a> TextField<'a> {
             longest: self.longest,
             secret: false,
         };
-        let (output, response) = look.show(ui, self.text);
+        let id = id_of(ui, self.name);
+        let (output, response) = look.show(ui, id, self.text);
         let cut = output.galley.size().x > output.text_clip_rect.width();
         if cut && !response.has_focus() {
             response.on_hover_text(self.text.as_str())
@@ -77,8 +79,40 @@ pub fn text_field(ui: &mut Ui, name: &str, text: &mut String) -> Response {
     TextField::new(name, text).show(ui)
 }
 
+/// A field with its name above it. `field` draws it and gets the name:
+/// `labelled(ui, "E-mail", |ui, name| text_field(ui, name, &mut email))`. A click on the name goes
+/// into the field.
+pub fn labelled(
+    ui: &mut Ui,
+    name: &str,
+    field: impl FnOnce(&mut Ui, &str) -> Response,
+) -> Response {
+    let builder = UiBuilder::new().id_salt(("labelled", name));
+    ui.scope_builder(builder, |ui| {
+        ui.spacing_mut().item_spacing.y = metrics::SPACE_6;
+        let p = theme::palette(ui);
+        let colour = if ui.is_enabled() { p.ink } else { p.muted };
+        let font = metrics::secondary();
+        let line = one_line(ui, name, font, colour, room(ui));
+        let (_, rect) = ui.allocate_space(line.size());
+        // Not a stop for Tab and nothing for VoiceOver: the field has the same name.
+        let label = ui.interact(rect, ui.scope_id().with("name"), Sense::CLICK);
+        ui.painter().galley(rect.min, line.clone(), colour);
+        let label = whole_text(label, &line, name);
+        let field = field(ui, name);
+        if label.clicked() && ui.is_enabled() {
+            field.request_focus();
+        }
+        field
+    })
+    .inner
+}
+
 /// Whether Return was pressed in the field. The field keeps the focus, so whoever made a mistake can
-/// go on typing. A form presses its main button then.
+/// go on typing.
+///
+/// This is for a field without a button, a new name for a folder for example. A form uses
+/// [`Button::on_return`](super::Button::on_return), which does nothing while the button is busy.
 pub fn entered(field: &Response) -> bool {
     field.has_focus() && field.ctx.input(|input| input.key_pressed(Key::Enter))
 }
@@ -94,13 +128,12 @@ pub(super) struct Look<'a> {
 }
 
 impl Look<'_> {
-    /// The id the field will have, for who needs it before the field is drawn.
-    pub fn id(&self, ui: &Ui) -> Id {
-        ui.scope_id().with(("field", self.name))
-    }
-
-    pub fn show(self, ui: &mut Ui, text: &mut dyn TextBuffer) -> (TextEditOutput, Response) {
-        let id = self.id(ui);
+    pub fn show(
+        self,
+        ui: &mut Ui,
+        id: Id,
+        text: &mut dyn TextBuffer,
+    ) -> (TextEditOutput, Response) {
         let access = if self.secret {
             text_menu::Access::Secret
         } else {
@@ -113,7 +146,7 @@ impl Look<'_> {
         let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
         let (ground, edge, colour) = if !enabled {
             (egui::Color32::TRANSPARENT, p.rule, p.muted)
-        } else if hovered || ui.memory(|memory| memory.has_focus(id)) {
+        } else if hovered && !ui.memory(|memory| memory.has_focus(id)) {
             (p.field, p.ink, p.ink)
         } else {
             (p.field, theme::edge(ui), p.ink)
@@ -134,7 +167,7 @@ impl Look<'_> {
                 bottom: 0,
             });
         let size = vec2(self.width.min(room(ui)), metrics::CONTROL);
-        let output = TextEdit::singleline(text)
+        let output = TextEdit::singleline(&mut *text)
             .id(id)
             .password(self.secret)
             .hint_text(self.hint)
@@ -158,7 +191,7 @@ impl Look<'_> {
         if menu.changed {
             response.mark_changed();
         }
-        text_menu::after(ui, &response, menu);
+        text_menu::after(ui, &response, text.as_str(), menu);
         (output, response)
     }
 }

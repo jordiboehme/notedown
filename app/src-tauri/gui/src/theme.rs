@@ -81,6 +81,8 @@ const SECOND: f32 = 0.82;
 /// How far a filled control goes towards the colour of its text, under the pointer and pressed.
 const HOVER: f32 = 0.14;
 const PRESSED: f32 = 0.24;
+/// The same for a chosen row, which is filled already.
+const HOVER_CHOSEN: f32 = 0.06;
 
 impl Palette {
     /// The names of `DESIGN.md` with their colours.
@@ -131,6 +133,11 @@ impl Palette {
         self.ink.lerp_to_gamma(self.background, PRESSED)
     }
 
+    /// The ground of a chosen row under the pointer.
+    pub fn tint_hover(&self) -> Color32 {
+        self.tint.lerp_to_gamma(self.ink, HOVER_CHOSEN)
+    }
+
     /// The ground of any other control while it is pressed. Under the pointer it is `tint`.
     pub fn tint_pressed(&self) -> Color32 {
         self.tint.lerp_to_gamma(self.ink, HOVER)
@@ -174,6 +181,7 @@ pub(crate) fn veil() -> Color32 {
 /// system.
 pub fn install(ctx: &Context) {
     fonts::install(ctx);
+    crate::widgets::install(ctx);
     for theme in [Theme::Light, Theme::Dark] {
         ctx.set_style_of(theme, style(theme));
     }

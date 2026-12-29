@@ -52,8 +52,8 @@ pub const PROGRESS: Vec2 = vec2(120.0, 6.0);
 /// The most height of a menu and of a box with code or a log. More of it scrolls.
 pub const MENU_MAX_H: f32 = 320.0;
 pub const CODE_MAX_H: f32 = 240.0;
-/// The share of a row that its control can take.
-pub const CONTROL_SHARE: f32 = 0.6;
+/// The most height of a box with notes, without its edge.
+pub const NOTES_MAX_H: f32 = 114.0;
 /// The least width of the text of a row. With less, the control goes below the text.
 pub const ROW_TEXT_MIN: f32 = 200.0;
 /// The width of a question or a form on top of a window, when the window has the room.

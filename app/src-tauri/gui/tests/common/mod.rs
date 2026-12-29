@@ -14,8 +14,10 @@ use std::collections::HashMap;
 
 use egui::epaint::{ClippedPrimitive, ImageData, Primitive, Vertex};
 use egui::{
-    Color32, TextureFilter, TextureId, TextureOptions, TexturesDelta, Theme, Ui, UiBuilder, Vec2,
+    Color32, Key, Modifiers, TextureFilter, TextureId, TextureOptions, TexturesDelta, Theme, Ui,
+    UiBuilder, Vec2, accesskit,
 };
+use egui_kittest::kittest::{NodeT, Queryable, by};
 use egui_kittest::{Harness, SnapshotResults, TestRenderer};
 use image::{Rgba, RgbaImage};
 
@@ -46,6 +48,26 @@ pub fn window<'a>(theme: Theme, size: Vec2, mut draw: impl FnMut(&mut Ui) + 'a) 
         });
     harness.run();
     harness
+}
+
+/// Presses a key and draws until nothing moves.
+pub fn press(window: &mut Harness<'_>, key: Key) {
+    window.key_press(key);
+    window.run();
+}
+
+/// Presses a key together with Cmd.
+pub fn cmd(window: &mut Harness<'_>, key: Key) {
+    window.key_press_modifiers(Modifiers::COMMAND, key);
+    window.run();
+}
+
+/// The name of what has the focus.
+pub fn focused(window: &Harness<'_>) -> Option<String> {
+    window
+        .query_all(by())
+        .find(|node| node.is_focused() && node.accesskit_node().role() != accesskit::Role::Window)
+        .and_then(|node| node.accesskit_node().label())
 }
 
 /// Compares the window in light and dark with `tests/pictures/<name>-light.png` and `-dark.png`.

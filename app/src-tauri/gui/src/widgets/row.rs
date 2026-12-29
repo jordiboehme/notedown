@@ -6,7 +6,8 @@ use egui::{
     RichText, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
-use super::{State, focus_ring, one_line, state_line, state_mark, whole_text};
+use super::focus::{id_of, id_of_row};
+use super::{State, focus_ring, one_line, place, state_line, state_mark, whole_text};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
@@ -50,6 +51,9 @@ fn short_path(path: &str) -> Option<String> {
 ///
 /// `control` puts its parts side by side, from left to right. When the window is narrow or the text
 /// large, the control goes below the text. Draw [`rule`] between two rows.
+///
+/// Two rows can have the same title. Rows of a list that gets shorter and longer, accounts for
+/// example, stand in `ui.push_id(key, ..)` each, so that every row keeps its focus.
 pub fn settings_row<'a, R>(
     ui: &mut Ui,
     title: &str,
@@ -58,10 +62,10 @@ pub fn settings_row<'a, R>(
 ) -> R {
     let line = line.into();
     let whole = ui.available_width();
-    let id = ui.scope_id().with(("row", title));
+    let id = id_of_row(ui, title);
     // The size of the control is known after it was drawn. When it is another one than the last
     // time, egui does this frame again before anybody sees it.
-    let known: Vec2 = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+    let (known, again): (Vec2, bool) = ui.data(|data| data.get_temp(id)).unwrap_or_default();
     let left_over = whole - known.x - metrics::SPACE_16;
     let beside = left_over >= metrics::ROW_TEXT_MIN;
     let words = Words::new(ui, title, line, if beside { left_over } else { whole });
@@ -85,19 +89,19 @@ pub fn settings_row<'a, R>(
     };
     words.show(ui, id, pos2(row.left(), text_top));
 
-    // The control may take its share of the row, however much it took the last time.
-    let room = if beside {
-        whole * metrics::CONTROL_SHARE
-    } else {
-        whole
-    };
+    // The control always gets the room of the whole row. So its size is the one it wants, and the
+    // place it had the last time changes nothing.
     let builder = UiBuilder::new()
         .id_salt(id)
-        .max_rect(Rect::from_min_size(place, vec2(room, known.y)));
+        .max_rect(Rect::from_min_size(place, vec2(whole, known.y)));
     let shown = ui.new_child(builder).horizontal(control);
     let size = shown.response.rect.size();
-    if (size - known).abs().max_elem() > metrics::LINE {
-        ui.data_mut(|data| data.insert_temp(id, size));
+    let other = (size - known).abs().max_elem() > metrics::LINE;
+    if other || again {
+        ui.data_mut(|data| data.insert_temp(id, (size, other)));
+    }
+    // Once is enough. A control with a new size in every frame would double them all.
+    if other && !again {
         ui.ctx()
             .request_discard("the control of a row has another size");
     }
@@ -216,9 +220,21 @@ pub fn footer(ui: &mut Ui, text: &str) {
     words(ui, text, metrics::small(), theme::palette(ui).muted);
 }
 
-/// Text that VoiceOver reads out when it changes: "Logging in", then "Logged in as ...".
-pub fn live_text(ui: &mut Ui, text: &str) {
-    let response = words(ui, text, metrics::secondary(), theme::palette(ui).muted);
+/// Text that VoiceOver reads out when it changes: "Logging in", then "Logged in as ...". `name` says
+/// which text it is and stays the same, nobody sees it. Draw it with an empty text too: VoiceOver
+/// has to know it before it changes.
+pub fn live_text(ui: &mut Ui, name: &str, text: &str) {
+    let id = id_of(ui, name);
+    let colour = theme::palette(ui).muted;
+    let width = ui.available_width();
+    let lines = ui.fonts_mut(|fonts| {
+        let text = text.to_owned();
+        fonts.layout(text, metrics::secondary(), colour, width)
+    });
+    let (_, rect) = ui.allocate_space(lines.size());
+    let response = ui.interact(rect, id, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    ui.painter().galley(rect.min, lines, colour);
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
 }
@@ -246,7 +262,7 @@ pub fn nav_row(
     selected: bool,
 ) -> Response {
     let size = vec2(ui.available_width(), metrics::ROW);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, response) = place(ui, text, size, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| {
         let name = match count {
@@ -262,6 +278,8 @@ pub fn nav_row(
     let hovered = response.hovered();
     let ground = if response.is_pointer_button_down_on() {
         p.tint_pressed()
+    } else if selected && hovered {
+        p.tint_hover()
     } else if selected || hovered {
         p.tint
     } else {

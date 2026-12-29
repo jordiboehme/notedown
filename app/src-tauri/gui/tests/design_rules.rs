@@ -19,6 +19,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "theme.rs",
+        "const HOVER_CHOSEN: f32 = 0.06",
+        "a share of a colour",
+    ),
+    (
+        "theme.rs",
         "disabled_alpha = 1.0",
         "a share, all of the colour",
     ),

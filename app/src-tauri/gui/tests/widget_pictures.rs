@@ -10,9 +10,9 @@ use egui_kittest::{Harness, SnapshotResults, try_image_snapshot};
 use notedown_gui::icons::Icon;
 use notedown_gui::widgets::{
     Answer, Button, Kind, Line, Secret, State, TextField, banner, button, code_box, drop_down,
-    footer, group_name, icon_button, link, menu_button, nav_row, page_title, password_field,
-    progress, question, question_in, rule, segmented, settings_row, sheet, state_line, switch,
-    text_field, tick_box,
+    footer, group_name, icon_button, labelled, link, menu_button, nav_row, notes_box, page_title,
+    password_field, progress, question, question_in, rule, segmented, settings_row, sheet,
+    state_line, switch, text_field, tick_box,
 };
 use notedown_gui::{metrics, theme};
 
@@ -53,7 +53,7 @@ const CONTROLS: [(&str, Draw); 17] = [
         drop_down(ui, "Free", &mut 0, &["After 5 minutes", "After 1 hour"]);
     }),
     ("Menu", |ui| {
-        _ = menu_button(ui, "Pause OCR", &["For 1 Hour"])
+        _ = menu_button(ui, "Pause OCR", "Pause OCR", &["For 1 Hour"])
     }),
     ("Choice", |ui| {
         segmented(ui, "Search in", &mut 0, &["Folder", "All"]);
@@ -145,7 +145,7 @@ fn every_control_in_every_state() {
 /// The rows of the approved picture 5, and the parts that have no states.
 #[test]
 fn a_page_of_the_settings() {
-    compare("widgets-page", vec2(780.0, 860.0), |ui| {
+    compare("widgets-page", vec2(780.0, 910.0), |ui| {
         ground(ui);
         let p = theme::palette(ui);
         let side = ui.max_rect().with_max_x(metrics::SETTINGS_SIDEBAR_W);
@@ -183,7 +183,7 @@ fn a_page_of_the_settings() {
             banner(ui, State::Waits, "The OCR waits until the import is done.");
             let line = "All pages are read. The last one took 9 seconds.";
             settings_row(ui, "Reading", line, |ui| {
-                menu_button(ui, "Pause OCR", &["For 1 Hour"]);
+                let _ = menu_button(ui, "Pause OCR", "Pause OCR", &["For 1 Hour"]);
             });
             rule(ui);
             let line = "The model leaves the memory when there is nothing to read.";
@@ -211,10 +211,16 @@ fn a_page_of_the_settings() {
             });
             code_box(ui, "Command", "brew install jordiboehme/tap/notedown");
             footer(ui, "Notedown runs this command for you when it can.");
+            let notes = "New: a page can be read again with another model.\n\n\
+                Fixed: a formula right after a Japanese sign was not found. The search did not \
+                find words with an accent when they were typed without one.\n\n\
+                Thanks to all who sent a page that was hard to read.\n\n\
+                The next version comes in spring.";
+            notes_box(ui, "Notes", notes);
             ui.add_space(16.0);
             let answers = [Answer::safe("Keep"), Answer::new("Forget", Kind::Danger)];
             let line = "The app forgets the login. The server keeps all notes.";
-            question_in(ui, "Forget this login?", line, &answers);
+            let _ = question_in(ui, "Forget this login?", line, &answers);
         });
     });
 }
@@ -273,7 +279,7 @@ fn cmd_a(window: &mut Harness<'_>) {
 /// What opens on top: a list, the menu of a text, a question and a form.
 #[test]
 fn what_opens_on_top_of_a_window() {
-    const HALF: Vec2 = vec2(400.0, 280.0);
+    const HALF: Vec2 = vec2(400.0, 300.0);
     let mut results = SnapshotResults::new();
     for (theme, ending) in THEMES {
         let mut list = window(theme, HALF, |ui| {
@@ -319,16 +325,18 @@ fn what_opens_on_top_of_a_window() {
                 Answer::safe("Cancel"),
                 Answer::new("Empty Bin", Kind::Danger),
             ];
-            question(ui.ctx(), "Empty the recycle bin?", line, &answers);
+            let _ = question(ui.ctx(), "Empty the recycle bin?", line, &answers);
         });
         asks.run();
 
         let (mut email, mut secret) = ("mia@example.com".to_owned(), Secret::default());
         let mut form = window(theme, HALF, move |ui| {
             page(ui, 20.0, |_| {});
-            sheet(ui.ctx(), "Log in", |ui| {
-                text_field(ui, "E-mail", &mut email);
-                password_field(ui, "Password", &mut secret);
+            let _ = sheet(ui.ctx(), "Log in", |ui| {
+                labelled(ui, "E-mail", |ui, name| text_field(ui, name, &mut email));
+                labelled(ui, "Password", |ui, name| {
+                    password_field(ui, name, &mut secret)
+                });
                 button(ui, "Log In", Kind::Main);
             });
         });

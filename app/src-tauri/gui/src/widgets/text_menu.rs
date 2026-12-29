@@ -1,13 +1,15 @@
 //! The menu of a right click in a text: Cut, Copy, Paste and Select All, as far as they apply.
 //!
 //! The text keeps the focus while the menu is open, so what is selected stays visible. The menu
-//! therefore takes its keys before the text is drawn.
+//! therefore takes its keys before the text is drawn, and typing does nothing until it is closed.
+
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use egui::accesskit::Role;
 use egui::text::{CCursor, CCursorRange};
 use egui::{
-    Id, Key, Popup, PopupCloseBehavior, PopupKind, Pos2, Response, Sense, TextBuffer, Ui, Vec2,
-    ViewportCommand, WidgetInfo, vec2,
+    Event, Id, Key, PointerButton, Popup, PopupCloseBehavior, PopupKind, Pos2, Response, Sense,
+    TextBuffer, Ui, Vec2, ViewportCommand, WidgetInfo, vec2,
 };
 
 use super::field::{select, selection};
@@ -75,7 +77,16 @@ pub(super) struct Before {
 struct Open {
     at: Pos2,
     range: CCursorRange,
+    /// The [`print`] of the text that `range` belongs to.
+    text: u64,
     marked: Option<usize>,
+}
+
+/// Tells whether a text is still the same one, without keeping it.
+fn print(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn menu_id(field: Id) -> Id {
@@ -98,6 +109,12 @@ pub(super) fn before(ui: &Ui, id: Id, text: &mut dyn TextBuffer, access: Access)
     let Some(mut open) = ctx.data(|data| data.get_temp::<Open>(menu)) else {
         return before;
     };
+    if open.text != print(text.as_str()) {
+        // Somebody else changed the text, so nobody knows what is selected now.
+        Popup::close_id(ctx, menu);
+        ctx.request_repaint();
+        return before;
+    }
     let actions = actions(access, text.as_str().is_empty(), !open.range.is_empty());
     let texts: Vec<&str> = actions.iter().map(|action| action.text()).collect();
 
@@ -114,8 +131,8 @@ pub(super) fn before(ui: &Ui, id: Id, text: &mut dyn TextBuffer, access: Access)
     let press = take_key(ctx, Key::Enter) | take_key(ctx, Key::Space);
     if press {
         chosen = open.marked;
-        take_space(ctx);
     }
+    take_typing(ctx);
 
     let shown = Popup::new(menu, ctx.clone(), open.at, ui.layer_id())
         .kind(PopupKind::Popup)
@@ -170,36 +187,65 @@ pub(super) fn before(ui: &Ui, id: Id, text: &mut dyn TextBuffer, access: Access)
     before
 }
 
-/// The letter that comes with the key Space.
-fn take_space(ctx: &egui::Context) {
+/// Takes what would change the text or its selection.
+fn take_typing(ctx: &egui::Context) {
     ctx.input_mut(|input| {
-        input
-            .events
-            .retain(|event| !matches!(event, egui::Event::Text(text) if text == " "));
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                Event::Key { .. }
+                    | Event::Text(_)
+                    | Event::Paste(_)
+                    | Event::Cut
+                    | Event::Copy
+                    | Event::Ime(_)
+            )
+        });
     });
 }
 
-/// Opens the menu on a right click. Call it after the text was drawn.
-pub(super) fn after(ui: &Ui, field: &Response, before: Before) {
+/// Whether the menu of the text `id` is open.
+pub(super) fn is_open(ui: &Ui, id: Id) -> bool {
+    Popup::is_id_open(ui.ctx(), menu_id(id))
+}
+
+/// Whether the main button went down, or up, with Ctrl in this frame.
+fn button_with_ctrl(ui: &Ui, down: bool) -> bool {
+    let with_ctrl = |event: &Event| {
+        matches!(
+            event,
+            Event::PointerButton { button: PointerButton::Primary, pressed, modifiers, .. }
+                if *pressed == down && modifiers.ctrl
+        )
+    };
+    ui.input(|input| input.events.iter().any(with_ctrl))
+}
+
+/// Opens the menu on a right click, or on a click with Ctrl. Call it after `text` was drawn.
+pub(super) fn after(ui: &Ui, field: &Response, text: &str, before: Before) {
     let ctx = ui.ctx();
     let menu = menu_id(field.id);
     let kept = menu.with("kept");
     // egui puts the cursor under the pointer on every press, also with the right button. What was
     // selected has to stay then.
-    let pressed = ui.input(|input| input.pointer.secondary_pressed());
+    let pressed = ui.input(|input| input.pointer.secondary_pressed()) || button_with_ctrl(ui, true);
     if pressed && field.contains_pointer() {
         let range = before
             .range
             .filter(|range| before.focused && !range.is_empty());
-        ctx.data_mut(|data| data.insert_temp(kept, range));
+        ctx.data_mut(|data| data.insert_temp(kept, range.map(|range| (range, print(text)))));
         if let Some(range) = range {
             select(ui, field.id, range);
         }
     }
-    if field.secondary_clicked() && ui.is_enabled() {
+    if (field.secondary_clicked() || field.clicked() && button_with_ctrl(ui, false))
+        && ui.is_enabled()
+    {
         let range = ctx
-            .data(|data| data.get_temp::<Option<CCursorRange>>(kept))
+            .data(|data| data.get_temp::<Option<(CCursorRange, u64)>>(kept))
             .flatten()
+            .filter(|(_, of)| *of == print(text))
+            .map(|(range, _)| range)
             .or_else(|| selection(ui, field.id))
             .unwrap_or_default();
         select(ui, field.id, range);
@@ -209,6 +255,7 @@ pub(super) fn after(ui: &Ui, field: &Response, before: Before) {
         let open = Open {
             at,
             range,
+            text: print(text),
             marked: None,
         };
         ctx.data_mut(|data| data.insert_temp(menu, open));

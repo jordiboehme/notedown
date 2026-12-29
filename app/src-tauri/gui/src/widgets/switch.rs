@@ -4,14 +4,14 @@ use egui::{
     pos2, vec2,
 };
 
-use super::{focus_ring, one_line, room, whole_text};
+use super::{focus_ring, one_line, place, room, whole_text};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
 /// Turns something on or off at once. The place of the knob tells the state, not only the colour.
 pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     let size = vec2(metrics::SWITCH.x, metrics::CONTROL);
-    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, mut response) = place(ui, name, size, Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
@@ -57,14 +57,14 @@ pub fn tick_box(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
     let gap = metrics::TICK + metrics::SPACE_8;
     let line = one_line(ui, text, metrics::body(), colour, room(ui) - gap);
     let size = vec2(gap + line.size().x, metrics::CONTROL);
-    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, mut response) = place(ui, text, size, Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, *on, text));
 
-    let place = Align2::LEFT_CENTER.align_size_within_rect(Vec2::splat(metrics::TICK), rect);
+    let tick_place = Align2::LEFT_CENTER.align_size_within_rect(Vec2::splat(metrics::TICK), rect);
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
     let (ground, edge) = match (enabled, *on) {
@@ -78,7 +78,7 @@ pub fn tick_box(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
         (false, false) => (Color32::TRANSPARENT, p.rule),
     };
     ui.painter().rect(
-        place,
+        tick_place,
         CornerRadius::same(metrics::RADIUS_INNER),
         ground,
         Stroke::new(metrics::LINE, edge),
@@ -86,11 +86,17 @@ pub fn tick_box(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
     );
     if *on {
         let tick = if enabled { p.background } else { p.muted };
-        icons::paint(ui, Icon::Check, place.center(), metrics::ICON_SMALL, tick);
+        icons::paint(
+            ui,
+            Icon::Check,
+            tick_place.center(),
+            metrics::ICON_SMALL,
+            tick,
+        );
     }
     let free = Rect::from_min_max(pos2(rect.left() + gap, rect.top()), rect.max);
     let at = Align2::LEFT_CENTER.align_size_within_rect(line.size(), free);
     ui.painter().galley(at.min, line.clone(), colour);
-    focus_ring(ui, &response, place, metrics::RADIUS_INNER);
+    focus_ring(ui, &response, tick_place, metrics::RADIUS_INNER);
     whole_text(response, &line, text)
 }

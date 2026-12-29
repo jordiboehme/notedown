@@ -2,10 +2,11 @@ use egui::accesskit::{HasPopup, Role};
 use egui::{
     Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, Id, Key, Modifiers, Popup,
     PopupCloseBehavior, PopupKind, Rect, Response, ScrollArea, Sense, SetOpenCommand, Stroke,
-    StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
-use super::{focus_ring, icon_button, one_line, room, whole_text, width_of};
+use super::focus::{bring_into_view, id_of};
+use super::{focus_ring, icon_button, one_line, place, room, whole_text, width_of};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
@@ -13,13 +14,17 @@ use crate::{metrics, theme};
 ///
 /// Space, Return and the arrows up and down open the list. In the list the arrows, Home and End
 /// move, Space and Return choose, Escape and Tab close it and change nothing.
+///
+/// `chosen` can be beyond `options`, for a value that this version does not know. Then nothing is
+/// shown as chosen until somebody chooses.
 pub fn drop_down(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) -> Response {
     let widest = options
         .iter()
         .map(|option| width_of(ui, option, metrics::button()))
         .fold(0.0, f32::max);
     let text = options.get(*chosen).copied().unwrap_or_default();
-    let mut response = opener(ui, name, text, Some(text), widest);
+    let list_width = menu_width(ui, options, true) + frame_width(ui);
+    let mut response = opener(ui, name, text, Some(text), widest, list_width);
     if let Some(choice) = list(&response, name, options, Some(*chosen))
         && choice != *chosen
     {
@@ -30,14 +35,16 @@ pub fn drop_down(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
 }
 
 /// A button that opens a list of things to do. Gives the one that was chosen. The keys are the ones
-/// of [`drop_down`].
-pub fn menu_button(ui: &mut Ui, text: &str, entries: &[&str]) -> Option<usize> {
+/// of [`drop_down`]. `name` stays the same when the text changes, VoiceOver reads the text.
+#[must_use = "the entry that was chosen"]
+pub fn menu_button(ui: &mut Ui, name: &str, text: &str, entries: &[&str]) -> Option<usize> {
     let width = width_of(ui, text, metrics::button());
-    let response = opener(ui, text, text, None, width);
+    let response = opener(ui, name, text, None, width, 0.0);
     list(&response, text, entries, None)
 }
 
 /// Like [`menu_button`], with only an icon.
+#[must_use = "the entry that was chosen"]
 pub fn icon_menu_button(ui: &mut Ui, icon: Icon, name: &str, entries: &[&str]) -> Option<usize> {
     let response = icon_button(ui, icon, name);
     tell_popup(&response, HasPopup::Menu);
@@ -57,18 +64,27 @@ fn tell_popup(response: &Response, kind: HasPopup) {
 }
 
 /// The closed form: the text and an arrow.
-fn opener(ui: &mut Ui, name: &str, text: &str, value: Option<&str>, text_width: f32) -> Response {
+/// The button of a list. It is at least `least` wide, so that the list below it is not wider.
+fn opener(
+    ui: &mut Ui,
+    name: &str,
+    text: &str,
+    value: Option<&str>,
+    text_width: f32,
+    least: f32,
+) -> Response {
     let arrow = metrics::SPACE_8 + metrics::ICON_SMALL;
-    let width = metrics::SPACE_12 + text_width + arrow + metrics::FIELD_PAD;
+    let width = (metrics::SPACE_12 + text_width + arrow + metrics::FIELD_PAD).max(least);
     let size = vec2(width.min(room(ui)).max(metrics::CONTROL), metrics::CONTROL);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, response) = place(ui, name, size, Sense::click());
     let role = if value.is_some() {
         Role::ComboBox
     } else {
         Role::Button
     };
     response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(role, ui.is_enabled(), name);
+        let label = if value.is_some() { name } else { text };
+        let mut info = WidgetInfo::labeled(role, ui.is_enabled(), label);
         info.current_text_value = value.map(str::to_owned);
         info
     });
@@ -150,7 +166,8 @@ fn list(opener: &Response, name: &str, entries: &[&str], ticked: Option<usize>) 
         return None;
     }
 
-    let first = (open && !was_open).then(|| ticked.unwrap_or(0));
+    let known = ticked.filter(|ticked| *ticked < entries.len());
+    let first = (open && !was_open).then(|| known.unwrap_or(0));
     let shown = Popup::from_response(opener)
         .id(id)
         .kind(PopupKind::Popup)
@@ -218,11 +235,13 @@ fn rows(
                     info
                 });
                 let moved = ui.input(|input| input.pointer.delta() != Vec2::ZERO);
-                if first == Some(i) || (response.hovered() && moved && !response.has_focus()) {
+                let pointed_at = response.hovered() && moved;
+                if first == Some(i) || (pointed_at && !response.has_focus()) {
                     response.request_focus();
                 }
                 if response.has_focus() {
                     focused = Some(i);
+                    bring_into_view(ui, response.id, rect, !pointed_at);
                     let all = EventFilter {
                         tab: true,
                         horizontal_arrows: true,
@@ -245,11 +264,6 @@ fn rows(
                     memory.move_focus(FocusDirection::None);
                     memory.request_focus(ids[to]);
                 });
-                let height = metrics::CONTROL;
-                let top = ui.min_rect().top() + height * to as f32;
-                let target =
-                    Rect::from_min_size(pos2(ui.min_rect().left(), top), vec2(width, height));
-                ui.scroll_to_rect(target, None);
             }
         });
     match chosen {
@@ -353,7 +367,10 @@ pub(super) fn entry(
 }
 
 /// A few options side by side, one of them chosen. Tab goes to the chosen one, the arrows choose
-/// the one before or after it.
+/// the one before or after it. Gives the response of the chosen one.
+///
+/// `chosen` can be beyond `options`, for a value that this version does not know. Then nothing is
+/// shown as chosen, Tab goes to the first one, and Space or an arrow chooses it.
 pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) -> Response {
     let widest = options
         .iter()
@@ -362,31 +379,37 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
     let count = options.len().max(1) as f32;
     let part = widest + metrics::SPACE_12 + metrics::SPACE_12;
     let width = (part * count).min(room(ui));
-    let size = vec2(width, metrics::CONTROL);
-    let (rect, mut response) = ui.allocate_exact_size(size, Sense::hover());
+    let id = id_of(ui, name);
+    let (_, rect) = ui.allocate_space(vec2(width, metrics::CONTROL));
+    // The parts are children of the group for VoiceOver.
+    let builder = UiBuilder::new()
+        .scope_id(id)
+        .max_rect(rect)
+        .accessibility_role(Role::RadioGroup)
+        .accessibility_label(name);
+    let ui = &mut ui.new_child(builder);
     let enabled = ui.is_enabled();
-    let before = *chosen;
 
-    let ids: Vec<Id> = (0..options.len()).map(|i| response.id.with(i)).collect();
     let part = width / count;
     let place = |i: usize| {
         let left = rect.left() + part * i as f32;
         Rect::from_min_size(pos2(left, rect.top()), vec2(part, rect.height()))
     };
-    // Only the chosen part takes part in Tab, so the choice is one stop.
-    let parts: Vec<Response> = ids
-        .iter()
-        .enumerate()
-        .map(|(i, id)| {
-            let sense = if i == before {
+    let known = *chosen < options.len();
+    // Only one part takes part in Tab, so the choice is one stop.
+    let stop = if known { *chosen } else { 0 };
+    let mut parts: Vec<Response> = (0..options.len())
+        .map(|i| {
+            let sense = if i == stop {
                 Sense::click()
             } else {
                 Sense::CLICK
             };
-            ui.interact(place(i), *id, sense)
+            ui.interact(place(i), id.with(i), sense)
         })
         .collect();
-    if let Some(at) = parts.get(before)
+    let mut choice = parts.iter().position(Response::clicked);
+    if let Some(at) = parts.get(stop)
         && at.has_focus()
     {
         let arrows = EventFilter {
@@ -397,20 +420,24 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
         ui.memory_mut(|memory| memory.set_focus_lock_filter(at.id, arrows));
         let back = take_key(ui.ctx(), Key::ArrowLeft) || take_key(ui.ctx(), Key::ArrowUp);
         let on = take_key(ui.ctx(), Key::ArrowRight) || take_key(ui.ctx(), Key::ArrowDown);
-        if back {
-            *chosen = before.saturating_sub(1);
-        } else if on {
-            *chosen = (before + 1).min(options.len() - 1);
-        }
         if back || on {
+            let to = match (known, back) {
+                (false, _) => 0,
+                (true, true) => stop.saturating_sub(1),
+                (true, false) => (stop + 1).min(options.len() - 1),
+            };
+            choice = Some(to);
             ui.memory_mut(|memory| {
                 memory.move_focus(FocusDirection::None);
-                memory.request_focus(ids[*chosen]);
+                memory.request_focus(id.with(to));
             });
         }
     }
-    if let Some(clicked) = parts.iter().position(Response::clicked) {
-        *chosen = clicked;
+    if let Some(choice) = choice
+        && choice != *chosen
+    {
+        *chosen = choice;
+        parts[choice].mark_changed();
     }
 
     let p = theme::palette(ui);
@@ -426,10 +453,14 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
     for (i, text) in options.iter().enumerate() {
         let is_chosen = i == *chosen;
         let space = place(i).shrink(metrics::SPACE_2);
+        let pressed = parts[i].is_pointer_button_down_on();
+        let hovered = parts[i].hovered();
         let (ground, colour) = match (enabled, is_chosen) {
+            (true, true) if pressed => (p.ink_pressed(), p.background),
+            (true, true) if hovered => (p.ink_hover(), p.background),
             (true, true) => (p.ink, p.background),
-            (true, false) if parts[i].is_pointer_button_down_on() => (p.tint_pressed(), p.ink),
-            (true, false) if parts[i].hovered() => (p.tint, p.ink),
+            (true, false) if pressed => (p.tint_pressed(), p.ink),
+            (true, false) if hovered => (p.tint, p.ink),
             (true, false) => (Color32::TRANSPARENT, p.ink),
             (false, true) => (p.tint, p.second_on_tint()),
             (false, false) => (Color32::TRANSPARENT, p.muted),
@@ -445,9 +476,10 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
         focus_ring(ui, &parts[i], rect, metrics::RADIUS);
         whole_text(parts[i].clone(), &line, text);
     }
-    response.widget_info(|| WidgetInfo::labeled(Role::RadioGroup, enabled, name));
-    if *chosen != before {
-        response.mark_changed();
+    let shown = if *chosen < options.len() { *chosen } else { 0 };
+    if shown < parts.len() {
+        parts.swap_remove(shown)
+    } else {
+        ui.interact(rect, id.with("empty"), Sense::hover())
     }
-    response
 }

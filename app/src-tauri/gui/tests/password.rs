@@ -280,3 +280,113 @@ fn the_accessibility_tree_has_only_dots() {
     let dots = "\u{2022}".repeat(PASSWORD.chars().count());
     assert_eq!(node.value(), Some(dots.as_str()));
 }
+
+fn real_key(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn the_keys_of_the_letters_are_kept_nowhere() {
+    let mut window = Window::new();
+    // As winit sends them: the key, its letter, and the key again when it goes up.
+    for (key, letter, modifiers) in [
+        (Key::Q, "Q", Modifiers::SHIFT),
+        (Key::Num9, "9", Modifiers::NONE),
+        (Key::Minus, "-", Modifiers::NONE),
+        // Option and a letter write a sign, @ on a German keyboard.
+        (Key::L, "@", Modifiers::ALT),
+    ] {
+        window.frame(vec![
+            real_key(key, true, modifiers),
+            Event::Text(letter.to_owned()),
+        ]);
+        window.ctx.input(|input| {
+            assert!(input.events.is_empty(), "{:?}", input.events);
+            assert!(input.raw.events.is_empty(), "{:?}", input.raw.events);
+            assert!(!input.keys_down.contains(&key), "{key:?}");
+        });
+        window.frame(vec![real_key(key, false, modifiers)]);
+        window
+            .ctx
+            .input(|input| assert!(input.raw.events.is_empty(), "{:?}", input.raw.events));
+    }
+    // Keys that write nothing still arrive.
+    window.frame(vec![real_key(Key::Escape, true, Modifiers::NONE)]);
+    window
+        .ctx
+        .input(|input| assert!(input.key_pressed(Key::Escape)));
+    assert_eq!(window.take(), "Q9-@");
+}
+
+#[test]
+fn option_deletes_all_and_shows_no_word() {
+    for (key, left) in [(Key::Backspace, " Katze"), (Key::Delete, "müde")] {
+        let mut window = Window::new();
+        window.text("müde Katze");
+        for _ in 0..6 {
+            window.key(Key::ArrowLeft, Modifiers::NONE);
+        }
+        window.key(key, Modifiers::ALT);
+        assert_eq!(window.take(), left, "{key:?}");
+    }
+    let mut window = Window::new();
+    window.text("müde Katze");
+    window.key(Key::ArrowLeft, Modifiers::ALT);
+    window.text("x");
+    assert_eq!(window.take(), "xmüde Katze");
+}
+
+#[test]
+fn undo_moves_no_cursor() {
+    for (key, modifiers) in [
+        (Key::Z, Modifiers::COMMAND),
+        (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+        (Key::Y, Modifiers::COMMAND),
+    ] {
+        let mut window = Window::new();
+        window.text("abc");
+        window.frame(vec![
+            Event::Text("d".to_owned()),
+            real_key(key, true, modifiers),
+            Event::Text("e".to_owned()),
+        ]);
+        assert_eq!(window.take(), "abcde", "{key:?}");
+    }
+}
+
+#[test]
+fn a_field_that_takes_the_focus_later_gets_no_stand_ins() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let (mut secret, mut email) = (Secret::default(), String::new());
+    for (frame, events) in [vec![], vec![], vec![], vec![Event::Text("q".to_owned())]]
+        .into_iter()
+        .enumerate()
+    {
+        let input = RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let password = password_field(ui, "Password", &mut secret);
+            if frame == 1 {
+                password.request_focus();
+            }
+            let id = ui.scope_id().with(("control", "E-mail"));
+            if frame == 3 {
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
+            let email = text_field(ui, "E-mail", &mut email);
+            assert_eq!(email.id, id);
+        });
+        output.textures_delta.clear();
+    }
+    assert_eq!(email, "");
+    assert_eq!(secret.take().one_line().unwrap(), "q");
+}

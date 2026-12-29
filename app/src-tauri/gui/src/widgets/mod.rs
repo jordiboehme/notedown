@@ -2,8 +2,13 @@
 //!
 //! What holds for all of them:
 //! - A control has a name for VoiceOver. Where no word on the screen names it, the caller gives one.
-//! - Tab reaches it, Space and Return press it, and a ring of ink shows the focus.
+//! - Tab reaches it, Space and Return press it, and a ring of ink shows the focus. A page scrolls
+//!   to what Tab reaches, never to what was clicked.
 //! - `ui.add_enabled_ui(false, ..)` turns it off. It then has a weak edge and muted text.
+//! - Its id comes from its name and from the `Ui` it stands in, so nothing that comes or goes around
+//!   it takes its focus. Two with one name in one `Ui` need `ui.push_id`: a list of accounts gives
+//!   each row the key of its account. A debug build marks a name that is there twice, both controls
+//!   work anyway. A button whose text changes keeps its id with [`Button::id`].
 //! - It is at least 24 points high and wide. A text that does not fit ends in "..." and shows as a
 //!   whole in a tooltip.
 //! - It asks for no frame while nothing changes.
@@ -11,6 +16,7 @@
 mod button;
 mod code_box;
 mod field;
+mod focus;
 mod password;
 mod picker;
 mod progress;
@@ -23,13 +29,15 @@ mod text_menu;
 use std::sync::Arc;
 
 use egui::{
-    Color32, CornerRadius, FontId, Galley, Rect, Response, Stroke, StrokeKind, Ui,
+    Color32, FontId, Galley, Rect, Response, Sense, Ui, Vec2,
     text::{LayoutJob, TextWrapping},
 };
 
 pub use button::{Button, Kind, button, icon_button, link};
-pub use code_box::code_box;
-pub use field::{TextField, entered, text_field};
+pub use code_box::{code_box, notes_box};
+pub use field::{TextField, entered, labelled, text_field};
+pub(crate) use focus::install;
+pub use focus::name_clashes;
 pub use password::{Secret, password_field};
 pub use picker::{drop_down, icon_menu_button, menu_button, segmented};
 pub use progress::progress;
@@ -40,18 +48,13 @@ pub use sheet::{Answer, SheetResponse, question, question_in, sheet};
 pub use state_mark::{State, state_line, state_mark};
 pub use switch::{switch, tick_box};
 
-use crate::{metrics, theme};
+use focus::focus_ring;
 
-/// Draws the mark of the focus around `rect` while `response` has it.
-fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.expand(metrics::FOCUS_GAP),
-            CornerRadius::same(radius + metrics::FOCUS_GAP as u8),
-            Stroke::new(metrics::FOCUS_LINE, theme::palette(ui).ink),
-            StrokeKind::Outside,
-        );
-    }
+/// Takes `size` for the control `name` and gives it the id of that name, see [`focus::id_of`].
+fn place(ui: &mut Ui, name: &str, size: Vec2, sense: Sense) -> (Rect, Response) {
+    let id = focus::id_of(ui, name);
+    let (_, rect) = ui.allocate_space(size);
+    (rect, ui.interact(rect, id, sense))
 }
 
 /// Lays out `text` in one line, with "..." at its end when it is wider than `width`.

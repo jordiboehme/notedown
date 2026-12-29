@@ -1,18 +1,19 @@
 use egui::accesskit::Role;
 use egui::{
     Align, Context, CornerRadius, FocusDirection, Frame, Id, Key, Label, Layout, Margin, Modal,
-    Plugin, Popup, Rect, Response, RichText, ScrollArea, Stroke, Ui, UiBuilder, ViewportId, vec2,
+    Popup, Response, RichText, ScrollArea, Stroke, Ui, UiBuilder, vec2,
 };
 
-use super::picker::take_key;
+use super::focus::{dialog_drawn, dialog_measured, escape, escape_in_page, id_of};
 use super::{Button, Kind};
 use crate::{metrics, theme};
 
 /// What a [`sheet`] gives back.
+#[must_use = "the caller closes the sheet"]
 pub struct SheetResponse<R> {
     pub inner: R,
-    /// Escape was pressed or the content called `ui.close()`. The caller stops drawing the sheet.
-    /// What had the focus before has it again.
+    /// Escape was pressed or the content called `ui.close()`. The caller stops drawing the sheet, or
+    /// asks a [`question`] first and draws it on.
     pub closed: bool,
 }
 
@@ -49,21 +50,26 @@ impl<'a> Answer<'a> {
 /// the first control in it has the focus.
 ///
 /// A click beside it does nothing, so what was typed is not lost by accident.
+///
+/// The caller closes it by not drawing it any more, at any time and for any reason. What had the
+/// focus before then has it again. When that is gone, what had it before the sheet below gets it,
+/// and without one nothing has the focus and Tab starts at the first control of the window. A page
+/// that knows a better place calls `request_focus` there.
 pub fn sheet<R>(ctx: &Context, title: &str, add: impl FnOnce(&mut Ui) -> R) -> SheetResponse<R> {
     let id = Id::unique(("sheet", title));
-    let opening = Opening::at(ctx, id);
-    dialog(ctx, id, Role::Dialog, title, opening, |ui, width| {
-        if opening.now {
+    dialog(ctx, id, Role::Dialog, title, |ui, opening, width| {
+        if opening {
             // As if somebody had pressed Tab with no focus: the first control takes it.
             ui.memory_mut(|memory| memory.move_focus(FocusDirection::Next));
         }
         let heading = RichText::new(title)
             .font(metrics::title())
             .color(theme::palette(ui).ink);
-        ui.add(Label::new(heading).wrap().selectable(false));
-        ui.add_space(metrics::SPACE_8);
+        beside_scroll(ui, |ui| {
+            ui.add(Label::new(heading).wrap().selectable(false));
+        });
         let inner = scroll(ui, width, 0.0, add);
-        if opening.now {
+        if opening {
             ui.memory_mut(|memory| memory.move_focus(FocusDirection::None));
         }
         inner
@@ -72,15 +78,16 @@ pub fn sheet<R>(ctx: &Context, title: &str, add: impl FnOnce(&mut Ui) -> R) -> S
 
 /// Asks on top of the window. Gives the place of the answer in `answers`.
 ///
-/// The safe answer has the focus first. Escape gives the safe answer too.
+/// The safe answer has the focus first. Escape gives the safe answer too. Where the focus goes after
+/// it is as with a [`sheet`].
+#[must_use = "the answer"]
 pub fn question(ctx: &Context, text: &str, line: &str, answers: &[Answer<'_>]) -> Option<usize> {
     let id = Id::unique(("question", text));
-    let opening = Opening::at(ctx, id);
-    let shown = dialog(ctx, id, Role::AlertDialog, text, opening, |ui, width| {
+    let shown = dialog(ctx, id, Role::AlertDialog, text, |ui, opening, width| {
         let buttons = buttons_height(ui, answers, width) + metrics::SPACE_16;
         scroll(ui, width, buttons, |ui| question_words(ui, text, line));
-        ui.add_space(metrics::SPACE_16);
-        let answer = question_buttons(ui, answers, opening.now, width);
+        ui.add_space(metrics::SPACE_16 - RING - RING);
+        let answer = beside_scroll(ui, |ui| question_buttons(ui, answers, opening, width));
         if answer.is_some() {
             ui.close();
         }
@@ -94,124 +101,24 @@ pub fn question(ctx: &Context, text: &str, line: &str, answers: &[Answer<'_>]) -
 
 /// The same question as a part of a page, where it belongs to what is around it. The rest of the
 /// window can still be used.
+///
+/// A page asks one question at a time. If there are two after all, Escape is for the one that came
+/// last.
+#[must_use = "the answer"]
 pub fn question_in(ui: &mut Ui, text: &str, line: &str, answers: &[Answer<'_>]) -> Option<usize> {
-    let id = ui.scope_id().with(("question", text));
-    let opening = Opening::at(ui.ctx(), id);
+    let id = id_of(ui, text);
+    let opening = dialog_drawn(ui.ctx(), id, ui.layer_id(), false);
     let builder = UiBuilder::new().id_salt(id);
     let shown = ui.scope_builder(builder, |ui| {
         let width = ui.available_width();
         question_words(ui, text, line);
         ui.add_space(metrics::SPACE_4);
-        question_buttons(ui, answers, opening.now, width)
+        question_buttons(ui, answers, opening, width)
     });
     name_dialog(ui.ctx(), shown.response.id, Role::AlertDialog, text, false);
-    let escape = !Popup::is_any_open(ui.ctx()) && take_key(ui.ctx(), Key::Escape);
+    let escape = !Popup::is_any_open(ui.ctx()) && escape_in_page(ui, id);
     let safe = answers.iter().position(|answer| answer.safe);
-    let answer = shown.inner.or(safe.filter(|_| escape));
-    if answer.is_some() {
-        opening.give_back(ui.ctx());
-    }
-    answer
-}
-
-/// Whether a sheet or a question comes up in this frame, and what had the focus before it.
-#[derive(Clone, Copy)]
-struct Opening {
-    now: bool,
-    before: Option<Id>,
-}
-
-/// What is known from the last frame of a sheet.
-#[derive(Clone, Copy)]
-struct Kept {
-    frame: u64,
-    before: Option<Id>,
-    /// egui only measured it. Nothing in it could take the focus yet.
-    measured: bool,
-}
-
-impl Opening {
-    fn at(ctx: &Context, id: Id) -> Self {
-        let frame = ctx.cumulative_pass_nr();
-        let last: Option<Kept> = ctx.data(|data| data.get_temp(id));
-        let last = last.filter(|last| last.frame + 1 >= frame);
-        let before = match last {
-            Some(last) => last.before,
-            None => ctx.memory(|memory| memory.focused()),
-        };
-        if last.is_none() {
-            if let Some(before) = before {
-                ctx.memory_mut(|memory| memory.surrender_focus(before));
-            }
-            // The key that opened it must not press its first control too.
-            take_key(ctx, Key::Enter);
-            take_key(ctx, Key::Space);
-        }
-        let kept = Kept {
-            frame,
-            before,
-            measured: false,
-        };
-        ctx.data_mut(|data| data.insert_temp(id, kept));
-        Self {
-            now: last.is_none_or(|last| last.measured),
-            before,
-        }
-    }
-
-    /// Call it with the content. The frame after one that only measured opens the sheet again.
-    fn drawn(ui: &Ui, id: Id) {
-        if ui.is_sizing_pass() {
-            ui.data_mut(|data| {
-                if let Some(mut kept) = data.get_temp::<Kept>(id) {
-                    kept.measured = true;
-                    data.insert_temp(id, kept);
-                }
-            });
-        }
-    }
-
-    fn give_back(self, ctx: &Context) {
-        if let Some(before) = self.before {
-            ctx.memory_mut(|memory| memory.request_focus(before));
-        }
-    }
-}
-
-/// Gives the focus back after a sheet. In the first frame without the sheet egui still takes the
-/// focus from everything that was below it, so this happens one frame later.
-#[derive(Default)]
-struct FocusBack(Option<Waiting>);
-
-struct Waiting {
-    window: ViewportId,
-    to: Id,
-    first_frame: bool,
-}
-
-impl Plugin for FocusBack {
-    fn debug_name(&self) -> &'static str {
-        "focus after a sheet"
-    }
-
-    fn on_begin_pass(&mut self, ui: &mut Ui) {
-        let Some(waiting) = &mut self.0 else { return };
-        if waiting.window != ui.ctx().viewport_id() {
-            return;
-        }
-        if waiting.first_frame {
-            waiting.first_frame = false;
-            ui.ctx().request_repaint();
-            return;
-        }
-        let to = waiting.to;
-        self.0 = None;
-        ui.memory_mut(|memory| {
-            if memory.focused().is_none() {
-                memory.request_focus(to);
-            }
-        });
-    }
+    shown.inner.or(safe.filter(|_| escape))
 }
 
 fn name_dialog(ctx: &Context, id: Id, role: Role, name: &str, modal: bool) {
@@ -224,43 +131,42 @@ fn name_dialog(ctx: &Context, id: Id, role: Role, name: &str, modal: bool) {
     });
 }
 
-/// The frame of a sheet in the middle of the window. `add` gets the width for its content.
+/// The room that the mark of the focus needs around a control. What scrolls cuts off all that is
+/// outside of it, so this room is inside.
+const RING: f32 = metrics::FOCUS_GAP + metrics::FOCUS_LINE;
+
+/// The frame of a sheet in the middle of the window. `add` gets whether the sheet has to give the
+/// focus to its first control, and the width for its content.
 fn dialog<R>(
     ctx: &Context,
     id: Id,
     role: Role,
     name: &str,
-    opening: Opening,
-    add: impl FnOnce(&mut Ui, f32) -> R,
+    add: impl FnOnce(&mut Ui, bool, f32) -> R,
 ) -> SheetResponse<R> {
     let window = ctx.content_rect().width() - metrics::SPACE_16 - metrics::SPACE_16;
     let width = window.min(metrics::SHEET_W) - metrics::SPACE_24 - metrics::SPACE_24;
+    let width = width - metrics::LINE - metrics::LINE;
     let p = theme::palette_for(ctx.theme());
     let frame = Frame::new()
         .fill(p.background)
         .stroke(Stroke::new(metrics::LINE, p.rule))
         .corner_radius(CornerRadius::same(metrics::RADIUS_WINDOW))
-        .inner_margin(Margin::same(metrics::SPACE_24 as i8));
-    let shown = Modal::new(id)
+        .inner_margin(Margin::same((metrics::SPACE_24 - RING) as i8));
+    let modal = Modal::new(id);
+    let opening = dialog_drawn(ctx, id, modal.area.layer(), true);
+    let shown = modal
         .backdrop_color(theme::veil())
         .frame(frame)
         .show(ctx, |ui| {
-            Opening::drawn(ui, id);
-            ui.set_width(width);
-            add(ui, width)
+            dialog_measured(ui, id);
+            ui.set_width(width + RING + RING);
+            add(ui, opening, width)
         });
     name_dialog(ctx, shown.response.id, role, name, true);
     // An open list in the sheet has taken Escape already.
-    let escape = shown.is_top_modal && take_key(ctx, Key::Escape);
+    let escape = shown.is_top_modal && escape(ctx);
     let closed = escape || shown.response.should_close();
-    if closed && let Some(to) = opening.before {
-        ctx.plugin_or_default::<FocusBack>().lock().0 = Some(Waiting {
-            window: ctx.viewport_id(),
-            to,
-            first_frame: true,
-        });
-        ctx.request_repaint();
-    }
     // Tab on the last control: the first one takes the focus in the next frame.
     if ctx.memory(|memory| memory.focused().is_none())
         && ctx.input(|input| input.key_pressed(Key::Tab))
@@ -273,25 +179,31 @@ fn dialog<R>(
     }
 }
 
+/// Puts what does not scroll above or below what does, at the same edges.
+fn beside_scroll<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new()
+        .inner_margin(Margin::same(RING as i8))
+        .show(ui, add)
+        .inner
+}
+
 /// Scrolls what is too high for the window. `below` is the height of what follows.
 fn scroll<R>(ui: &mut Ui, width: f32, below: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let used = ui.min_rect().height();
     let edges = metrics::SPACE_24 + metrics::SPACE_24 + metrics::SPACE_16 + metrics::SPACE_16;
     let most = ui.ctx().content_rect().height() - edges - used - below;
-    // The mark of the focus is drawn outside of a control, and the area cuts what is outside.
-    let ring = metrics::FOCUS_GAP + metrics::FOCUS_LINE;
-    let area = Rect::from_min_size(ui.cursor().min, vec2(width, 0.0)).expand2(vec2(ring, 0.0));
-    let builder = UiBuilder::new().max_rect(area.with_max_y(f32::INFINITY));
-    ui.scope_builder(builder, |ui| {
-        ScrollArea::vertical()
-            .max_height(most.max(metrics::CONTROL))
-            .show(ui, |ui| {
-                let margin = Margin::symmetric(ring as i8, 0);
-                Frame::new().inner_margin(margin).show(ui, add).inner
-            })
-            .inner
-    })
-    .inner
+    ScrollArea::vertical()
+        .max_height(most.max(metrics::CONTROL))
+        .show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin::same(RING as i8))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    add(ui)
+                })
+                .inner
+        })
+        .inner
 }
 
 fn question_words(ui: &mut Ui, text: &str, line: &str) {

@@ -96,9 +96,9 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 | State | Look |
 |---|---|
 | At rest | A plain control has the ground `field` and an edge. The main button is filled with `ink` |
-| Pointer on it | The ground is `tint`, the main button is a little weaker than `ink` |
+| Pointer on it | The ground is `tint`, what is filled with `ink` is a little weaker. A field keeps its ground and gets an edge in `ink`. The chosen place in the sidebar is a little stronger than `tint` |
 | Pressed | One more step of the same |
-| Keyboard focus | A ring of ink, 2 points away from the control |
+| Keyboard focus | A ring of ink, 2 points away from the control. The control itself stays as it is |
 | Off | No ground, an edge in `rule`, text in `muted` |
 | Busy | The ground is `tint` without an edge, and the text says what is going on. It keeps the focus |
 
@@ -106,6 +106,13 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   it is filled with `bad`. It is never the first one to have the focus.
 - Tab goes to every control, Space and Return press it. In a list and in a choice the arrows move.
   Escape closes what is on top, one thing at a time. The focus goes back to where it was.
+- A page or a sheet scrolls to what gets the focus from the keyboard, with its ring. A click never
+  makes it jump.
+- What comes or goes around a control takes neither its focus nor its open list.
+- A page asks one question at a time.
+- A field in a form has its name above it. A field in a row of the settings or a search does without.
+- Return in a field of a form presses its main button, and does nothing while that is busy.
+- When a setting has a value that this version does not know, nothing is shown as chosen.
 - A question has one safe answer. It has the focus first, and Escape gives it.
 - What is selected in a list is filled with `ink`. Selected text is on `tint`, one step stronger.
 - A control is at least 24 points high and wide. A text that does not fit ends in "..." and the

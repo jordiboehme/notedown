@@ -32,7 +32,8 @@ fn paint(ui: &Ui, state: State, rect: Rect) {
     let middle = rect.center();
     let radius = metrics::DOT * 0.5;
     let line = |colour| Stroke::new(metrics::MARK_LINE, colour);
-    let ring = radius - metrics::MARK_LINE * 0.5;
+    // egui draws the line of a circle outside of its radius.
+    let ring = radius - metrics::MARK_LINE;
     match state {
         State::Fine => {
             ui.painter().circle_filled(middle, radius, p.ok);
@@ -46,12 +47,12 @@ fn paint(ui: &Ui, state: State, rect: Rect) {
                 .circle_filled(middle, radius, p.wait);
         }
         State::Problem => {
-            // A little larger than the dot, or it would look smaller.
-            let box_ = Rect::from_center_size(middle, Vec2::splat(metrics::DOT + metrics::SPACE_2));
+            // As wide as the dot, so that all marks stand in one column.
+            let place = Rect::from_center_size(middle, Vec2::splat(metrics::DOT));
             let corners = vec![
-                pos2(middle.x, box_.top()),
-                box_.right_bottom(),
-                box_.left_bottom(),
+                pos2(middle.x, place.top()),
+                place.right_bottom(),
+                place.left_bottom(),
             ];
             ui.painter()
                 .add(Shape::convex_polygon(corners, p.bad, Stroke::NONE));

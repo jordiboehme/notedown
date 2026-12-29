@@ -5,11 +5,9 @@ mod common;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use common::{THEMES, window};
+use common::{THEMES, cmd, focused, press, window};
 use egui::accesskit::{HasPopup, Role, Toggled};
-use egui::{
-    Event, Key, Modifiers, OutputCommand, Rect, Ui, Vec2, ViewportCommand, ViewportId, vec2,
-};
+use egui::{Event, Key, OutputCommand, Rect, Ui, Vec2, ViewportCommand, ViewportId, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use notedown_gui::icons::Icon;
@@ -31,23 +29,6 @@ fn light<'a>(draw: impl FnMut(&mut Ui) + 'a) -> Harness<'a> {
 /// Draws a control with room around it for the ring.
 fn inset(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new().inner_margin(20.0).show(ui, add);
-}
-
-fn press(window: &mut Harness<'_>, key: Key) {
-    window.key_press(key);
-    window.run();
-}
-
-fn cmd(window: &mut Harness<'_>, key: Key) {
-    window.key_press_modifiers(Modifiers::COMMAND, key);
-    window.run();
-}
-
-fn focused(window: &Harness<'_>) -> Option<String> {
-    window
-        .query_all(egui_kittest::kittest::by())
-        .find(|node| node.is_focused() && node.accesskit_node().role() != Role::Window)
-        .and_then(|node| node.accesskit_node().label())
 }
 
 /// A control that counts how often it was pressed: its name, its role and how it is drawn.
@@ -134,7 +115,7 @@ const REACHED: &[Control] = &[
         drop_down(ui, "After", &mut 0, &["1 minute", "5 minutes"]).changed()
     }),
     ("Pause OCR", Role::Button, |ui| {
-        menu_button(ui, "Pause OCR", &["For 1 Hour"]).is_some()
+        menu_button(ui, "Pause OCR", "Pause OCR", &["For 1 Hour"]).is_some()
     }),
     ("Pause", Role::Button, |ui| {
         icon_menu_button(ui, Icon::Pause, "Pause", &["For 1 Hour"]).is_some()
@@ -185,7 +166,10 @@ fn a_busy_button_keeps_the_focus_and_does_nothing() {
     let mut window = light(|ui| {
         inset(ui, |ui| {
             let text = if busy.get() { "Logging in" } else { "Log In" };
-            let button = Button::new(text, Kind::Main).busy(busy.get()).show(ui);
+            let button = Button::new(text, Kind::Main)
+                .id("log in")
+                .busy(busy.get())
+                .show(ui);
             if button.clicked() {
                 count.set(count.get() + 1);
                 busy.set(true);
@@ -345,7 +329,7 @@ fn a_menu_button_gives_what_was_chosen() {
             let entries = ["For 1 Minute", "For 5 Minutes"];
             chosen
                 .borrow_mut()
-                .extend(menu_button(ui, "Pause OCR", &entries));
+                .extend(menu_button(ui, "Pause OCR", "Pause OCR", &entries));
             let icon = icon_menu_button(ui, Icon::Pause, "Pause", &entries);
             chosen.borrow_mut().extend(icon.map(|i| i + 10));
         });
@@ -658,8 +642,8 @@ fn everything(ui: &mut Ui, text: &mut String, secret: &mut Secret) {
         rule(ui);
         settings_row(ui, "Free the memory", Line::Path("~/Notes"), |ui| {
             drop_down(ui, "Free the memory", &mut 1, &TIMES);
-            menu_button(ui, "Pause OCR", &TIMES);
-            icon_menu_button(ui, Icon::Pause, "Pause", &TIMES);
+            let _ = menu_button(ui, "Pause OCR", "Pause OCR", &TIMES);
+            let _ = icon_menu_button(ui, Icon::Pause, "Pause", &TIMES);
         });
         segmented(ui, "Search in", &mut 0, &["This folder", "Everywhere"]);
         tick_box(ui, &mut true, "Show the text");
@@ -672,9 +656,9 @@ fn everything(ui: &mut Ui, text: &mut String, secret: &mut Secret) {
             state_mark(ui, state);
             state_line(ui, state, "In sync");
         }
-        live_text(ui, "Logged in.");
+        live_text(ui, "Login", "Logged in.");
         footer(ui, "Everything stays on this Mac.");
-        question_in(ui, "Empty the bin?", "", &[Answer::safe("Cancel")]);
+        let _ = question_in(ui, "Empty the bin?", "", &[Answer::safe("Cancel")]);
     });
 }
 
@@ -683,7 +667,7 @@ fn a_window_with_everything_asks_for_no_frame_while_nothing_happens() {
     let (mut text, mut secret) = (String::new(), Secret::default());
     let mut window = window(THEMES[1].0, vec2(700.0, 1400.0), |ui| {
         everything(ui, &mut text, &mut secret);
-        question(
+        let _ = question(
             ui.ctx(),
             "Log out?",
             "The login goes away.",

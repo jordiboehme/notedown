@@ -213,13 +213,13 @@ jobs:
             echo "::error file=$file::$file is missing or empty. Add it to main (a merge releases again), or push the tag again after adding it."
             exit 1
           fi
-          if ! head -1 "$file" | grep -qE '^# .*[^[:space:]]'; then
+          if ! grep -qE '^# .*[^[:space:]]' < <(head -1 "$file"); then
             echo "::error file=$file::$file must open with an H1 (a line starting with '# ' followed by text), the release's motto."
             exit 1
           fi
           # The text after the H1 becomes the notes of latest.json, which
           # refuses an empty one; fail here, before the build.
-          if ! tail -n +2 "$file" | grep -q '[^[:space:]]'; then
+          if ! grep -q '[^[:space:]]' < <(tail -n +2 "$file"); then
             echo "::error file=$file::$file has no text after its H1. It needs the line about the release and the sections."
             exit 1
           fi
@@ -565,7 +565,7 @@ jobs:
           [ "$got" = "$NAME_VER" ] || { echo "::error::$deb has the version '$got', want '$NAME_VER'"; bad=1; }
           got="$(dpkg-deb --field "$deb" Architecture)"
           [ "$got" = "$LEG_ARCH" ] || { echo "::error::$deb has the architecture '$got', want '$LEG_ARCH'"; bad=1; }
-          dpkg-deb --contents "$deb" | awk '{print $NF}' | grep -qxF ./usr/bin/notedown \
+          grep -qxF ./usr/bin/notedown < <(dpkg-deb --contents "$deb" | awk '{print $NF}') \
             || { echo "::error::$deb has no ./usr/bin/notedown"; bad=1; }
           dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/share/doc/notedown/THIRD-PARTY-NOTICES.txt \
             | cmp -s - dist/THIRD-PARTY-NOTICES.txt \

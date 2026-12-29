@@ -552,12 +552,12 @@ jobs:
             ./usr/share/doc/notedown/LICENSE \
             ./usr/share/doc/notedown/NOTICE \
             ./usr/share/doc/notedown/THIRD-PARTY-NOTICES.txt; do
-            if ! awk '{print $NF}' <<<"$contents" | grep -qxF "$path"; then
+            if ! grep -qxF "$path" < <(awk '{print $NF}' <<<"$contents"); then
               echo "::error::the .deb has no $path"
               missing=1
             fi
           done
-          if ! dpkg-deb --info "$deb" conffiles | grep -qxF /etc/default/notedown; then
+          if ! grep -qxF /etc/default/notedown < <(dpkg-deb --info "$deb" conffiles); then
             echo "::error::/etc/default/notedown is not a conffile"
             missing=1
           fi

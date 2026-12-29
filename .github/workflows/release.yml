@@ -677,7 +677,17 @@ jobs:
             "sbom/notedown-v${NAME_VER}-linux-amd64.cdx.json" --no-default-features
           gen crates/notedown/Cargo.toml aarch64-unknown-linux-musl \
             "sbom/notedown-v${NAME_VER}-linux-arm64.cdx.json" --no-default-features
+          # The new app (gui) is not in the release. Cargo joins the features of
+          # all workspace members here, so with it the list would name crates
+          # that the released app does not have. It leaves the workspace for
+          # this one call.
+          sed -i 's/^members = \["core", "gui"\]$/members = ["core"]/' app/src-tauri/Cargo.toml
+          if git diff --quiet app/src-tauri/Cargo.toml; then
+            echo "::error::could not take gui out of the workspace of the app"
+            exit 1
+          fi
           gen app/src-tauri/Cargo.toml aarch64-apple-darwin "$RUNNER_TEMP/sbom/app-crates.cdx.json"
+          git checkout -- app/src-tauri/Cargo.toml app/src-tauri/Cargo.lock
           git diff --exit-code Cargo.lock app/src-tauri/Cargo.lock
 
       # npm sbom lists every installed package, dev tools included;

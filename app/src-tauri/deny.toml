@@ -7,7 +7,7 @@
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 
 [licenses]
-# Only the licences the app tree uses; add one when a new crate needs it.
+# Only the licences the released app uses; add one when a new crate needs it.
 allow = [
     # notedown-app and notedown-app-core themselves.
     "AGPL-3.0-or-later",
@@ -23,6 +23,14 @@ allow = [
     "Unicode-3.0",
     # foldhash (hashbrown).
     "Zlib",
+]
+# Licences that only the new app (gui) needs, each for one crate. The check of the released app
+# does not see these crates and warns that the entries match nothing.
+exceptions = [
+    # tiny-skia, which draws the icons.
+    { crate = "arrayref", allow = ["BSD-2-Clause"] },
+    # glutin, which opens OpenGL.
+    { crate = "libloading", allow = ["ISC"] },
 ]
 
 [bans]

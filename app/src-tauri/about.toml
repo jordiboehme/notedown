@@ -2,8 +2,10 @@
 # Notedown app (variant app of scripts/third-party-notices.sh). The app is its
 # own Cargo workspace with its own allow list, so it has its own file.
 
-# The allow list of app/src-tauri/deny.toml, in the same order. cargo-about
-# picks the first entry that satisfies a crate's license expression.
+# The allow list of app/src-tauri/deny.toml, in the same order, then the
+# licenses of its exceptions, which only the new app (gui) needs. cargo-about
+# picks the first entry that satisfies a crate's license expression, so a new
+# one goes to the end.
 accepted = [
     "AGPL-3.0-or-later",
     "MIT",
@@ -12,6 +14,8 @@ accepted = [
     "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
+    "BSD-2-Clause",
+    "ISC",
 ]
 
 # The app ships for Apple Silicon only. Without this the GTK and WebView2 trees

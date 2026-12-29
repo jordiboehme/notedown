@@ -7,7 +7,7 @@ One file per release: `v<ver>.md`, for example `v0.1.0.md`. The file is the swit
 1. **Bump the version in every pinned place.** `scripts/ci/version-pins.sh` lists them and CI fails when one is off:
    - `version` in `[workspace.package]` of `Cargo.toml` and the `version` of every internal path dependency there
    - `Cargo.lock` (`cargo update --workspace`)
-   - `version` in `app/src-tauri/Cargo.toml`, `app/src-tauri/core/Cargo.toml` and `app/src-tauri/Cargo.lock` (`cargo update --workspace` in `app/src-tauri`)
+   - `version` in `app/src-tauri/Cargo.toml`, `app/src-tauri/core/Cargo.toml`, `app/src-tauri/gui/Cargo.toml` and `app/src-tauri/Cargo.lock` (`cargo update --workspace` in `app/src-tauri`)
    - `version` in `app/package.json` and both places in `app/package-lock.json` (`npm install` in `app`)
 
    `bash scripts/ci/version-pins.sh` checks it locally.

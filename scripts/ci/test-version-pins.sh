@@ -18,7 +18,7 @@ fail() { echo "FAIL $1" >&2; fails=$((fails + 1)); }
 # A fresh copy of the pinned files in $tmp/<name>.
 fixture() {
   local root="$tmp/$1" c
-  mkdir -p "$root/app/src-tauri/core"
+  mkdir -p "$root/app/src-tauri/core" "$root/app/src-tauri/gui"
   cp "$repo/Cargo.toml" "$repo/Cargo.lock" "$root/"
   for c in "$repo"/crates/*/; do
     mkdir -p "$root/crates/$(basename "$c")"
@@ -27,6 +27,7 @@ fixture() {
   cp "$repo/app/package.json" "$repo/app/package-lock.json" "$root/app/"
   cp "$repo/app/src-tauri/Cargo.toml" "$repo/app/src-tauri/Cargo.lock" "$root/app/src-tauri/"
   cp "$repo/app/src-tauri/core/Cargo.toml" "$root/app/src-tauri/core/"
+  cp "$repo/app/src-tauri/gui/Cargo.toml" "$root/app/src-tauri/gui/"
   echo "$root"
 }
 
@@ -94,6 +95,11 @@ perl -pi -e '$in = /^\[package\]\s*$/ if /^\[/; s/^version = "[^"]*"$/version = 
 run "$root"
 expect_fail "the app core crate off the version fails" "app/src-tauri/core/Cargo.toml"
 
+root="$(fixture app-gui-crate)"
+perl -pi -e '$in = /^\[package\]\s*$/ if /^\[/; s/^version = "[^"]*"$/version = "'"$other"'"/ if $in' "$root/app/src-tauri/gui/Cargo.toml"
+run "$root"
+expect_fail "the gui crate off the version fails" "app/src-tauri/gui/Cargo.toml"
+
 root="$(fixture package-json)"
 jq --arg v "$other" '.version = $v' "$root/app/package.json" >"$tmp/x.json"
 mv "$tmp/x.json" "$root/app/package.json"
@@ -133,6 +139,11 @@ root="$(fixture app-core-lock)"
 perl -0pi -e 's/(\nname = "notedown-app-core"\nversion = )"[^"]*"/$1"'"$other"'"/' "$root/app/src-tauri/Cargo.lock"
 run "$root"
 expect_fail "the app core crate in app/src-tauri/Cargo.lock off the version fails" "app/src-tauri/Cargo.lock"
+
+root="$(fixture app-gui-lock)"
+perl -0pi -e 's/(\nname = "notedown-gui"\nversion = )"[^"]*"/$1"'"$other"'"/' "$root/app/src-tauri/Cargo.lock"
+run "$root"
+expect_fail "the gui crate in app/src-tauri/Cargo.lock off the version fails" "app/src-tauri/Cargo.lock"
 
 # Moving the workspace version alone leaves every pin behind.
 root="$(fixture workspace-only)"

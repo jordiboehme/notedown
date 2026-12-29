@@ -11,8 +11,9 @@ publish = false
 # Its own workspace, with its own Cargo.lock and deny.toml: the Tauri tree stays out of the
 # CLI's workspace, its lock file and its dependency audit.
 [workspace]
-# Everything of the app that is not UI. It knows no Tauri.
-members = ["core"]
+# core: everything of the app that is not UI, it knows no Tauri. gui: the windows in egui, not in a
+# release yet. This package stays the root, so a plain cargo or tauri build leaves gui out.
+members = ["core", "gui"]
 
 # Named apart from the binary (main.rs), so the two targets do not clash.
 [lib]

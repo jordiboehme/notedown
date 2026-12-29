@@ -1,0 +1,93 @@
+# The look of the Notedown app
+
+This is the look of the new Mac app. It is written in Rust with egui and lives in
+`app/src-tauri/gui`. The app you can download today still has the old look.
+
+Paper and ink, as in the Notedown icon. A warm paper ground, dark ink for text, and ink for what is
+selected, as on an e-ink screen. Colour is only for states. The app is quiet: it shows what I need
+and nothing blinks.
+
+The code has these values in two places: colours in `src/theme.rs`, sizes in `src/metrics.rs`. A test
+compares the table below with the code. Another test finds colours, fonts and sizes that are written
+anywhere else.
+
+## Colours
+
+Light and dark follow the system.
+
+| Name | Light | Dark | Use |
+|---|---|---|---|
+| `background` | #F6F4ED | #1D1C1A | The ground of a window |
+| `side` | #E9E6DC | #151412 | The ground of a sidebar |
+| `sheet` | #FFFEFA | #E9E6DC | The paper of a page |
+| `ink` | #1D1C1A | #E9E6DC | Text, icons, the main button, what is selected |
+| `muted` | #625D53 | #A39E92 | Second text: dates, folders, explanations |
+| `rule` | #DDD9CC | #34322E | The line between two parts |
+| `tint` | #D7D3C5 | #35332E | The row under the pointer, the place in the sidebar |
+| `edge` | #8C877A | #7D786C | The edge of a button or a field |
+| `field` | #FFFEFA | #272622 | The ground of a field and of a plain button |
+| `ok` | #2F7D4F | #5CB27E | Fine |
+| `wait` | #9A6412 | #D9A441 | Something waits |
+| `bad` | #B3261E | #E5675F | Something is wrong |
+
+### What stands on what
+
+Text has a contrast of at least 4.5 to 1. Marks and edges have at least 3 to 1. The tests measure
+these pairs in light and dark.
+
+- On `background` and `field`: `ink`, `muted` and the three state colours, also as text. The edge of a
+  control.
+- On `side`: `ink` and `muted` as text. A state only as a mark with a word in `muted` beside it.
+- On `tint`: `ink` as text. Second text is `ink` at 82 percent, because `muted` is too weak there. A
+  state only as a mark.
+- On `ink` (a selected row, the main button): `background` as text, second text at 82 percent. No
+  state colours.
+- On `sheet`: only the page itself.
+
+### Rules
+
+- A state is never told by colour alone. There is always a word, and the word says what is going on.
+- Green is fine, amber waits, red is a problem. No other use of these colours.
+- One main button at most. It is filled with ink.
+- Icons have the colour of the text beside them.
+
+## Text
+
+IBM Plex Sans for everything, IBM Plex Mono for code, commands and paths to copy. Sizes are in points.
+
+| Style | Font | Size | Use |
+|---|---|---|---|
+| `body` | Regular | 13.5 | Names and text |
+| `body_medium` | Medium | 13.5 | A selected row, a name above a second line |
+| `body_strong` | SemiBold | 13.5 | The name on a card, the end of a path |
+| `secondary` | Regular | 13 | Dates, sizes, explanations, the lines of a card |
+| `button` | Medium | 13 | Buttons |
+| `small` | Regular | 12 | Times and states |
+| `small_medium` | Medium | 12 | The name of a group, the heads of a table |
+| `title` | SemiBold | 15 | The name of a list, the state in the small window |
+| `display` | SemiBold | 20 | The name of a settings page, the biggest heading of a note |
+| `reading` | Regular | 14 | The text of a note |
+| `heading` | SemiBold | 16 | A heading in a note |
+| `mono` | Mono | 13 | Code and commands |
+
+Letters that IBM Plex does not have, like Japanese or Hebrew, come from the fonts of the Mac. They are
+loaded when a text needs them. Emoji come from there too. There are never boxes in place of letters.
+
+## Space
+
+- The steps are 2, 4, 6, 8, 12, 16, 20 and 24 points.
+- A row of the sidebar is 30 points high, a row of a table 34, a control 28.
+- Corners are 6 points round on controls and rows, 12 on windows and 3 on pages.
+- Lines are 1 point. The mark around what has the keyboard focus is 2 points of ink.
+- Shadows only below menus. Windows get theirs from macOS.
+
+## Icons
+
+[Lucide](https://lucide.dev), in one colour. They are 16 points in rows and 12 points for the small
+arrows. An icon without a word beside it is a control with a name for VoiceOver and a tooltip. Menus
+and file dialogs come from macOS.
+
+## Motion
+
+Short and rare: a tenth of a second when a control changes. No blinking text cursor and nothing that
+moves without end. When macOS asks for less motion, there is none.

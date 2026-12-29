@@ -1,0 +1,196 @@
+//! The colours of the app in light and dark, and the style egui draws with.
+//!
+//! The two tables are the ones of `DESIGN.md`; `tests/theme.rs` compares them and measures the
+//! contrast. No other module names a colour.
+
+use egui::{
+    Color32, Context, CornerRadius, Margin, Shadow, Stroke, Style, TextStyle, Theme,
+    ThemePreference, Ui, Vec2, style::WidgetVisuals, vec2,
+};
+
+use crate::{fonts, metrics};
+
+/// The colours of one theme.
+#[derive(Debug, PartialEq)]
+pub struct Palette {
+    /// The ground of a window.
+    pub background: Color32,
+    /// The ground of a sidebar.
+    pub side: Color32,
+    /// The paper of a page.
+    pub sheet: Color32,
+    /// Text, icons, and what is selected.
+    pub ink: Color32,
+    /// Second text: dates, folders, explanations. Not on `tint`, see [`Self::second_on_tint`].
+    pub muted: Color32,
+    /// The line between two parts.
+    pub rule: Color32,
+    /// The row under the pointer, and the place in the sidebar.
+    pub tint: Color32,
+    /// The edge of a control.
+    pub edge: Color32,
+    /// The ground of a field and of a plain button.
+    pub field: Color32,
+    /// Everything is fine.
+    pub ok: Color32,
+    /// Something waits.
+    pub wait: Color32,
+    /// Something is wrong.
+    pub bad: Color32,
+}
+
+pub static LIGHT: Palette = Palette {
+    background: rgb(0xF6F4ED),
+    side: rgb(0xE9E6DC),
+    sheet: rgb(0xFFFEFA),
+    ink: rgb(0x1D1C1A),
+    muted: rgb(0x625D53),
+    rule: rgb(0xDDD9CC),
+    tint: rgb(0xD7D3C5),
+    edge: rgb(0x8C877A),
+    field: rgb(0xFFFEFA),
+    ok: rgb(0x2F7D4F),
+    wait: rgb(0x9A6412),
+    bad: rgb(0xB3261E),
+};
+
+pub static DARK: Palette = Palette {
+    background: rgb(0x1D1C1A),
+    side: rgb(0x151412),
+    sheet: rgb(0xE9E6DC),
+    ink: rgb(0xE9E6DC),
+    muted: rgb(0xA39E92),
+    rule: rgb(0x34322E),
+    tint: rgb(0x35332E),
+    edge: rgb(0x7D786C),
+    field: rgb(0x272622),
+    ok: rgb(0x5CB27E),
+    wait: rgb(0xD9A441),
+    bad: rgb(0xE5675F),
+};
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// The share of the text colour in second text on a filled row.
+const SECOND: f32 = 0.82;
+
+impl Palette {
+    /// The names of `DESIGN.md` with their colours.
+    pub fn colours(&self) -> [(&'static str, Color32); 12] {
+        [
+            ("background", self.background),
+            ("side", self.side),
+            ("sheet", self.sheet),
+            ("ink", self.ink),
+            ("muted", self.muted),
+            ("rule", self.rule),
+            ("tint", self.tint),
+            ("edge", self.edge),
+            ("field", self.field),
+            ("ok", self.ok),
+            ("wait", self.wait),
+            ("bad", self.bad),
+        ]
+    }
+
+    /// Second text on a selected row, which is filled with ink. Its first text is `background`.
+    pub fn second_on_ink(&self) -> Color32 {
+        self.ink.lerp_to_gamma(self.background, SECOND)
+    }
+
+    /// Second text on a row filled with `tint`, where `muted` has too little contrast.
+    pub fn second_on_tint(&self) -> Color32 {
+        self.tint.lerp_to_gamma(self.ink, SECOND)
+    }
+
+    fn of(theme: Theme) -> &'static Self {
+        match theme {
+            Theme::Light => &LIGHT,
+            Theme::Dark => &DARK,
+        }
+    }
+}
+
+/// The colours `ui` is drawn with.
+pub fn palette(ui: &Ui) -> &'static Palette {
+    Palette::of(Theme::from_dark_mode(ui.visuals().dark_mode))
+}
+
+/// Gives the context the fonts, the colours and the sizes of the app. Light and dark follow the
+/// system.
+pub fn install(ctx: &Context) {
+    fonts::install(ctx);
+    for theme in [Theme::Light, Theme::Dark] {
+        ctx.set_style_of(theme, style(theme));
+    }
+    ctx.set_theme(ThemePreference::System);
+    // Cmd with +, - and 0 zooms the pages of a note, not the window.
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
+}
+
+fn style(theme: Theme) -> Style {
+    let p = Palette::of(theme);
+    let mut style = theme.default_style();
+    style.text_styles = [
+        (TextStyle::Body, metrics::body()),
+        (TextStyle::Button, metrics::button()),
+        (TextStyle::Small, metrics::small()),
+        (TextStyle::Heading, metrics::title()),
+        (TextStyle::Monospace, metrics::mono()),
+    ]
+    .into();
+    style.animation_time = metrics::MOTION;
+
+    let spacing = &mut style.spacing;
+    spacing.item_spacing = Vec2::splat(metrics::SPACE_8);
+    spacing.button_padding = vec2(metrics::SPACE_12, metrics::SPACE_4);
+    spacing.interact_size = Vec2::splat(metrics::CONTROL);
+    spacing.indent = metrics::INDENT;
+    spacing.window_margin = Margin::same(metrics::SPACE_16 as i8);
+    spacing.menu_margin = Margin::same(metrics::SPACE_6 as i8);
+
+    let line = |colour| Stroke::new(metrics::LINE, colour);
+    let radius = CornerRadius::same(metrics::RADIUS);
+    let visuals = &mut style.visuals;
+    visuals.panel_fill = p.background;
+    visuals.window_fill = p.background;
+    visuals.extreme_bg_color = p.field;
+    visuals.text_edit_bg_color = Some(p.field);
+    visuals.faint_bg_color = p.side;
+    visuals.code.bg_color = p.side;
+    visuals.weak_text_color = Some(p.muted);
+    visuals.hyperlink_color = p.ink;
+    visuals.warn_fg_color = p.wait;
+    visuals.error_fg_color = p.bad;
+    visuals.selection.bg_fill = p.tint;
+    visuals.selection.stroke = line(p.ink);
+    visuals.window_stroke = line(p.rule);
+    visuals.window_corner_radius = CornerRadius::same(metrics::RADIUS_WINDOW);
+    visuals.menu_corner_radius = radius;
+    visuals.popup_shadow = Shadow {
+        offset: metrics::SHADOW_OFFSET,
+        blur: metrics::SHADOW_BLUR,
+        ..visuals.popup_shadow
+    };
+    visuals.text_cursor.stroke = Stroke::new(metrics::TEXT_CURSOR, p.ink);
+    // A blinking cursor draws the window twice a second for as long as a field has the focus.
+    visuals.text_cursor.blink = false;
+
+    let widget = |ground: Color32, edge: Color32| WidgetVisuals {
+        bg_fill: ground,
+        weak_bg_fill: ground,
+        bg_stroke: line(edge),
+        corner_radius: radius,
+        fg_stroke: line(p.ink),
+        expansion: 0.0,
+    };
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive = widget(p.background, p.rule);
+    widgets.inactive = widget(p.field, p.edge);
+    widgets.hovered = widget(p.tint, p.ink);
+    widgets.active = widget(p.tint, p.ink);
+    widgets.open = widget(p.tint, p.ink);
+    style
+}

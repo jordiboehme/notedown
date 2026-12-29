@@ -186,6 +186,11 @@ const JOB_LINES: Record<JobKind, string> = {
   appData: "Importing the digests.",
 };
 
+/** What to do when the server is too old to say what is imported. */
+function updateServer(config: AppConfig): string {
+  return config.mode === "remote" ? "Update the server on the other machine." : "Update Notedown on this Mac.";
+}
+
 function importStep({ status, config, job, dryRun, againRuns }: ChecklistInput): Own {
   const working = job !== null ? JOB_LINES[job] : undefined;
   // The server still says imported from the first time: Import again is done only with both.
@@ -194,7 +199,7 @@ function importStep({ status, config, job, dryRun, againRuns }: ChecklistInput):
   }
   const state = status.account;
   if (state === null) return { done: false, line: "Notedown cannot see the import yet.", working };
-  if (state.imported === null) return { done: false, line: "Update the server on the other machine.", working };
+  if (state.imported === null) return { done: false, line: updateServer(config), working };
   if (!state.imported) {
     if (dryRun && dryRun.filesPresent > 0) {
       return { done: false, line: "The last import did not finish. Import again with Replace.", working };
@@ -207,7 +212,7 @@ function importStep({ status, config, job, dryRun, againRuns }: ChecklistInput):
   }
   if (config.mode === "remote") return { done: true, line: "The Supernote is imported.", working };
   if (state.appDataImported === null) {
-    return { done: false, line: "Update the server on the other machine.", working };
+    return { done: false, line: updateServer(config), working };
   }
   if (!state.appDataImported) {
     return { done: false, line: "The files are imported. Import the digests next.", working };

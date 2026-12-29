@@ -134,6 +134,16 @@ describe("checklist", () => {
     expect(byId(checklist(input({ status, config }))).supernote.state).toBe("blocked");
   });
 
+  it("on this Mac an older server is updated here", () => {
+    const { status, config } = beforeImport();
+    expect(config.mode).toBe("local");
+    status.account = { imported: null, appDataImported: null };
+    expect(byId(checklist(input({ status, config }))).import.line).toBe("Update Notedown on this Mac.");
+    // It knows the files but not the digests.
+    status.account = { imported: true, appDataImported: null };
+    expect(byId(checklist(input({ status, config }))).import.line).toBe("Update Notedown on this Mac.");
+  });
+
   it("the agent step is optional and never blocks", () => {
     const status = notSetUp();
     let steps = byId(checklist(input({ status, config: CONFIG_NOT_SET(), hasLogin: false })));

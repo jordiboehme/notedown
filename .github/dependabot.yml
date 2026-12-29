@@ -37,6 +37,23 @@ updates:
       cargo-minor-patch:
         update-types: [minor, patch]
 
+  # The pages of the Mac app: package-lock.json and the exact pins in
+  # package.json. The @tauri-apps packages belong to the tauri crates above.
+  - package-ecosystem: npm
+    directory: /app
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
   # The SHA pins in .github/workflows. Dependabot updates the SHA and the
   # version comment together.
   - package-ecosystem: github-actions

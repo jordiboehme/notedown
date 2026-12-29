@@ -14,7 +14,7 @@ const note: NoteSummary = {
   changedMs: 0,
 };
 
-function html(notes: NoteSummary[] | null, onMarkAllSeen?: () => void) {
+function html(notes: NoteSummary[] | null, onMarkAllSeen?: () => void, error: string | null = null) {
   return render(NotesList, {
     props: {
       title: "New notes",
@@ -24,11 +24,35 @@ function html(notes: NoteSummary[] | null, onMarkAllSeen?: () => void) {
       onSort: () => {},
       onOpen: () => {},
       onMarkAllSeen,
+      error,
+      onRetry: () => {},
     },
   }).body;
 }
 
 const button = (body: string) => body.match(/<button[^>]*class="mark[ "][^>]*>/)?.[0];
+
+describe("a list that could not be read", () => {
+  it("shows why and Try Again in place of Loading", () => {
+    const body = html(null, undefined, "The notes could not be read.");
+    expect(body).toContain("The notes could not be read.");
+    expect(body).toContain("Try Again");
+    expect(body).not.toContain("Loading...");
+  });
+
+  it("keeps the rows that were read before", () => {
+    const body = html([note], undefined, "The notes could not be read.");
+    // The rows need a page to be drawn; what stands in their place is not there.
+    expect(body).not.toContain("could not be read");
+    expect(body).not.toContain("Try Again");
+    expect(body).not.toContain("Loading...");
+  });
+
+  it("loads without an error", () => {
+    expect(html(null)).toContain("Loading...");
+    expect(html(null)).not.toContain("Try Again");
+  });
+});
 
 describe("the Mark All as Seen button", () => {
   it("is there only when the list is given the handler", () => {

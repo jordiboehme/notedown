@@ -132,6 +132,8 @@ describe("the notes lists", () => {
         sort: { by: "pages", ascending: false },
         onSort: () => {},
         onOpen: () => {},
+        error: null,
+        onRetry: () => {},
       },
     }).body;
     const heads = [...body.matchAll(/<button[^>]*class="head[^"]*"[^>]*>([^<]*)<span class="arrow[^"]*"[^>]*>([^<]*)<\/span>/g)].map(

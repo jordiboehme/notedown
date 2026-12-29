@@ -16,6 +16,8 @@
     onSort,
     onOpen,
     onMarkAllSeen,
+    error,
+    onRetry,
   }: {
     title: string;
     notes: NoteSummary[] | null;
@@ -25,6 +27,10 @@
     onOpen: (note: NoteSummary) => void;
     /** Given only for the New list: it shows the Mark All as Seen button. */
     onMarkAllSeen?: () => void;
+    /** Why the list could not be read; shown while there is no older one. */
+    error: string | null;
+    /** Try Again: reads the list again. */
+    onRetry: () => void;
   } = $props();
 
   const rows = $derived(notes ? sortNotes(notes, sort) : []);
@@ -50,7 +56,12 @@
   />
 </div>
 
-{#if notes === null}
+{#if notes === null && error !== null}
+  <div class="failed">
+    <p class="note" role="status">{error}</p>
+    <button type="button" class="button" onclick={onRetry}>Try Again</button>
+  </div>
+{:else if notes === null}
   <p class="note">Loading...</p>
 {:else if notes.length === 0}
   <p class="note">{empty}</p>
@@ -129,6 +140,13 @@
 
   .pages {
     text-align: right;
+  }
+
+  .failed {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-right: 14px;
   }
 
   .note {

@@ -235,6 +235,12 @@
     );
   }
 
+  /** Try Again in New or All notes: "Loading..." shows until the answer is there. */
+  function retryNotes() {
+    listErrors = { newNotes: null, allNotes: null };
+    loadNotes();
+  }
+
   onMount(() => {
     // A drop goes into the folder under it (the position is physical pixels of the web
     // view); the shown folder's listing carries its path, so a drop there goes into it.
@@ -478,6 +484,8 @@
               onSort={(next) => sortList("notes", next)}
               onOpen={(note) => openNote(note.path)}
               onMarkAllSeen={markAllSeen}
+              error={listErrors.newNotes}
+              onRetry={retryNotes}
             />
           {:else if library.selection.kind === "all"}
             <NotesList
@@ -487,6 +495,8 @@
               sort={sorts.notes}
               onSort={(next) => sortList("notes", next)}
               onOpen={(note) => openNote(note.path)}
+              error={listErrors.allNotes}
+              onRetry={retryNotes}
             />
           {:else if library.selection.kind === "note"}
             {#key `${library.generation}:${openings}:${library.selection.path}`}

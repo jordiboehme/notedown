@@ -717,38 +717,6 @@ fn a_saved_mark_and_a_saved_check_tell_the_setup_record() {
     assert_eq!(records(), 0);
 }
 
-#[test]
-fn the_poller_gets_the_visibility_of_the_moment_in_order() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    let visible = Arc::new(AtomicBool::new(true));
-    let applied = Arc::new(Mutex::new(Vec::new()));
-    let (gate_tx, gate_rx) = mpsc::channel::<()>();
-    let (seen_tx, seen_rx) = mpsc::channel::<()>();
-    let gate = Mutex::new(gate_rx);
-    let read_visible = visible.clone();
-    let log = applied.clone();
-    let tx = visibility_worker(
-        move || read_visible.load(Ordering::SeqCst),
-        move |v, opened| {
-            log.lock().unwrap().push((v, opened));
-            seen_tx.send(()).unwrap();
-            // The first apply waits, as a slow poll start would.
-            if opened {
-                gate.lock().unwrap().recv().unwrap();
-            }
-        },
-    );
-    // The panel opens, then a blur hides it before the first call is through.
-    tx.send(true).unwrap();
-    seen_rx.recv_timeout(HANG_GUARD).unwrap();
-    visible.store(false, Ordering::SeqCst);
-    tx.send(false).unwrap();
-    gate_tx.send(()).unwrap();
-    seen_rx.recv_timeout(HANG_GUARD).unwrap();
-    assert_eq!(*applied.lock().unwrap(), vec![(true, true), (false, false)]);
-}
-
 /// A panel that opens or closes next to the library says nothing new about the library: its
 /// reviews close only when it hides.
 #[test]

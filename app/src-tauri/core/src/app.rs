@@ -109,7 +109,7 @@ pub struct AppCore {
     pub jobs: ImportJobs,
     pub searches: Arc<Searches>,
     pub(crate) gate: LoginGate,
-    /// Only the notifier and the poller use it.
+    /// For the tests only: the notifier and the poller have their own handles.
     #[cfg(test)]
     pub(crate) notify: Arc<NotifyStore>,
     /// Runs the `notedown` program.
@@ -121,11 +121,8 @@ pub struct AppCore {
     pub(crate) deliver: Arc<dyn Deliver>,
     /// To the thread that calls the sink.
     pub(crate) tell: Sender<Event>,
-    /// Any window is visible, for the thread behind `visibility`.
-    visible: Arc<AtomicBool>,
     /// The library was visible at the last [`set_visible`](Self::set_visible).
     library_visible: AtomicBool,
-    visibility: Sender<bool>,
     notifier: StopNotifier,
     ending: Arc<Ending>,
     /// The threads that wait for a [`Nudge`].
@@ -250,14 +247,6 @@ impl AppCore {
             let poller = poller.clone();
             std::thread::spawn(move || poller.run());
         }
-        let visible = Arc::new(AtomicBool::new(false));
-        let visibility = {
-            let (read, told) = (visible.clone(), poller.clone());
-            visibility_worker(
-                move || read.load(Ordering::SeqCst),
-                move |visible, panel_opened| told.set_visible(visible, panel_opened),
-            )
-        };
         Ok(Arc::new(AppCore {
             config,
             processes,
@@ -277,9 +266,7 @@ impl AppCore {
             tokens,
             deliver,
             tell,
-            visible,
             library_visible: AtomicBool::new(false),
-            visibility,
             notifier,
             ending,
             nudged: [changed, rebind],
@@ -287,17 +274,16 @@ impl AppCore {
     }
 
     /// Which windows are visible now, and whether the panel just opened (the status is then
-    /// polled at once). It never blocks: the poller is told on a thread of its own, since a poll
-    /// start reads locks the children's supervisors also hold. Call it for one change at a time.
+    /// polled at once). It waits for no call and no look at the data folder. Call it for one change
+    /// at a time.
     ///
     /// - The poller polls more often while any window is visible.
     /// - The library follows the server's changes while its window is visible. When it hides, its
     ///   reviews close and their renders stop.
     /// - The notes are scanned while the panel or the library is visible.
     pub fn set_visible(&self, panel: bool, library: bool, settings: bool, panel_opened: bool) {
-        self.visible
-            .store(panel || library || settings, Ordering::SeqCst);
-        let _ = self.visibility.send(panel_opened);
+        self.poller
+            .set_visible(panel || library || settings, panel_opened);
         let was = self.library_visible.swap(library, Ordering::SeqCst);
         if library != was {
             self.library.set_visible(library);
@@ -328,9 +314,8 @@ impl AppCore {
     /// is outside, the pause watch, the notifier and the two that follow the children. The
     /// others end only when the core and every handle to its parts are dropped: the one that
     /// calls the sink (it still tells what comes, such as the last states of the children), the
-    /// ones behind [`set_visible`](Self::set_visible) and [`Processes::on_state`], the library's
-    /// follower and the scanner of the notes. While a window is visible, the last two go on with
-    /// their work.
+    /// one behind [`Processes::on_state`], the library's follower and the scanner of the notes.
+    /// While a window is visible, the last two go on with their work.
     pub fn stop_for_good(&self) {
         self.poller.stop();
         self.ending.end();
@@ -710,23 +695,6 @@ fn watch_the_pause(with: Supervised, mut watch: PauseWatch) {
             with.ending.pause.wait(wait);
         }
     });
-}
-
-/// One thread tells the poller what is visible, in order, and reads the visibility when it
-/// does so, not when it was asked: a fast show and hide ends on the hidden cadence.
-/// `read` says whether anything is visible; `apply(visible, panel_opened)` tells the poller.
-/// A send of `true` means the panel opened (poll at once).
-fn visibility_worker(
-    read: impl Fn() -> bool + Send + 'static,
-    apply: impl Fn(bool, bool) + Send + 'static,
-) -> Sender<bool> {
-    let (tx, rx) = mpsc::channel::<bool>();
-    std::thread::spawn(move || {
-        for panel_opened in rx {
-            apply(read(), panel_opened);
-        }
-    });
-    tx
 }
 
 #[cfg(test)]

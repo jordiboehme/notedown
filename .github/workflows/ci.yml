@@ -743,6 +743,23 @@ jobs:
         run: cargo fmt --all --check
         working-directory: app/src-tauri
 
+      # The feature `testing` of the core holds test helpers: only the dev-dependency of the app
+      # may turn it on. A tree without the core fails too, so a new name cannot hide it.
+      - name: No test helpers in a build of the app
+        working-directory: app/src-tauri
+        run: |
+          set -euo pipefail
+          tree="$(cargo tree --locked -e normal,build -f '{p} {f}')"
+          core="$(grep -F 'notedown-app-core v' <<<"$tree")" || {
+            echo "::error::cargo tree does not show notedown-app-core"
+            exit 1
+          }
+          echo "$core"
+          if grep -Eq '[ ,]testing(,| |$)' <<<"$core"; then
+            echo "::error::a build of the app has the feature testing of notedown-app-core"
+            exit 1
+          fi
+
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
         working-directory: app/src-tauri

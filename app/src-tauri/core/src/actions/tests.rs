@@ -73,6 +73,9 @@ fn nothing_touches_the_server_while_an_import_holds_it() {
     let _held = hold_the_server(core);
     let busy = core.jobs.use_server().err().unwrap();
     assert_eq!(core.start_processes().unwrap_err(), busy);
+    for kind in [ChildKind::Server, ChildKind::Pipeline] {
+        assert_eq!(core.try_again(kind).unwrap_err(), busy);
+    }
     // Each of these would be refused for another reason, had it looked at that first.
     assert_eq!(
         core.set_mode(Mode::Remote, None, None, || panic!("no autostart"))
@@ -97,6 +100,24 @@ fn nothing_touches_the_server_while_an_import_holds_it() {
     assert!(core.config.current().ocr_pause.is_none());
     assert_eq!(core.processes.states(), children);
     assert!(!rig.path("password").exists());
+}
+
+#[test]
+fn a_failed_child_is_tried_again_at_once() {
+    let rig = Rig::new();
+    std::fs::write(rig.path("ends"), "").unwrap();
+    // The clock stands still: the pipeline never starts again by itself.
+    let now = now_ms();
+    let started = rig.start_on(&rig.config(Mode::Local), Arc::new(move || now));
+    let core = &started.core;
+    let server = running_pid(core.processes.server());
+    wait_for(core.processes.pipeline(), |s| {
+        matches!(s, ChildState::Backoff { .. })
+    });
+    std::fs::remove_file(rig.path("ends")).unwrap();
+    core.try_again(ChildKind::Pipeline).unwrap();
+    running_pid(core.processes.pipeline());
+    assert_eq!(running_pid(core.processes.server()), server);
 }
 
 /// The import takes the last device sync also from the disk: the status knows none while the

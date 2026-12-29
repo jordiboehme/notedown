@@ -302,6 +302,43 @@ impl Processes {
         }
     }
 
+    /// Starts the child `kind` now when it waits after a failure, or gave up because another
+    /// Notedown did its job. The other child is left alone. Nothing starts after a stop or after
+    /// Quit. The config is read inside the lock.
+    pub fn try_again_with(&self, kind: ChildKind, read: impl FnOnce() -> AppConfig) {
+        let _ops = lock(&self.ops);
+        if self.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let sup = match kind {
+            ChildKind::Server => &self.server,
+            ChildKind::Pipeline => &self.pipeline,
+        };
+        if !matches!(
+            sup.state(),
+            ChildState::Backoff { .. } | ChildState::Outside { .. }
+        ) {
+            return;
+        }
+        // Its wait can end right now: the probe would take the app's own child for another
+        // Notedown.
+        sup.stop();
+        // As in a relaunch: a Quit that came during the stop.
+        if self.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let config = &read();
+        let plan = process::plan(config, self.parent, self.now_ms());
+        let launch = match kind {
+            ChildKind::Server => plan.server,
+            ChildKind::Pipeline => {
+                *lock(&self.pipeline_launch) = Some(plan.pipeline.clone());
+                plan.pipeline
+            }
+        };
+        self.launch(sup, &launch, config);
+    }
+
     /// Starts the pipeline again when what it is to run changed (another Markdown folder, a log
     /// in or a log out, an OCR pause or its end), with the config read inside the lock. During
     /// a pause the plan stays [`Launch::Paused`], so a change of the arguments starts nothing. The server runs on. Nothing

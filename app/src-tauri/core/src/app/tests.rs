@@ -166,7 +166,7 @@ impl Rig {
         started
     }
 
-    fn start_on(&self, config: &AppConfig, clock: Clock) -> Started {
+    pub(crate) fn start_on(&self, config: &AppConfig, clock: Clock) -> Started {
         let (tx, told) = mpsc::channel();
         let core = self.start_at(
             config,

@@ -21,6 +21,7 @@ use crate::notify::deliver::{Authorization, Deliver};
 use crate::pause::PauseChoice;
 use crate::pause_control::{self, pause_ocr_with, resume_ocr_with};
 use crate::place::{log_in_to, log_out_of, set_place};
+use crate::process::ChildKind;
 use crate::processes::ProcessStates;
 use crate::quit::quit_needs_question;
 use crate::search::{self, ContentHit};
@@ -107,6 +108,15 @@ impl AppCore {
         let _server = self.jobs.use_server()?;
         self.processes.start_with(|| self.config.current());
         Ok(self.processes.states())
+    }
+
+    /// Starts one child that waits after a failure, or gave up because another Notedown did its
+    /// job (Try Again). The other child runs on.
+    pub fn try_again(&self, kind: ChildKind) -> Result<(), String> {
+        let _server = self.jobs.use_server()?;
+        self.processes
+            .try_again_with(kind, || self.config.current());
+        Ok(())
     }
 
     /// Stops both children (Stop on the Server page).

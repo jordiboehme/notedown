@@ -2,7 +2,7 @@
 //! (`notify::macos`), and `FakeDeliver` for tests. The real notification center is never
 //! called in a test.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -36,7 +36,7 @@ pub trait Deliver: Send + Sync {
 }
 
 /// A [`Deliver`] that only records: the notices shown and the requests made. Tests only.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug)]
 pub struct FakeDeliver {
     shown: Mutex<Vec<Notice>>,
@@ -46,7 +46,7 @@ pub struct FakeDeliver {
     requests: Mutex<u32>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl FakeDeliver {
     /// A fake whose authorization is `now` and whose request answers `answer`.
     pub fn new(now: Authorization, answer: Authorization) -> Self {
@@ -69,14 +69,14 @@ impl FakeDeliver {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl Default for FakeDeliver {
     fn default() -> Self {
         Self::new(Authorization::Allowed, Authorization::Allowed)
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl Deliver for FakeDeliver {
     fn show(&self, n: &Notice) {
         self.shown

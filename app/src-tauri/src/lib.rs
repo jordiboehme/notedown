@@ -1,44 +1,18 @@
 //! The Notedown menu bar app.
 
 pub mod commands;
-pub mod config;
-pub mod hand;
-pub mod import_job;
-pub mod library;
-pub mod links;
-pub mod login;
-pub mod menu_model;
 pub mod menus;
-pub mod model;
-pub mod notes;
-pub mod notify;
-pub mod page_image;
-pub mod pause;
-pub mod pause_control;
-pub mod pidfile;
-pub mod place;
-pub mod poller;
-pub mod probe;
-pub mod process;
-pub mod processes;
-pub mod quit;
-pub mod rest;
-pub mod review;
-pub mod save_markdown;
 pub mod save_ui;
-pub mod search;
-pub mod serve_info;
-pub mod setup;
-pub mod state;
-pub mod status;
-pub mod supervisor;
-#[cfg(test)]
-mod test_procs;
-pub mod token;
-pub mod transfer;
 pub mod tray;
-pub mod update;
 pub mod windows;
+
+/// Everything that is not UI, under the names the modules here use (`crate::status::...`).
+pub use notedown_app_core::{
+    config, hand, identifier, import_job, library, links, login, menu_model, model, notes, notify,
+    page_image, pause, pause_control, pidfile, place, poller, probe, process, processes, quit,
+    rest, review, save_markdown, search, serve_info, setup, state, status, supervisor, token,
+    transfer, update,
+};
 
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -68,12 +42,6 @@ use windows::{Opening, Shown, WindowKind};
 
 /// The updater's state, with the plugin's update handle.
 pub type AppUpdates = Updates<tauri_plugin_updater::Update>;
-
-/// The bundle identifier of the app, as `tauri.conf.json` names it. The app's config, data and
-/// Keychain entries are filed under it.
-pub fn identifier() -> &'static str {
-    "io.github.jordiboehme.notedown"
-}
 
 /// The event that reports a new state of a child: `{ kind: "server" | "pipeline", state }`.
 pub const PROCESS_STATE_EVENT: &str = "process-state";
@@ -955,90 +923,6 @@ fn report_states(app: AppHandle, processes: &Processes, poller: Poller, rebind: 
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-
-    /// `<name>.rs` and every `.rs` file below `<name>/`.
-    fn rust_files_of(src: &std::path::Path, name: &str) -> Vec<PathBuf> {
-        let mut files = vec![src.join(format!("{name}.rs"))];
-        let mut folders = vec![src.join(name)];
-        while let Some(folder) = folders.pop() {
-            if !folder.is_dir() {
-                continue;
-            }
-            for entry in std::fs::read_dir(&folder).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    folders.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    files.push(path);
-                }
-            }
-        }
-        files
-    }
-
-    /// These modules move to the core: they may not name a UI toolkit or a module of the shell.
-    #[test]
-    fn the_core_modules_know_no_ui() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let shell = ["commands", "tray", "windows", "menus", "save_ui"];
-        for name in [
-            "state",
-            "place",
-            "pause_control",
-            "links",
-            "menu_model",
-            "notify",
-            "login",
-            "setup",
-            "import_job",
-            "library",
-            "processes",
-            "save_markdown",
-            "page_image",
-            "hand",
-            "quit",
-            "update",
-            "model",
-            "notes",
-            "poller",
-            "probe",
-            "process",
-            "pidfile",
-            "rest",
-            "review",
-            "search",
-            "serve_info",
-            "status",
-            "supervisor",
-            "test_procs",
-            "token",
-            "transfer",
-            "pause",
-            "config",
-        ] {
-            for file in rust_files_of(&src, name) {
-                let text = std::fs::read_to_string(&file).unwrap();
-                for (n, line) in text.lines().enumerate() {
-                    let code = line.trim_start();
-                    if code.starts_with("//") {
-                        continue;
-                    }
-                    assert!(
-                        !code.contains("tauri::") && !code.contains("tauri_"),
-                        "{file:?}:{}",
-                        n + 1
-                    );
-                    for module in shell {
-                        assert!(
-                            !code.contains(&format!("crate::{module}")),
-                            "{file:?}:{}",
-                            n + 1
-                        );
-                    }
-                }
-            }
-        }
-    }
 
     #[test]
     fn the_restart_code_is_tauris() {

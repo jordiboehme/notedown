@@ -62,13 +62,12 @@ pub fn panel_position(tray: Area, panel_w: f64, screen: Area) -> (f64, f64) {
     (x.round(), (tray.y + tray.h).round())
 }
 
-impl TrayIconKind {
-    fn image(self) -> tauri::Result<Image<'static>> {
-        Image::from_bytes(match self {
-            TrayIconKind::Normal => NORMAL_PNG,
-            TrayIconKind::Attention => ATTENTION_PNG,
-        })
-    }
+/// The template image of `kind`.
+fn icon_image(kind: TrayIconKind) -> tauri::Result<Image<'static>> {
+    Image::from_bytes(match kind {
+        TrayIconKind::Normal => NORMAL_PNG,
+        TrayIconKind::Attention => ATTENTION_PNG,
+    })
 }
 
 /// The native items of `entries`.
@@ -125,7 +124,7 @@ pub fn set_menu(app: &AppHandle) {
 pub fn build(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let menu = menu(app)?;
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon_templated(TrayIconKind::Normal.image()?)
+        .icon_templated(icon_image(TrayIconKind::Normal)?)
         .tooltip("Notedown")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -146,7 +145,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<TrayIcon> {
 /// Shows `kind` on the tray icon.
 pub fn set_icon(app: &AppHandle, kind: TrayIconKind) {
     if let Some(tray) = app.tray_by_id(TRAY_ID)
-        && let Ok(image) = kind.image()
+        && let Ok(image) = icon_image(kind)
     {
         let _ = tray.set_icon_templated(Some(image));
     }

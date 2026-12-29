@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import links from "../../src-tauri/src/links.rs?raw";
+import links from "../../src-tauri/core/src/links.rs?raw";
 import { ABOUT } from "../settings/about";
 import { FLATCRAFT, SETUP_LINKS } from "../settings/api";
 import { NOTIFICATIONS_PANE } from "../settings/notifications";

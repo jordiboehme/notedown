@@ -116,7 +116,7 @@ pub fn tray_icon_for(attention: &[Attention]) -> TrayIconKind {
 /// from the menu bar's.
 pub const CONTEXT_PREFIX: &str = "ctx-";
 pub(crate) const MARK_ALL_SEEN_ID: &str = "ctx-mark-all-seen";
-pub(crate) const SAVE_MARKDOWN_ID: &str = "ctx-save-markdown";
+pub const SAVE_MARKDOWN_ID: &str = "ctx-save-markdown";
 
 /// What the user opened a context menu on.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -188,8 +188,16 @@ pub fn has_text(notes: &Notes, path: &str) -> bool {
         .is_none_or(|note| note.is_some_and(|n| n.pages_with_text > 0))
 }
 
+/// Does the work of the context item `id`. Blocking: run it off the main thread.
+pub fn run_context(notes: &Notes, id: &str) -> Result<(), String> {
+    match id {
+        MARK_ALL_SEEN_ID => notes.seen_all().map(|_| ()),
+        other => Err(format!("Unknown menu item {other}.")),
+    }
+}
+
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
 
     const NOW: u64 = 1_763_300_000_000;
@@ -417,10 +425,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// Also for the tests of `menus.rs`.
-    pub(crate) fn notes_with_one_new_note(
-        unreadable: bool,
-    ) -> (Notes, tempfile::TempDir, tempfile::TempDir) {
+    fn notes_with_one_new_note(unreadable: bool) -> (Notes, tempfile::TempDir, tempfile::TempDir) {
         let data = tempfile::tempdir().unwrap();
         let config = tempfile::tempdir().unwrap();
         let notes_dir = data.path().join("pipeline").join("someone").join("notes");
@@ -462,5 +467,23 @@ pub(crate) mod tests {
         assert!(has_new(&notes));
         notes.seen_all().unwrap();
         assert!(!has_new(&notes), "nothing is new after Mark All as Seen");
+    }
+
+    #[test]
+    fn the_mark_all_seen_item_runs_seen_all_and_an_unknown_item_fails() {
+        let (notes, _data, _config) = notes_with_one_new_note(false);
+        assert_eq!(run_context(&notes, "ctx-mark-all-seen"), Ok(()));
+        assert!(notes.new_notes().is_empty(), "the item marked the note");
+        let unknown = run_context(&notes, "ctx-nothing").unwrap_err();
+        assert!(unknown.contains("ctx-nothing"), "{unknown}");
+    }
+
+    #[test]
+    fn a_failing_item_hands_its_error_back() {
+        let (notes, _data, _config) = notes_with_one_new_note(true);
+        assert_eq!(
+            run_context(&notes, "ctx-mark-all-seen"),
+            Err(crate::notes::SEEN_NOT_READ.to_owned())
+        );
     }
 }

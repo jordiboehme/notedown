@@ -740,21 +740,21 @@ jobs:
 
       - name: cargo fmt --check
         if: ${{ needs.changes.outputs.tested != 'true' }}
-        run: cargo fmt --check
+        run: cargo fmt --all --check
         working-directory: app/src-tauri
 
       - name: cargo clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
         working-directory: app/src-tauri
 
       - name: Compile the tests only (the pull request tested this tree)
         if: ${{ needs.changes.outputs.tested == 'true' }}
-        run: cargo test --locked --no-run
+        run: cargo test --workspace --locked --no-run
         working-directory: app/src-tauri
 
       - name: cargo test
         if: ${{ needs.changes.outputs.tested != 'true' }}
-        run: cargo test --locked
+        run: cargo test --workspace --locked
         working-directory: app/src-tauri
 
   # Static checks of the workflows. actionlint catches expression, type and

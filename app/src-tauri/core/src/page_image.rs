@@ -21,9 +21,9 @@ pub const SAVE_TEXT: &str = "Save Image...";
 pub const SHARE_TEXT: &str = "Share...";
 
 /// What a failed copy says.
-pub(crate) const NOT_COPIED: &str = "The page could not be copied.";
+pub const NOT_COPIED: &str = "The page could not be copied.";
 /// What a failed share says.
-pub(crate) const NOT_SHARED: &str = "The page could not be shared.";
+pub const NOT_SHARED: &str = "The page could not be shared.";
 /// What Save Image... says while another save panel is open.
 pub const SAVE_OPEN: &str = "Finish the save that is open first.";
 
@@ -205,14 +205,14 @@ mod mac {
         if view.is_null() {
             return false;
         }
+        // SAFETY: `view` is not null, so by the contract of this function it points to an NSView
+        // that lives for the whole call, and this is the main thread.
+        let view: &NSView = unsafe { &*view.cast::<NSView>() };
         autoreleasepool(|_| share_in_pool(view, file, at));
         true
     }
 
-    fn share_in_pool(view: *mut c_void, file: &Path, at: (f64, f64)) {
-        // SAFETY: the caller hands the WKWebView of the window, an NSView, on the main thread, and
-        // it lives while the window does.
-        let view: &NSView = unsafe { &*view.cast::<NSView>() };
+    fn share_in_pool(view: &NSView, file: &Path, at: (f64, f64)) {
         let url = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));
         let item: Retained<AnyObject> = url.into();
         let items = NSArray::from_retained_slice(&[item]);

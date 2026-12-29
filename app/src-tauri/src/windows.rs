@@ -587,11 +587,15 @@ mod tests {
         );
         // The panel opens, then a blur hides it before the first call is through.
         tx.send(true).unwrap();
-        seen_rx.recv_timeout(crate::test_procs::HANG_GUARD).unwrap();
+        seen_rx
+            .recv_timeout(notedown_app_core::test_procs::HANG_GUARD)
+            .unwrap();
         visible.store(false, Ordering::SeqCst);
         tx.send(false).unwrap();
         gate_tx.send(()).unwrap();
-        seen_rx.recv_timeout(crate::test_procs::HANG_GUARD).unwrap();
+        seen_rx
+            .recv_timeout(notedown_app_core::test_procs::HANG_GUARD)
+            .unwrap();
         assert_eq!(*applied.lock().unwrap(), vec![(true, true), (false, false)]);
     }
 

@@ -22,7 +22,8 @@ targets = ["aarch64-apple-darwin"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 
-# notedown-app has publish = false and is AGPL-3.0-or-later like the project.
+# notedown-app and notedown-app-core have publish = false and are
+# AGPL-3.0-or-later like the project.
 private = { ignore = true }
 
 # Built-in clarifications for crates in the graph whose license files confuse

@@ -119,27 +119,15 @@ pub fn save_in_background(app: &AppHandle, path: String, from: SaveFrom) {
 /// The File menu item was picked: saves the note the review shows, only while the library is
 /// in front.
 pub fn on_menu(app: &AppHandle) {
-    let path = lock_state(app).target().map(str::to_owned);
+    let path = app.state::<SaveTarget>().note();
     if let Some(path) = path {
         save_in_background(app, path, SaveFrom::Review);
     }
 }
 
-fn lock_state(app: &AppHandle) -> std::sync::MutexGuard<'_, SaveState> {
-    app.state::<SaveTarget>()
-        .inner()
-        .state
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Changes the [`SaveState`] and lets the File menu item follow.
 fn change_state(app: &AppHandle, change: impl FnOnce(&mut SaveState)) {
-    let enabled = {
-        let mut state = lock_state(app);
-        change(&mut state);
-        state.target().is_some()
-    };
+    let enabled = app.state::<SaveTarget>().change(change);
     if let Some(item) = app
         .state::<SaveMenuItem>()
         .0

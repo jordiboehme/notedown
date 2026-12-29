@@ -5,8 +5,8 @@
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::config::AppConfig;
@@ -47,7 +47,7 @@ impl SaveState {
 /// The [`SaveState`] of the app, and whether a save panel is open.
 #[derive(Default)]
 pub struct SaveTarget {
-    pub(crate) state: Mutex<SaveState>,
+    state: Mutex<SaveState>,
     saving: AtomicBool,
 }
 
@@ -58,6 +58,22 @@ impl SaveTarget {
     /// The turn of a save (of Markdown or of an image), `None` while a save panel is open.
     pub fn turn(&self) -> Option<SaveTurn<'_>> {
         SaveTurn::take(&self.saving)
+    }
+
+    /// The note the File menu item saves now, if any (see [`SaveState::target`]).
+    pub fn note(&self) -> Option<String> {
+        self.lock().target().map(str::to_owned)
+    }
+
+    /// Changes the [`SaveState`] and answers whether the File menu item has a note to save now.
+    pub fn change(&self, change: impl FnOnce(&mut SaveState)) -> bool {
+        let mut state = self.lock();
+        change(&mut state);
+        state.target().is_some()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, SaveState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

@@ -7,7 +7,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 
 use crate::menu_model::{
-    MARK_ALL_SEEN_ID, MenuTarget, SAVE_MARKDOWN_ID, context_items, has_new, has_text,
+    MenuTarget, SAVE_MARKDOWN_ID, context_items, has_new, has_text, run_context,
 };
 use crate::notes::Notes;
 use crate::windows::WindowKind;
@@ -44,14 +44,6 @@ pub fn popup<R: Runtime>(window: &WebviewWindow<R>, target: MenuTarget) -> Resul
 /// What a failed context menu item sends to the library window (the error text), which shows it
 /// as its notice.
 pub const MENU_ERROR_EVENT: &str = "library-menu-error";
-
-/// Does the work of the context item `id`. Blocking: run it off the main thread.
-pub fn run_context(notes: &Notes, id: &str) -> Result<(), String> {
-    match id {
-        MARK_ALL_SEEN_ID => notes.seen_all().map(|_| ()),
-        other => Err(format!("Unknown menu item {other}.")),
-    }
-}
 
 /// The user picked the context item `id`. The work runs off the main thread, which is the one
 /// that delivers menu events. A failure goes to the library window as its notice.
@@ -91,28 +83,4 @@ pub fn on_context(app: &AppHandle, id: &str) {
             let _ = app.emit_to(WindowKind::Library.label(), MENU_ERROR_EVENT, e);
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::menu_model::tests::notes_with_one_new_note;
-
-    #[test]
-    fn the_mark_all_seen_item_runs_seen_all_and_an_unknown_item_fails() {
-        let (notes, _data, _config) = notes_with_one_new_note(false);
-        assert_eq!(run_context(&notes, "ctx-mark-all-seen"), Ok(()));
-        assert!(notes.new_notes().is_empty(), "the item marked the note");
-        let unknown = run_context(&notes, "ctx-nothing").unwrap_err();
-        assert!(unknown.contains("ctx-nothing"), "{unknown}");
-    }
-
-    #[test]
-    fn a_failing_item_hands_its_error_back() {
-        let (notes, _data, _config) = notes_with_one_new_note(true);
-        assert_eq!(
-            run_context(&notes, "ctx-mark-all-seen"),
-            Err(crate::notes::SEEN_NOT_READ.to_owned())
-        );
-    }
 }

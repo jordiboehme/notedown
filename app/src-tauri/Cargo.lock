@@ -2102,6 +2102,22 @@ dependencies = [
 name = "notedown-app"
 version = "0.3.1"
 dependencies = [
+ "notedown-app-core",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-dialog",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "tempfile",
+]
+
+[[package]]
+name = "notedown-app-core"
+version = "0.3.1"
+dependencies = [
  "base64 0.23.1",
  "block2",
  "bytes",
@@ -2118,12 +2134,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-dialog",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
  "tempfile",
  "tokio",
  "toml",

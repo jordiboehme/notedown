@@ -519,7 +519,7 @@ fn outside_and_not_connected_are_not_attention() {
     );
     // Step 1 of the setup checklist says it too.
     assert!(
-        include_str!("../../../src/settings/checklist.ts")
+        include_str!("../../../../src/settings/checklist.ts")
             .contains(&format!("OUTSIDE_LINE = \"{OUTSIDE_LINE}\"")),
     );
     assert!(s.attention.is_empty(), "{:?}", s.attention);

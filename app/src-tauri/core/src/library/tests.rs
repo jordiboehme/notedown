@@ -481,7 +481,7 @@ fn each_state_has_its_text_and_settings_page() {
         );
     }
     // Every page is one of the settings window.
-    let pages = include_str!("../../../src/settings/pages.ts");
+    let pages = include_str!("../../../../src/settings/pages.ts");
     for (state, ..) in table {
         if let Some(page) = state.settings_page() {
             assert!(pages.contains(&format!("\"{page}\"")), "{page}");

@@ -459,7 +459,7 @@ fn is_web_address(url: &str) -> bool {
 }
 
 /// `~` and `~/...` are under the home folder; the result must be absolute.
-pub(crate) fn expand_home(dir: &Path) -> Result<PathBuf, String> {
+pub fn expand_home(dir: &Path) -> Result<PathBuf, String> {
     let text = dir.to_string_lossy();
     let text = text.trim();
     let expanded = if text == "~" || text.starts_with("~/") {

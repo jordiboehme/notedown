@@ -193,7 +193,7 @@ mod tests {
     fn the_setup_checklist_makes_the_same_key() {
         // checklist.ts tokenKey tells the sync mark of the login from an older one; its test
         // expects these keys.
-        let test = include_str!("../../src/tests/checklist.test.ts");
+        let test = include_str!("../../../src/tests/checklist.test.ts");
         let remote = config(
             Mode::Remote,
             Some("https://user:secret@notes.example.org/x"),

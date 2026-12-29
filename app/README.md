@@ -5,7 +5,9 @@ build it. The app runs the `notedown` program as its sidecar: the server and the
 its children, and every call of the program is made in Rust.
 
 `app/src-tauri` is a Cargo workspace of its own, with its own `Cargo.lock` and `deny.toml`.
-The root workspace does not see it.
+The root workspace does not see it. It has two crates: `notedown-app` is the windows, the menus
+and the commands, `notedown-app-core` in `app/src-tauri/core` is everything else and knows no
+Tauri.
 
 ## What you need
 
@@ -72,14 +74,14 @@ npm run check
 npx vitest run
 npm run build
 cd src-tauri
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 cargo deny check
 ```
 
 The tests never run the real `notedown` program and never touch the Keychain. The Keychain
-test is `#[ignore]`d. Run it by hand with `cargo test keychain_store_round_trips -- --ignored`.
+test is `#[ignore]`d. Run it by hand with `cargo test -p notedown-app-core keychain_store_round_trips -- --ignored`.
 
 ## The Setup page
 
@@ -133,7 +135,7 @@ Notedown can learn the handwriting of the account from its notes. The page goes 
 5. Learn My Handwriting. It takes about 10 minutes on an M5 and needs up to 1.4 GB of memory.
 6. Try a line, export the model or go back to the one before.
 
-The page runs `notedown hand` (`hand_*` commands, `src-tauri/src/hand.rs`). Texts and strokes go to
+The page runs `notedown hand` (`hand_*` commands, `src-tauri/core/src/hand.rs`). Texts and strokes go to
 it on stdin and never into its arguments. All of it is in `hand/<account>/` in the data folder, and
 only you can read that folder. Delete removes it. The notes stay.
 

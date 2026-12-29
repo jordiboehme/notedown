@@ -14,7 +14,7 @@ use crate::state::ConfigState;
 ///
 /// `server` is the command's use of the server ([`import_job::ImportJobs::use_server`]): it lasts
 /// until the relaunch is over, so no import stops the children in the middle of it.
-pub(crate) fn relaunch_pipeline(
+pub fn relaunch_pipeline(
     config: &ConfigState,
     processes: &Arc<Processes>,
     server: import_job::UseGuard,

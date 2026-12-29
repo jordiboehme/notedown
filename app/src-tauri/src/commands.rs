@@ -765,7 +765,7 @@ pub fn process_logs(core: State<'_, Arc<AppCore>>) -> ProcessLogs {
 
 /// What the MCP config of an agent names: the sidecar and the data folder.
 #[tauri::command]
-pub fn mcp_info(core: State<'_, Arc<AppCore>>) -> Result<McpInfo, String> {
+pub fn mcp_info(core: State<'_, Arc<AppCore>>) -> McpInfo {
     core.mcp_info()
 }
 

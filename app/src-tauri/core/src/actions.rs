@@ -404,12 +404,11 @@ impl AppCore {
     }
 
     /// What the MCP config of an agent names.
-    pub fn mcp_info(&self) -> Result<McpInfo, String> {
-        let sidecar = crate::process::sidecar_path().map_err(|e| e.to_string())?;
-        Ok(McpInfo {
-            sidecar: sidecar.display().to_string(),
+    pub fn mcp_info(&self) -> McpInfo {
+        McpInfo {
+            sidecar: self.sidecar_path.display().to_string(),
             data_dir: self.config.current().data_dir.display().to_string(),
-        })
+        }
     }
 
     /// Whether the browser may open `url`: one of the About links, the setup's links, FlatCraft's

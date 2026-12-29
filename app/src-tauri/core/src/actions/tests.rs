@@ -582,9 +582,10 @@ fn the_small_answers_read_the_config_and_keep_what_they_save() {
     let rig = Rig::new();
     let started = rig.start(&rig.config(Mode::NotSet));
     let core = &started.core;
-    let info = core.mcp_info().unwrap();
+    let info = core.mcp_info();
     assert_eq!(info.data_dir, rig.data().display().to_string());
-    assert!(info.sidecar.ends_with("/notedown"), "{}", info.sidecar);
+    // The program the core was started with, not the one next to this test.
+    assert_eq!(info.sidecar, rig.path("notedown").display().to_string());
     assert!(core.may_open(crate::links::ABOUT_LINKS[0]));
     assert!(!core.may_open("https://example.org"));
     core.check_done(42);

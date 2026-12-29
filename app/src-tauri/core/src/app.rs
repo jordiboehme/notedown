@@ -114,6 +114,8 @@ pub struct AppCore {
     pub notify: Arc<NotifyStore>,
     /// Runs the `notedown` program.
     pub sidecar: SpawnFn,
+    /// Where that program is, as [`Paths::sidecar`] named it.
+    pub(crate) sidecar_path: PathBuf,
     /// Where the login of the account is.
     pub(crate) tokens: Arc<dyn TokenStore>,
     pub(crate) deliver: Arc<dyn Deliver>,
@@ -158,7 +160,7 @@ impl AppCore {
         let processes = Arc::new(Processes::new(Options {
             spawn: spawn.clone(),
             clock: clock.clone(),
-            sidecar: paths.sidecar,
+            sidecar: paths.sidecar.clone(),
             run_dir: paths.data_dir.join("run"),
             parent: std::process::id(),
             server_grace: ChildKind::Server.grace(),
@@ -264,6 +266,7 @@ impl AppCore {
             gate: LoginGate::default(),
             notify,
             sidecar: spawn,
+            sidecar_path: paths.sidecar,
             tokens,
             deliver,
             tell,

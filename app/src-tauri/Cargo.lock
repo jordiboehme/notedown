@@ -3048,16 +3048,20 @@ dependencies = [
 name = "notedown-gui"
 version = "0.3.1"
 dependencies = [
+ "block2 0.6.2",
  "eframe",
  "egui",
  "egui_kittest",
  "epaint",
  "image",
  "memmap2",
+ "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-text",
+ "objc2-foundation 0.3.2",
  "resvg",
  "skrifa",
+ "unicode-general-category",
 ]
 
 [[package]]

@@ -4,15 +4,17 @@
 pub mod fonts;
 pub mod icons;
 pub mod metrics;
+mod motion;
 pub mod theme;
 
 /// The app. For now one window with nothing but its name and all icons.
 pub struct App;
 
 impl App {
-    /// Sets up the look on the context of the window.
+    /// Sets up the look on the context of the window, which follows macOS from then on.
     pub fn new(ctx: &egui::Context) -> Self {
         theme::install(ctx);
+        motion::follow(ctx);
         Self
     }
 

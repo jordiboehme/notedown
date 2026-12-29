@@ -96,7 +96,7 @@ pub fn paint(ui: &Ui, icon: Icon, center: Pos2, size: f32, color: Color32) {
     let scale = ui.pixels_per_point();
     let pixels = (size * scale).round().max(1.0);
     // The edges of the picture on the edges of pixels, or its lines get blurred.
-    let min = (center * scale - Vec2::splat(pixels / 2.0)).round();
+    let min = (center * scale - Vec2::splat(pixels * 0.5)).round();
     let rect = Rect::from_min_size(min / scale, Vec2::splat(pixels / scale));
     let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
     let texture = texture(ui.ctx(), icon, pixels as u16);

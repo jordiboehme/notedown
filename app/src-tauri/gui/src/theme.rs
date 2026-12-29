@@ -5,7 +5,9 @@
 
 use egui::{
     Color32, Context, CornerRadius, Margin, Shadow, Stroke, Style, TextStyle, Theme,
-    ThemePreference, Ui, Vec2, style::WidgetVisuals, vec2,
+    ThemePreference, Ui, Vec2,
+    style::{ScrollAnimation, WidgetVisuals},
+    vec2,
 };
 
 use crate::{fonts, metrics};
@@ -27,7 +29,7 @@ pub struct Palette {
     pub rule: Color32,
     /// The row under the pointer, and the place in the sidebar.
     pub tint: Color32,
-    /// The edge of a control.
+    /// The edge of a control on `background` and `field`, see [`Self::edge_on`].
     pub edge: Color32,
     /// The ground of a field and of a plain button.
     pub field: Color32,
@@ -105,6 +107,16 @@ impl Palette {
         self.tint.lerp_to_gamma(self.ink, SECOND)
     }
 
+    /// The edge of a control that stands on `ground`. On `side` and `tint` it is `muted`, because
+    /// `edge` is too weak there.
+    pub fn edge_on(&self, ground: Color32) -> Color32 {
+        if ground == self.side || ground == self.tint {
+            self.muted
+        } else {
+            self.edge
+        }
+    }
+
     fn of(theme: Theme) -> &'static Self {
         match theme {
             Theme::Light => &LIGHT,
@@ -128,6 +140,20 @@ pub fn install(ctx: &Context) {
     ctx.set_theme(ThemePreference::System);
     // Cmd with +, - and 0 zooms the pages of a note, not the window.
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
+}
+
+/// With `less`, controls change and lists scroll without any motion.
+pub fn set_less_motion(ctx: &Context, less: bool) {
+    for theme in [Theme::Light, Theme::Dark] {
+        let usual = style(theme);
+        ctx.style_mut_of(theme, |style| {
+            (style.animation_time, style.scroll_animation) = if less {
+                (0.0, ScrollAnimation::none())
+            } else {
+                (usual.animation_time, usual.scroll_animation)
+            };
+        });
+    }
 }
 
 fn style(theme: Theme) -> Style {
@@ -169,6 +195,7 @@ fn style(theme: Theme) -> Style {
     visuals.window_stroke = line(p.rule);
     visuals.window_corner_radius = CornerRadius::same(metrics::RADIUS_WINDOW);
     visuals.menu_corner_radius = radius;
+    visuals.window_shadow = Shadow::NONE;
     visuals.popup_shadow = Shadow {
         offset: metrics::SHADOW_OFFSET,
         blur: metrics::SHADOW_BLUR,

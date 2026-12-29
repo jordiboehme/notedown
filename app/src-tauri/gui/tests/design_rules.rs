@@ -16,32 +16,46 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "pos2(1.0, 1.0)",
         "the corner of a texture, not a place in a window",
     ),
-    (
-        "icons.rs",
-        "Vec2::splat(pixels / 2.0)",
-        "half of the icon, from its middle to its edge",
-    ),
+    ("icons.rs", ".max(1.0)", "a picture has at least one pixel"),
 ];
 
-/// Functions that take sizes in points.
+/// Functions that take sizes in points. A number with a point is found everywhere, these are for
+/// whole numbers, which can also be counts and places in a list.
 const LAYOUT: &[&str] = &[
+    "add_sized",
     "add_space",
     "allocate_exact_size",
     "allocate_space",
+    "circle",
+    "circle_filled",
+    "circle_stroke",
     "column_width",
     "corner_radius",
+    "default_height",
+    "default_size",
     "default_width",
     "desired_width",
+    "exact_height",
+    "exact_size",
+    "exact_width",
     "expand",
     "expand2",
+    "hline",
     "inner_margin",
+    "line_segment",
     "max_height",
     "max_width",
+    "min_height",
     "min_size",
+    "min_width",
     "outer_margin",
     "pos2",
+    "rect_filled",
+    "rect_stroke",
     "rounding",
     "set_height",
+    "set_max_height",
+    "set_max_size",
     "set_max_width",
     "set_min_height",
     "set_min_size",
@@ -49,11 +63,19 @@ const LAYOUT: &[&str] = &[
     "set_width",
     "shrink",
     "shrink2",
+    "size",
+    "spacing",
+    "stroke",
     "translate",
     "vec2",
+    "vline",
     "with_inner_size",
+    "with_max_inner_size",
     "with_min_inner_size",
 ];
+
+/// The types of colours.
+const COLOURS: &[&str] = &["Color32", "Hsva", "HsvaGamma", "Rgba"];
 
 /// Types that are made of sizes in points.
 const SIZES: &[&str] = &["CornerRadius", "Margin", "Shadow", "Stroke", "Vec2"];
@@ -65,10 +87,29 @@ struct Token {
 }
 
 impl Token {
+    /// The digits of a number and what stands behind them: `e3`, `f32`, `usize` or nothing.
+    fn number(&self) -> Option<(&str, &str)> {
+        if !self.text.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        let no_digit = |c: char| !(c.is_ascii_digit() || c == '_' || c == '.');
+        let end = self.text.find(no_digit).unwrap_or(self.text.len());
+        Some(self.text.split_at(end))
+    }
+
     /// A number that is not 0.
     fn is_size(&self) -> bool {
-        self.text.starts_with(|c: char| c.is_ascii_digit())
-            && self.text.contains(|c: char| ('1'..='9').contains(&c))
+        self.number().is_some_and(|(digits, ending)| {
+            digits.contains(|c: char| ('1'..='9').contains(&c)) || ending.starts_with('x')
+        })
+    }
+
+    /// A number with a point that is not 0, however it is written.
+    fn is_float_size(&self) -> bool {
+        self.is_size()
+            && self.number().is_some_and(|(digits, ending)| {
+                digits.contains('.') || ending.starts_with(['e', 'E', 'f'])
+            })
     }
 }
 
@@ -116,10 +157,15 @@ fn tokens(code: &str) -> Vec<Token> {
             }
             i += 1;
         } else if c.is_alphanumeric() || c == '_' {
-            let number = c.is_ascii_digit();
+            // In `pair.0.1` the digits are places, in `0..1.5` they are a number.
+            let mut before = tokens.iter().rev().map(|token: &Token| token.text == ".");
+            let place = before.next() == Some(true) && before.next() != Some(true);
+            let number = c.is_ascii_digit() && !place;
             while at(i).is_alphanumeric()
                 || at(i) == '_'
-                || (number && at(i) == '.' && at(i + 1).is_ascii_digit())
+                || (number
+                    && at(i) == '.'
+                    && !(at(i + 1).is_alphabetic() || at(i + 1) == '_' || at(i + 1) == '.'))
             {
                 i += 1;
             }
@@ -185,17 +231,23 @@ fn without_tests(mut tokens: Vec<Token>) -> Vec<Token> {
 fn breaks(file: &str, code: &str) -> Vec<(usize, &'static str)> {
     let tokens = without_tests(tokens(code));
     let text = |i: usize| tokens.get(i).map_or("", |t| t.text.as_str());
+    // Half of something is no size: `width * 0.5`.
+    let is_half = |i: usize| text(i) == "0.5" && i > 0 && text(i - 1) == "*";
     let mut found = Vec::new();
     for i in 0..tokens.len() {
         let line = tokens[i].line;
         let path = text(i + 1) == "::";
 
         if file != "theme.rs" {
-            let made = text(i + 2).starts_with("from");
-            let named = text(i + 2).starts_with(|c: char| c.is_ascii_uppercase())
+            let is_colour = COLOURS.contains(&text(i));
+            let made = text(i + 2).starts_with("from") || text(i).starts_with("Hsva");
+            let named = text(i + 2).starts_with(|c: char| c.is_ascii_uppercase() || c == '*')
                 && !["TRANSPARENT", "PLACEHOLDER"].contains(&text(i + 2));
-            if (text(i) == "Color32" && path && (made || named))
-                || (text(i) == "Rgba" && path && made)
+            // Under another name the other rules would not see it.
+            let renamed =
+                text(i + 1) == "as" || (text(i + 1) == ";" && i > 2 && text(i - 3) == "type");
+            if (is_colour && ((path && (made || named)) || renamed))
+                || (text(i).starts_with("Hsva") && text(i + 1) == "{")
                 || (text(i) == "hex_color" && text(i + 1) == "!")
             {
                 found.push((line, "a colour outside theme"));
@@ -214,14 +266,20 @@ fn breaks(file: &str, code: &str) -> Vec<(usize, &'static str)> {
         }
 
         if file != "metrics.rs" {
+            let cast = tokens[i].is_size() && text(i + 1) == "as" && text(i + 2) == "f32";
+            if (tokens[i].is_float_size() && !is_half(i)) || cast {
+                found.push((line, "a size outside metrics"));
+            }
             let arguments = if LAYOUT.contains(&text(i)) && text(i + 1) == "(" {
                 Some(i + 1..close(&tokens, i + 1))
             } else if SIZES.contains(&text(i)) && path && text(i + 3) == "(" {
                 Some(i + 3..close(&tokens, i + 3))
             } else if SIZES.contains(&text(i)) && text(i + 1) == "{" && text(i + 3) == ":" {
                 Some(i + 1..close(&tokens, i + 1))
+            } else if text(i) == "f32" && path && text(i + 2) == "from" {
+                Some(i + 3..close(&tokens, i + 3))
             } else if ["const", "static"].contains(&text(i))
-                && ["f32", "Vec2"].contains(&text(i + 3))
+                && ["f32", "Vec2", "i8", "u8"].contains(&text(i + 3))
             {
                 Some(i + 4..statement_end(&tokens, i))
             } else if text(i) == "="
@@ -233,9 +291,9 @@ fn breaks(file: &str, code: &str) -> Vec<(usize, &'static str)> {
             } else {
                 None
             };
-            for token in arguments.into_iter().flatten().map(|i| &tokens[i]) {
-                if token.is_size() {
-                    found.push((token.line, "a size outside metrics"));
+            for i in arguments.into_iter().flatten() {
+                if tokens[i].is_size() && !is_half(i) {
+                    found.push((tokens[i].line, "a size outside metrics"));
                 }
             }
         }
@@ -311,6 +369,34 @@ fn the_rules_find_what_they_are_for() {
         "let c = egui::Color32::RED;",
         "let c = Rgba::from_rgb(0.1, 0.2, 0.3);",
         "let c = hex_color!(\"#fff\");",
+        "ui.add_sized([120.0, 28.0], b);",
+        "p.rect_filled(r, 4.0, c);",
+        "p.circle_filled(c, 4.0, k);",
+        "p.line_segment(l, (1.5, k));",
+        "f.stroke((2.0, k));",
+        "ui.set_max_height(5.0);",
+        "b.min_width(80.0);",
+        "panel.exact_width(220.0);",
+        "panel.exact_size(220.0);",
+        "Grid::new(1).spacing([8.0, 4.0]);",
+        "let x = rect.min.x + 7.0;",
+        "let gap = 7.0; ui.add_space(gap);",
+        "let s: f32 = 12.0; t.size(s);",
+        "let c = Hsva::new(h, s, v, a);",
+        "let c = HsvaGamma { h, s, v, a };",
+        "let c = Rgba::RED;",
+        "use egui::Color32 as C; let c = C::RED;",
+        "use egui::{Color32 as C, Ui};",
+        "use egui::Color32::*;",
+        "type C = Color32;",
+        "p.rect_filled(r, 4, c);",
+        "let x = 7f32;",
+        "let x = 7.;",
+        "let x = 7 as f32;",
+        "let x = f32::from(7u8);",
+        "let x = 1e-3;",
+        "let x = y + 0.5;",
+        "const R: u8 = 6;",
         "let f = FontId::proportional(12.0);",
         "let f = FontId { size, family };",
         "let f = FontFamily::Monospace;",
@@ -329,7 +415,7 @@ fn the_rules_find_what_they_are_for() {
         "let a = ('\"', '\\'', r#\"\"\"#); ui.add_space(7.0);",
         "#[cfg(test)] mod tests { fn a() {} } fn b() { ui.add_space(7.0); }",
     ] {
-        assert_eq!(breaks("window.rs", code).len(), 1, "{code}");
+        assert!(!breaks("window.rs", code).is_empty(), "{code}");
     }
 }
 
@@ -344,9 +430,16 @@ fn the_rules_leave_other_code_alone() {
         "let text = \"Color32::RED \\\" ui.add_space(7.0)\";",
         "let text = r#\"\"ui.add_space(7.0)\"#;",
         "let size = row.size();",
+        "let x = pair.0.1;",
+        "let x = 0.0;",
+        "let middle = width * 0.5;",
+        "let middle = vec2(width * 0.5, 0.0);",
+        "let x = 0xE1;",
+        "let n = 1usize;",
+        "fn c(c: Color32) {}",
         "for i in 0..12 { page(i); }",
         "const PAGES: usize = 5;",
-        "if spacing == 5.0 {}",
+        "if spacing == 5 {}",
         "fn a<'a>(b: &'a str) {}",
         "#[cfg(test)]\nmod tests { fn a() { ui.add_space(7.0); } }",
         "#[cfg(test)] use egui::Color32::RED;",

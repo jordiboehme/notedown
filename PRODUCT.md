@@ -6,7 +6,7 @@ This file says what the Mac app is for, so that its screens fit together. How it
 ## Who it is for
 
 People who write by hand on a Supernote and use a Mac. They want their notes as text and they want to
-keep them on their own machine. Many of them also work with an AI agent that reads the notes.
+keep them on their own machine. Some of them also work with an AI agent that reads the notes.
 
 Most of the time they do not look at the app at all. They write, the Supernote syncs, and the text is
 there.

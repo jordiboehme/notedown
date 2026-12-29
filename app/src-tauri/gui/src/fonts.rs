@@ -6,13 +6,13 @@
 //! runs. The files of macOS are mapped, not read: only the parts in use come into memory, and
 //! the system can drop them again.
 //!
-//! Measured on an M-series Mac with a release build: 1 to 5 ms for the first text of a script, and
-//! 1 to 2 MB of memory, only Korean takes 18 MB. The test `what_the_fonts_of_the_mac_cost` prints
-//! the numbers.
+//! Measured on an M-series Mac with a release build: up to 20 ms for the first letter of all, below
+//! 1 ms for the first one of another script, and 4 MB of memory for six fonts together. The test
+//! `what_the_fonts_of_the_mac_cost` prints the numbers.
 //!
 //! Emoji are pictures in a font of macOS and keep their colours.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -24,6 +24,7 @@ use objc2_core_foundation::{CFRange, CFString, CFURL};
 use objc2_core_text::{CTFont, kCTFontURLAttribute};
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider as _, instance::Size};
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
 const MEDIUM: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf");
@@ -83,20 +84,22 @@ fn mac_fonts(ctx: &Context) -> Option<Arc<MacFonts>> {
 /// Finds the fonts of the Mac for the letters of `text` that IBM Plex does not have.
 ///
 /// A text shows its letters without this too, but then the search runs while the window is drawn.
-/// So call it where a text arrives, on the thread that fetched it.
+/// So call it where a text arrives, on the thread that fetched it. A text with very many new letters
+/// gets the first [`MOST_LETTERS`] of them, the others are looked up when they are drawn.
 pub fn ensure(ctx: &Context, text: &str) {
     if text.is_ascii() {
         return;
     }
-    let missing: BTreeSet<char> = text.chars().filter(|c| !in_plex(*c)).collect();
-    if missing.is_empty() {
+    let Some(mac) = mac_fonts(ctx) else {
         return;
-    }
-    if let Some(mac) = mac_fonts(ctx) {
-        for c in missing {
+    };
+    let mut seen = HashSet::new();
+    text.chars()
+        .filter(|c| !in_plex(*c) && !is_unseen(*c) && seen.insert(*c) && !mac.knows(*c))
+        .take(MOST_LETTERS)
+        .for_each(|c| {
             mac.find(c);
-        }
-    }
+        });
 }
 
 /// The fonts of the Mac that are loaded, by name.
@@ -105,9 +108,13 @@ pub fn loaded(ctx: &Context) -> Vec<String> {
         return Vec::new();
     };
     let found = mac.lock();
-    let names: BTreeSet<_> = found.letters.values().flatten().map(|f| &f.name).collect();
-    names.into_iter().cloned().collect()
+    let mut names: Vec<_> = found.faces.iter().map(|face| face.name.clone()).collect();
+    names.sort();
+    names
 }
+
+/// So many new letters are looked up in one call of [`ensure`].
+const MOST_LETTERS: usize = 2000;
 
 /// Whether both IBM Plex Sans and IBM Plex Mono have the letter.
 fn in_plex(c: char) -> bool {
@@ -120,8 +127,24 @@ fn in_plex(c: char) -> bool {
             .all(|letters| letters.map(c).is_some())
 }
 
+/// Marks on another letter and characters that only steer the text. They come with the font of the
+/// letter beside them, or need none.
+fn is_unseen(c: char) -> bool {
+    use GeneralCategory::{EnclosingMark, Format, NonspacingMark, SpacingMark};
+    matches!(
+        get_general_category(c),
+        Format | NonspacingMark | SpacingMark | EnclosingMark
+    )
+}
+
+/// Characters without a meaning that everybody knows, so no font has them. Only the apple is in
+/// the fonts of every Mac.
+fn has_no_font(c: char) -> bool {
+    let is_noncharacter = matches!(c, '\u{FDD0}'..='\u{FDEF}') || u32::from(c) & 0xFFFE == 0xFFFE;
+    is_noncharacter || (c != '\u{F8FF}' && get_general_category(c) == GeneralCategory::PrivateUse)
+}
+
 /// A face of a font file, ready for egui.
-#[derive(Clone)]
 struct Face {
     name: String,
     file: Blob,
@@ -135,7 +158,8 @@ struct MacFonts(Mutex<Found>);
 #[derive(Default)]
 struct Found {
     /// The answer for each letter, also when no font has it.
-    letters: HashMap<char, Option<Face>>,
+    letters: HashMap<char, Option<Arc<Face>>>,
+    faces: Vec<Arc<Face>>,
     files: HashMap<PathBuf, Blob>,
 }
 
@@ -144,12 +168,26 @@ impl MacFonts {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn find(&self, c: char) -> Option<Face> {
+    fn knows(&self, c: char) -> bool {
+        has_no_font(c) || self.lock().letters.contains_key(&c)
+    }
+
+    fn find(&self, c: char) -> Option<Arc<Face>> {
+        if has_no_font(c) {
+            return None;
+        }
         let mut found = self.lock();
         if let Some(known) = found.letters.get(&c) {
             return known.clone();
         }
-        let face = search(c, &mut found.files);
+        let face = search(c, &mut found.files).map(|new| {
+            let known = found.faces.iter().find(|face| face.name == new.name);
+            known.cloned().unwrap_or_else(|| {
+                let new = Arc::new(new);
+                found.faces.push(new.clone());
+                new
+            })
+        });
         found.letters.insert(c, face.clone());
         face
     }
@@ -160,7 +198,7 @@ impl FontProvider for MacFonts {
         let face = self.find(request.cluster.chars().next()?)?;
         Some(FontInsert::new(
             &face.name,
-            FontData::from_blob(face.file, face.index),
+            FontData::from_blob(face.file.clone(), face.index),
             vec![InsertFontFamily {
                 family: request.family.clone(),
                 priority: FontPriority::Lowest,
@@ -270,4 +308,71 @@ fn open(path: &Path) -> Option<Blob> {
     // old one, which keeps the mapped one as it is.
     let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
     Some(Arc::new(map))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context() -> (Context, Arc<MacFonts>) {
+        let ctx = Context::default();
+        install(&ctx);
+        let mac = mac_fonts(&ctx).expect("the fonts are installed");
+        (ctx, mac)
+    }
+
+    /// CoreText needs most of a millisecond to say no, and a damaged text can have thousands.
+    #[test]
+    fn a_letter_that_can_have_no_font_is_not_looked_up() {
+        let (ctx, mac) = context();
+        let private: String = ('\u{E000}'..='\u{F8FE}')
+            .chain('\u{F0000}'..='\u{F2000}')
+            .collect();
+        ensure(&ctx, &private);
+        ensure(&ctx, "\u{FDD0}\u{FFFE}\u{10FFFF}");
+        assert_eq!(mac.lock().letters.len(), 0);
+        assert!(mac.find('\u{E000}').is_none());
+        assert_eq!(mac.lock().letters.len(), 0);
+    }
+
+    /// The apple is a private character too, but every Mac has it and people type it.
+    #[test]
+    fn the_apple_is_found() {
+        assert!(context().1.find('\u{F8FF}').is_some());
+    }
+
+    #[test]
+    fn one_text_looks_up_only_so_many_letters() {
+        let (ctx, mac) = context();
+        let long: String = ('\u{4E00}'..).take(MOST_LETTERS + 100).collect();
+        ensure(&ctx, &long);
+        assert_eq!(mac.lock().letters.len(), MOST_LETTERS);
+        // The first ones of the text, and what is known does not count.
+        assert!(mac.lock().letters.contains_key(&'\u{4E00}'));
+        ensure(&ctx, &long);
+        assert_eq!(mac.lock().letters.len(), MOST_LETTERS + 100);
+    }
+
+    #[test]
+    fn what_cannot_be_seen_loads_no_font() {
+        for text in [
+            "\u{200E}a",
+            "\u{202E}abc",
+            "a\u{2060}b",
+            "a\u{20DD}",
+            "a\u{FE0F}",
+            "a\u{200D}b",
+        ] {
+            let (ctx, _) = context();
+            ensure(&ctx, text);
+            assert_eq!(loaded(&ctx), Vec::<String>::new(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_letters_of_a_font_share_it() {
+        let (_, mac) = context();
+        let [a, b] = ['日', '本'].map(|c| mac.find(c).expect("a Mac has a Japanese font"));
+        assert!(Arc::ptr_eq(&a, &b));
+    }
 }

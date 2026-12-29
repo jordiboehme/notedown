@@ -12,7 +12,7 @@ release yet. Its look is in [DESIGN.md](../DESIGN.md).
 
 The tests of `notedown-gui` compare pictures in `gui/tests/pictures`. When a window is meant to
 look different, write them again with `UPDATE_SNAPSHOTS=1 cargo test -p notedown-gui` and look at
-them before you commit. They are drawn without a graphics card, so every Mac makes the same ones.
+them before you commit. They are drawn on the processor, so the graphics card makes no difference.
 
 ## What you need
 

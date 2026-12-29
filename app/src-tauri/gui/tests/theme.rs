@@ -149,8 +149,10 @@ fn every_text_can_be_read_on_every_ground_it_stands_on() {
 fn every_mark_can_be_seen_on_every_ground_it_stands_on() {
     for (theme, p) in THEMES {
         let mut pairs = vec![
-            ("edge on background", p.edge, p.background),
-            ("edge on field", p.edge, p.field),
+            ("edge on background", p.edge_on(p.background), p.background),
+            ("edge on field", p.edge_on(p.field), p.field),
+            ("edge on side", p.edge_on(p.side), p.side),
+            ("edge on tint", p.edge_on(p.tint), p.tint),
         ];
         for state in [p.ok, p.wait, p.bad] {
             pairs.push(("state on side", state, p.side));
@@ -178,6 +180,9 @@ fn egui_draws_with_our_colours_in_light_and_dark() {
         assert_eq!(v.text_color(), p.ink);
         assert_eq!(v.weak_text_color(), p.muted);
         assert_eq!(style.text_styles[&egui::TextStyle::Body], metrics::body());
+        // Only menus have a shadow.
+        assert_eq!(v.window_shadow, egui::Shadow::NONE);
+        assert_ne!(v.popup_shadow, egui::Shadow::NONE);
         // A blinking cursor would draw twice a second.
         assert!(!v.text_cursor.blink);
     }
@@ -187,6 +192,22 @@ fn egui_draws_with_our_colours_in_light_and_dark() {
     );
     // Cmd + and Cmd - belong to the pages of a note.
     assert!(!ctx.options(|o| o.zoom_with_keyboard));
+}
+
+#[test]
+fn less_motion_means_none_and_can_be_taken_back() {
+    let ctx = Context::default();
+    theme::install(&ctx);
+    let usual = ctx.style_of(Theme::Light);
+    assert_eq!(usual.animation_time, metrics::MOTION);
+    theme::set_less_motion(&ctx, true);
+    for (theme, _) in THEMES {
+        let style = ctx.style_of(theme);
+        assert_eq!(style.animation_time, 0.0);
+        assert_eq!(style.scroll_animation, egui::style::ScrollAnimation::none());
+    }
+    theme::set_less_motion(&ctx, false);
+    assert_eq!(ctx.style_of(Theme::Light), usual);
 }
 
 #[test]

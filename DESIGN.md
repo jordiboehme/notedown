@@ -37,9 +37,10 @@ these pairs in light and dark.
 
 - On `background` and `field`: `ink`, `muted` and the three state colours, also as text. The edge of a
   control.
-- On `side`: `ink` and `muted` as text. A state only as a mark with a word in `muted` beside it.
+- On `side`: `ink` and `muted` as text. A state only as a mark with a word in `muted` beside it. The
+  edge of a control is `muted`, because `edge` is too weak there.
 - On `tint`: `ink` as text. Second text is `ink` at 82 percent, because `muted` is too weak there. A
-  state only as a mark.
+  state only as a mark. The edge of a control is `muted`.
 - On `ink` (a selected row, the main button): `background` as text, second text at 82 percent. No
   state colours.
 - On `sheet`: only the page itself.
@@ -71,7 +72,8 @@ IBM Plex Sans for everything, IBM Plex Mono for code, commands and paths to copy
 | `mono` | Mono | 13 | Code and commands |
 
 Letters that IBM Plex does not have, like Japanese or Hebrew, come from the fonts of the Mac. They are
-loaded when a text needs them. Emoji come from there too. There are never boxes in place of letters.
+loaded when a text needs them. Emoji come from there too. You only see a box
+when no font on the Mac has the letter.
 
 ## Space
 

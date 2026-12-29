@@ -2,6 +2,7 @@
 //! order, a fake clock says when the last poll was, and the follow steps run on the test's own
 //! thread (no timer decides a result).
 
+use std::sync::Weak;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
@@ -47,7 +48,17 @@ pub(super) fn setup(answers: Vec<String>) -> Setup {
 /// server answers it: a test changes the binding while a call waits.
 pub(super) fn setup_hooked(
     answers: Vec<String>,
+    hook: impl FnMut(usize, &crate::rest::test_http::Request, &Library) + Send + 'static,
+) -> Setup {
+    setup_watched(answers, hook, |_, _| {})
+}
+
+/// [`setup_hooked`], and `watch` runs with each event and the library, on the thread that sends
+/// the event.
+pub(super) fn setup_watched(
+    answers: Vec<String>,
     mut hook: impl FnMut(usize, &crate::rest::test_http::Request, &Library) + Send + 'static,
+    watch: impl Fn(&LibraryEvent, &Library) + Send + Sync + 'static,
 ) -> Setup {
     let slot: Arc<Mutex<Option<Library>>> = Arc::default();
     let hooked = slot.clone();
@@ -66,9 +77,20 @@ pub(super) fn setup_hooked(
     let sleeper: Sleeper = Arc::new(move |d: Duration| {
         slept.pass(u64::try_from(d.as_millis()).unwrap());
     });
-    let library = Library::with_timing(store, place.func(), events.emit(), time.clock(), sleeper);
+    // Weak: the library owns this function.
+    let watched: Arc<Mutex<Weak<Inner>>> = Arc::default();
+    let (weak, keep) = (watched.clone(), events.emit());
+    let emit: Emit = Arc::new(move |event: LibraryEvent| {
+        keep(event.clone());
+        let inner = weak.lock().unwrap().upgrade();
+        if let Some(inner) = inner {
+            watch(&event, &Library { inner });
+        }
+    });
+    let library = Library::with_timing(store, place.func(), emit, time.clock(), sleeper);
     library.refresh();
     assert_eq!(library.state().unwrap().state, LibraryState::Ready);
+    *watched.lock().unwrap() = Arc::downgrade(&library.inner);
     *slot.lock().unwrap() = Some(library.clone());
     Setup {
         server,

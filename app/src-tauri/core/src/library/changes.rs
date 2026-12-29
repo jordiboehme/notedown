@@ -17,7 +17,8 @@
 //! cancels a job that still asks.
 //!
 //! While a Supernote syncs a write waits by `Retry-After`, up to two minutes in all, in steps of
-//! at most a quarter second: a new binding ends the wait (the job is cancelled) within a step.
+//! at most a quarter second: a new binding or a cancel ends the wait (the job is cancelled)
+//! within a step. A change that is sent again after its wait can no longer be cancelled.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -35,7 +36,7 @@ const OWN_FOLDER: &str = "Restore keeps the item in its folder. Type a name with
 
 /// The text of a change job while a Supernote syncs; it goes on when the sync ends.
 pub const WAITING: &str = "The Supernote is syncing. Notedown waits.";
-/// The longest single sleep of a wait: a new binding ends a wait within it.
+/// The longest single sleep of a wait: a new binding or a cancel ends a wait within it.
 pub const WAIT_STEP: Duration = Duration::from_millis(250);
 
 fn as_ms(d: Duration) -> u64 {
@@ -71,7 +72,7 @@ struct RestoreBody<'a> {
 
 /// How a change ended, when it did not end well.
 enum Stop {
-    /// The library bound again: the change was not made.
+    /// The library bound again, or the user cancelled the wait: the change was not made.
     Cancelled,
     /// The server answered an error, or the name was refused before any request.
     Rest(RestError),
@@ -231,7 +232,8 @@ impl Library {
 
     /// One write. While a Supernote syncs (423 `device_syncing`) the job waits by
     /// `Retry-After` (at least a second) and tries again, up to two minutes in all. The wait is
-    /// slept in short steps, so a new binding ends it within [`WAIT_STEP`].
+    /// slept in short steps, so a new binding or a cancel ends it within
+    /// [`WAIT_STEP`].
     fn write<T>(
         &self,
         run: &mut Run<'_>,
@@ -255,18 +257,25 @@ impl Library {
             if left.is_zero() {
                 return Err(Stop::Rest(RestError::Syncing { retry_after }));
             }
+            let id = run.job.id;
+            // Before the window hears of the wait: from then on it can cancel it.
+            lock(&self.inner.waiting).insert(id);
             run.set(JobState::Waiting, Some(WAITING));
             let until =
                 clock().saturating_add(as_ms(retry_after.max(Duration::from_secs(1)).min(left)));
             loop {
-                if session.is_cancelled() {
-                    return Err(Stop::Cancelled);
-                }
                 let now = clock();
-                if now >= until {
+                if now >= until
+                    || session.is_cancelled()
+                    || !lock(&self.inner.waiting).contains(&id)
+                {
                     break;
                 }
                 (self.inner.sleeper)(Duration::from_millis(until - now).min(WAIT_STEP));
+            }
+            // A cancel that took the job out before this wins, also at the end of the wait.
+            if !lock(&self.inner.waiting).remove(&id) {
+                return Err(Stop::Cancelled);
             }
         }
     }

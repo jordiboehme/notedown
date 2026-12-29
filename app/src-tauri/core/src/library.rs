@@ -16,7 +16,7 @@
 //! The listed folders and how they follow the server's changes: `library/cache.rs` (the rules)
 //! and `library/listing.rs` (the calls and the follower).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -329,6 +329,9 @@ struct Inner {
     finds: AtomicU64,
     /// Restores that ask for another name, by the key of their bin item.
     asking: Mutex<HashMap<String, Job>>,
+    /// The change jobs that wait for a sync, with no request out. Who takes a job out decides:
+    /// its wait, and the change is sent, or [`Library::cancel`], and it never is.
+    waiting: Mutex<HashSet<u64>>,
     /// The drops and the upload queue. Held only for short changes and the events they send,
     /// never across a call or a file read.
     uploads: Mutex<uploads::Uploads>,
@@ -400,6 +403,7 @@ impl Library {
                 next_job: AtomicU64::new(0),
                 finds: AtomicU64::new(0),
                 asking: Mutex::new(HashMap::new()),
+                waiting: Mutex::default(),
                 uploads: Mutex::new(uploads::Uploads::default()),
                 downloads: downloads::Shared::default(),
             }),

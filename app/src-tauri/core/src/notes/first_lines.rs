@@ -1,6 +1,6 @@
 //! The first lines of a note's Markdown as plain text, for a card. It knows the Markdown the OCR
-//! writes, with its HTML tags, entities and formulas, not all of it: a sign it does not know stays in the
-//! text.
+//! writes, with its HTML tags, entities and formulas, not all of it: a sign it does not know stays
+//! in the text.
 
 /// The most characters of [`plain`].
 pub(super) const MAX_CHARS: usize = 200;
@@ -293,8 +293,9 @@ fn formula(chars: &[char], at: usize) -> Option<(usize, usize, usize)> {
         '\\' if next == Some(&'[') => (2, &['\\', ']']),
         _ => return None,
     };
-    // One `$` right after a letter or a digit is money: `10$`, `US$5`.
-    if len == 1 && at > 0 && chars[at - 1].is_alphanumeric() {
+    // One `$` right after a letter or a digit is money: `10$`, `US$5`. Only ASCII: Japanese and
+    // Chinese have no space before a formula.
+    if len == 1 && at > 0 && chars[at - 1].is_ascii_alphanumeric() {
         return None;
     }
     let start = at + len;
@@ -307,7 +308,8 @@ fn formula(chars: &[char], at: usize) -> Option<(usize, usize, usize)> {
     }
     let after = end + len;
     let text = chars.get(start..end).filter(|_| after <= chars.len())?;
-    // It can be money too when it comes first: a formula has no space at its ends and no digit after it.
+    // It can be money too when it comes first: a formula has no space at its ends and no digit
+    // after it. `$5 and 10$` reads as a formula, because it looks like one.
     let money = len == 1
         && (text.first().is_some_and(|c| c.is_whitespace())
             || text.last().is_some_and(|c| c.is_whitespace())
@@ -781,6 +783,7 @@ mod tests {
             ("$5 and $6, $5/$6 or 4 $", "$5 and $6, $5/$6 or 4 $"),
             ("10$/Monat, 120$/Jahr", "10$/Monat, 120$/Jahr"),
             ("5$, 10$", "5$, 10$"),
+            ("面積は$x^2$です", "面積はx^2です"),
             ("US$5 (or A$ 6)", "US$5 (or A$ 6)"),
             (r"\$a$ and `$a$`", "$a$ and $a$"),
             // Without an end it is text.

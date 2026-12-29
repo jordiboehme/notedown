@@ -253,6 +253,48 @@ fn the_first_event_is_the_status() {
     }
 }
 
+/// The first status comes from the thread of the UI: it knows nothing of the folder yet.
+#[test]
+fn the_first_status_is_made_without_a_look_at_the_data_folder() {
+    let rig = Rig::new();
+    std::fs::write(rig.data().join("pipeline.toml"), "").unwrap();
+    let started = rig.start(&rig.config(Mode::Remote));
+    let Ok(Event::Status(first)) = started.told.recv_timeout(HANG_GUARD) else {
+        panic!("the status is not the first event");
+    };
+    assert!(!first.existing.pipeline);
+    started.next("the look at the folder", |event| match event {
+        Event::Status(status) => status.existing.pipeline.then_some(()),
+        _ => None,
+    });
+}
+
+/// The folder is on a disk that does not answer: a pipe that nobody writes to stands for it.
+#[test]
+fn a_data_folder_that_hangs_does_not_hold_the_start() {
+    let rig = Rig::new();
+    let file = rig.data().join("pipeline.toml");
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    let mut config = rig.config(Mode::Local);
+    // The app then reads which one the pipeline has.
+    config.markdown_dirs.clear();
+    let start = Instant::now();
+    let release = {
+        let file = file.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            // Ends the read.
+            drop(std::fs::OpenOptions::new().write(true).open(file));
+        })
+    };
+    let started = rig.start(&config);
+    let took = start.elapsed();
+    release.join().unwrap();
+    drop(started);
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
 #[test]
 fn a_child_that_ends_is_told_and_the_status_follows() {
     let rig = Rig::new();

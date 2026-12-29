@@ -4,7 +4,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
 use std::sync::Condvar;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::Instant;
@@ -53,7 +52,11 @@ struct Fake {
     changes_answer: Mutex<Option<Result<DeviceChanges, String>>>,
     /// While true, every call waits.
     held: Mutex<bool>,
+    /// While true, a look at the data folder waits; `looking` counts those that began.
+    folder_held: Mutex<bool>,
+    looking: AtomicUsize,
     released: Condvar,
+    released_folder: Condvar,
     running: AtomicUsize,
     most_at_once: AtomicUsize,
 }
@@ -62,6 +65,11 @@ impl Fake {
     fn hold(&self, held: bool) {
         *lock(&self.held) = held;
         self.released.notify_all();
+    }
+
+    fn hold_folder(&self, held: bool) {
+        *lock(&self.folder_held) = held;
+        self.released_folder.notify_all();
     }
 
     fn enter(&self) {
@@ -90,6 +98,18 @@ impl Fake {
 }
 
 impl Sources for Fake {
+    fn existing_setup(&self, dir: &Path) -> ExistingSetup {
+        self.looking.fetch_add(1, Ordering::SeqCst);
+        let mut held = lock(&self.folder_held);
+        while *held {
+            held = self
+                .released_folder
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        config::existing_setup(dir)
+    }
+
     fn pipeline_status(&self, args: &[String]) -> PipelineCall {
         lock(&self.pipeline_args).push(args.to_vec());
         self.enter();
@@ -830,6 +850,60 @@ fn the_existing_setup_is_looked_at_per_poll() {
     });
     rig.tick();
     assert!(rig.poller.status().existing.pipeline);
+}
+
+/// A disk that sleeps, or a folder on a network that is gone.
+#[test]
+fn a_look_at_the_folder_that_hangs_blocks_nobody_who_asks() {
+    let rig = Rig::local();
+    rig.fake.hold_folder(true);
+    let over = rig.run();
+    wait_until("the look", || rig.fake.looking.load(Ordering::SeqCst) > 0);
+    let (done, told) = std::sync::mpsc::channel();
+    let poller = rig.poller.clone();
+    std::thread::spawn(move || {
+        poller.poll_now();
+        poller.set_visible(true, true);
+        poller.refresh();
+        let _ = done.send(poller.status().existing);
+    });
+    let asked = told.recv_timeout(Duration::from_secs(5));
+    let polls = rig.calls();
+    rig.fake.hold_folder(false);
+    let nothing = ExistingSetup {
+        server: false,
+        pipeline: false,
+    };
+    assert_eq!(asked.expect("somebody waits for the folder"), nothing);
+    // No answer of the server is there before the look: the pages say that they still check.
+    assert_eq!(polls, (0, 0));
+    wait_until("the polls", || rig.calls() == (1, 1));
+    rig.poller.stop();
+    over.recv_timeout(WAIT).unwrap();
+}
+
+#[test]
+fn a_look_at_a_folder_that_is_not_the_one_any_more_is_dropped() {
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(old.path().join("pipeline.toml"), "").unwrap();
+    std::fs::write(new.path().join("server.toml"), "").unwrap();
+    let mut config = local_config(None);
+    config.data_dir = old.path().to_owned();
+    let rig = Rig::new(config);
+    rig.fake.hold_folder(true);
+    let poller = rig.poller.clone();
+    let tick = std::thread::spawn(move || poller.tick());
+    wait_until("the look", || rig.fake.looking.load(Ordering::SeqCst) > 0);
+    // The tick without the lock lets this through; with it, only the test itself waits.
+    lock(&rig.inputs).config.data_dir = new.path().to_owned();
+    rig.fake.hold_folder(false);
+    tick.join().unwrap();
+    assert_eq!(rig.calls(), (0, 0), "nothing is polled for the old folder");
+    assert!(!rig.poller.status().existing.pipeline);
+    rig.tick();
+    let existing = rig.poller.status().existing;
+    assert!(existing.server && !existing.pipeline);
+    assert_eq!(rig.calls(), (1, 1));
 }
 
 #[test]

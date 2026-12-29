@@ -137,7 +137,7 @@ impl AppCore {
     /// single instance check): it stops the children an earlier run left behind, and those of a
     /// running app look the same.
     ///
-    /// It waits for no child, no call and no Keychain read. The error is a thread that the
+    /// It waits for no child, no call, no Keychain read and no look at the data folder. The error is a thread that the
     /// system did not give; nothing runs then.
     pub fn start(paths: Paths, outside: Outside, sink: Sink) -> Result<Arc<AppCore>, String> {
         let Outside {
@@ -147,11 +147,6 @@ impl AppCore {
         } = outside;
         let (tell, told) = mpsc::channel::<Event>();
         let config = ConfigState::load(paths.config_dir.clone());
-        // Before the pipeline first starts with `--markdown-dir`: an account without a
-        // Markdown folder in the app keeps the one the pipeline was set up with.
-        if let Err(why) = config.seed_markdown_dir() {
-            eprintln!("notedown: the Markdown folder was not kept: {why}");
-        }
         // What the notifications remember; the poller writes the count of each device sync.
         let notify = Arc::new(NotifyStore::load(&paths.config_dir));
         let notes = notes_for(&config, paths.config_dir, tell.clone());
@@ -659,6 +654,12 @@ fn supervise(with: Supervised) {
             }
         };
         watch_the_pause(with.clone(), watch);
+        // Before the pipeline first starts with `--markdown-dir`: an account without a Markdown
+        // folder in the app keeps the one the pipeline was set up with. Here, as it reads a file
+        // in the data folder, which can take long.
+        if let Err(why) = config.seed_markdown_dir() {
+            eprintln!("notedown: the Markdown folder was not kept: {why}");
+        }
         let _ = with.tell.send(Event::PauseChanged);
         processes.start_with(|| config.current());
         look_outside(&with.ending, processes, REPROBE_EVERY, || {

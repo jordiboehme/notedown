@@ -184,6 +184,8 @@ pub struct Status {
     pub ocr: OcrStatus,
     pub agents: Vec<AgentStatus>,
     pub attention: Vec<Attention>,
+    /// What the data folder holds. Nothing until the poller looked there for the first time;
+    /// until then `connection` is `Unknown`, and nobody may say that something is missing.
     pub existing: ExistingSetup,
     /// The import state of the account; only when the last `/account` poll answered it.
     pub account: Option<ImportState>,

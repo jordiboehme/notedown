@@ -355,7 +355,7 @@ impl Default for AppConfig {
 }
 
 /// What a data folder already holds, so the setup can adopt it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExistingSetup {
     /// `server.toml` or `accounts/` is there.
@@ -364,6 +364,7 @@ pub struct ExistingSetup {
     pub pipeline: bool,
 }
 
+/// Looks at files in `dir`: on a disk that sleeps or on a network this can take long.
 pub fn existing_setup(dir: &Path) -> ExistingSetup {
     ExistingSetup {
         server: dir.join("server.toml").is_file() || dir.join("accounts").is_dir(),

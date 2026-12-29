@@ -453,8 +453,11 @@ export function connectionRows(status: Status, config: AppConfig, hasLogin: bool
   if (config.mode === "remote") {
     rows.push({
       title: "The OCR on this Mac reads from the server",
+      // Before the first answer the app may not have looked at the data folder yet.
       ...(!status.existing.pipeline
-        ? { value: "Not connected yet", tone: "bad" as const }
+        ? c === "unknown"
+          ? UNKNOWN
+          : { value: "Not connected yet", tone: "bad" as const }
         : status.ocr.tokenRefused
           ? { value: "No. Connect again.", tone: "bad" as const }
           : YES),
@@ -484,6 +487,8 @@ export interface OcrConnect {
 export function ocrConnect(status: Status | null, config: AppConfig | null): OcrConnect | null {
   if (status === null || config?.mode !== "remote") return null;
   if (!status.existing.pipeline) {
+    // Before the first answer the app may not have looked at the data folder yet.
+    if (status.connection === "unknown") return null;
     return { again: false, note: "The OCR on this Mac logs in to the server with your password.", button: "Connect" };
   }
   if (status.ocr.tokenRefused) return { again: true, note: RECONNECT_NOTE, button: "Connect again" };

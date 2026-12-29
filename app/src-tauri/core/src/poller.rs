@@ -9,6 +9,7 @@
 
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use std::process::Output;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -95,6 +96,10 @@ pub fn rest_base(config: &AppConfig, serve_info: &ServeInfo) -> Option<String> {
 
 /// Where the answers come from: the sidecar and the server, or fakes in the tests.
 pub trait Sources: Send + Sync {
+    /// What the data folder `dir` holds. On a disk that sleeps or on a network it can take long.
+    fn existing_setup(&self, dir: &Path) -> ExistingSetup {
+        config::existing_setup(dir)
+    }
     /// Runs `notedown` with `args` (`pipeline status ...`).
     fn pipeline_status(&self, args: &[String]) -> PipelineCall;
     /// `GET <base>/account`, with the token when there is one.
@@ -159,6 +164,8 @@ struct Inner {
     tokens: Arc<dyn TokenStore>,
     inputs: InputsFn,
     clock: Clock,
+    /// Held for a moment only, never during a call or a look at a file: the thread of the UI
+    /// takes it too.
     state: Mutex<State>,
     /// Taken before `state` while a status is made and handed out, so listeners see the
     /// statuses in order.
@@ -233,7 +240,7 @@ const COUNT_GIVE_UP_MS: u64 = 5 * 60_000;
 
 /// What the data folder held when it was last looked at.
 struct Existing {
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     setup: ExistingSetup,
     at_ms: u64,
 }
@@ -268,7 +275,7 @@ impl<T> Default for Slot<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Key {
     mode: Mode,
-    data_dir: std::path::PathBuf,
+    data_dir: PathBuf,
     account: Option<String>,
     server_url: Option<String>,
 }
@@ -461,7 +468,8 @@ impl Poller {
         }
     }
 
-    /// Wakes [`run`](Self::run), which polls at once what is not running.
+    /// Wakes [`run`](Self::run), which polls at once what is not running. It never blocks: no
+    /// call and no look at a file runs under the lock it takes.
     pub fn poll_now(&self) {
         let mut state = lock(&self.inner.state);
         state.poll_now();
@@ -599,24 +607,23 @@ impl Inner {
         let key = Key::of(&inputs.config);
         let now = (this.clock)();
         let polls = this.polls(&inputs);
-        let (pipeline, account) = {
-            let mut state = lock(&this.state);
+        let due = |state: &mut State| {
             state.pipeline.follow(&key);
             state.account.follow(&key);
             let listens = this.listens.load(Ordering::SeqCst);
             let (pipeline, account) = state.next_polls(&key, &polls, listens);
-            let pipeline = pipeline.is_some_and(|at| now >= at);
-            let account = account.is_some_and(|at| now >= at);
-            state.pipeline.busy |= pipeline;
-            state.account.busy |= account;
-            if account {
-                // This poll is sent after the server said so.
-                this.listens.store(false, Ordering::SeqCst);
-            }
+            (
+                pipeline.is_some_and(|at| now >= at),
+                account.is_some_and(|at| now >= at),
+            )
+        };
+        let dir = &inputs.config.data_dir;
+        let stale = {
+            let mut state = lock(&this.state);
+            let (pipeline, _) = due(&mut state);
             // The data folder is looked at once per `pipeline status` call, and now and then
             // while there is no mode; never on each tick.
-            let dir = &inputs.config.data_dir;
-            let stale = match &state.existing {
+            match &state.existing {
                 None => true,
                 Some(e) if &e.dir != dir => true,
                 Some(e) => {
@@ -624,13 +631,30 @@ impl Inner {
                         || (inputs.config.mode == Mode::NotSet
                             && now >= e.at_ms.saturating_add(EXISTING_EVERY_MS))
                 }
-            };
-            if stale {
-                state.existing = Some(Existing {
-                    dir: dir.clone(),
-                    setup: config::existing_setup(dir),
-                    at_ms: now,
-                });
+            }
+        };
+        // Without the lock: the look can take long. It comes before the polls, so no answer of a
+        // server is shown while the folder is not known (the pages rely on it).
+        if stale {
+            let setup = this.sources.existing_setup(dir);
+            if (this.inputs)().config.data_dir != *dir {
+                // Another folder meanwhile: the next tick is due at once and looks there.
+                return;
+            }
+            lock(&this.state).existing = Some(Existing {
+                dir: dir.clone(),
+                setup,
+                at_ms: now,
+            });
+        }
+        let (pipeline, account) = {
+            let mut state = lock(&this.state);
+            let (pipeline, account) = due(&mut state);
+            state.pipeline.busy |= pipeline;
+            state.account.busy |= account;
+            if account {
+                // This poll is sent after the server said so.
+                this.listens.store(false, Ordering::SeqCst);
             }
             (pipeline, account)
         };
@@ -1002,22 +1026,24 @@ impl Inner {
     /// And why the last check of a first sync failed, with its mark.
     fn parts(&self, inputs: &Inputs) -> (Parts, Option<(SyncMark, String)>) {
         let key = Key::of(&inputs.config);
+        let sync_count = token_key(&inputs.config)
+            .and_then(|k| inputs.notify.read().keys.get(&k).and_then(|r| r.last_count));
         let state = lock(&self.state);
         let parts = Parts {
             config: inputs.config.clone(),
             config_reset: inputs.config_reset,
             existing: match &state.existing {
                 Some(e) if e.dir == inputs.config.data_dir => e.setup,
-                // Only before the first tick after a new folder.
-                _ => config::existing_setup(&inputs.config.data_dir),
+                // Until the first tick looked at a new folder. This may be the thread of the UI,
+                // so it does not look itself.
+                _ => ExistingSetup::default(),
             },
             server: inputs.processes.server.clone(),
             pipeline: inputs.processes.pipeline.clone(),
             device_urls: inputs.serve_info.device_urls.clone(),
             pipeline_status: state.pipeline.of(&key).cloned(),
             account: state.account.of(&key).cloned(),
-            sync_count: token_key(&inputs.config)
-                .and_then(|k| inputs.notify.read().keys.get(&k).and_then(|r| r.last_count)),
+            sync_count,
         };
         (parts, state.check_error.clone())
     }

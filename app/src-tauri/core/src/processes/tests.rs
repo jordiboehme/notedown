@@ -439,6 +439,49 @@ fn each_start_of_the_server_tells_once_that_it_listens() {
     p.stop_all();
 }
 
+/// The listeners run without a lock: one may add another. The ones of the start line come before
+/// the ones of what it changed, each in the order they were added.
+#[test]
+fn a_listener_may_add_a_listener() {
+    let rig = Rig::new();
+    rig.listen_on(free_port());
+    let p = Arc::new(rig.processes(Path::new("/bin/sleep")));
+    let told: Arc<Mutex<Vec<&str>>> = Arc::default();
+    let tell = |what: &'static str| {
+        let told = told.clone();
+        move || lock(&told).push(what)
+    };
+    let (weak, late) = (Arc::downgrade(&p), tell("late"));
+    let listens = tell("listens");
+    p.on_listening(move || {
+        listens();
+        let p = weak.upgrade().unwrap();
+        p.on_listening(|| {});
+        p.on_serve_info(late.clone());
+    });
+    p.on_listening(tell("listens too"));
+    let (weak, changed) = (Arc::downgrade(&p), tell("changed"));
+    p.on_serve_info(move || {
+        changed();
+        weak.upgrade().unwrap().on_serve_info(|| {});
+    });
+    p.start_all(&rig.config());
+    let data = rig.data();
+    assert!(
+        wait_until(
+            || p.serve_info().data_dir.as_deref() == Some(data.as_path())
+                && lock(&told).len() >= 10
+        ),
+        "a listener hangs: {:?}",
+        lock(&told)
+    );
+    // The address, the device URL, the REST line and the folder.
+    let mut want = vec!["listens", "listens too"];
+    want.extend(["changed", "late"].repeat(4));
+    assert_eq!(*lock(&told), want);
+    p.stop_all();
+}
+
 #[test]
 fn remote_mode_reclaims_and_runs_no_server() {
     let rig = Rig::new();

@@ -26,9 +26,12 @@ use crate::status::{
 use crate::supervisor::Clock;
 use crate::token::{Token, TokenStore, token_key};
 
-/// The longest [`Poller::run`] sleeps. It waits on the clock of the Mac, which stands still
-/// while the Mac sleeps, and the due times are wall clock times: after a sleep, or when somebody
-/// sets the clock, the poller is at most this late.
+/// The longest [`Poller::run`] sleeps. The due times are times of the wall clock, but the wait is
+/// not: on a Mac `Condvar::wait_timeout` gives its time to `pthread_cond_timedwait_relative_np`,
+/// and the kernel measures it on the clock of `Instant` (`mach_absolute_time`). That clock stands
+/// still while the Mac sleeps, and nobody can set it. So the poller looks at the wall clock again
+/// at most this long after the Mac woke or the clock was set. A clock that was set back still
+/// moves the polls away by as much.
 pub const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// The longest a `pipeline status` call may take before it is ended.
@@ -176,6 +179,24 @@ struct Hooks {
     ticks: std::sync::atomic::AtomicUsize,
     end_run: AtomicBool,
     run_over: AtomicBool,
+    /// No time ends the sleep of `run`, only a wake.
+    only_wakes: AtomicBool,
+    /// `run` sleeps, or a wake just ended that.
+    sleeps: AtomicBool,
+    /// The calls of [`Poller::refresh`] that are through.
+    refreshed: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl Hooks {
+    fn before_the_sleep(&self, wait: Duration) -> Duration {
+        self.sleeps.store(true, Ordering::SeqCst);
+        if self.only_wakes.load(Ordering::SeqCst) {
+            Duration::MAX
+        } else {
+            wait
+        }
+    }
 }
 
 /// The sleep of [`Poller::run`]. A wake stays until the next [`clear`](Self::clear), so one that
@@ -422,7 +443,11 @@ impl Poller {
             if self.inner.hooks.end_run.load(Ordering::SeqCst) {
                 break;
             }
+            #[cfg(test)]
+            let wait = self.inner.hooks.before_the_sleep(wait);
             self.inner.wake.wait(wait);
+            #[cfg(test)]
+            self.inner.hooks.sleeps.store(false, Ordering::SeqCst);
         }
         #[cfg(test)]
         self.inner.hooks.run_over.store(true, Ordering::SeqCst);
@@ -484,6 +509,8 @@ impl Poller {
     pub fn refresh(&self) {
         self.inner.refresh();
         self.inner.wake.wake();
+        #[cfg(test)]
+        self.inner.hooks.refreshed.fetch_add(1, Ordering::SeqCst);
     }
 
     /// The status as it is now, from the last answers. Cheap: it waits for no call.
@@ -517,6 +544,29 @@ impl Poller {
     pub(crate) fn idle(&self) -> bool {
         let state = lock(&self.inner.state);
         !state.pipeline.busy && !state.account.busy
+    }
+
+    /// From now on no time ends the sleep of [`run`](Self::run), only a wake.
+    #[cfg(test)]
+    pub(crate) fn only_wakes(&self) {
+        self.inner.hooks.only_wakes.store(true, Ordering::SeqCst);
+        // The sleep that runs may still have a time.
+        self.inner.wake.wake();
+    }
+
+    /// How many calls of [`refresh`](Self::refresh) are through.
+    #[cfg(test)]
+    pub(crate) fn refreshed(&self) -> usize {
+        self.inner.hooks.refreshed.load(Ordering::SeqCst)
+    }
+
+    /// [`run`](Self::run) sleeps, no wake waits for it and no poll runs. It stays so while nobody
+    /// wakes it and no time ends its sleep.
+    #[cfg(test)]
+    pub(crate) fn asleep(&self) -> bool {
+        self.idle()
+            && self.inner.hooks.sleeps.load(Ordering::SeqCst)
+            && !*lock(&self.inner.wake.woken)
     }
 
     /// Ends [`run`](Self::run) without a stop and waits until it is over: from then on only an

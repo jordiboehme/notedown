@@ -96,7 +96,9 @@ impl ConfigState {
     /// `cb` runs after each saved change, on the thread that made it. No lock of the config is
     /// held then, so it may read and change the config. All handles of this config share the
     /// callbacks, and a callback stays as long as one of them: it must not hold a handle that
-    /// is meant to end them, and it must not block.
+    /// is meant to end them, and it must not block. The callbacks of two saves may run at the same
+    /// time or in another order than the saves: a callback reads the config as it is, it cannot
+    /// tell which save it is for.
     pub fn on_change(&self, cb: impl Fn() + Send + Sync + 'static) {
         self.changed
             .lock()

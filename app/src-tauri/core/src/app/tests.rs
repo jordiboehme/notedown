@@ -130,19 +130,45 @@ impl Rig {
     }
 
     fn start_with(&self, config: &AppConfig, sink: Sink) -> Arc<AppCore> {
+        self.start_at(config, system_clock(), sink)
+    }
+
+    /// Starts a core that reads the time from `clock`.
+    fn start_at(&self, config: &AppConfig, clock: Clock, sink: Sink) -> Arc<AppCore> {
         crate::config::save(&self.config_dir(), config).unwrap();
         let outside = Outside {
             deliver: self.deliver.clone(),
             tokens: self.tokens.clone(),
-            clock: system_clock(),
+            clock,
         };
         AppCore::start(self.paths(), outside, sink).unwrap()
     }
 
     pub(crate) fn start(&self, config: &AppConfig) -> Started {
+        self.start_on(config, system_clock())
+    }
+
+    /// A core that only a wake gets to work, once its start is over: the clock stands still, so
+    /// no poll gets due by itself, and no time ends the sleep of the poller. The start is over
+    /// when the poller followed the `changes` of the children's states and sleeps.
+    fn start_asleep(&self, config: &AppConfig, changes: usize) -> Started {
+        let now = system_clock()();
+        let started = self.start_on(config, Arc::new(move || now));
+        let poller = &started.core.poller;
+        poller.only_wakes();
+        assert!(
+            wait_until(|| poller.refreshed() == changes && poller.asleep()),
+            "the start does not end, {} changes",
+            poller.refreshed()
+        );
+        started
+    }
+
+    fn start_on(&self, config: &AppConfig, clock: Clock) -> Started {
         let (tx, told) = mpsc::channel();
-        let core = self.start_with(
+        let core = self.start_at(
             config,
+            clock,
             Box::new(move |event| {
                 let _ = tx.send(event);
             }),
@@ -503,14 +529,16 @@ fn the_hand_events_have_no_debug_output() {
     const { assert!(!Shows::<Event>::DEBUG) };
 }
 
-/// The first event with a status that `pick` takes, well before the poller would look by itself.
-fn soon(started: &Started, what: &str, pick: impl Fn(&Status) -> bool) {
-    let start = Instant::now();
+/// The changes of the children's states in a start on this Mac: each is `Starting`, then
+/// `Running`.
+const LOCAL_START: usize = 4;
+
+/// Waits for an event with a status that `pick` takes.
+fn status_with(started: &Started, what: &str, pick: impl Fn(&Status) -> bool) {
     started.next(what, |event| match event {
         Event::Status(status) => pick(&status).then_some(()),
         _ => None,
     });
-    assert!(start.elapsed() < Duration::from_secs(30), "{what} is late");
 }
 
 /// The addresses come after the state of the server, so no change of a state tells them.
@@ -524,15 +552,9 @@ fn a_new_address_of_the_server_shows_at_once() {
   echo "device URL: http://192.168.1.20:19072"
 fi"#,
     );
-    let started = rig.start(&rig.config(Mode::Local));
-    running_pid(started.core.processes.server());
-    // Both polls of the start are through: the next ones are a minute away.
-    assert!(wait_until(|| {
-        let status = started.core.poller.status();
-        status.connection != crate::status::Connection::Unknown && started.core.poller.idle()
-    }));
+    let started = rig.start_asleep(&rig.config(Mode::Local), LOCAL_START);
     std::fs::write(rig.path("go"), "").unwrap();
-    soon(&started, "address", |s| !s.server.device_urls.is_empty());
+    status_with(&started, "address", |s| !s.server.device_urls.is_empty());
 }
 
 /// The first poll finds no server. The account is asked again when the server says that it
@@ -564,16 +586,18 @@ fn a_server_that_comes_up_is_asked_for_the_account_at_once() {
 fi"#,
         server.port
     ));
-    let started = rig.start(&rig.config(Mode::Local));
-    running_pid(started.core.processes.server());
-    assert!(wait_until(|| {
-        let status = started.core.poller.status();
-        status.connection == crate::status::Connection::Unreachable && started.core.poller.idle()
-    }));
+    let started = rig.start_asleep(&rig.config(Mode::Local), LOCAL_START);
+    let poller = &started.core.poller;
+    assert_eq!(
+        poller.status().connection,
+        crate::status::Connection::Unreachable
+    );
     std::fs::write(rig.path("go"), "").unwrap();
-    soon(&started, "answer of the server", |s| {
-        s.connection == crate::status::Connection::Reached
+    // The device URL is the last line.
+    status_with(&started, "answer of the server", |s| {
+        s.connection == crate::status::Connection::Reached && !s.server.device_urls.is_empty()
     });
+    assert!(wait_until(|| poller.asleep()));
     assert_eq!(*asked.lock().unwrap(), 1);
 }
 
@@ -581,21 +605,20 @@ fi"#,
 #[test]
 fn a_saved_change_of_the_config_wakes_the_poller_of_the_core() {
     let rig = Rig::new();
-    let started = rig.start(&rig.config(Mode::Remote));
+    // The pipeline is not set up: its only new state.
+    let started = rig.start_asleep(&rig.config(Mode::Remote), 1);
     let of = |slug: &str| {
         rig.called("pipeline status")
             .iter()
             .any(|call| call.ends_with(&format!("--account {slug}")))
     };
-    assert!(wait_until(|| of("jordi") && started.core.poller.idle()));
-    let start = Instant::now();
+    assert!(of("jordi") && !of("other"));
     let changed = started.core.config.try_update(|c| {
         c.account = Some("other".to_owned());
         Ok::<(), ()>(())
     });
     assert!(changed.is_ok());
-    assert!(wait_until(|| of("other")));
-    assert!(start.elapsed() < Duration::from_secs(30), "it came late");
+    assert!(wait_until(|| of("other")), "nothing woke the poller");
 }
 
 /// The mark and the check of the first sync tell the UI when the config took them, else not.

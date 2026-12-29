@@ -416,6 +416,30 @@ fn a_new_serve_address_is_told() {
 }
 
 #[test]
+fn each_start_of_the_server_tells_once_that_it_listens() {
+    let rig = Rig::new();
+    rig.listen_on(free_port());
+    let p = rig.processes(Path::new("/bin/sleep"));
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    p.on_listening(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    for start in 1..=3 {
+        p.start_all(&rig.config());
+        running_pid(p.server());
+        assert!(wait_until(|| told.load(Ordering::SeqCst) == start));
+        // Its last line: every line of this start is through.
+        let data = rig.data();
+        assert!(wait_until(
+            || p.serve_info().data_dir.as_deref() == Some(data.as_path())
+        ));
+        assert_eq!(told.load(Ordering::SeqCst), start);
+    }
+    p.stop_all();
+}
+
+#[test]
 fn remote_mode_reclaims_and_runs_no_server() {
     let rig = Rig::new();
     let o = orphan_sleep();

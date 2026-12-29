@@ -218,6 +218,8 @@ impl AppCore {
             // The status shows the addresses, and no change of a state comes with them.
             wake();
         });
+        // The polls of the start find no server yet: the next one would be a minute away.
+        processes.on_listening(poller.listens());
         let changed = follow_states(&processes, poller.clone(), rebind.clone(), &tell);
         // The first binding reads the Keychain: on the library's own thread.
         let _ = rebind.send(Nudge::Again);

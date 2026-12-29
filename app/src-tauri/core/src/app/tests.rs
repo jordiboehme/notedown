@@ -14,6 +14,7 @@ use crate::notify::deliver::FakeDeliver;
 use crate::notify::store::{KeyRecord, SyncCount};
 use crate::probe::test_server::free_port;
 use crate::processes::tests::{running_pid, wait_until};
+use crate::rest::test_http::{Act, Routed, answer};
 use crate::supervisor::{ChildState, system_clock};
 use crate::test_procs::{HANG_GUARD, gone, kill_in, left_in, tagged_sleep};
 use crate::token::MemoryStore;
@@ -532,6 +533,48 @@ fi"#,
     }));
     std::fs::write(rig.path("go"), "").unwrap();
     soon(&started, "address", |s| !s.server.device_urls.is_empty());
+}
+
+/// The first poll finds no server. The account is asked again when the server says that it
+/// listens, once, however many addresses it has.
+#[test]
+fn a_server_that_comes_up_is_asked_for_the_account_at_once() {
+    let rig = Rig::new();
+    let asked = Arc::new(Mutex::new(0));
+    let count = asked.clone();
+    let account = r#"{"slug":"jordi","userId":7,"devices":[]}"#;
+    let server = Routed::start_with(
+        vec![(
+            "GET /rest/v1/account".to_owned(),
+            Act::Answer(answer("200 OK", account)),
+        )],
+        move |line| {
+            if line.contains("/account") {
+                *count.lock().unwrap() += 1;
+            }
+        },
+    );
+    rig.also(&format!(
+        r#"if [ "$1" = serve ]; then
+  while [ ! -e "$dir/go" ]; do "$dir/sleep" 0.1; done
+  echo "notedown cloud server"
+  echo "listening on: 127.0.0.1:{}"
+  echo "listening on: 127.0.0.1:1"
+  echo "device URL: http://192.168.1.20:19072"
+fi"#,
+        server.port
+    ));
+    let started = rig.start(&rig.config(Mode::Local));
+    running_pid(started.core.processes.server());
+    assert!(wait_until(|| {
+        let status = started.core.poller.status();
+        status.connection == crate::status::Connection::Unreachable && started.core.poller.idle()
+    }));
+    std::fs::write(rig.path("go"), "").unwrap();
+    soon(&started, "answer of the server", |s| {
+        s.connection == crate::status::Connection::Reached
+    });
+    assert_eq!(*asked.lock().unwrap(), 1);
 }
 
 /// Another account in the config is polled at once, by nothing else than the saved change.

@@ -52,6 +52,8 @@ pub struct Processes {
     serve_info: Arc<Mutex<ServeInfo>>,
     /// Told when a start line changed the serve info.
     serve_listeners: Arc<Mutex<Vec<ServeListener>>>,
+    /// Told when the server listens (see [`Processes::on_listening`]).
+    listening: Arc<Mutex<Vec<ServeListener>>>,
     /// Serializes start, probe and stop, so a probe never undoes a stop.
     ops: Mutex<()>,
     /// What the pipeline was last told to do; `None` before the first start and after a stop.
@@ -89,14 +91,23 @@ impl Processes {
         }
         let serve_info = Arc::new(Mutex::new(ServeInfo::default()));
         let serve_listeners: Arc<Mutex<Vec<ServeListener>>> = Arc::default();
+        let listening: Arc<Mutex<Vec<ServeListener>>> = Arc::default();
         let (info, listeners) = (serve_info.clone(), serve_listeners.clone());
+        let first_address = listening.clone();
         server.on_line(move |line| {
-            let changed = {
+            let (changed, listens) = {
                 let mut info = lock(&info);
                 let before = info.clone();
                 serve_info::parse_line(&mut info, line);
-                *info != before
+                // The header of each start empties the list, so this is once per start.
+                let listens = before.listen.is_empty() && !info.listen.is_empty();
+                (*info != before, listens)
             };
+            if listens {
+                for listener in lock(&first_address).iter() {
+                    listener();
+                }
+            }
             if changed {
                 for listener in lock(&listeners).iter() {
                     listener();
@@ -113,6 +124,7 @@ impl Processes {
             pipeline_grace: options.pipeline_grace,
             serve_info,
             serve_listeners,
+            listening,
             ops: Mutex::new(()),
             pipeline_launch: Mutex::new(None),
             quitting: AtomicBool::new(false),
@@ -144,6 +156,12 @@ impl Processes {
     /// knows (a new address). It runs on the server's output thread, so it must not block.
     pub fn on_serve_info(&self, cb: impl Fn() + Send + Sync + 'static) {
         lock(&self.serve_listeners).push(Box::new(cb));
+    }
+
+    /// Runs `cb` once per start of the server, when it says that it listens (its first address).
+    /// It runs on the server's output thread, so it must not block.
+    pub fn on_listening(&self, cb: impl Fn() + Send + Sync + 'static) {
+        lock(&self.listening).push(Box::new(cb));
     }
 
     /// The start lines of the running server; empty while it does not run.

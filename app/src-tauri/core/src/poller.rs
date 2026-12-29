@@ -184,6 +184,9 @@ struct Hooks {
 struct Wake {
     woken: Mutex<bool>,
     changed: Condvar,
+    /// This Mac's server listens since the last `/account` poll started: one more is due. Kept
+    /// here for [`Poller::listens`], which holds nothing else.
+    listens: AtomicBool,
 }
 
 impl Wake {
@@ -337,12 +340,15 @@ struct Polls {
     pipeline: bool,
     /// The REST base of `/account`.
     account: Option<String>,
+    /// The config names an account.
+    login: bool,
 }
 
 impl State {
     /// When the next `pipeline status` and the next `/account` are due. The queue and the
-    /// visibility of this moment give the cadence.
-    fn next_polls(&self, key: &Key, polls: &Polls) -> (Option<u64>, Option<u64>) {
+    /// visibility of this moment give the cadence. A server that `listens` now is asked for the
+    /// account of a login at once.
+    fn next_polls(&self, key: &Key, polls: &Polls, listens: bool) -> (Option<u64>, Option<u64>) {
         let queue = queue_not_empty(self.pipeline.of(key));
         let pipeline = pipeline_every(self.visible, queue);
         let account = account_every(self.visible);
@@ -354,7 +360,8 @@ impl State {
             polls
                 .account
                 .as_ref()
-                .and_then(|_| self.account.next_ms(key, account)),
+                .and_then(|_| self.account.next_ms(key, account))
+                .map(|at| if listens && polls.login { AT_ONCE } else { at }),
         )
     }
 }
@@ -427,6 +434,18 @@ impl Poller {
     pub fn waker(&self) -> impl Fn() + Send + Sync + 'static {
         let wake = self.inner.wake.clone();
         move || wake.wake()
+    }
+
+    /// Tells [`run`](Self::run) that this Mac's server listens now: with a login, `/account` is
+    /// polled at once. While such a poll runs, one more follows after it, as the running one may
+    /// have been sent too early ([`poll_now`](Self::poll_now) leaves it at the running one, and
+    /// polls `pipeline status` too). Blocks and holds as little as a [`waker`](Self::waker).
+    pub fn listens(&self) -> impl Fn() + Send + Sync + 'static {
+        let wake = self.inner.wake.clone();
+        move || {
+            wake.listens.store(true, Ordering::SeqCst);
+            wake.wake();
+        }
     }
 
     /// Starts every poll that is due, then makes the status again. Never waits for a call.
@@ -539,7 +558,8 @@ impl Inner {
                     .then(|| e.at_ms.saturating_add(EXISTING_EVERY_MS)),
                 _ => Some(AT_ONCE),
             };
-            let (pipeline, account) = state.next_polls(&key, &polls);
+            let listens = self.wake.listens.load(Ordering::SeqCst);
+            let (pipeline, account) = state.next_polls(&key, &polls, listens);
             (pipeline, account, folder)
         };
         let change = next_change_ms(&self.parts(&inputs).0, made_ms);
@@ -555,6 +575,7 @@ impl Inner {
         Polls {
             pipeline,
             account: rest_base(&inputs.config, &inputs.serve_info).filter(|_| pipeline),
+            login: token_key(&inputs.config).is_some(),
         }
     }
 
@@ -569,11 +590,16 @@ impl Inner {
             let mut state = lock(&this.state);
             state.pipeline.follow(&key);
             state.account.follow(&key);
-            let (pipeline, account) = state.next_polls(&key, &polls);
+            let listens = this.wake.listens.load(Ordering::SeqCst);
+            let (pipeline, account) = state.next_polls(&key, &polls, listens);
             let pipeline = pipeline.is_some_and(|at| now >= at);
             let account = account.is_some_and(|at| now >= at);
             state.pipeline.busy |= pipeline;
             state.account.busy |= account;
+            if account {
+                // This poll is sent after the server said so.
+                this.wake.listens.store(false, Ordering::SeqCst);
+            }
             // The data folder is looked at once per `pipeline status` call, and now and then
             // while there is no mode; never on each tick.
             let dir = &inputs.config.data_dir;

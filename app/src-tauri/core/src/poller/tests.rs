@@ -2187,3 +2187,70 @@ fn stop_ends_the_thread_while_a_poll_hangs() {
     rig.fake.hold(false);
     rig.settle();
 }
+
+/// A Local rig with a login; its server does not answer yet.
+fn waiting_for_the_server() -> Rig {
+    let rig = Rig::new(local_config(Some("jordi")));
+    rig.tokens.set("local|jordi", &Token::new("t")).unwrap();
+    *lock(&rig.fake.account_answer) = silent();
+    rig
+}
+
+#[test]
+fn a_server_that_listens_is_asked_for_the_account_at_once() {
+    let rig = waiting_for_the_server();
+    rig.run_until(T0 + SEC);
+    assert_eq!(rig.calls(), (1, 1));
+    *lock(&rig.fake.account_answer) = Some(synced(Some(T0)));
+    rig.poller.listens()();
+    // Hidden, and a minute would not be over: only the account is asked, once.
+    rig.run_until(T0 + SEC);
+    assert_eq!(rig.calls(), (1, 2));
+    assert_eq!(rig.poller.status().device.last_sync_ms, Some(T0));
+    // The cadence goes on from that poll.
+    rig.run_until(T0 + 60 * SEC);
+    assert_eq!(rig.calls(), (2, 2));
+    rig.run_until(T0 + 61 * SEC);
+    assert_eq!(rig.calls(), (2, 3));
+}
+
+#[test]
+fn a_poll_from_before_the_server_listened_is_followed_by_one_more() {
+    let rig = waiting_for_the_server();
+    rig.fake.hold(true);
+    rig.poller.tick();
+    wait_until("both polls to wait", || rig.calls() == (1, 1));
+    rig.poller.listens()();
+    // Not beside the one that runs.
+    assert_eq!(Inner::turn(&rig.poller.inner), MAX_WAIT);
+    assert_eq!(rig.calls(), (1, 1));
+    rig.fake.hold(false);
+    rig.settle();
+    rig.run_until(T0 + 30 * SEC);
+    assert_eq!(rig.calls(), (1, 2), "one more, and only of the account");
+}
+
+#[test]
+fn a_server_that_starts_again_and_again_is_asked_once_per_start() {
+    let rig = waiting_for_the_server();
+    rig.run_until(T0);
+    for start in 1..=10 {
+        rig.poller.listens()();
+        let ticks = rig.run_until(T0 + start * SEC);
+        assert!(ticks <= 3, "{ticks}");
+        assert_eq!(rig.calls(), (1, 1 + usize::try_from(start).unwrap()));
+    }
+    rig.run_until(T0 + 50 * SEC);
+    assert_eq!(rig.calls(), (1, 11), "no loop after the last start");
+}
+
+#[test]
+fn a_server_that_listens_is_not_asked_without_a_login() {
+    let rig = Rig::local();
+    *lock(&rig.fake.account_answer) = silent();
+    rig.run_until(T0);
+    rig.poller.listens()();
+    let ticks = rig.run_until(T0 + 30 * SEC);
+    assert!(ticks <= 2, "{ticks}");
+    assert_eq!(rig.calls(), (1, 1));
+}

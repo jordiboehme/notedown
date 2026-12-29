@@ -903,3 +903,141 @@ fn not_connected_wins_over_a_pause() {
     assert_eq!(s.ocr.line, "Not connected yet");
     assert!(!s.ocr.paused);
 }
+
+/// `status_from` says the same until the time `next_change_ms` names and something else then.
+#[track_caller]
+fn changes_at(what: &str, parts: &Parts, at: Option<u64>) {
+    assert_eq!(next_change_ms(parts, NOW), at, "{what}");
+    let now = status_from(parts, NOW);
+    match at {
+        Some(at) => {
+            assert!(at > NOW, "{what}");
+            assert_eq!(status_from(parts, at - 1), now, "{what}: it changed before");
+            assert_ne!(status_from(parts, at), now, "{what}: nothing changed");
+            // Never the same time again: a wait for it would not end.
+            assert!(
+                next_change_ms(parts, at).is_none_or(|next| next > at),
+                "{what}"
+            );
+        }
+        None => assert_eq!(status_from(parts, NOW + 60 * DAY), now, "{what}"),
+    }
+}
+
+/// The account whose newest device sync was at `at`.
+fn synced_at(at: Option<u64>) -> Option<AccountPoll> {
+    Some(AccountPoll {
+        had_token: true,
+        answer: AccountAnswer::Account(AccountInfo {
+            devices: vec![
+                Device::default(),
+                Device {
+                    last_sync_ms: at,
+                    ..Device::default()
+                },
+            ],
+            ..AccountInfo::default()
+        }),
+        unreachable_since_ms: None,
+    })
+}
+
+#[test]
+fn the_next_change_is_when_the_status_changes() {
+    let quiet = Parts {
+        account: synced_at(None),
+        ..local()
+    };
+    changes_at("nothing depends on the time", &quiet, None);
+    changes_at(
+        "no mode",
+        &Parts {
+            config: AppConfig::default(),
+            account: unreachable(NOW, true),
+            ..local()
+        },
+        None,
+    );
+
+    // The server does not answer.
+    let silent = |since| Parts {
+        account: unreachable(since, true),
+        ..local()
+    };
+    changes_at("a silent server", &silent(NOW - MIN), Some(NOW + MIN + 1));
+    changes_at("at the limit", &silent(NOW - 2 * MIN), Some(NOW + 1));
+    changes_at("over the limit", &silent(NOW - 2 * MIN - 1), None);
+    let restarted = Parts {
+        server: running(NOW - 1),
+        ..silent(NOW - DAY)
+    };
+    changes_at(
+        "it counts from the start of the server",
+        &restarted,
+        Some(NOW + 2 * MIN),
+    );
+    let stopped = Parts {
+        server: ChildState::Stopped,
+        ..silent(NOW)
+    };
+    changes_at("a stopped server need not answer", &stopped, None);
+    let mut remote = Parts {
+        server: ChildState::Stopped,
+        ..silent(NOW)
+    };
+    remote.config.mode = Mode::Remote;
+    remote.config.server_url = Some("https://notes.example.org".into());
+    changes_at("another machine", &remote, Some(NOW + 2 * MIN + 1));
+
+    // The last sync.
+    let synced = |at| Parts {
+        account: synced_at(Some(at)),
+        ..local()
+    };
+    changes_at("a sync", &synced(NOW - DAY), Some(NOW + 6 * DAY + 1));
+    changes_at("a sync of 7 days", &synced(NOW - 7 * DAY), Some(NOW + 1));
+    changes_at("an old sync", &synced(NOW - 7 * DAY - 1), None);
+    changes_at(
+        "a sync ahead of this Mac's clock",
+        &synced(NOW + DAY),
+        Some(NOW + 8 * DAY + 1),
+    );
+    let waiting = Parts {
+        server: ChildState::Stopped,
+        ..synced(NOW - DAY)
+    };
+    changes_at("no sync is shown without the server", &waiting, None);
+
+    // The pause.
+    let pausing = |pipeline: ChildState, until_ms| {
+        let mut parts = Parts {
+            pipeline,
+            ..quiet.clone()
+        };
+        parts.config.ocr_pause = Some(crate::pause::OcrPause { until_ms });
+        parts
+    };
+    let until = Some(NOW + MIN);
+    changes_at("a pause", &pausing(ChildState::Stopping, until), until);
+    changes_at("an open pause", &pausing(ChildState::Stopping, None), None);
+    changes_at(
+        "a pause that ended",
+        &pausing(running(NOW - DAY), Some(NOW)),
+        None,
+    );
+    // The watch ends it: the status follows the config and the child then.
+    for state in [
+        ChildState::Stopped,
+        ChildState::NotConnected,
+        ChildState::Outside { what: "x".into() },
+    ] {
+        changes_at("a pause without a time", &pausing(state, until), None);
+    }
+
+    // The first of several.
+    let both = Parts {
+        account: synced_at(Some(NOW - DAY)),
+        ..pausing(ChildState::Stopping, until)
+    };
+    changes_at("the pause ends before the sync is old", &both, until);
+}

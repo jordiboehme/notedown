@@ -265,9 +265,13 @@ impl AppCore {
     }
 
     /// Ends the OCR pause ([`resume_ocr_with`]), tells [`Event::PauseChanged`] and polls again.
+    /// When the pause ended by itself just before, that told it already.
     pub fn resume_ocr(&self) -> Result<(), String> {
-        resume_ocr_with(&self.config, &self.processes, &self.jobs.server_use())?;
-        self.pause_changed();
+        if resume_ocr_with(&self.config, &self.processes, &self.jobs.server_use())? {
+            self.pause_changed();
+        } else {
+            self.poller.poll_now();
+        }
         Ok(())
     }
 

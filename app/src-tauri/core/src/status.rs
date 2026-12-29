@@ -379,17 +379,64 @@ pub fn status_from(parts: &Parts, now_ms: u64) -> Status {
     }
 }
 
+/// The next time after `now_ms` at which [`status_from`] says something else only because time
+/// passed: the server is silent for too long, the last sync is too old, or a shown pause ends.
+/// `None` when nothing in the status waits for a time. What [`status_from`] compares with its
+/// `now_ms` belongs in here too.
+pub fn next_change_ms(parts: &Parts, now_ms: u64) -> Option<u64> {
+    if parts.config.mode == Mode::NotSet {
+        return None;
+    }
+    let silent = answers_since(parts)
+        .zip(parts.account.as_ref())
+        .filter(|(_, poll)| matches!(poll.answer, AccountAnswer::Unreachable(_)))
+        .and_then(|(started, poll)| Some(poll.unreachable_since_ms?.max(started)))
+        .map(|since| over(since, UNREACHABLE_AFTER_MS));
+    let old_sync = match parts.account.as_ref().map(|p| &p.answer) {
+        Some(AccountAnswer::Account(info)) if !waits_for_server(parts) => {
+            newest(info).and_then(|d| d.last_sync_ms)
+        }
+        _ => None,
+    }
+    .map(|at| over(at, OLD_SYNC_AFTER_MS));
+    let pause_end = parts
+        .config
+        .ocr_pause
+        .as_ref()
+        .and_then(|p| p.until_ms)
+        // One that shows (or not) whatever the time is.
+        .filter(|_| pause_follows_time(&parts.pipeline));
+    [silent, old_sync, pause_end]
+        .into_iter()
+        .flatten()
+        .filter(|&at| at > now_ms)
+        .min()
+}
+
+/// The first time that is more than `limit` after `since`.
+fn over(since: u64, limit: u64) -> u64 {
+    since.saturating_add(limit).saturating_add(1)
+}
+
 /// Whether the status shows the pause `p` of the config. A pipeline that is not connected yet,
 /// or that another Notedown runs (the pause cannot stop it), says that instead. A timed pause
 /// shows while it holds, and also after its end while the pipeline is still stopped: the pause
 /// watch clears it within about a second and starts the pipeline (also when the clear cannot be
 /// saved), and until then the status says what the tray menu says.
 fn pause_shows(p: &pause::OcrPause, pipeline: &ChildState, now_ms: u64) -> bool {
-    match pipeline {
-        ChildState::NotConnected | ChildState::Outside { .. } => false,
-        ChildState::Stopped => true,
-        _ => pause::active(Some(p), now_ms),
+    if pause_follows_time(pipeline) {
+        pause::active(Some(p), now_ms)
+    } else {
+        *pipeline == ChildState::Stopped
     }
+}
+
+/// Whether the time decides if a pause shows; else only the state of the pipeline does.
+fn pause_follows_time(pipeline: &ChildState) -> bool {
+    !matches!(
+        pipeline,
+        ChildState::Stopped | ChildState::NotConnected | ChildState::Outside { .. }
+    )
 }
 
 const NOT_SET_UP: &str = "Not set up yet";
@@ -435,15 +482,18 @@ enum Reach {
     },
 }
 
-fn reach(parts: &Parts, now_ms: u64) -> Reach {
-    // In Local mode only a server that runs (ours or another Notedown) should answer, and
-    // only since it started.
-    let started = match (parts.config.mode, &parts.server) {
+/// Since when the server should answer; `None` when it need not. In Local mode only a server
+/// that runs (ours or another Notedown) should, and only since it started.
+fn answers_since(parts: &Parts) -> Option<u64> {
+    match (parts.config.mode, &parts.server) {
         (Mode::Local, ChildState::Running { since_ms, .. }) => Some(*since_ms),
         (Mode::Local, ChildState::Outside { .. }) | (Mode::Remote, _) => Some(0),
         _ => None,
-    };
-    let (Some(started), Some(poll)) = (started, &parts.account) else {
+    }
+}
+
+fn reach(parts: &Parts, now_ms: u64) -> Reach {
+    let (Some(started), Some(poll)) = (answers_since(parts), &parts.account) else {
         return Reach::Unknown;
     };
     match poll.answer {
@@ -525,12 +575,23 @@ fn device_line(line: &str) -> DeviceStatus {
     }
 }
 
+/// This Mac's server is not up: nothing is said of the device.
+fn waits_for_server(parts: &Parts) -> bool {
+    parts.config.mode == Mode::Local
+        && !matches!(
+            parts.server,
+            ChildState::Running { .. } | ChildState::Outside { .. }
+        )
+}
+
+/// The device with the newest sync, whatever the order of the list; one without a sync comes
+/// last.
+fn newest(info: &AccountInfo) -> Option<&Device> {
+    info.devices.iter().max_by_key(|d| d.last_sync_ms)
+}
+
 fn device_status(parts: &Parts, now_ms: u64, attention: &mut Vec<Attention>) -> DeviceStatus {
-    let server_up = matches!(
-        parts.server,
-        ChildState::Running { .. } | ChildState::Outside { .. }
-    );
-    if parts.config.mode == Mode::Local && !server_up {
+    if waits_for_server(parts) {
         return device_line("Waiting for the server");
     }
     let Some(poll) = &parts.account else {
@@ -548,8 +609,7 @@ fn device_status(parts: &Parts, now_ms: u64, attention: &mut Vec<Attention>) -> 
         }
         AccountAnswer::Account(info) => info,
     };
-    // The newest sync, whatever the order of the list; a device without one comes last.
-    let Some(device) = info.devices.iter().max_by_key(|d| d.last_sync_ms) else {
+    let Some(device) = newest(info) else {
         return device_line("No Supernote yet");
     };
     let line = match device.last_sync_ms {

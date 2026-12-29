@@ -416,6 +416,128 @@ fn a_new_serve_address_is_told() {
 }
 
 #[test]
+fn each_start_of_the_server_tells_once_that_it_listens() {
+    let rig = Rig::new();
+    rig.listen_on(free_port());
+    let p = rig.processes(Path::new("/bin/sleep"));
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    p.on_listening(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    for start in 1..=3 {
+        p.start_all(&rig.config());
+        running_pid(p.server());
+        assert!(wait_until(|| told.load(Ordering::SeqCst) == start));
+        // Its last line: every line of this start is through.
+        let data = rig.data();
+        assert!(wait_until(
+            || p.serve_info().data_dir.as_deref() == Some(data.as_path())
+        ));
+        assert_eq!(told.load(Ordering::SeqCst), start);
+    }
+    p.stop_all();
+}
+
+/// The listeners run without a lock: one may add another. The ones of the start line come before
+/// the ones of what it changed, each in the order they were added.
+#[test]
+fn a_listener_may_add_a_listener() {
+    let rig = Rig::new();
+    rig.listen_on(free_port());
+    let p = Arc::new(rig.processes(Path::new("/bin/sleep")));
+    let told: Arc<Mutex<Vec<&str>>> = Arc::default();
+    let tell = |what: &'static str| {
+        let told = told.clone();
+        move || lock(&told).push(what)
+    };
+    let (weak, late) = (Arc::downgrade(&p), tell("late"));
+    let listens = tell("listens");
+    p.on_listening(move || {
+        listens();
+        let p = weak.upgrade().unwrap();
+        p.on_listening(|| {});
+        p.on_serve_info(late.clone());
+    });
+    p.on_listening(tell("listens too"));
+    let (weak, changed) = (Arc::downgrade(&p), tell("changed"));
+    p.on_serve_info(move || {
+        changed();
+        weak.upgrade().unwrap().on_serve_info(|| {});
+    });
+    p.start_all(&rig.config());
+    let data = rig.data();
+    assert!(
+        wait_until(
+            || p.serve_info().data_dir.as_deref() == Some(data.as_path())
+                && lock(&told).len() >= 10
+        ),
+        "a listener hangs: {:?}",
+        lock(&told)
+    );
+    // The address, the device URL, the REST line and the folder.
+    let mut want = vec!["listens", "listens too"];
+    want.extend(["changed", "late"].repeat(4));
+    assert_eq!(*lock(&told), want);
+    p.stop_all();
+}
+
+#[test]
+fn nothing_is_probed_while_nothing_is_outside() {
+    let mut look = OutsideLook::new(REPROBE_EVERY);
+    let start = Instant::now();
+    let at = |secs| start + Duration::from_secs(secs);
+    let mut probes = 0;
+    for second in 0..=60 {
+        // Woken each second, as by a child that starts again and again.
+        let next = look.next(false, at(second));
+        assert_eq!(next, None, "it waits for a state");
+        probes += usize::from(next.is_some_and(|wait| wait.is_zero()));
+    }
+    assert_eq!(probes, 0);
+    // Something is outside from the first minute on: 30 s later comes the first look, and new
+    // states of the other child neither move it nor make more.
+    let due: Vec<u64> = (60..=150)
+        .filter(|second| look.next(true, at(*second)) == Some(Duration::ZERO))
+        .collect();
+    assert_eq!(due, [90, 121]);
+    // It is gone, and later another one is there.
+    assert_eq!(look.next(false, at(151)), None);
+    assert_eq!(look.next(true, at(152)), Some(REPROBE_EVERY));
+}
+
+/// No lock is held: the callback may stop the children itself.
+#[test]
+fn a_new_state_is_told_without_a_lock() {
+    let rig = Rig::new();
+    let other = TestServer::start(Some(notedown_401()));
+    rig.listen_on(other.port);
+    let p = Arc::new(rig.processes(Path::new("/bin/sleep")));
+    let (weak, seen) = (Arc::downgrade(&p), Arc::new(AtomicBool::new(false)));
+    let saw = seen.clone();
+    p.on_state(move || {
+        if let Some(p) = weak.upgrade()
+            && p.is_outside()
+        {
+            saw.store(true, Ordering::SeqCst);
+            p.stop_all();
+        }
+    });
+    assert!(!p.is_outside());
+    // On a thread of its own: a callback that holds a lock up would hang the start too.
+    let (starts, config) = (p.clone(), rig.config());
+    std::thread::spawn(move || starts.start_all(&config));
+    assert!(
+        wait_until(|| seen.load(Ordering::SeqCst)
+            && p.server().state() == ChildState::Stopped
+            && p.pipeline().state() == ChildState::Stopped),
+        "{:?}",
+        p.states()
+    );
+    assert!(!p.is_outside());
+}
+
+#[test]
 fn remote_mode_reclaims_and_runs_no_server() {
     let rig = Rig::new();
     let o = orphan_sleep();

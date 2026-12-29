@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -18,6 +18,35 @@ use crate::supervisor::{ChildState, Clock, ProcessSupervisor};
 
 /// How often the app looks again whether an `Outside` process is gone.
 pub const REPROBE_EVERY: Duration = Duration::from_secs(30);
+
+/// When the next look at what is `Outside` is due. What begins to run outside the app is found by
+/// a start of the app's own child, never by a look, so without anything outside none is due.
+pub struct OutsideLook {
+    every: Duration,
+    due: Option<Instant>,
+}
+
+impl OutsideLook {
+    pub fn new(every: Duration) -> Self {
+        Self { every, due: None }
+    }
+
+    /// The time from `now` to the next look, zero when it is to be made now (the one after it is
+    /// then `every` later). `None` while nothing is `outside`: it waits for a new state. Other new
+    /// states of the children move no look.
+    pub fn next(&mut self, outside: bool, now: Instant) -> Option<Duration> {
+        if !outside {
+            self.due = None;
+            return None;
+        }
+        let due = *self.due.get_or_insert(now + self.every);
+        let left = due.saturating_duration_since(now);
+        if left.is_zero() {
+            self.due = None;
+        }
+        Some(left)
+    }
+}
 
 /// What [`Processes::new`] needs.
 pub struct Options {
@@ -51,7 +80,9 @@ pub struct Processes {
     pipeline_grace: Duration,
     serve_info: Arc<Mutex<ServeInfo>>,
     /// Told when a start line changed the serve info.
-    serve_listeners: Arc<Mutex<Vec<ServeListener>>>,
+    serve_listeners: ServeListeners,
+    /// Told when the server listens (see [`Processes::on_listening`]).
+    listening: ServeListeners,
     /// Serializes start, probe and stop, so a probe never undoes a stop.
     ops: Mutex<()>,
     /// What the pipeline was last told to do; `None` before the first start and after a stop.
@@ -61,7 +92,15 @@ pub struct Processes {
     clock: Clock,
 }
 
-type ServeListener = Box<dyn Fn() + Send + Sync>;
+type ServeListeners = Arc<Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>>;
+
+/// Calls the listeners in the order they were added, without the lock of their list.
+fn tell(listeners: &ServeListeners) {
+    let listeners = lock(listeners).clone();
+    for listener in listeners {
+        listener();
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -88,19 +127,24 @@ impl Processes {
             );
         }
         let serve_info = Arc::new(Mutex::new(ServeInfo::default()));
-        let serve_listeners: Arc<Mutex<Vec<ServeListener>>> = Arc::default();
+        let serve_listeners = ServeListeners::default();
+        let listening = ServeListeners::default();
         let (info, listeners) = (serve_info.clone(), serve_listeners.clone());
+        let first_address = listening.clone();
         server.on_line(move |line| {
-            let changed = {
+            let (changed, listens) = {
                 let mut info = lock(&info);
                 let before = info.clone();
                 serve_info::parse_line(&mut info, line);
-                *info != before
+                // The header of each start empties the list, so this is once per start.
+                let listens = before.listen.is_empty() && !info.listen.is_empty();
+                (*info != before, listens)
             };
+            if listens {
+                tell(&first_address);
+            }
             if changed {
-                for listener in lock(&listeners).iter() {
-                    listener();
-                }
+                tell(&listeners);
             }
         });
         Self {
@@ -113,6 +157,7 @@ impl Processes {
             pipeline_grace: options.pipeline_grace,
             serve_info,
             serve_listeners,
+            listening,
             ops: Mutex::new(()),
             pipeline_launch: Mutex::new(None),
             quitting: AtomicBool::new(false),
@@ -140,10 +185,44 @@ impl Processes {
         }
     }
 
+    /// Whether another Notedown does the job of one of the children.
+    pub fn is_outside(&self) -> bool {
+        [&self.server, &self.pipeline]
+            .iter()
+            .any(|sup| matches!(sup.state(), ChildState::Outside { .. }))
+    }
+
+    /// Runs `cb` after the children got a new state; it reads which. States that come quickly one
+    /// after the other may make one call. It runs on a thread of its own, so no lock is held and
+    /// it may start and stop the children. The thread ends when the children are dropped: `cb`
+    /// must not hold them.
+    pub fn on_state(&self, cb: impl Fn() + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        for sup in [&self.server, &self.pipeline] {
+            let tx = tx.clone();
+            sup.on_change(move |_| {
+                let _ = tx.send(());
+            });
+        }
+        drop(tx);
+        std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                while rx.try_recv().is_ok() {}
+                cb();
+            }
+        });
+    }
+
     /// Runs `cb` whenever a start line of the server changed what [`serve_info`](Self::serve_info)
     /// knows (a new address). It runs on the server's output thread, so it must not block.
     pub fn on_serve_info(&self, cb: impl Fn() + Send + Sync + 'static) {
-        lock(&self.serve_listeners).push(Box::new(cb));
+        lock(&self.serve_listeners).push(Arc::new(cb));
+    }
+
+    /// Runs `cb` once per start of the server, when it says that it listens (its first address).
+    /// It runs on the server's output thread, so it must not block.
+    pub fn on_listening(&self, cb: impl Fn() + Send + Sync + 'static) {
+        lock(&self.listening).push(Arc::new(cb));
     }
 
     /// The start lines of the running server; empty while it does not run.

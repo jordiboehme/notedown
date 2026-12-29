@@ -12,8 +12,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::config::{SyncCheck, SyncMark};
 use crate::hand::{self, HandEvent, HandJobs};
@@ -26,10 +26,10 @@ use crate::notify::deliver::Deliver;
 use crate::notify::notifier::{self, Notifier, Reads, StopNotifier};
 use crate::notify::store::NotifyStore;
 use crate::page_image;
-use crate::pause_control::{PauseTick, PauseWatch};
-use crate::poller::{Inputs, Poller, RealSources, TICK_EVERY};
+use crate::pause_control::{self, PauseTick, PauseWatch};
+use crate::poller::{Inputs, Poller, RealSources};
 use crate::process::{self, ChildKind, SpawnFn};
-use crate::processes::{Options, Processes, REPROBE_EVERY};
+use crate::processes::{Options, OutsideLook, Processes, REPROBE_EVERY};
 use crate::rest;
 use crate::review::{self, Review, WeakReview};
 use crate::search::Searches;
@@ -37,13 +37,11 @@ use crate::state::ConfigState;
 use crate::status::Status;
 use crate::supervisor::{ChildState, Clock};
 use crate::token::{TokenStore, token_key};
+use crate::wake::Wake;
 
 /// How long a stopped model download may take to end before SIGKILL. A download has nothing
 /// to save: its part file is kept as it is.
 const MODEL_GRACE: Duration = Duration::from_secs(2);
-
-/// How often the core looks whether a timed OCR pause has ended.
-const PAUSE_TICK: Duration = Duration::from_secs(1);
 
 /// Where the core finds and keeps its files.
 pub struct Paths {
@@ -176,6 +174,8 @@ impl AppCore {
             &notify,
             clock.clone(),
         );
+        // Another server or login is polled at once.
+        config.on_change(poller.waker());
         keep_the_setup_record(&poller, &config, &tell);
         let jobs = import_jobs(spawn.clone(), &config, &processes, &poller, tell.clone());
         // The files of the shares of the last run (page_image.rs): none runs now.
@@ -210,9 +210,14 @@ impl AppCore {
         let rebind = library_worker(library.clone());
         library.start_following(library::FOLLOW_EVERY);
         let again = rebind.clone();
+        let wake = poller.waker();
         processes.on_serve_info(move || {
             let _ = again.send(Nudge::Again);
+            // The status shows the addresses, and no change of a state comes with them.
+            wake();
         });
+        // The polls of the start find no server yet: the next one would be a minute away.
+        processes.on_listening(poller.listens());
         let changed = follow_states(&processes, poller.clone(), rebind.clone(), &tell);
         // The first binding reads the Keychain: on the library's own thread.
         let _ = rebind.send(Nudge::Again);
@@ -230,6 +235,10 @@ impl AppCore {
             let _ = statuses.send(Event::Status(Box::new(status.clone())));
         });
         let ending = Arc::new(Ending::default());
+        // A pause that is set, moved or ended changes what the watch waits for, and a child that
+        // finds another Notedown gives the look outside something to do.
+        config.on_change(ending.pause.waker());
+        processes.on_state(ending.outside.waker());
         supervise(Supervised {
             ending: ending.clone(),
             config: config.clone(),
@@ -238,7 +247,10 @@ impl AppCore {
             poller: poller.clone(),
             tell: tell.clone(),
         });
-        poll(ending.clone(), poller.clone());
+        {
+            let poller = poller.clone();
+            std::thread::spawn(move || poller.run());
+        }
         let visible = Arc::new(AtomicBool::new(false));
         let visibility = {
             let (read, told) = (visible.clone(), poller.clone());
@@ -306,12 +318,13 @@ impl AppCore {
     /// no sink. Safe from any thread: a call during another one waits for the children too, a
     /// later one finds nothing left to stop.
     ///
-    /// The threads that work by themselves are told to end: the poller's tick, the probe of what
+    /// The threads that work by themselves are told to end: the poller's, the probe of what
     /// is outside, the pause watch, the notifier and the two that follow the children. The
     /// others end only when the core and every handle to its parts are dropped: the one that
     /// calls the sink (it still tells what comes, such as the last states of the children), the
-    /// one behind [`set_visible`](Self::set_visible), the library's follower and the scanner of
-    /// the notes. While a window is visible, the last two go on with their work.
+    /// ones behind [`set_visible`](Self::set_visible) and [`Processes::on_state`], the library's
+    /// follower and the scanner of the notes. While a window is visible, the last two go on with
+    /// their work.
     pub fn stop_for_good(&self) {
         self.poller.stop();
         self.ending.end();
@@ -340,27 +353,28 @@ impl Drop for AppCore {
 }
 
 /// Says to the threads that work now and then that the core stops, also in the middle of their
-/// wait.
+/// wait: each sleeps on its own [`Wake`]. Those are shared apart from the rest, so what wakes a
+/// thread holds nothing else.
 #[derive(Default)]
 struct Ending {
-    ended: Mutex<bool>,
-    changed: Condvar,
+    ended: AtomicBool,
+    /// The sleep of [`watch_the_pause`].
+    pause: Arc<Wake>,
+    /// The sleep of [`look_outside`].
+    outside: Arc<Wake>,
 }
 
 impl Ending {
     fn end(&self) {
-        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.changed.notify_all();
+        self.ended.store(true, Ordering::SeqCst);
+        self.pause.wake();
+        self.outside.wake();
     }
 
-    /// Waits for `time`. True when the core stops: the thread then ends.
-    fn wait(&self, time: Duration) -> bool {
-        let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
-        *self
-            .changed
-            .wait_timeout_while(ended, time, |ended| !*ended)
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
+    /// The core stops: the thread ends. To be asked after the thread cleared its wake and before
+    /// it waits.
+    fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 }
 
@@ -620,8 +634,8 @@ struct Supervised {
     tell: Sender<Event>,
 }
 
-/// Starts the children as the config asks, then probes what is `Outside` every 30 s. A pause
-/// whose end came while the app was closed is cleared first.
+/// Starts the children as the config asks, then looks after what is `Outside`. A pause whose end
+/// came while the app was closed is cleared first.
 fn supervise(with: Supervised) {
     std::thread::spawn(move || {
         let (config, processes) = (&with.config, &with.processes);
@@ -636,40 +650,52 @@ fn supervise(with: Supervised) {
         watch_the_pause(with.clone(), watch);
         let _ = with.tell.send(Event::PauseChanged);
         processes.start_with(|| config.current());
-        while !with.ending.wait(REPROBE_EVERY) {
+        look_outside(&with.ending, processes, REPROBE_EVERY, || {
             processes.reprobe_with(|| config.current());
-        }
+        });
     });
+}
+
+/// Calls `probe` after each `every` while something runs outside the app, else it sleeps until
+/// the children get a new state. Returns when the core stops.
+fn look_outside(ending: &Ending, processes: &Processes, every: Duration, probe: impl Fn()) {
+    let mut look = OutsideLook::new(every);
+    loop {
+        ending.outside.clear();
+        if ending.ended() {
+            return;
+        }
+        match look.next(processes.is_outside(), Instant::now()) {
+            Some(wait) if wait.is_zero() => probe(),
+            wait => ending.outside.wait(wait),
+        }
+    }
 }
 
 /// Ends a timed OCR pause at its time: clears it and starts the pipeline, as Resume does. A
-/// clear that cannot be saved still starts the pipeline, and is told once.
+/// clear that cannot be saved still starts the pipeline, and is told once. Without a timed pause
+/// it sleeps until the config changes.
 fn watch_the_pause(with: Supervised, mut watch: PauseWatch) {
     std::thread::spawn(move || {
-        while !with.ending.wait(PAUSE_TICK) {
-            let now = with.processes.now_ms();
-            match watch.tick(&with.config, &with.processes, &with.server, now) {
-                PauseTick::Holds => continue,
-                PauseTick::Ended => {}
-                PauseTick::EndedNotSaved(why) => {
-                    eprintln!("notedown: the ended OCR pause was not cleared: {why}");
-                }
-            }
-            let _ = with.tell.send(Event::PauseChanged);
-            with.poller.poll_now();
-        }
-    });
-}
-
-/// Ticks the poller once a second: it starts the polls that are due and makes the status
-/// again (the dot for a server that does not answer depends on the time).
-fn poll(ending: Arc<Ending>, poller: Poller) {
-    std::thread::spawn(move || {
         loop {
-            poller.tick();
-            if ending.wait(TICK_EVERY) {
+            with.ending.pause.clear();
+            if with.ending.ended() {
                 return;
             }
+            let now = with.processes.now_ms();
+            let tick = watch.tick(&with.config, &with.processes, &with.server, now);
+            if let PauseTick::EndedNotSaved(why) = &tick {
+                eprintln!("notedown: the ended OCR pause was not cleared: {why}");
+            }
+            if tick != PauseTick::Holds {
+                let _ = with.tell.send(Event::PauseChanged);
+                with.poller.poll_now();
+            }
+            // With the time of the tick: a pause that ended since is waited for, not taken for
+            // one that could not be cleared.
+            let pause = with.config.current().ocr_pause;
+            let wait = pause_control::look_again(pause.as_ref(), now);
+            with.ending.pause.wait(wait);
         }
     });
 }

@@ -281,11 +281,8 @@ pub async fn log_out(core: State<'_, Arc<AppCore>>) -> Result<AppConfig, String>
 /// Polls the server and the pipeline now (Check again on the Setup page). The new status
 /// comes as an event.
 #[tauri::command]
-pub async fn recheck(poller: State<'_, Poller>) -> Result<(), String> {
-    let poller = poller.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || poller.poll_now())
-        .await
-        .map_err(|e| e.to_string())
+pub fn recheck(poller: State<'_, Poller>) {
+    poller.poll_now();
 }
 
 /// Makes an account on this Mac's server (Local mode only) with the sidecar, then logs in with

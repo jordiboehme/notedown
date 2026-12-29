@@ -12,9 +12,10 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use notedown_gui::icons::Icon;
 use notedown_gui::widgets::{
-    Answer, Button, Kind, Secret, State, banner, button, drop_down, icon_button, labelled, link,
-    live_text, menu_button, name_clashes, nav_row, notes_box, password_field, question,
-    question_in, segmented, settings_row, sheet, switch, text_field, tick_box,
+    Answer, Button, Kind, Secret, State, banner, button, drop_down, entered, icon_button,
+    icon_menu_button, labelled, link, live_text, menu_button, name_clashes, nav_row, notes_box,
+    password_field, question, question_in, segmented, settings_row, sheet, switch, text_field,
+    tick_box,
 };
 
 const SIZE: Vec2 = vec2(500.0, 400.0);
@@ -868,4 +869,248 @@ fn a_copy_button_is_read_out_only_after_a_copy() {
         egui::accesskit::Live::Polite
     );
     assert!(copied.is_focused());
+}
+
+// Keys that are held down, and keys with a modifier
+
+/// Holds `key` down for `frames` frames, as macOS does it: a press for each repeat.
+fn hold(window: &mut Harness<'_>, key: Key, modifiers: Modifiers, frames: usize) {
+    for _ in 0..frames {
+        send(window, key, modifiers, true);
+    }
+}
+
+fn send(window: &mut Harness<'_>, key: Key, modifiers: Modifiers, pressed: bool) {
+    window.input_mut().events.push(Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        // egui sets it for every press without a release before.
+        repeat: false,
+        modifiers,
+    });
+    window.step();
+}
+
+#[test]
+fn a_held_key_presses_a_control_once() {
+    let presses = Cell::new(0);
+    let count = |pressed: bool| presses.set(presses.get() + usize::from(pressed));
+    let mut on = false;
+    let mut place = 0;
+    let mut window = light(|ui| {
+        count(button(ui, "Button", Kind::Plain).clicked());
+        count(icon_button(ui, Icon::Settings, "Icon").clicked());
+        count(link(ui, "Link").clicked());
+        count(switch(ui, &mut on, "Switch").changed());
+        count(tick_box(ui, &mut on, "Tick box").changed());
+        count(nav_row(ui, Icon::Eye, "Place", None, false).clicked());
+        segmented(ui, "Choice", &mut place, &["Folder", "All"]);
+    });
+    for name in ["Button", "Icon", "Link", "Switch", "Tick box", "Place"] {
+        for key in [Key::Enter, Key::Space] {
+            focus(&mut window, name);
+            presses.set(0);
+            hold(&mut window, key, Modifiers::NONE, 4);
+            assert_eq!(presses.get(), 1, "{name}, {key:?}");
+            send(&mut window, key, Modifiers::NONE, false);
+            press(&mut window, key);
+            assert_eq!(presses.get(), 2, "{name}, {key:?} again");
+        }
+    }
+}
+
+const NOT_ALONE: [Modifiers; 3] = [
+    Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..Modifiers::NONE
+    },
+    Modifiers::CTRL,
+    Modifiers::ALT,
+];
+
+#[test]
+fn a_key_with_a_modifier_presses_nothing() {
+    let presses = Cell::new(0);
+    let mut mail = String::new();
+    let mut window = light(|ui| {
+        let field = text_field(ui, "E-mail", &mut mail);
+        let form = Button::new("Log In", Kind::Main).on_return(&field);
+        if form.show(ui).clicked() || entered(&field) {
+            presses.set(presses.get() + 1);
+        }
+    });
+    for name in ["E-mail", "Log In"] {
+        focus(&mut window, name);
+        for modifiers in NOT_ALONE {
+            for pressed in [true, false] {
+                send(&mut window, Key::Enter, modifiers, pressed);
+            }
+            assert_eq!(presses.get(), 0, "{name}, {modifiers:?}");
+        }
+    }
+}
+
+#[test]
+fn a_key_with_a_modifier_chooses_no_part() {
+    let mut place = 9;
+    let mut window = light(|ui| {
+        segmented(ui, "Choice", &mut place, &["Folder", "All"]);
+    });
+    window.key_press(Key::Tab);
+    window.run();
+    assert_eq!(focused(&window).as_deref(), Some("Folder"));
+    for modifiers in NOT_ALONE {
+        for pressed in [true, false] {
+            send(&mut window, Key::Enter, modifiers, pressed);
+        }
+    }
+    drop(window);
+    assert_eq!(place, 9);
+}
+
+#[test]
+fn return_that_is_held_in_a_field_counts_once() {
+    let (forms, fields) = (Cell::new(0), Cell::new(0));
+    let mut mail = String::new();
+    let mut window = light(|ui| {
+        let field = text_field(ui, "E-mail", &mut mail);
+        let form = Button::new("Log In", Kind::Main).on_return(&field);
+        forms.set(forms.get() + usize::from(form.show(ui).clicked()));
+        fields.set(fields.get() + usize::from(entered(&field)));
+    });
+    focus(&mut window, "E-mail");
+    hold(&mut window, Key::Enter, Modifiers::NONE, 4);
+    assert_eq!((forms.get(), fields.get()), (1, 1));
+}
+
+#[test]
+fn a_key_that_opened_a_question_does_not_answer_it() {
+    for key in [Key::Enter, Key::Space] {
+        let open = Cell::new(false);
+        let answer = Cell::new(None);
+        let mut window = light(|ui| {
+            if button(ui, "Delete", Kind::Danger).clicked() {
+                open.set(true);
+            }
+            if open.get()
+                && let Some(given) = question(ui.ctx(), "Delete it?", "", &ANSWERS)
+            {
+                answer.set(Some(given));
+                open.set(false);
+            }
+        });
+        focus(&mut window, "Delete");
+        hold(&mut window, key, Modifiers::NONE, 8);
+        assert_eq!(focused(&window).as_deref(), Some("Keep"), "{key:?}");
+        assert_eq!(answer.get(), None, "{key:?}");
+        send(&mut window, key, Modifiers::NONE, false);
+        press(&mut window, key);
+        assert_eq!(answer.get(), Some(0), "{key:?}");
+    }
+}
+
+#[test]
+fn a_key_that_opened_a_list_chooses_nothing() {
+    let mut chosen = 1;
+    let mut window = light(|ui| {
+        drop_down(ui, "Free", &mut chosen, &["Never", "After 1 hour"]);
+    });
+    focus(&mut window, "Free");
+    hold(&mut window, Key::Enter, Modifiers::NONE, 8);
+    window.get_by_label("Never");
+    send(&mut window, Key::Enter, Modifiers::NONE, false);
+    press(&mut window, Key::Enter);
+    assert!(window.query_by_label("Never").is_none());
+}
+
+#[test]
+fn escape_that_is_held_closes_one_thing() {
+    let (sheet_open, asks) = (Cell::new(true), Cell::new(false));
+    let answers = Cell::new(0);
+    let mut window = light(|ui| {
+        if sheet_open.get() && sheet(ui.ctx(), "Log in", |ui| button(ui, "Go", Kind::Main)).closed {
+            asks.set(true);
+        }
+        if asks.get() && question(ui.ctx(), "Stop?", "", &ANSWERS).is_some() {
+            answers.set(answers.get() + 1);
+            asks.set(false);
+        }
+    });
+    hold(&mut window, Key::Escape, Modifiers::NONE, 8);
+    assert_eq!((asks.get(), answers.get()), (true, 0));
+    assert_eq!(focused(&window).as_deref(), Some("Keep"));
+}
+
+#[test]
+fn space_that_is_held_in_a_password_presses_no_button() {
+    let presses = Cell::new(0);
+    let mut secret = Secret::default();
+    let mut window = light(|ui| {
+        password_field(ui, "Password", &mut secret);
+        if button(ui, "Log In", Kind::Main).clicked() {
+            presses.set(presses.get() + 1);
+        }
+    });
+    focus(&mut window, "Password");
+    hold(&mut window, Key::Space, Modifiers::NONE, 2);
+    window.get_by_label("Log In").focus();
+    window.step();
+    hold(&mut window, Key::Space, Modifiers::NONE, 3);
+    assert_eq!(focused(&window).as_deref(), Some("Log In"));
+    assert_eq!(presses.get(), 0);
+}
+
+#[test]
+fn voiceover_presses_a_button_also_while_a_key_is_held() {
+    let presses = Cell::new(0);
+    let mut window = light(|ui| {
+        if button(ui, "Log In", Kind::Main).clicked() {
+            presses.set(presses.get() + 1);
+        }
+    });
+    focus(&mut window, "Log In");
+    hold(&mut window, Key::Space, Modifiers::NONE, 2);
+    window.get_by_label("Log In").click_accesskit();
+    hold(&mut window, Key::Space, Modifiers::NONE, 1);
+    assert_eq!(presses.get(), 2);
+}
+
+// A pass that egui throws away
+
+#[test]
+fn a_sheet_that_a_discarded_pass_left_out_goes_on() {
+    let skip = Cell::new(false);
+    let mut window = light(|ui| {
+        button(ui, "Below", Kind::Plain);
+        if skip.replace(false) {
+            ui.ctx().request_discard("a test");
+            return;
+        }
+        _ = sheet(ui.ctx(), "Log in", |ui| {
+            button(ui, "First", Kind::Plain);
+            button(ui, "Second", Kind::Plain);
+        });
+    });
+    press(&mut window, Key::Tab);
+    assert_eq!(focused(&window).as_deref(), Some("Second"));
+    skip.set(true);
+    window.run();
+    assert!(!skip.get());
+    assert_eq!(focused(&window).as_deref(), Some("Second"));
+}
+
+#[test]
+fn the_list_of_an_icon_stays_open_when_its_text_changes() {
+    let text = Cell::new("Pause");
+    let mut window = light(|ui| {
+        _ = icon_menu_button(ui, Icon::Pause, "pause", text.get(), &["For 1 Hour"]);
+    });
+    window.get_by_label("Pause").click();
+    window.run();
+    window.get_by_label("For 1 Hour");
+    text.set("Paused until 10:00");
+    window.run();
+    window.get_by_label("For 1 Hour");
 }

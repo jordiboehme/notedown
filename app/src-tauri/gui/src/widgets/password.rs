@@ -228,7 +228,11 @@ fn clean_keys(ui: &Ui, id: Id) {
     ui.input_mut(|input| {
         input.events.retain_mut(keep);
         input.raw.events.retain_mut(keep);
-        input.keys_down.retain(|key| !writes(*key));
+        // Space stays there. Else a held Space counts as pressed again, and presses what has the
+        // focus next.
+        input
+            .keys_down
+            .retain(|key| *key == Key::Space || !writes(*key));
     });
 }
 

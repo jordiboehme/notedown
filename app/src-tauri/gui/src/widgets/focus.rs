@@ -8,7 +8,7 @@ use egui::{
     Ui, ViewportId,
 };
 
-use super::picker::take_key;
+use super::{key_goes_down, picker::take_key};
 use crate::{metrics, theme};
 
 /// Registers what the controls share. [`theme::install`] calls it.
@@ -29,6 +29,8 @@ struct Window {
     last: Option<Id>,
     /// What has the focus and was brought into view.
     in_view: Option<Id>,
+    /// What had the focus in a pass that was thrown away and did not draw it.
+    left_out: Option<Id>,
     /// The open sheets and questions, the last one opened at the end.
     dialogs: Vec<Dialog>,
 }
@@ -206,10 +208,12 @@ pub(super) fn escape_in_page(ui: &Ui, id: Id) -> bool {
 }
 
 /// Takes Escape. egui takes the focus away for that key. It stays where it was here, because the
-/// caller may keep the dialog and ask first.
+/// caller may keep the dialog and ask first. A held key closes one thing, not all of them.
 pub(super) fn escape(ctx: &Context) -> bool {
-    let pressed = take_key(ctx, Key::Escape);
-    if pressed && let Some(last) = with(ctx, |window| window.last) {
+    let pressed = ctx.input(|input| key_goes_down(input, Key::Escape));
+    if take_key(ctx, Key::Escape)
+        && let Some(last) = with(ctx, |window| window.last)
+    {
         ctx.memory_mut(|memory| memory.request_focus(last));
     }
     pressed
@@ -223,6 +227,14 @@ impl Plugin for Windows {
     fn on_begin_pass(&mut self, ui: &mut Ui) {
         let window = self.0.entry(ui.ctx().viewport_id()).or_default();
         window.asked.clear();
+        // egui took the focus away, because its control was not there.
+        if let Some(id) = window.left_out.take() {
+            ui.ctx().memory_mut(|memory| {
+                if memory.focused().is_none() {
+                    memory.request_focus(id);
+                }
+            });
+        }
     }
 
     fn on_end_pass(&mut self, ui: &mut Ui) {
@@ -230,6 +242,11 @@ impl Plugin for Windows {
         let window = self.0.entry(ctx.viewport_id()).or_default();
         let pass = ctx.cumulative_pass_nr();
         let mut focused = ctx.memory(|memory| memory.focused());
+        if ctx.will_discard() {
+            // Nobody sees this pass. The next one says what is there and what is gone.
+            window.left_out = focused.filter(|id| !is_there(ctx, *id));
+            return;
+        }
         // The lowest dialog that is gone knows what is still there.
         let gone = window.dialogs.iter().find(|dialog| dialog.pass != pass);
         if let Some(gone) = gone

@@ -118,7 +118,7 @@ const REACHED: &[Control] = &[
         menu_button(ui, "Pause OCR", "Pause OCR", &["For 1 Hour"]).is_some()
     }),
     ("Pause", Role::Button, |ui| {
-        icon_menu_button(ui, Icon::Pause, "Pause", &["For 1 Hour"]).is_some()
+        icon_menu_button(ui, Icon::Pause, "Pause", "Pause", &["For 1 Hour"]).is_some()
     }),
     ("E-mail", Role::TextInput, |ui| {
         text_field(ui, "E-mail", &mut String::new()).changed()
@@ -330,7 +330,7 @@ fn a_menu_button_gives_what_was_chosen() {
             chosen
                 .borrow_mut()
                 .extend(menu_button(ui, "Pause OCR", "Pause OCR", &entries));
-            let icon = icon_menu_button(ui, Icon::Pause, "Pause", &entries);
+            let icon = icon_menu_button(ui, Icon::Pause, "Pause", "Pause", &entries);
             chosen.borrow_mut().extend(icon.map(|i| i + 10));
         });
     });
@@ -643,7 +643,7 @@ fn everything(ui: &mut Ui, text: &mut String, secret: &mut Secret) {
         settings_row(ui, "Free the memory", Line::Path("~/Notes"), |ui| {
             drop_down(ui, "Free the memory", &mut 1, &TIMES);
             let _ = menu_button(ui, "Pause OCR", "Pause OCR", &TIMES);
-            let _ = icon_menu_button(ui, Icon::Pause, "Pause", &TIMES);
+            let _ = icon_menu_button(ui, Icon::Pause, "Pause", "Pause", &TIMES);
         });
         segmented(ui, "Search in", &mut 0, &["This folder", "Everywhere"]);
         tick_box(ui, &mut true, "Show the text");

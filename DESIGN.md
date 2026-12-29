@@ -108,6 +108,10 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   Escape closes what is on top, one thing at a time. The focus goes back to where it was.
 - A page or a sheet scrolls to what gets the focus from the keyboard, with its ring. A click never
   makes it jump.
+- A page has one scroll area. What scrolls inside of it is a box that draws the ring around itself,
+  like the box for notes, because only the inner one of two scroll areas moves.
+- Return and Space press once, however long they are held, and not together with Cmd, Ctrl or Option.
+  A held Escape closes one thing.
 - What comes or goes around a control takes neither its focus nor its open list.
 - A page asks one question at a time.
 - A field in a form has its name above it. A field in a row of the settings or a search does without.

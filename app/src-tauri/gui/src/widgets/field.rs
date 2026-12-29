@@ -5,7 +5,7 @@ use egui::{
 };
 
 use super::focus::id_of;
-use super::{focus_ring, one_line, room, text_menu, whole_text};
+use super::{focus_ring, key_goes_down, one_line, room, text_menu, whole_text};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
@@ -109,12 +109,12 @@ pub fn labelled(
 }
 
 /// Whether Return was pressed in the field. The field keeps the focus, so whoever made a mistake can
-/// go on typing.
+/// go on typing. A held key counts once, and Return with Cmd, Ctrl or Option does not count.
 ///
 /// This is for a field without a button, a new name for a folder for example. A form uses
 /// [`Button::on_return`](super::Button::on_return), which does nothing while the button is busy.
 pub fn entered(field: &Response) -> bool {
-    field.has_focus() && field.ctx.input(|input| input.key_pressed(Key::Enter))
+    field.has_focus() && field.ctx.input(|input| key_goes_down(input, Key::Enter))
 }
 
 /// What a text field and a password field have in common.

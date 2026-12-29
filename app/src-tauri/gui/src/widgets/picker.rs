@@ -6,7 +6,7 @@ use egui::{
 };
 
 use super::focus::{bring_into_view, id_of};
-use super::{focus_ring, icon_button, one_line, place, room, whole_text, width_of};
+use super::{Button, Kind, focus_ring, one_line, place, press_area, room, whole_text, width_of};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
@@ -43,12 +43,19 @@ pub fn menu_button(ui: &mut Ui, name: &str, text: &str, entries: &[&str]) -> Opt
     list(&response, text, entries, None)
 }
 
-/// Like [`menu_button`], with only an icon.
+/// Like [`menu_button`], with only an icon. The text is its tooltip and its name for VoiceOver.
 #[must_use = "the entry that was chosen"]
-pub fn icon_menu_button(ui: &mut Ui, icon: Icon, name: &str, entries: &[&str]) -> Option<usize> {
-    let response = icon_button(ui, icon, name);
+pub fn icon_menu_button(
+    ui: &mut Ui,
+    icon: Icon,
+    name: &str,
+    text: &str,
+    entries: &[&str],
+) -> Option<usize> {
+    let button = Button::new(text, Kind::Plain).id(name).icon(icon);
+    let response = button.show(ui);
     tell_popup(&response, HasPopup::Menu);
-    list(&response, name, entries, None)
+    list(&response, text, entries, None)
 }
 
 fn list_id(opener: Id) -> Id {
@@ -63,7 +70,6 @@ fn tell_popup(response: &Response, kind: HasPopup) {
     });
 }
 
-/// The closed form: the text and an arrow.
 /// The button of a list. It is at least `least` wide, so that the list below it is not wider.
 fn opener(
     ui: &mut Ui,
@@ -222,7 +228,7 @@ fn rows(
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for (i, text) in entries.iter().enumerate() {
                 let (_, rect) = ui.allocate_space(vec2(width, metrics::CONTROL));
-                let response = ui.interact(rect, ids[i], Sense::click());
+                let response = press_area(ui, rect, ids[i], Sense::click());
                 let tick = ticked.map(|ticked| ticked == i);
                 let role = if tick.is_some() {
                     Role::MenuItemRadio
@@ -405,7 +411,7 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
             } else {
                 Sense::CLICK
             };
-            ui.interact(place(i), id.with(i), sense)
+            press_area(ui, place(i), id.with(i), sense)
         })
         .collect();
     let mut choice = parts.iter().position(Response::clicked);

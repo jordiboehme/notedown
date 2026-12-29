@@ -2,8 +2,8 @@
 //!
 //! What holds for all of them:
 //! - A control has a name for VoiceOver. Where no word on the screen names it, the caller gives one.
-//! - Tab reaches it, Space and Return press it, and a ring of ink shows the focus. A page scrolls
-//!   to what Tab reaches, never to what was clicked.
+//! - Tab reaches it, Space and Return press it, once however long they are held, and a ring of ink
+//!   shows the focus. A page scrolls to what Tab reaches, never to what was clicked.
 //! - `ui.add_enabled_ui(false, ..)` turns it off. It then has a weak edge and muted text.
 //! - Its id comes from its name and from the `Ui` it stands in, so nothing that comes or goes around
 //!   it takes its focus. Two with one name in one `Ui` need `ui.push_id`: a list of accounts gives
@@ -29,7 +29,9 @@ mod text_menu;
 use std::sync::Arc;
 
 use egui::{
-    Color32, FontId, Galley, Rect, Response, Sense, Ui, Vec2,
+    Color32, Event, FontId, Galley, Id, InputState, Key, Rect, Response, Sense, Ui, Vec2,
+    accesskit::Action,
+    response::Flags,
     text::{LayoutJob, TextWrapping},
 };
 
@@ -54,7 +56,34 @@ use focus::focus_ring;
 fn place(ui: &mut Ui, name: &str, size: Vec2, sense: Sense) -> (Rect, Response) {
     let id = focus::id_of(ui, name);
     let (_, rect) = ui.allocate_space(size);
-    (rect, ui.interact(rect, id, sense))
+    (rect, press_area(ui, rect, id, sense))
+}
+
+/// What the keyboard and the mouse can press. egui counts every repeat of a held key as a press, and
+/// a key together with Cmd, too. Here Return and Space press once until they are released.
+fn press_area(ui: &Ui, rect: Rect, id: Id, sense: Sense) -> Response {
+    let mut response = ui.interact(rect, id, sense);
+    let pressed = ui.input(|input| {
+        key_goes_down(input, Key::Enter)
+            || key_goes_down(input, Key::Space)
+            || input.has_accesskit_action_request(id, Action::Click)
+    });
+    if !pressed {
+        response.flags.remove(Flags::FAKE_PRIMARY_CLICKED);
+    }
+    response
+}
+
+/// Whether `key` went down in this frame, without Cmd, Ctrl or Option. The repeats of a held key do
+/// not count.
+fn key_goes_down(input: &InputState, key: Key) -> bool {
+    input.events.iter().any(|event| {
+        matches!(
+            event,
+            Event::Key { key: other, pressed: true, repeat: false, modifiers, .. }
+                if *other == key && !(modifiers.command || modifiers.ctrl || modifiers.alt)
+        )
+    })
 }
 
 /// Lays out `text` in one line, with "..." at its end when it is wider than `width`.

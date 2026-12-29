@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use crate::config::{self, AppConfig, Mode};
 use crate::login;
@@ -189,7 +190,10 @@ pub fn run_with_password(
     timeout: Duration,
 ) -> Result<Output, String> {
     let line = password.one_line()?;
-    run_feeding(spawn, args, Some(format!("{line}\n")), timeout)
+    let mut input = Zeroizing::new(String::with_capacity(line.len() + 1));
+    input.push_str(line);
+    input.push('\n');
+    run_feeding(spawn, args, Some(input), timeout)
 }
 
 /// [`run_bounded`] with `input` on the child's stdin. The input is never in its arguments and
@@ -200,16 +204,16 @@ pub fn run_with_input(
     input: String,
     timeout: Duration,
 ) -> Result<Output, String> {
-    run_feeding(spawn, args, Some(input), timeout)
+    run_feeding(spawn, args, Some(input.into()), timeout)
 }
 
 /// [`run_bounded`] with `input` written to the child's stdin (else stdin is empty). The write
 /// runs on the waiting thread, so a child that does not read cannot hold the bound up: its
-/// SIGKILL closes the pipe and ends the write.
+/// SIGKILL closes the pipe and ends the write. The input is overwritten after that.
 fn run_feeding(
     spawn: &SpawnFn,
     args: &[String],
-    input: Option<String>,
+    input: Option<Zeroizing<String>>,
     timeout: Duration,
 ) -> Result<Output, String> {
     let mut command: Command = spawn(args);

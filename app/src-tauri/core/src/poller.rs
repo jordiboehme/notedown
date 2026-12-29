@@ -8,8 +8,8 @@
 //! something is due or something wakes it, so an idle app does nothing.
 
 use reqwest::header::{AUTHORIZATION, HeaderValue};
-use std::process::Output;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -33,8 +33,8 @@ use crate::wake::Wake;
 /// and the kernel measures it on the clock of `Instant` (`mach_absolute_time`). That clock stands
 /// still while the Mac sleeps, and nobody can set it. The app says when the Mac woke
 /// ([`AppCore::clock_moved`](crate::app::AppCore::clock_moved)); without that word, and after
-/// somebody set the clock, the poller looks at the wall clock again at most this long after it. A clock that was set back still
-/// moves the polls away by as much.
+/// somebody set the clock, the poller looks at the wall clock again at most this long after it. A
+/// clock that was set back still moves the polls away by as much.
 pub const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// The longest a `pipeline status` call may take before it is ended.
@@ -373,7 +373,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Poller {
-    pub fn new(
+    pub(crate) fn new(
         sources: Arc<dyn Sources>,
         tokens: Arc<dyn TokenStore>,
         inputs: InputsFn,
@@ -402,7 +402,7 @@ impl Poller {
     /// until something wakes it: a change of the visibility, [`poll_now`](Self::poll_now),
     /// [`refresh`](Self::refresh), the end of a poll, or a [`waker`](Self::waker). Ends after
     /// [`stop`](Self::stop), also while a poll hangs. Run it once, on a thread of its own.
-    pub fn run(self) {
+    pub(crate) fn run(self) {
         let stopped = || self.inner.stopped.load(Ordering::SeqCst);
         while !stopped() {
             let wait = Inner::turn(&self.inner);
@@ -430,7 +430,7 @@ impl Poller {
 
     /// Wakes [`run`](Self::run) from outside: the config or an address of the server changed. It
     /// never blocks, takes no lock of the poller and does not keep the poller alive.
-    pub fn waker(&self) -> impl Fn() + Send + Sync + 'static {
+    pub(crate) fn waker(&self) -> impl Fn() + Send + Sync + 'static {
         self.inner.wake.waker()
     }
 
@@ -439,7 +439,7 @@ impl Poller {
     /// after it, as the running one may have been sent too early ([`poll_now`](Self::poll_now)
     /// leaves it at the running one, and polls `pipeline status` too). Blocks and holds as
     /// little as a [`waker`](Self::waker).
-    pub fn listens(&self) -> impl Fn() + Send + Sync + 'static {
+    pub(crate) fn listens(&self) -> impl Fn() + Send + Sync + 'static {
         let (listens, wake) = (self.inner.listens.clone(), self.inner.wake.clone());
         move || {
             listens.store(true, Ordering::SeqCst);
@@ -457,7 +457,7 @@ impl Poller {
     /// A window or the panel became visible or hidden: [`run`](Self::run) looks what is due by the
     /// new cadence. When the panel just opened it polls at once, as after
     /// [`poll_now`](Self::poll_now). Without anything new it wakes nobody.
-    pub fn set_visible(&self, visible: bool, panel_opened: bool) {
+    pub(crate) fn set_visible(&self, visible: bool, panel_opened: bool) {
         let mut state = lock(&self.inner.state);
         let changed = std::mem::replace(&mut state.visible, visible) != visible;
         if panel_opened {
@@ -478,7 +478,7 @@ impl Poller {
 
     /// Makes the status again from the last answers and tells the listeners when it changed
     /// (a child changed its state).
-    pub fn refresh(&self) {
+    pub(crate) fn refresh(&self) {
         self.inner.refresh();
         self.inner.wake.wake();
         #[cfg(test)]
@@ -492,14 +492,14 @@ impl Poller {
 
     /// `cb` gets every new status. It runs on a poller thread and must not block or call
     /// [`Poller::on_status`].
-    pub fn on_status(&self, cb: impl Fn(&Status) + Send + Sync + 'static) {
+    pub(crate) fn on_status(&self, cb: impl Fn(&Status) + Send + Sync + 'static) {
         lock(&self.inner.listeners).push(Box::new(cb));
     }
 
     /// `cb` gets the sync mark of an account on another machine: the journal end when a poll
     /// first sees its files imported while the config has no mark for it. It runs on a poller
     /// thread; the config checks again that the mark still belongs to the account.
-    pub fn on_sync_mark(&self, cb: impl Fn(SyncMark) + Send + Sync + 'static) {
+    pub(crate) fn on_sync_mark(&self, cb: impl Fn(SyncMark) + Send + Sync + 'static) {
         *lock(&self.inner.marks) = Some(Box::new(cb));
     }
 
@@ -507,7 +507,7 @@ impl Poller {
     /// belongs to: once, when a poll first sees a device sync after the mark of the login and
     /// the config has no check yet. It runs on a poller thread, before the status with that
     /// sync goes out; the config checks again that the mark is still the login's.
-    pub fn on_sync_checked(&self, cb: impl Fn(String, SyncCheck) + Send + Sync + 'static) {
+    pub(crate) fn on_sync_checked(&self, cb: impl Fn(String, SyncCheck) + Send + Sync + 'static) {
         *lock(&self.inner.checks) = Some(Box::new(cb));
     }
 
@@ -540,7 +540,7 @@ impl Poller {
     }
 
     /// Starts no poll any more (Quit) and ends [`run`](Self::run). It waits for neither.
-    pub fn stop(&self) {
+    pub(crate) fn stop(&self) {
         self.inner.stopped.store(true, Ordering::SeqCst);
         self.inner.wake.wake();
     }

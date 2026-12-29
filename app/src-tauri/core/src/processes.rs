@@ -107,7 +107,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Processes {
-    pub fn new(options: Options) -> Self {
+    pub(crate) fn new(options: Options) -> Self {
         let server = ProcessSupervisor::new(
             ChildKind::Server,
             options.spawn.clone(),
@@ -170,11 +170,11 @@ impl Processes {
         (self.clock)()
     }
 
-    pub fn server(&self) -> &ProcessSupervisor {
+    pub(crate) fn server(&self) -> &ProcessSupervisor {
         &self.server
     }
 
-    pub fn pipeline(&self) -> &ProcessSupervisor {
+    pub(crate) fn pipeline(&self) -> &ProcessSupervisor {
         &self.pipeline
     }
 
@@ -193,7 +193,7 @@ impl Processes {
     }
 
     /// Whether another Notedown does the job of one of the children.
-    pub fn is_outside(&self) -> bool {
+    pub(crate) fn is_outside(&self) -> bool {
         [&self.server, &self.pipeline]
             .iter()
             .any(|sup| matches!(sup.state(), ChildState::Outside { .. }))
@@ -203,7 +203,7 @@ impl Processes {
     /// after the other may make one call. It runs on a thread of its own, so no lock is held and
     /// it may start and stop the children. The thread ends when the children are dropped: `cb`
     /// must not hold them.
-    pub fn on_state(&self, cb: impl Fn() + Send + 'static) {
+    pub(crate) fn on_state(&self, cb: impl Fn() + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         for sup in [&self.server, &self.pipeline] {
             let tx = tx.clone();
@@ -222,18 +222,18 @@ impl Processes {
 
     /// Runs `cb` whenever a start line of the server changed what [`serve_info`](Self::serve_info)
     /// knows (a new address). It runs on the server's output thread, so it must not block.
-    pub fn on_serve_info(&self, cb: impl Fn() + Send + Sync + 'static) {
+    pub(crate) fn on_serve_info(&self, cb: impl Fn() + Send + Sync + 'static) {
         lock(&self.serve_listeners).push(Arc::new(cb));
     }
 
     /// Runs `cb` once per start of the server, when it says that it listens (its first address).
     /// It runs on the server's output thread, so it must not block.
-    pub fn on_listening(&self, cb: impl Fn() + Send + Sync + 'static) {
+    pub(crate) fn on_listening(&self, cb: impl Fn() + Send + Sync + 'static) {
         lock(&self.listening).push(Arc::new(cb));
     }
 
     /// The start lines of the running server; empty while it does not run.
-    pub fn serve_info(&self) -> ServeInfo {
+    pub(crate) fn serve_info(&self) -> ServeInfo {
         if matches!(self.server.state(), ChildState::Running { .. }) {
             lock(&self.serve_info).clone()
         } else {
@@ -245,14 +245,10 @@ impl Processes {
     /// 1. stops both children, so the probes do not find the app's own;
     /// 2. stops what an earlier run of the app left behind (its pid files);
     /// 3. per child, probes for another Notedown: found, the child is `Outside`; else it starts.
-    pub fn start_all(&self, config: &AppConfig) {
-        self.start_with(|| config.clone());
-    }
-
-    /// [`start_all`](Self::start_all) with the config read once the start holds the lock, so
-    /// an older snapshot cannot win against a newer start or a stop. The app passes the live
-    /// config.
-    pub fn start_with(&self, read: impl FnOnce() -> AppConfig) {
+    ///
+    /// The config is read once the start holds the lock, so an older snapshot cannot win against
+    /// a newer start or a stop. The app passes the live config.
+    pub(crate) fn start_with(&self, read: impl FnOnce() -> AppConfig) {
         let _ops = lock(&self.ops);
         if self.quitting.load(Ordering::SeqCst) {
             return;
@@ -280,13 +276,20 @@ impl Processes {
         self.launch(&self.pipeline, &plan.pipeline, config);
     }
 
-    /// Probes again what is `Outside` and starts it when the other process is gone. Skipped
-    /// while a start or a stop runs.
-    pub fn reprobe(&self, config: &AppConfig) {
+    /// [`start_with`](Self::start_with) with a fixed config.
+    #[cfg(test)]
+    pub(crate) fn start_all(&self, config: &AppConfig) {
+        self.start_with(|| config.clone());
+    }
+
+    /// [`reprobe_with`](Self::reprobe_with) with a fixed config.
+    #[cfg(test)]
+    pub(crate) fn reprobe(&self, config: &AppConfig) {
         self.reprobe_with(|| config.clone());
     }
 
-    /// [`reprobe`](Self::reprobe) with the config read inside the lock.
+    /// Probes again what is `Outside` and starts it when the other process is gone. Skipped
+    /// while a start or a stop runs. The config is read inside the lock.
     pub fn reprobe_with(&self, read: impl FnOnce() -> AppConfig) {
         let Ok(_ops) = self.ops.try_lock() else {
             return;
@@ -312,7 +315,7 @@ impl Processes {
     /// Starts the child `kind` now when it waits after a failure, or gave up because another
     /// Notedown did its job. The other child is left alone. Nothing starts after a stop or after
     /// Quit. The config is read inside the lock.
-    pub fn try_again_with(&self, kind: ChildKind, read: impl FnOnce() -> AppConfig) {
+    pub(crate) fn try_again_with(&self, kind: ChildKind, read: impl FnOnce() -> AppConfig) {
         let _ops = lock(&self.ops);
         if self.quitting.load(Ordering::SeqCst) {
             return;
@@ -350,7 +353,7 @@ impl Processes {
     /// in or a log out, an OCR pause or its end), with the config read inside the lock. During
     /// a pause the plan stays [`Launch::Paused`], so a change of the arguments starts nothing.
     /// The server runs on. Nothing starts after a stop, before the first start or after Quit.
-    pub fn relaunch_pipeline_with(&self, read: impl FnOnce() -> AppConfig) {
+    pub(crate) fn relaunch_pipeline_with(&self, read: impl FnOnce() -> AppConfig) {
         let _ops = lock(&self.ops);
         if self.quitting.load(Ordering::SeqCst) {
             return;
@@ -381,7 +384,7 @@ impl Processes {
     }
 
     /// Stops both children at once. They stay stopped until the next start.
-    pub fn stop_all(&self) {
+    pub(crate) fn stop_all(&self) {
         let _ops = lock(&self.ops);
         *lock(&self.pipeline_launch) = None;
         self.stop_both();
@@ -389,7 +392,7 @@ impl Processes {
 
     /// Stops both children for good: nothing starts again after it. Quit, Cmd+Q and the end of
     /// the app all come here.
-    pub fn quit(&self) {
+    pub(crate) fn quit(&self) {
         self.quitting.store(true, Ordering::SeqCst);
         self.stop_all();
     }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fixture test of scripts/ci/app-sbom.sh: two small cargo SBOMs with a shared
-# crate, an npm SBOM with a production package, a bundled devDependency, a
+# crate, the core crate between the app and one dependency, an npm SBOM with a production package, a bundled devDependency, a
 # build tool and a second version of the bundled package, and the lock file
 # and list that pick the npm set.
 #
@@ -24,6 +24,8 @@ cat >"$tmp/app.json" <<'EOF'
   "specVersion": "1.5",
   "metadata": {"component": {"name": "notedown-app", "bom-ref": "path+file:///w/app/src-tauri#notedown-app@0.1.0"}},
   "components": [
+    {"name": "notedown-app-core", "version": "0.1.0", "bom-ref": "path+file:///w/app/src-tauri/core#notedown-app-core@0.1.0", "purl": "pkg:cargo/notedown-app-core@0.1.0?download_url=file://core"},
+    {"name": "keyring", "version": "3.6.3", "bom-ref": "registry#keyring@3.6.3", "purl": "pkg:cargo/keyring@3.6.3"},
     {"name": "serde", "version": "1.0.0", "bom-ref": "registry#serde@1.0.0", "purl": "pkg:cargo/serde@1.0.0"},
     {"name": "tauri", "version": "2.12.5", "bom-ref": "registry#tauri@2.12.5", "purl": "pkg:cargo/tauri@2.12.5"},
     {"name": "bare-a", "version": "1.0.0"},
@@ -31,7 +33,9 @@ cat >"$tmp/app.json" <<'EOF'
     {"name": "bare-a", "version": "1.0.0"}
   ],
   "dependencies": [
-    {"ref": "path+file:///w/app/src-tauri#notedown-app@0.1.0", "dependsOn": ["registry#tauri@2.12.5"]},
+    {"ref": "path+file:///w/app/src-tauri#notedown-app@0.1.0", "dependsOn": ["path+file:///w/app/src-tauri/core#notedown-app-core@0.1.0", "registry#tauri@2.12.5"]},
+    {"ref": "path+file:///w/app/src-tauri/core#notedown-app-core@0.1.0", "dependsOn": ["registry#keyring@3.6.3"]},
+    {"ref": "registry#keyring@3.6.3", "dependsOn": []},
     {"ref": "registry#tauri@2.12.5", "dependsOn": ["registry#serde@1.0.0"]},
     {"ref": "registry#serde@1.0.0", "dependsOn": []}
   ]
@@ -112,6 +116,13 @@ if [ "$rc" != 0 ]; then
 else
   pass "the merge runs"
   check "the app stays the root" '.metadata.component.name == "notedown-app"'
+  check "the core crate and the dependency only it names are in" '
+    any(.components[]; .name == "notedown-app-core") and any(.components[]; .name == "keyring")'
+  check "the app names the core crate, and the core crate its dependency" '
+    (.dependencies[] | select(.ref == "path+file:///w/app/src-tauri#notedown-app@0.1.0") | .dependsOn
+      | index("path+file:///w/app/src-tauri/core#notedown-app-core@0.1.0") != null)
+    and (.dependencies[] | select(.ref == "path+file:///w/app/src-tauri/core#notedown-app-core@0.1.0") | .dependsOn
+      | index("registry#keyring@3.6.3") != null)'
   check "a crate in both trees is listed once" '[.components[] | select(.name == "serde")] | length == 1'
   check "components without purl and bom-ref stay apart, by name@version" \
     '[.components[] | select(.name | startswith("bare-")) | .name] == ["bare-a", "bare-b"]'

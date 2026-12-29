@@ -86,4 +86,59 @@ mod tests {
             }
         }
     }
+
+    /// The UI toolkits among the dependencies that `manifest` (a `Cargo.toml`) names, in any of
+    /// its tables, also under another name (`package = "..."`).
+    fn ui_dependencies(manifest: &str) -> Vec<String> {
+        fn walk(table: &toml::Table, found: &mut Vec<String>) {
+            for (key, value) in table {
+                let Some(inner) = value.as_table() else {
+                    continue;
+                };
+                if !key.ends_with("dependencies") {
+                    walk(inner, found);
+                    continue;
+                }
+                for (name, dependency) in inner {
+                    let package = dependency
+                        .get("package")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or(name);
+                    let toolkit = package.starts_with(concat!("tau", "ri"))
+                        || package.starts_with(concat!("eg", "ui"))
+                        || package == concat!("ef", "rame");
+                    if toolkit {
+                        found.push(package.to_owned());
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(&manifest.parse().unwrap(), &mut found);
+        found
+    }
+
+    /// The core may not depend on a UI toolkit either.
+    #[test]
+    fn the_core_depends_on_no_ui() {
+        let manifest = include_str!("../Cargo.toml");
+        assert!(manifest.contains("[dependencies]"));
+        assert_eq!(ui_dependencies(manifest), Vec::<String>::new());
+        // The check sees each of them, in every table.
+        let (plain, renamed, targeted) = (
+            concat!("tau", "ri-plugin-x"),
+            concat!("eg", "ui_extras"),
+            concat!("ef", "rame"),
+        );
+        let bad = format!(
+            "[dependencies]\n{plain} = \"=1.0.0\"\nserde = \"=1.0.0\"\n\
+             [dev-dependencies]\nother = {{ package = \"{renamed}\", version = \"=1.0.0\" }}\n\
+             [target.'cfg(unix)'.build-dependencies]\n{targeted} = \"=1.0.0\"\n"
+        );
+        let mut found = ui_dependencies(&bad);
+        found.sort();
+        let mut want = [plain, renamed, targeted];
+        want.sort_unstable();
+        assert_eq!(found, want);
+    }
 }

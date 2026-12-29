@@ -51,7 +51,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
@@ -907,6 +907,18 @@ impl Review {
         self.inner.wake_runs();
     }
 
+    /// A handle that does not keep the review alive, for a thread that the review's own library
+    /// feeds.
+    pub fn downgrade(&self) -> WeakReview {
+        WeakReview(Arc::downgrade(&self.inner))
+    }
+
+    /// How often all reviews were closed.
+    #[cfg(test)]
+    pub(crate) fn all_closes(&self) -> u64 {
+        lock(&self.inner.table).all_closes
+    }
+
     /// How many renders wait for a free run.
     #[cfg(test)]
     fn queued(&self) -> usize {
@@ -948,6 +960,18 @@ impl Review {
     #[cfg(test)]
     fn notes(&self) -> Notes {
         self.inner.notes.clone()
+    }
+}
+
+/// A [`Review`] that may be gone ([`Review::downgrade`]).
+pub struct WeakReview(Weak<Inner>);
+
+impl WeakReview {
+    /// [`Review::close_all`] while the review is there.
+    pub fn close_all(&self) {
+        if let Some(inner) = self.0.upgrade() {
+            Review { inner }.close_all();
+        }
     }
 }
 

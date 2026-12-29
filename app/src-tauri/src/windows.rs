@@ -1,10 +1,10 @@
 //! The windows: the panel under the tray icon, the library and the settings. A menu bar app
 //! shows a Dock icon only while the library or the settings window is visible.
 
-use std::sync::mpsc::Sender;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
+use notedown_app_core::app::AppCore;
 use serde_json::Value;
 
 use tauri::{
@@ -12,7 +12,6 @@ use tauri::{
 };
 
 use crate::notify::{LibraryAt, Target};
-use crate::poller::Poller;
 use crate::tray::{self, Area, PanelAction, Screen};
 
 /// The windows of the app, by their labels.
@@ -62,23 +61,6 @@ pub fn policy_for(visible: &[WindowKind]) -> Policy {
     }
 }
 
-/// One thread tells the poller what is visible, in order, and reads the visibility when it
-/// does so, not when it was asked: a fast show and hide ends on the hidden cadence.
-/// `read` says whether anything is visible; `apply(visible, panel_opened)` tells the poller.
-/// A send of `true` means the panel opened (poll at once).
-pub fn visibility_worker(
-    read: impl Fn() -> bool + Send + 'static,
-    apply: impl Fn(bool, bool) + Send + 'static,
-) -> std::sync::mpsc::Sender<bool> {
-    let (tx, rx) = std::sync::mpsc::channel::<bool>();
-    std::thread::spawn(move || {
-        for panel_opened in rx {
-            apply(read(), panel_opened);
-        }
-    });
-    tx
-}
-
 /// The event that tells an open settings window which page to show: a page name.
 pub const SETTINGS_PAGE_EVENT: &str = "settings-page";
 
@@ -103,8 +85,7 @@ pub fn opening_for(target: &Target) -> (WindowKind, Opening) {
 }
 
 /// Opens what a clicked notice points to, through [`show_window`]: the window comes to the
-/// front with the Dock icon, also when none was open. Only the macOS deliverer has clicks.
-#[cfg(target_os = "macos")]
+/// front with the Dock icon, also when none was open.
 pub fn route(app: &AppHandle, target: &Target) {
     let (kind, opening) = opening_for(target);
     if let Err(why) = show_window(app, kind, opening) {
@@ -166,6 +147,8 @@ const TITLE_BAR: f64 = 36.0;
 #[derive(Debug, Default)]
 pub struct Shown {
     inner: Mutex<ShownInner>,
+    /// Held while the core is told what is visible, so the newest state is told last.
+    telling: Mutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -233,41 +216,33 @@ fn apply_policy(app: &AppHandle, visible: &[WindowKind]) {
     let _ = (app, visible);
 }
 
-/// The sender of the [`visibility_worker`], managed by the app.
-pub struct PollerVisibility(Mutex<Sender<bool>>);
-
-impl PollerVisibility {
-    /// Starts the worker: it reads [`Shown`] and tells the poller, off the main thread (a poll
-    /// start reads locks the children's supervisors also hold).
-    pub fn start(app: &AppHandle) -> Self {
-        let read_app = app.clone();
-        let apply_app = app.clone();
-        Self(Mutex::new(visibility_worker(
-            move || {
-                read_app
-                    .try_state::<Shown>()
-                    .is_some_and(|shown| !shown.visible().is_empty())
-            },
-            move |visible, panel_opened| {
-                if let Some(poller) = apply_app.try_state::<Poller>() {
-                    poller.set_visible(visible);
-                    if panel_opened {
-                        poller.poll_now();
-                    }
-                }
-            },
-        )))
-    }
+/// Tells the core what is visible now, and whether the panel just opened. It never blocks for
+/// long (flags, wakes of the core's threads and signals to the renders).
+fn tell_core(app: &AppHandle, panel_opened: bool) {
+    let Some(core) = app.try_state::<Arc<AppCore>>() else {
+        return;
+    };
+    let shown = app.state::<Shown>();
+    let _one_at_a_time = shown.telling.lock().unwrap_or_else(PoisonError::into_inner);
+    let visible = shown.visible();
+    core.set_visible(
+        visible.contains(&WindowKind::Panel),
+        visible.contains(&WindowKind::Library),
+        visible.contains(&WindowKind::Settings),
+        panel_opened,
+    );
 }
 
-/// Asks the worker to tell the poller what is visible now.
-fn tell_poller(app: &AppHandle, panel_opened: bool) {
-    if let Some(worker) = app.try_state::<PollerVisibility>() {
-        let _ = worker
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .send(panel_opened);
+/// An open library that is opened again looks for changes at once, as at every show. The core
+/// hears of no change of the visible windows then.
+fn look_again(app: &AppHandle) {
+    let shown = app.state::<Shown>();
+    let _one_at_a_time = shown.telling.lock().unwrap_or_else(PoisonError::into_inner);
+    // Not when it was hidden meanwhile: the library would follow the server unseen.
+    if shown.is_visible(WindowKind::Library)
+        && let Some(core) = app.try_state::<Arc<AppCore>>()
+    {
+        core.library.set_visible(true);
     }
 }
 
@@ -290,10 +265,12 @@ pub fn show_window(app: &AppHandle, kind: WindowKind, opening: Opening) -> tauri
     window.show()?;
     window.unminimize()?;
     window.set_focus()?;
+    let again = shown.is_visible(kind);
     shown.set(kind, true);
-    tell_poller(app, false);
-    tell_library(app, kind, true);
-    tell_notes(app);
+    tell_core(app, false);
+    if again && kind == WindowKind::Library {
+        look_again(app);
+    }
     Ok(())
 }
 
@@ -359,37 +336,7 @@ pub fn hide_window(app: &AppHandle, kind: WindowKind) {
         crate::save_ui::library_focused(app, false);
     }
     apply_policy(app, &visible);
-    tell_poller(app, false);
-    tell_library(app, kind, false);
-    tell_notes(app);
-}
-
-/// Tells the library's follower that its window was shown or hidden: it follows the changes
-/// only while the window is visible. It never blocks (a flag and a wake of its thread).
-fn tell_library(app: &AppHandle, kind: WindowKind, visible: bool) {
-    if kind == WindowKind::Library
-        && let Some(library) = app.try_state::<crate::library::Library>()
-    {
-        library.set_visible(visible);
-    }
-    // A hidden library shows no review: its renders stop (short locks and signals only).
-    if kind == WindowKind::Library
-        && !visible
-        && let Some(review) = app.try_state::<crate::review::Review>()
-    {
-        review.close_all();
-    }
-}
-
-/// Tells the notes index whether a window that shows notes (the panel, the library) is
-/// visible: it scans the store only then. It never blocks (a flag and a wake of its thread).
-fn tell_notes(app: &AppHandle) {
-    if let Some(notes) = app.try_state::<crate::notes::Notes>() {
-        let shown = app.state::<Shown>();
-        notes.set_visible(
-            shown.is_visible(WindowKind::Panel) || shown.is_visible(WindowKind::Library),
-        );
-    }
+    tell_core(app, false);
 }
 
 /// Hides every window (Quit).
@@ -430,8 +377,7 @@ fn open_panel(app: &AppHandle, tray: Option<Area>, cursor: Option<(f64, f64)>) {
     let _ = panel.show();
     let _ = panel.set_focus();
     app.state::<Shown>().set(WindowKind::Panel, true);
-    tell_poller(app, true);
-    tell_notes(app);
+    tell_core(app, true);
     crate::reprobe_outside(app);
 }
 
@@ -560,43 +506,6 @@ mod tests {
         assert_eq!(policy_for(&[Settings]), Policy::Regular);
         assert_eq!(policy_for(&[Panel, Settings]), Policy::Regular);
         assert_eq!(policy_for(&[Library, Settings]), Policy::Regular);
-    }
-
-    #[test]
-    fn the_poller_gets_the_visibility_of_the_moment_in_order() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Mutex, mpsc};
-
-        let visible = Arc::new(AtomicBool::new(true));
-        let applied = Arc::new(Mutex::new(Vec::new()));
-        let (gate_tx, gate_rx) = mpsc::channel::<()>();
-        let (seen_tx, seen_rx) = mpsc::channel::<()>();
-        let gate = Mutex::new(gate_rx);
-        let read_visible = visible.clone();
-        let log = applied.clone();
-        let tx = visibility_worker(
-            move || read_visible.load(Ordering::SeqCst),
-            move |v, opened| {
-                log.lock().unwrap().push((v, opened));
-                seen_tx.send(()).unwrap();
-                // The first apply waits, as a slow poll start would.
-                if opened {
-                    gate.lock().unwrap().recv().unwrap();
-                }
-            },
-        );
-        // The panel opens, then a blur hides it before the first call is through.
-        tx.send(true).unwrap();
-        seen_rx
-            .recv_timeout(notedown_app_core::test_procs::HANG_GUARD)
-            .unwrap();
-        visible.store(false, Ordering::SeqCst);
-        tx.send(false).unwrap();
-        gate_tx.send(()).unwrap();
-        seen_rx
-            .recv_timeout(notedown_app_core::test_procs::HANG_GUARD)
-            .unwrap();
-        assert_eq!(*applied.lock().unwrap(), vec![(true, true), (false, false)]);
     }
 
     #[test]

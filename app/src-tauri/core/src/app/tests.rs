@@ -1,0 +1,527 @@
+//! The whole core in a temp folder: the sidecar is a small shell script, the tokens are in
+//! memory, the notices are only counted, and the server is a closed port on loopback. The
+//! config names its data folder, so the default one in the user's home is never looked at.
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Instant;
+
+use super::*;
+use crate::config::{AppConfig, Mode, NotificationChoices};
+use crate::notify::deliver::FakeDeliver;
+use crate::notify::store::{KeyRecord, SyncCount};
+use crate::probe::test_server::free_port;
+use crate::processes::tests::{running_pid, wait_until};
+use crate::supervisor::{ChildState, system_clock};
+use crate::test_procs::{HANG_GUARD, gone, kill_in, left_in, tagged_sleep};
+use crate::token::MemoryStore;
+
+/// The sidecar of a rig: it writes each call into `calls`. `serve` waits, and `pipeline` waits
+/// or, while there is a file `ends`, ends at once. Every other call fails.
+const SIDECAR: &str = r#"#!/bin/sh
+dir="${0%/*}"
+echo "$*" >> "$dir/calls"
+case "$1 $2" in
+  "serve --data") exec "$dir/sleep" 331 ;;
+  "pipeline --data")
+    if [ -e "$dir/ends" ]; then echo "error: the test ends it" >&2; exit 3; fi
+    exec "$dir/sleep" 332 ;;
+esac
+echo "error: not in this test" >&2
+exit 1
+"#;
+
+struct Rig {
+    dir: tempfile::TempDir,
+    deliver: Arc<FakeDeliver>,
+}
+
+/// Whatever a failed test leaves running goes with its folder.
+impl Drop for Rig {
+    fn drop(&mut self) {
+        kill_in(self.dir.path());
+    }
+}
+
+/// A started core and what it told.
+struct Started {
+    core: Arc<AppCore>,
+    told: Receiver<Event>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let rig = Self {
+            dir: tempfile::tempdir().unwrap(),
+            deliver: Arc::new(FakeDeliver::default()),
+        };
+        std::fs::create_dir_all(rig.data()).unwrap();
+        std::fs::write(
+            rig.data().join("server.toml"),
+            format!("listen = [\"127.0.0.1:{}\"]\n", free_port()),
+        )
+        .unwrap();
+        tagged_sleep(rig.dir.path());
+        let sidecar = rig.sidecar();
+        std::fs::write(&sidecar, SIDECAR).unwrap();
+        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o755)).unwrap();
+        rig
+    }
+
+    fn sidecar(&self) -> PathBuf {
+        self.dir.path().join("notedown")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    fn config_dir(&self) -> PathBuf {
+        self.dir.path().join("config")
+    }
+
+    /// A config of this folder. The Markdown folder is named, so nobody asks for the default.
+    fn config(&self, mode: Mode) -> AppConfig {
+        AppConfig {
+            mode,
+            data_dir: self.data(),
+            server_url: (mode == Mode::Remote).then(|| format!("http://127.0.0.1:{}", free_port())),
+            account: (mode != Mode::NotSet).then(|| "jordi".to_owned()),
+            markdown_dirs: [("jordi".to_owned(), self.dir.path().join("md"))].into(),
+            notifications: NotificationChoices {
+                enabled: true,
+                ..NotificationChoices::default()
+            },
+            ..AppConfig::default()
+        }
+    }
+
+    fn paths(&self) -> Paths {
+        Paths {
+            config_dir: self.config_dir(),
+            data_dir: self.dir.path().join("support"),
+            cache_dir: self.dir.path().join("cache"),
+            downloads: Some(self.dir.path().join("Downloads")),
+            sidecar: self.sidecar(),
+        }
+    }
+
+    fn start_with(&self, config: &AppConfig, sink: Sink) -> Arc<AppCore> {
+        crate::config::save(&self.config_dir(), config).unwrap();
+        let outside = Outside {
+            deliver: self.deliver.clone(),
+            tokens: Arc::new(MemoryStore::new()),
+            clock: system_clock(),
+        };
+        AppCore::start(self.paths(), outside, sink).unwrap()
+    }
+
+    fn start(&self, config: &AppConfig) -> Started {
+        let (tx, told) = mpsc::channel();
+        let core = self.start_with(
+            config,
+            Box::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        );
+        Started { core, told }
+    }
+
+    /// The calls of the sidecar that run a child.
+    fn children_called(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("serve") || l.starts_with("pipeline --data"))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl Started {
+    /// The next event that `pick` takes.
+    fn next<T>(&self, what: &str, mut pick: impl FnMut(Event) -> Option<T>) -> T {
+        let until = Instant::now() + HANG_GUARD;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.told.recv_timeout(left) {
+                Ok(event) => {
+                    if let Some(found) = pick(event) {
+                        return found;
+                    }
+                }
+                Err(_) => panic!("no {what}"),
+            }
+        }
+    }
+
+    fn status(&self) -> Status {
+        self.next("status", |event| match event {
+            Event::Status(status) => Some(*status),
+            _ => None,
+        })
+    }
+}
+
+#[test]
+fn a_new_mac_starts_without_children_and_tells_a_status() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::NotSet));
+    assert_eq!(started.status().setup.mode, Mode::NotSet);
+    // A start in the test's own hands: the core's own may still wait for its turn.
+    let core = &started.core;
+    core.processes.start_with(|| core.config.current());
+    assert_eq!(core.processes.server().state(), ChildState::Stopped);
+    assert_eq!(core.processes.pipeline().state(), ChildState::Stopped);
+    core.stop_for_good();
+    assert_eq!(rig.children_called(), Vec::<String>::new());
+}
+
+#[test]
+fn a_child_that_ends_is_told_and_the_status_follows() {
+    let rig = Rig::new();
+    std::fs::write(rig.data().join("pipeline.toml"), "").unwrap();
+    std::fs::write(rig.dir.path().join("ends"), "").unwrap();
+    // On another machine only the pipeline is a child.
+    let started = rig.start(&rig.config(Mode::Remote));
+    // Each end has its own time, so its status is known. The poller's own second can come
+    // right between an end and its event: then the next end counts.
+    let mut ended: Option<ChildState> = None;
+    started.next("status after the end of a child", |event| match event {
+        Event::Process {
+            kind: ChildKind::Pipeline,
+            state: state @ ChildState::Backoff { .. },
+        } => {
+            let ChildState::Backoff { last_error, .. } = &state else {
+                unreachable!()
+            };
+            assert_eq!(last_error, "error: the test ends it");
+            ended = Some(state);
+            None
+        }
+        Event::Status(status) => (ended.as_ref() == Some(&status.pipeline.state)).then_some(()),
+        _ => None,
+    });
+}
+
+#[test]
+fn leaving_an_account_closes_the_review_before_it_is_told() {
+    let rig = Rig::new();
+    let review = Arc::new(Mutex::new(None::<Review>));
+    let (seen, closed) = (review.clone(), mpsc::channel());
+    let tell = closed.0;
+    let core = rig.start_with(
+        &rig.config(Mode::Remote),
+        Box::new(move |event| {
+            if let Event::Library(LibraryEvent::Relist { leave }) = event {
+                let closes = seen.lock().unwrap().as_ref().map(Review::all_closes);
+                let _ = tell.send((leave, closes));
+            }
+        }),
+    );
+    let next = || closed.1.recv_timeout(HANG_GUARD).expect("no relist");
+    // The first binding keeps the review.
+    assert!(!next().0);
+    *review.lock().unwrap() = Some(core.review.clone());
+    assert_eq!(core.review.all_closes(), 0);
+    core.config.forget_login().unwrap();
+    core.library.relogin();
+    assert_eq!(next(), (true, Some(1)));
+    // The sink of this test holds the review, which holds the library: let it go.
+    *review.lock().unwrap() = None;
+}
+
+#[test]
+fn stop_for_good_ends_the_children_and_shows_no_notice() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    let core = &started.core;
+    running_pid(core.processes.server());
+    running_pid(core.processes.pipeline());
+
+    core.stop_for_good();
+    assert_eq!(core.processes.server().state(), ChildState::Stopped);
+    assert_eq!(core.processes.pipeline().state(), ChildState::Stopped);
+    assert!(gone(rig.dir.path()), "{}", left_in(rig.dir.path()));
+
+    // Something to say, had the notifier lived: its thread is gone, and with it its hold of
+    // the deliverer (the rig has the only other one).
+    synced(core);
+    core.poller.refresh();
+    assert!(
+        wait_until(|| Arc::strong_count(&rig.deliver) == 1),
+        "the notifier still runs"
+    );
+    assert_eq!(rig.deliver.shown().len(), 0);
+
+    // A second call, from another thread, finds nothing to wait for.
+    let (done, second) = mpsc::channel();
+    let again = started.core.clone();
+    std::thread::spawn(move || {
+        again.stop_for_good();
+        let _ = done.send(());
+    });
+    second.recv_timeout(HANG_GUARD).expect("it waits");
+    core.processes.start_with(|| core.config.current());
+    assert_eq!(core.processes.server().state(), ChildState::Stopped);
+}
+
+/// A device sync of 12 files, counted now and not shown yet.
+fn synced(core: &AppCore) {
+    let now = system_clock()();
+    let key = token_key(&core.config.current()).unwrap();
+    core.notify
+        .update(|record| {
+            record.keys.insert(
+                key,
+                KeyRecord {
+                    last_sync_ms: Some(now),
+                    cursor: Some(1),
+                    last_count: Some(SyncCount {
+                        at_ms: now,
+                        files: Some(12),
+                        counted_at_ms: Some(now),
+                    }),
+                    sync_shown_at: Some(1),
+                    ..KeyRecord::default()
+                },
+            );
+        })
+        .unwrap();
+}
+
+/// The other half of the test above: while the core runs, the same sync is shown.
+#[test]
+fn a_counted_sync_reaches_the_deliverer() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Remote));
+    synced(&started.core);
+    assert!(wait_until(|| {
+        started.core.poller.refresh();
+        !rig.deliver.shown().is_empty()
+    }));
+    assert_eq!(rig.deliver.shown()[0].body, "12 files changed.");
+}
+
+#[test]
+fn nothing_of_the_core_lives_after_the_stop() {
+    let rig = Rig::new();
+    let Started { core, told } = rig.start(&rig.config(Mode::Local));
+    running_pid(core.processes.server());
+    running_pid(core.processes.pipeline());
+    core.stop_for_good();
+
+    let (weak, processes) = (Arc::downgrade(&core), Arc::downgrade(&core.processes));
+    drop(core);
+    assert!(weak.upgrade().is_none(), "something holds the core");
+    // The poller, the library and the jobs hold the children: they are gone too, with every
+    // thread that held one of them.
+    assert!(
+        wait_until(|| processes.strong_count() == 0),
+        "something holds the children"
+    );
+    // The events that were on their way, until the sink itself is gone.
+    let until = Instant::now() + HANG_GUARD;
+    while told
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+        .is_ok()
+    {}
+    assert!(Instant::now() < until, "the thread of the sink still runs");
+    assert!(matches!(
+        told.recv_timeout(Duration::from_millis(200)),
+        Err(RecvTimeoutError::Disconnected)
+    ));
+}
+
+#[test]
+fn a_core_that_is_only_dropped_stops_too() {
+    let rig = Rig::new();
+    let Started { core, told } = rig.start(&rig.config(Mode::Local));
+    running_pid(core.processes.server());
+    drop(core);
+    assert!(gone(rig.dir.path()), "{}", left_in(rig.dir.path()));
+    while told.recv_timeout(HANG_GUARD).is_ok() {}
+    assert!(matches!(
+        told.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+/// Senders never wait: with a sink that hangs at its first event the children start and stop.
+#[test]
+fn a_sink_that_hangs_holds_nobody_up_and_loses_nothing() {
+    let rig = Rig::new();
+    let (open, gate) = mpsc::channel::<()>();
+    let (tx, told) = mpsc::channel();
+    let core = rig.start_with(
+        &rig.config(Mode::Local),
+        Box::new(move |event| {
+            // Waits until the test lets go of the other end.
+            let _ = gate.recv();
+            let _ = tx.send(event);
+        }),
+    );
+    running_pid(core.processes.server());
+    running_pid(core.processes.pipeline());
+    core.stop_for_good();
+    assert!(told.try_recv().is_err());
+    drop(open);
+    drop(core);
+    let mut states = Vec::new();
+    while let Ok(event) = told.recv_timeout(HANG_GUARD) {
+        if let Event::Process {
+            kind: ChildKind::Server,
+            state,
+        } = event
+        {
+            states.push(state);
+        }
+    }
+    assert!(
+        matches!(
+            states[..],
+            [
+                ChildState::Starting,
+                ChildState::Running { .. },
+                ChildState::Stopping,
+                ChildState::Stopped
+            ]
+        ),
+        "{states:?}"
+    );
+}
+
+/// `T` has a `Debug` output: the inherent constant is only there for such a type, and it goes
+/// before the one of the trait.
+struct Shows<T>(std::marker::PhantomData<T>);
+
+trait NoDebug {
+    const DEBUG: bool = false;
+}
+
+impl<T> NoDebug for Shows<T> {}
+
+impl<T: std::fmt::Debug> Shows<T> {
+    const DEBUG: bool = true;
+}
+
+#[test]
+fn the_hand_events_have_no_debug_output() {
+    const { assert!(Shows::<Status>::DEBUG) };
+    const { assert!(!Shows::<Event>::DEBUG) };
+}
+
+/// The mark and the check of the first sync tell the UI when the config took them, else not.
+#[test]
+fn a_saved_mark_and_a_saved_check_tell_the_setup_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = AppConfig {
+        mode: Mode::Remote,
+        server_url: Some("http://127.0.0.1:1".to_owned()),
+        account: Some("jordi".to_owned()),
+        data_dir: dir.path().join("data"),
+        ..AppConfig::default()
+    };
+    let key = token_key(&config).unwrap();
+    crate::config::save(dir.path(), &config).unwrap();
+    let state = ConfigState::load(dir.path().to_owned());
+    let (tell, told) = mpsc::channel();
+    let records = || {
+        told.try_iter()
+            .filter(|e| matches!(e, Event::SetupRecord))
+            .count()
+    };
+    let mark = |key: &str| SyncMark {
+        key: key.to_owned(),
+        seq: 7,
+        at_ms: 1,
+        sync_at_mark: None,
+    };
+    keep_mark(&state, &tell, mark("another login"));
+    assert_eq!(records(), 0);
+    keep_mark(&state, &tell, mark(&key));
+    assert_eq!(records(), 1);
+    keep_mark(&state, &tell, mark(&key));
+    assert_eq!(records(), 0, "the login has a mark already");
+    keep_check(&state, &tell, &key, SyncCheck::default());
+    assert_eq!(records(), 1);
+    keep_check(&state, &tell, &key, SyncCheck::default());
+    assert_eq!(records(), 0, "the first sync is checked already");
+    // Nothing is told of a mark or a check that was not saved.
+    crate::config::save(dir.path(), &config).unwrap();
+    let full = ConfigState::load_with(
+        dir.path().to_owned(),
+        Arc::new(|_: &Path, _: &AppConfig| Err(std::io::Error::other("disk full"))),
+    );
+    keep_mark(&full, &tell, mark(&key));
+    assert_eq!(records(), 0);
+}
+
+#[test]
+fn the_poller_gets_the_visibility_of_the_moment_in_order() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let visible = Arc::new(AtomicBool::new(true));
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let (seen_tx, seen_rx) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate_rx);
+    let read_visible = visible.clone();
+    let log = applied.clone();
+    let tx = visibility_worker(
+        move || read_visible.load(Ordering::SeqCst),
+        move |v, opened| {
+            log.lock().unwrap().push((v, opened));
+            seen_tx.send(()).unwrap();
+            // The first apply waits, as a slow poll start would.
+            if opened {
+                gate.lock().unwrap().recv().unwrap();
+            }
+        },
+    );
+    // The panel opens, then a blur hides it before the first call is through.
+    tx.send(true).unwrap();
+    seen_rx.recv_timeout(HANG_GUARD).unwrap();
+    visible.store(false, Ordering::SeqCst);
+    tx.send(false).unwrap();
+    gate_tx.send(()).unwrap();
+    seen_rx.recv_timeout(HANG_GUARD).unwrap();
+    assert_eq!(*applied.lock().unwrap(), vec![(true, true), (false, false)]);
+}
+
+/// A panel that opens or closes next to the library says nothing new about the library: its
+/// reviews close only when it hides.
+#[test]
+fn only_a_library_that_hides_closes_its_reviews() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::NotSet));
+    let core = &started.core;
+    core.set_visible(true, false, false, true);
+    core.set_visible(true, true, false, false);
+    core.set_visible(false, true, false, false);
+    assert_eq!(core.review.all_closes(), 0);
+    core.set_visible(false, false, false, false);
+    assert_eq!(core.review.all_closes(), 1);
+    core.set_visible(true, false, false, true);
+    assert_eq!(core.review.all_closes(), 1);
+}
+
+/// A pause that ended while the app was closed, and one that ends while it runs.
+#[test]
+fn an_ended_pause_is_cleared_and_told() {
+    let rig = Rig::new();
+    let ended = Some(crate::pause::OcrPause { until_ms: Some(1) });
+    let started = rig.start(&AppConfig {
+        ocr_pause: ended,
+        ..rig.config(Mode::NotSet)
+    });
+    for _ in 0..2 {
+        started.next("changed pause", |event| {
+            matches!(event, Event::PauseChanged).then_some(())
+        });
+        assert_eq!(started.core.config.current().ocr_pause, None);
+        started.core.config.set_ocr_pause(ended).unwrap();
+    }
+}

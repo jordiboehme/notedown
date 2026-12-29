@@ -20,9 +20,7 @@ use crate::notes::{NoteSummary, Notes};
 use crate::notify::LibraryAt;
 use crate::notify::deliver::{Authorization, Deliver};
 use crate::pause::PauseChoice;
-use crate::pause_control::{
-    PauseTick, PauseWatch, pause_ocr_with, relaunch_pipeline, resume_ocr_with,
-};
+use crate::pause_control::{pause_ocr_with, relaunch_pipeline, resume_ocr_with};
 use crate::place::{log_in_to, log_out_of, set_place};
 use crate::poller::Poller;
 use crate::processes::{ProcessStates, Processes};
@@ -342,27 +340,8 @@ pub fn resume_ocr(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// [`PauseWatch::tick`] in the app, on each tick of the pause watch: an ended pause shows in
-/// the tray menu and the status at once.
-pub fn end_expired_pause(app: &AppHandle, watch: &mut PauseWatch) {
-    let processes = app.state::<Arc<Processes>>();
-    let tick = watch.tick(
-        app.state::<ConfigState>().inner(),
-        processes.inner(),
-        &app.state::<ImportJobs>().server_use(),
-        processes.now_ms(),
-    );
-    match tick {
-        PauseTick::Holds => {}
-        PauseTick::Ended => pause_changed(app),
-        PauseTick::EndedNotSaved(why) => {
-            eprintln!("notedown: the ended OCR pause was not cleared: {why}");
-            pause_changed(app);
-        }
-    }
-}
-
-/// After a pause, its end or a resume: the tray menu and the status show it at once.
+/// After a pause or a resume: the tray menu and the status show it at once. The end of a timed
+/// pause comes from the core (`Event::PauseChanged`).
 fn pause_changed(app: &AppHandle) {
     crate::tray::set_menu(app);
     if let Some(poller) = app.try_state::<Poller>() {

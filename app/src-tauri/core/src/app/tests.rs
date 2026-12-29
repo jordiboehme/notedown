@@ -5,6 +5,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Instant;
 
@@ -12,7 +13,8 @@ use super::*;
 use crate::config::{AppConfig, Mode, NotificationChoices};
 use crate::notify::deliver::FakeDeliver;
 use crate::notify::store::{KeyRecord, SyncCount};
-use crate::probe::test_server::free_port;
+use crate::pause::{OcrPause, PauseChoice};
+use crate::probe::test_server::{TestServer, free_port, notedown_401};
 use crate::processes::tests::{running_pid, wait_until};
 use crate::rest::test_http::{Act, Routed, answer};
 use crate::supervisor::{ChildState, system_clock};
@@ -732,4 +734,292 @@ fn an_ended_pause_is_cleared_and_told() {
         assert_eq!(started.core.config.current().ocr_pause, None);
         started.core.config.set_ocr_pause(ended).unwrap();
     }
+}
+
+/// A clock that only the test moves.
+fn hand_clock() -> (Arc<AtomicU64>, Clock) {
+    let now = Arc::new(AtomicU64::new(system_clock()()));
+    let read = now.clone();
+    (now, Arc::new(move || read.load(Ordering::SeqCst)))
+}
+
+/// Waits until the watch of the pause sleeps for `time`.
+fn watch_sleeps(core: &AppCore, time: Option<Duration>) {
+    assert!(
+        wait_until(|| core.ending.pause.sleeps() == Some(time)),
+        "it sleeps for {:?}",
+        core.ending.pause.sleeps()
+    );
+}
+
+/// Drops the core and answers how often a changed pause was told, from its start on.
+fn pauses_told(started: Started) -> usize {
+    let Started { core, told } = started;
+    drop(core);
+    let mut changes = 0;
+    loop {
+        match told.recv_timeout(HANG_GUARD) {
+            Ok(Event::PauseChanged) => changes += 1,
+            Ok(_) => {}
+            Err(why) => {
+                assert_eq!(why, RecvTimeoutError::Disconnected);
+                return changes;
+            }
+        }
+    }
+}
+
+const MIN: u64 = 60_000;
+
+#[test]
+fn a_pause_set_later_wakes_the_watch() {
+    let rig = Rig::new();
+    let (now, clock) = hand_clock();
+    let started = rig.start_on(&rig.config(Mode::Local), clock);
+    let core = &started.core;
+    running_pid(core.processes.pipeline());
+    watch_sleeps(core, None);
+
+    core.pause_ocr(PauseChoice::OneMinute).unwrap();
+    // Nobody else wakes it: it slept without a time.
+    watch_sleeps(core, Some(Duration::from_secs(30)));
+    assert!(wait_until(
+        || core.processes.pipeline().state() == ChildState::Stopped
+    ));
+    // A clock that is set back an hour: it still looks twice a minute.
+    now.fetch_sub(60 * MIN, Ordering::SeqCst);
+    core.ending.pause.wake();
+    watch_sleeps(core, Some(Duration::from_secs(30)));
+    now.fetch_add(60 * MIN, Ordering::SeqCst);
+    assert!(core.config.current().ocr_pause.is_some());
+
+    // The end came: the next saved change of the config makes it look.
+    now.fetch_add(MIN, Ordering::SeqCst);
+    core.config.set_last_update_check(1).unwrap();
+    running_pid(core.processes.pipeline());
+    watch_sleeps(core, None);
+    assert_eq!(core.config.current().ocr_pause, None);
+    assert_eq!(rig.called("pipeline --data").len(), 2);
+    // The start, the pause and its end.
+    assert_eq!(pauses_told(started), 3);
+    assert_eq!(rig.called("pipeline --data").len(), 2);
+}
+
+/// Nothing wakes the watch here but the time.
+#[test]
+fn a_pause_ends_at_its_time_by_itself() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::NotSet));
+    let core = &started.core;
+    watch_sleeps(core, None);
+    let until = system_clock()() + 300;
+    core.config
+        .set_ocr_pause(Some(OcrPause {
+            until_ms: Some(until),
+        }))
+        .unwrap();
+    assert!(wait_until(|| core.config.current().ocr_pause.is_none()));
+    assert!(system_clock()() >= until, "it ended too early");
+    watch_sleeps(core, None);
+    assert_eq!(pauses_told(started), 2);
+}
+
+/// The user resumes in the moment the pause ends by itself: it ends once.
+#[test]
+fn a_pause_that_is_resumed_at_its_end_ends_once() {
+    let rig = Rig::new();
+    let (now, clock) = hand_clock();
+    let started = rig.start_on(&rig.config(Mode::Local), clock);
+    let core = &started.core;
+    let rounds = 8;
+    for round in 1..=rounds {
+        running_pid(core.processes.pipeline());
+        assert!(wait_until(|| rig.called("pipeline --data").len() == round));
+        core.pause_ocr(PauseChoice::OneMinute).unwrap();
+        assert!(wait_until(
+            || core.processes.pipeline().state() == ChildState::Stopped
+        ));
+        now.fetch_add(MIN, Ordering::SeqCst);
+        std::thread::scope(|s| {
+            s.spawn(|| core.ending.pause.wake());
+            s.spawn(|| core.resume_ocr().unwrap());
+        });
+        watch_sleeps(core, None);
+    }
+    running_pid(core.processes.pipeline());
+    assert!(wait_until(
+        || rig.called("pipeline --data").len() == rounds + 1
+    ));
+    // The one of the start, then each pause and its end.
+    assert_eq!(pauses_told(started), 1 + 2 * rounds);
+    assert_eq!(rig.called("pipeline --data").len(), rounds + 1);
+}
+
+/// The same without a race: the watch was first.
+#[test]
+fn a_resume_after_the_end_tells_nothing_new() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::NotSet));
+    started.core.resume_ocr().unwrap();
+    assert_eq!(pauses_told(started), 1);
+}
+
+/// While an import holds the server the end is saved and told; the import starts the children.
+#[test]
+fn a_pause_that_ends_during_an_import_starts_nothing_and_lets_the_watch_sleep() {
+    let rig = Rig::new();
+    let (now, clock) = hand_clock();
+    let started = rig.start_on(&rig.config(Mode::Local), clock);
+    let core = &started.core;
+    running_pid(core.processes.pipeline());
+    core.pause_ocr(PauseChoice::OneMinute).unwrap();
+    let mut held = None;
+    assert!(wait_until(|| {
+        held = core.jobs.server_use().hold_for_test();
+        held.is_some()
+    }));
+    assert_eq!(core.processes.pipeline().state(), ChildState::Stopped);
+    now.fetch_add(MIN, Ordering::SeqCst);
+    core.ending.pause.wake();
+    watch_sleeps(core, None);
+    assert_eq!(core.config.current().ocr_pause, None);
+    assert_eq!(core.processes.pipeline().state(), ChildState::Stopped);
+    assert_eq!(rig.called("pipeline --data").len(), 1);
+    // What the import does at its end.
+    core.processes.start_with(|| core.config.current());
+    drop(held);
+    running_pid(core.processes.pipeline());
+    assert!(wait_until(|| rig.called("pipeline --data").len() == 2));
+    assert_eq!(pauses_told(started), 3);
+    assert_eq!(rig.called("pipeline --data").len(), 2);
+}
+
+#[test]
+fn an_end_that_cannot_be_saved_does_not_spin() {
+    let rig = Rig::new();
+    let (now, clock) = hand_clock();
+    let started = rig.start_on(&rig.config(Mode::Local), clock);
+    let core = &started.core;
+    running_pid(core.processes.pipeline());
+    core.pause_ocr(PauseChoice::OneMinute).unwrap();
+    assert!(wait_until(
+        || core.processes.pipeline().state() == ChildState::Stopped
+    ));
+    // A file is where the folder was.
+    std::fs::remove_dir_all(rig.config_dir()).unwrap();
+    std::fs::write(rig.config_dir(), "").unwrap();
+    now.fetch_add(MIN, Ordering::SeqCst);
+    core.ending.pause.wake();
+    // The pipeline starts all the same, once, and the next try is half a minute away.
+    running_pid(core.processes.pipeline());
+    watch_sleeps(core, Some(Duration::from_secs(30)));
+    assert!(core.config.current().ocr_pause.is_some());
+    core.ending.pause.wake();
+    watch_sleeps(core, Some(Duration::from_secs(30)));
+
+    std::fs::remove_file(rig.config_dir()).unwrap();
+    core.ending.pause.wake();
+    watch_sleeps(core, None);
+    assert_eq!(core.config.current().ocr_pause, None);
+    // The start, the pause, its end, and that it is cleared now.
+    assert_eq!(pauses_told(started), 4);
+    assert_eq!(rig.called("pipeline --data").len(), 2);
+}
+
+/// Quit in the moment a pause ends: no child stays, and the end is told once at most.
+#[test]
+fn a_quit_at_the_end_of_a_pause_leaves_no_pipeline() {
+    let rig = Rig::new();
+    let (now, clock) = hand_clock();
+    let started = rig.start_on(&rig.config(Mode::Local), clock);
+    let core = &started.core;
+    running_pid(core.processes.pipeline());
+    core.pause_ocr(PauseChoice::OneMinute).unwrap();
+    assert!(wait_until(
+        || core.processes.pipeline().state() == ChildState::Stopped
+    ));
+    now.fetch_add(MIN, Ordering::SeqCst);
+    std::thread::scope(|s| {
+        s.spawn(|| core.ending.pause.wake());
+        s.spawn(|| core.stop_for_good());
+    });
+    assert_eq!(core.processes.pipeline().state(), ChildState::Stopped);
+    assert!(gone(rig.dir.path()), "{}", left_in(rig.dir.path()));
+    // Both threads are over: the core has the only hold.
+    assert!(wait_until(|| Arc::strong_count(&core.ending) == 1));
+    let told = pauses_told(started);
+    assert!((2..=3).contains(&told), "{told}");
+}
+
+#[test]
+fn a_stop_ends_the_threads_that_sleep() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::NotSet));
+    let core = &started.core;
+    watch_sleeps(core, None);
+    assert!(wait_until(|| core.ending.outside.sleeps() == Some(None)));
+    core.stop_for_good();
+    assert!(
+        wait_until(|| Arc::strong_count(&core.ending) == 1),
+        "a thread still sleeps"
+    );
+}
+
+/// The look outside gets something to do when a start finds another Notedown, not before.
+#[test]
+fn a_notedown_that_a_start_finds_wakes_the_look_outside() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    let core = &started.core;
+    running_pid(core.processes.server());
+    let sleeps = || core.ending.outside.sleeps();
+    assert!(wait_until(|| sleeps() == Some(None)), "{:?}", sleeps());
+    let other = TestServer::start(Some(notedown_401()));
+    rig.listen_on(other.port);
+    core.processes.start_with(|| core.config.current());
+    assert!(core.processes.is_outside());
+    assert!(
+        wait_until(|| sleeps().flatten().is_some_and(|time| time <= REPROBE_EVERY)),
+        "{:?}",
+        sleeps()
+    );
+}
+
+#[test]
+fn a_notedown_outside_the_app_is_still_noticed_when_it_ends() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    let core = &started.core;
+    let other = TestServer::start(Some(notedown_401()));
+    rig.listen_on(other.port);
+    core.processes.start_with(|| core.config.current());
+    assert!(core.processes.is_outside());
+
+    // A look like the one of the core, which waits less.
+    let ending = Ending::default();
+    core.processes.on_state(ending.outside.waker());
+    let probes = AtomicUsize::new(0);
+    let count = || probes.load(Ordering::SeqCst);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            look_outside(&ending, &core.processes, Duration::from_millis(20), || {
+                probes.fetch_add(1, Ordering::SeqCst);
+                core.processes.reprobe_with(|| core.config.current());
+            });
+        });
+        let seen = wait_until(|| count() >= 3) && core.processes.is_outside();
+        drop(other);
+        let runs =
+            wait_until(|| matches!(core.processes.server().state(), ChildState::Running { .. }));
+        // Nothing is outside any more: no look follows.
+        let sleeps = wait_until(|| ending.outside.sleeps() == Some(None));
+        let before = count();
+        std::thread::sleep(Duration::from_millis(200));
+        let after = count();
+        ending.end();
+        assert!(seen, "it was not looked at");
+        assert!(runs, "the end was not noticed");
+        assert!(sleeps, "it still looks");
+        assert_eq!(before, after);
+    });
 }

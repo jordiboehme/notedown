@@ -38,6 +38,7 @@ pub mod test_procs;
 pub mod token;
 pub mod transfer;
 pub mod update;
+mod wake;
 
 /// The bundle identifier of the app, as `tauri.conf.json` names it. The app's config, data and
 /// Keychain entries are filed under it.

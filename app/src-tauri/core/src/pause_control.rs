@@ -2,6 +2,7 @@
 //! start the pipeline again.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::import_job;
 use crate::menu_model::{self, TrayEntry};
@@ -44,15 +45,15 @@ pub fn pause_ocr_with(
 }
 
 /// Ends the OCR pause: clears it, then starts the pipeline on a thread of its own, as
-/// [`pause_ocr_with`] does.
+/// [`pause_ocr_with`] does. True when there was one: the end of a timed pause can come first.
 pub fn resume_ocr_with(
     config: &ConfigState,
     processes: &Arc<Processes>,
     server: &import_job::ServerUse,
-) -> Result<(), String> {
-    config.set_ocr_pause(None)?;
+) -> Result<bool, String> {
+    let ended = config.end_ocr_pause()?;
     relaunch_unless_held(config, processes, server);
-    Ok(())
+    Ok(ended)
 }
 
 /// Ends a timed pause whose end came by `now_ms`, as [`resume_ocr_with`] does. True when it
@@ -68,6 +69,24 @@ pub fn end_expired_pause_with(
         relaunch_unless_held(config, processes, server);
     }
     Ok(ended)
+}
+
+/// The longest time between two looks at a timed pause. Its end is a time of the wall clock, and
+/// the wait does not count the time the Mac sleeps: this long after the Mac woke or somebody set
+/// the clock, the watch looks again.
+pub const LOOK_EVERY: Duration = Duration::from_secs(30);
+
+/// The time to the next look at `pause`: to its end, at most [`LOOK_EVERY`]. Zero when the end
+/// came. `None` without a timed pause: nothing ends by itself.
+pub fn next_look(pause: Option<&OcrPause>, now_ms: u64) -> Option<Duration> {
+    let until = pause?.until_ms?;
+    Some(Duration::from_millis(until.saturating_sub(now_ms)).min(LOOK_EVERY))
+}
+
+/// The [`next_look`] after a tick at `now_ms` that left `pause` in the config. One whose end came
+/// by then could not be cleared: the next try is [`LOOK_EVERY`] later, not at once.
+pub fn look_again(pause: Option<&OcrPause>, now_ms: u64) -> Option<Duration> {
+    next_look(pause, now_ms).map(|wait| if wait.is_zero() { LOOK_EVERY } else { wait })
 }
 
 /// What one tick of the pause watch did.
@@ -194,6 +213,45 @@ mod tests {
             wait_until(|| server.hold_for_test().is_some()),
             "the relaunch does not end"
         );
+    }
+
+    #[test]
+    fn without_a_timed_pause_nothing_waits_for_its_end() {
+        assert_eq!(next_look(None, NOW), None);
+        assert_eq!(next_look(pause(None).as_ref(), NOW), None);
+        assert_eq!(look_again(None, NOW), None);
+        assert_eq!(look_again(pause(None).as_ref(), NOW), None);
+    }
+
+    /// A Mac that slept over the end, and a clock that was set back, are looked at soon.
+    #[test]
+    fn a_long_pause_is_looked_at_twice_a_minute() {
+        let half = Some(Duration::from_secs(30));
+        for left in [30_000, 30_001, 60 * MIN, 48 * 60 * MIN] {
+            let p = pause(Some(NOW + left));
+            assert_eq!(next_look(p.as_ref(), NOW), half, "{left}");
+            assert_eq!(look_again(p.as_ref(), NOW), half, "{left}");
+        }
+    }
+
+    #[test]
+    fn a_short_rest_is_waited_out_exactly() {
+        for left in [1, 4_000, 29_999] {
+            let p = pause(Some(NOW + left));
+            let want = Some(Duration::from_millis(left));
+            assert_eq!(next_look(p.as_ref(), NOW), want);
+            assert_eq!(look_again(p.as_ref(), NOW), want);
+        }
+    }
+
+    /// The first look comes at once. After it, an ended pause is one that could not be cleared.
+    #[test]
+    fn an_end_that_is_not_saved_is_tried_again_later() {
+        for over in [0, 1, 60 * MIN] {
+            let p = pause(Some(NOW - over));
+            assert_eq!(next_look(p.as_ref(), NOW), Some(Duration::ZERO));
+            assert_eq!(look_again(p.as_ref(), NOW), Some(LOOK_EVERY));
+        }
     }
 
     #[test]

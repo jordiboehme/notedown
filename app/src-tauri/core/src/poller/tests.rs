@@ -1761,7 +1761,7 @@ impl Rig {
             self.settle();
             let ticks = self.ticks() - before;
             assert!(ticks < 5_000, "a busy loop");
-            if *lock(&self.poller.inner.wake.woken) {
+            if self.poller.inner.wake.is_woken() {
                 continue;
             }
             assert!(wait <= MAX_WAIT, "{wait:?}");
@@ -1861,10 +1861,7 @@ fn a_running_poll_is_not_due_again() {
     assert_eq!(Inner::turn(&rig.poller.inner), MAX_WAIT);
     rig.fake.hold(false);
     rig.settle();
-    assert!(
-        *lock(&rig.poller.inner.wake.woken),
-        "the end of a poll wakes"
-    );
+    assert!(rig.poller.inner.wake.is_woken(), "the end of a poll wakes");
     assert_eq!(
         rig.poller.next_due_ms(),
         Some(T0 + 3_600 * SEC + 60 * SEC),
@@ -2106,7 +2103,7 @@ fn a_wake_before_the_wait_is_not_lost() {
     rig.run_until(T0);
     let ends_at_once = |what: &str| {
         let start = Instant::now();
-        rig.poller.inner.wake.wait(WAIT);
+        rig.poller.inner.wake.wait(Some(WAIT));
         assert!(start.elapsed() < SOON, "{what}");
     };
     let wakes: [(&str, &dyn Fn()); 6] = [
@@ -2130,7 +2127,7 @@ fn a_wake_before_the_wait_is_not_lost() {
             Inner::turn(&rig.poller.inner) > Duration::from_secs(4),
             "{what}"
         );
-        assert!(!*lock(&rig.poller.inner.wake.woken), "{what}");
+        assert!(!rig.poller.inner.wake.is_woken(), "{what}");
         wake();
         ends_at_once(what);
     }

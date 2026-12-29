@@ -140,6 +140,18 @@ impl ConfigState {
         self.update(|c| c.ocr_pause = p)
     }
 
+    /// Ends the OCR pause. True when there was one.
+    pub fn end_ocr_pause(&self) -> Result<bool, String> {
+        match self.try_update(|c| {
+            c.ocr_pause = None;
+            Ok::<(), ()>(())
+        }) {
+            Ok((before, _)) => Ok(before.ocr_pause.is_some()),
+            Err(TryUpdateError::NotSaved(why)) => Err(why),
+            Err(TryUpdateError::Refused(())) => unreachable!("the change never refuses"),
+        }
+    }
+
     /// Clears a timed pause whose end came by `now_ms`. True when it cleared one; a pause set
     /// again meanwhile stays.
     pub fn clear_expired_pause(&self, now_ms: u64) -> Result<bool, String> {

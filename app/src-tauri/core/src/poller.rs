@@ -10,7 +10,7 @@
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::config::{self, AppConfig, ExistingSetup, Mode, SyncCheck, SyncMark};
@@ -25,6 +25,7 @@ use crate::status::{
 };
 use crate::supervisor::Clock;
 use crate::token::{Token, TokenStore, token_key};
+use crate::wake::Wake;
 
 /// The longest [`Poller::run`] sleeps. The due times are times of the wall clock, but the wait is
 /// not: on a Mac `Condvar::wait_timeout` gives its time to `pthread_cond_timedwait_relative_np`,
@@ -168,6 +169,9 @@ struct Inner {
     stopped: AtomicBool,
     /// Wakes [`Poller::run`]. Apart from the rest, so a [`Poller::waker`] holds nothing else.
     wake: Arc<Wake>,
+    /// This Mac's server listens since the last `/account` poll started: one more is due. Apart
+    /// from the rest for [`Poller::listens`], which holds only this and the wake.
+    listens: Arc<AtomicBool>,
     #[cfg(test)]
     hooks: Hooks,
 }
@@ -181,54 +185,8 @@ struct Hooks {
     run_over: AtomicBool,
     /// No time ends the sleep of `run`, only a wake.
     only_wakes: AtomicBool,
-    /// `run` sleeps, or a wake just ended that.
-    sleeps: AtomicBool,
     /// The calls of [`Poller::refresh`] that are through.
     refreshed: std::sync::atomic::AtomicUsize,
-}
-
-#[cfg(test)]
-impl Hooks {
-    fn before_the_sleep(&self, wait: Duration) -> Duration {
-        self.sleeps.store(true, Ordering::SeqCst);
-        if self.only_wakes.load(Ordering::SeqCst) {
-            Duration::MAX
-        } else {
-            wait
-        }
-    }
-}
-
-/// The sleep of [`Poller::run`]. A wake stays until the next [`clear`](Self::clear), so one that
-/// comes before the wait ends it at once. Who wakes changes what it is about first.
-#[derive(Default)]
-struct Wake {
-    woken: Mutex<bool>,
-    changed: Condvar,
-    /// This Mac's server listens since the last `/account` poll started: one more is due. Kept
-    /// here for [`Poller::listens`], which holds nothing else.
-    listens: AtomicBool,
-}
-
-impl Wake {
-    fn wake(&self) {
-        *lock(&self.woken) = true;
-        self.changed.notify_all();
-    }
-
-    fn clear(&self) {
-        *lock(&self.woken) = false;
-    }
-
-    /// Waits for `time`, or until it is woken.
-    fn wait(&self, time: Duration) {
-        let woken = lock(&self.woken);
-        drop(
-            self.changed
-                .wait_timeout_while(woken, time, |woken| !*woken)
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-    }
 }
 
 #[derive(Default)]
@@ -421,6 +379,7 @@ impl Poller {
                 checks: Mutex::new(None),
                 stopped: AtomicBool::new(false),
                 wake: Arc::default(),
+                listens: Arc::default(),
                 #[cfg(test)]
                 hooks: Hooks::default(),
             }),
@@ -443,11 +402,10 @@ impl Poller {
             if self.inner.hooks.end_run.load(Ordering::SeqCst) {
                 break;
             }
+            let wait = Some(wait);
             #[cfg(test)]
-            let wait = self.inner.hooks.before_the_sleep(wait);
+            let wait = wait.filter(|_| !self.inner.hooks.only_wakes.load(Ordering::SeqCst));
             self.inner.wake.wait(wait);
-            #[cfg(test)]
-            self.inner.hooks.sleeps.store(false, Ordering::SeqCst);
         }
         #[cfg(test)]
         self.inner.hooks.run_over.store(true, Ordering::SeqCst);
@@ -463,8 +421,7 @@ impl Poller {
     /// Wakes [`run`](Self::run) from outside: the config or an address of the server changed. It
     /// never blocks, takes no lock of the poller and does not keep the poller alive.
     pub fn waker(&self) -> impl Fn() + Send + Sync + 'static {
-        let wake = self.inner.wake.clone();
-        move || wake.wake()
+        self.inner.wake.waker()
     }
 
     /// Tells [`run`](Self::run) that this Mac's server listens now: `/account` is polled at once,
@@ -473,9 +430,9 @@ impl Poller {
     /// leaves it at the running one, and polls `pipeline status` too). Blocks and holds as
     /// little as a [`waker`](Self::waker).
     pub fn listens(&self) -> impl Fn() + Send + Sync + 'static {
-        let wake = self.inner.wake.clone();
+        let (listens, wake) = (self.inner.listens.clone(), self.inner.wake.clone());
         move || {
-            wake.listens.store(true, Ordering::SeqCst);
+            listens.store(true, Ordering::SeqCst);
             wake.wake();
         }
     }
@@ -564,9 +521,7 @@ impl Poller {
     /// wakes it and no time ends its sleep.
     #[cfg(test)]
     pub(crate) fn asleep(&self) -> bool {
-        self.idle()
-            && self.inner.hooks.sleeps.load(Ordering::SeqCst)
-            && !*lock(&self.inner.wake.woken)
+        self.idle() && self.inner.wake.sleeps().is_some()
     }
 
     /// Ends [`run`](Self::run) without a stop and waits until it is over: from then on only an
@@ -615,7 +570,7 @@ impl Inner {
                     .then(|| e.at_ms.saturating_add(EXISTING_EVERY_MS)),
                 _ => Some(AT_ONCE),
             };
-            let listens = self.wake.listens.load(Ordering::SeqCst);
+            let listens = self.listens.load(Ordering::SeqCst);
             let (pipeline, account) = state.next_polls(&key, &polls, listens);
             (pipeline, account, folder)
         };
@@ -647,7 +602,7 @@ impl Inner {
             let mut state = lock(&this.state);
             state.pipeline.follow(&key);
             state.account.follow(&key);
-            let listens = this.wake.listens.load(Ordering::SeqCst);
+            let listens = this.listens.load(Ordering::SeqCst);
             let (pipeline, account) = state.next_polls(&key, &polls, listens);
             let pipeline = pipeline.is_some_and(|at| now >= at);
             let account = account.is_some_and(|at| now >= at);
@@ -655,7 +610,7 @@ impl Inner {
             state.account.busy |= account;
             if account {
                 // This poll is sent after the server said so.
-                this.wake.listens.store(false, Ordering::SeqCst);
+                this.listens.store(false, Ordering::SeqCst);
             }
             // The data folder is looked at once per `pipeline status` call, and now and then
             // while there is no mode; never on each tick.

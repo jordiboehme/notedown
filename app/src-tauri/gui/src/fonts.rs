@@ -84,8 +84,8 @@ fn mac_fonts(ctx: &Context) -> Option<Arc<MacFonts>> {
 /// Finds the fonts of the Mac for the letters of `text` that IBM Plex does not have.
 ///
 /// A text shows its letters without this too, but then the search runs while the window is drawn.
-/// So call it where a text arrives, on the thread that fetched it. A text with very many new letters
-/// gets the first [`MOST_LETTERS`] of them, the others are looked up when they are drawn.
+/// So call it where a text arrives, on the thread that fetched it. Every letter
+/// that is new is looked up here, however many there are, and drawing can go on meanwhile.
 pub fn ensure(ctx: &Context, text: &str) {
     if text.is_ascii() {
         return;
@@ -96,7 +96,6 @@ pub fn ensure(ctx: &Context, text: &str) {
     let mut seen = HashSet::new();
     text.chars()
         .filter(|c| !in_plex(*c) && !is_unseen(*c) && seen.insert(*c) && !mac.knows(*c))
-        .take(MOST_LETTERS)
         .for_each(|c| {
             mac.find(c);
         });
@@ -112,9 +111,6 @@ pub fn loaded(ctx: &Context) -> Vec<String> {
     names.sort();
     names
 }
-
-/// So many new letters are looked up in one call of [`ensure`].
-const MOST_LETTERS: usize = 2000;
 
 /// Whether both IBM Plex Sans and IBM Plex Mono have the letter.
 fn in_plex(c: char) -> bool {
@@ -228,11 +224,15 @@ fn search(c: char, files: &mut HashMap<PathBuf, Blob>) -> Option<Face> {
     };
     // SAFETY: the range is inside the text.
     let named = unsafe { base.for_string(&text, range) };
-    face_with(&named, c, files).or_else(|| {
-        OTHERS
-            .iter()
-            .find_map(|name| face_with(&font_by_name(name), c, files))
-    })
+    let face = face_with(&named, c, files);
+    if face.is_some() || get_general_category(c) == GeneralCategory::Unassigned {
+        // What our table of Unicode does not know can be a new emoji. Then macOS names its font,
+        // and the others are older than the letter.
+        return face;
+    }
+    OTHERS
+        .iter()
+        .find_map(|name| face_with(&font_by_name(name), c, files))
 }
 
 /// The font `name`, or another one when the Mac does not have it.
@@ -321,6 +321,14 @@ mod tests {
         (ctx, mac)
     }
 
+    fn draw(ctx: &Context, text: &str) {
+        ctx.run_ui(Default::default(), |ui| {
+            ui.label(egui::RichText::new(text).font(crate::metrics::body()));
+        })
+        .textures_delta
+        .clear();
+    }
+
     /// CoreText needs most of a millisecond to say no, and a damaged text can have thousands.
     #[test]
     fn a_letter_that_can_have_no_font_is_not_looked_up() {
@@ -341,16 +349,50 @@ mod tests {
         assert!(context().1.find('\u{F8FF}').is_some());
     }
 
+    /// The thread that draws finds every answer ready, also for thousands of letters.
     #[test]
-    fn one_text_looks_up_only_so_many_letters() {
+    fn after_ensure_a_draw_looks_up_nothing() {
         let (ctx, mac) = context();
-        let long: String = ('\u{4E00}'..).take(MOST_LETTERS + 100).collect();
+        let long: String = ('\u{4E00}'..)
+            .take(3000)
+            .chain(('\u{40000}'..).take(500))
+            .collect();
         ensure(&ctx, &long);
-        assert_eq!(mac.lock().letters.len(), MOST_LETTERS);
-        // The first ones of the text, and what is known does not count.
-        assert!(mac.lock().letters.contains_key(&'\u{4E00}'));
-        ensure(&ctx, &long);
-        assert_eq!(mac.lock().letters.len(), MOST_LETTERS + 100);
+        assert!(long.chars().all(|c| mac.knows(c)));
+        let known = mac.lock().letters.len();
+        assert_eq!(known, 3500);
+        draw(&ctx, &long);
+        assert_eq!(mac.lock().letters.len(), known);
+    }
+
+    /// It may be an emoji that is newer than our table, so macOS is asked, but nobody else.
+    #[test]
+    fn a_letter_unicode_does_not_know_is_asked_for_once() {
+        let (_, mac) = context();
+        assert!(mac.find('\u{40000}').is_none());
+        let files = mac.lock().files.len();
+        assert!(files <= 1, "{files} fonts were opened");
+    }
+
+    /// Prints how long a text of 16,384 letters that no font has takes. Run it with `--release`.
+    #[test]
+    #[ignore = "a measurement, by hand"]
+    fn what_letters_without_a_font_cost() {
+        let (ctx, _) = context();
+        let long: String = ('\u{40000}'..).take(16_384).collect();
+        for (what, asks) in [
+            ("ensure", true),
+            ("first draw", false),
+            ("second draw", false),
+        ] {
+            let start = std::time::Instant::now();
+            if asks {
+                ensure(&ctx, &long);
+            } else {
+                draw(&ctx, &long);
+            }
+            println!("{what}: {:.1?}", start.elapsed());
+        }
     }
 
     #[test]

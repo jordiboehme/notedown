@@ -184,8 +184,8 @@ npm_notices() {
         echo
       done <<< "$files"
     else
-      if ! printf '%s\n' "$license" | grep -qE '^\(?(MIT|Apache-2\.0)( OR (MIT|Apache-2\.0))*\)?$' \
-        || ! printf '%s\n' "$license" | grep -qw MIT; then
+      if ! grep -qE '^\(?(MIT|Apache-2\.0)( OR (MIT|Apache-2\.0))*\)?$' <<<"$license" \
+        || ! grep -qw MIT <<<"$license"; then
         die "$name has no license file and its license $license does not offer MIT"
       fi
       copyright=""

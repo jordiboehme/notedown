@@ -1,0 +1,90 @@
+{
+  "practice": {
+    "rare": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "sentences": [
+      "The kids built a huge sandcastle at Zandvoort.",
+      "The ferry to Vancouver takes about 90 minutes."
+    ]
+  },
+  "status": {
+    "base": false,
+    "before": false,
+    "learning": false,
+    "look": {
+      "ask": [
+        {
+          "id": "a",
+          "note": "NOTE/Note/Diary.note",
+          "page": 1,
+          "strokes": [
+            [
+              [
+                1.5,
+                2.0
+              ],
+              [
+                3.0,
+                4.3
+              ]
+            ]
+          ],
+          "text": "a made-up line"
+        }
+      ],
+      "good": 5,
+      "landscape": 3,
+      "leftOut": 6,
+      "practice": 4,
+      "rare": "JQ",
+      "unreadable": 2,
+      "waiting": 1
+    },
+    "model": true,
+    "problem": null,
+    "stored": true
+  },
+  "statusBefore": {
+    "base": false,
+    "before": false,
+    "learning": false,
+    "look": null,
+    "model": false,
+    "problem": null,
+    "stored": false
+  },
+  "write": {
+    "hardToRead": true,
+    "strokes": [
+      [
+        [
+          0.050248185793558754,
+          0.006931780527035386
+        ],
+        [
+          0.08024818579355875,
+          0.036931780527035385
+        ]
+      ],
+      [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.03,
+          0.03
+        ]
+      ],
+      [
+        [
+          0.04167582094669342,
+          -0.18342947959899905
+        ],
+        [
+          0.04467152555783589,
+          -0.32433134317398066
+        ]
+      ]
+    ]
+  }
+}

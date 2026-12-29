@@ -1,0 +1,196 @@
+{
+  "appData": {
+    "appData": {
+      "digests": 1,
+      "dryRun": false,
+      "groups": 0,
+      "leftToDevice": [
+        "Note/y.note  never synced"
+      ],
+      "marks": 0,
+      "replaced": 0,
+      "skipped": [],
+      "withoutGroup": [
+        "42  Note/x.note  group g9"
+      ]
+    }
+  },
+  "appDataDryRun": {
+    "appData": {
+      "digests": 1,
+      "dryRun": true,
+      "groups": 0,
+      "leftToDevice": [
+        "Note/y.note  never synced"
+      ],
+      "marks": 0,
+      "replaced": 0,
+      "skipped": [],
+      "withoutGroup": [
+        "42  Note/x.note  group g9"
+      ]
+    }
+  },
+  "backup": {
+    "report": {
+      "bytes": 4,
+      "complete": true,
+      "date_warnings": 0,
+      "errors": [
+        {
+          "message": "the name contains / or NUL",
+          "path": "Note: \"b/c.note\""
+        }
+      ],
+      "files": 1,
+      "folders": {
+        "Note": {
+          "bytes": 4,
+          "files": 1
+        }
+      },
+      "stale": [
+        "Note/old.note"
+      ],
+      "time": "2026-10-01T12:34:00Z",
+      "url": "http://192.168.1.5:8089",
+      "warnings": []
+    }
+  },
+  "import": {
+    "imported": {
+      "bytes": 4,
+      "files": 1,
+      "foldersCreated": 8,
+      "replaced": 0
+    }
+  },
+  "importDryRunAgain": {
+    "dryRun": {
+      "bytes": 4,
+      "errors": [],
+      "files": 1,
+      "filesPresent": 1,
+      "folders": [
+        {
+          "bytes": 0,
+          "files": 0,
+          "folders": 0,
+          "source": "Document",
+          "target": "DOCUMENT/Document"
+        },
+        {
+          "bytes": 0,
+          "files": 0,
+          "folders": 0,
+          "source": "EXPORT",
+          "target": "EXPORT"
+        },
+        {
+          "bytes": 0,
+          "files": 0,
+          "folders": 0,
+          "source": "INBOX",
+          "target": "INBOX"
+        },
+        {
+          "bytes": 0,
+          "files": 0,
+          "folders": 0,
+          "source": "MyStyle",
+          "target": "NOTE/MyStyle"
+        },
+        {
+          "bytes": 4,
+          "files": 1,
+          "folders": 0,
+          "source": "Note",
+          "target": "NOTE/Note"
+        },
+        {
+          "bytes": 0,
+          "files": 0,
+          "folders": 0,
+          "source": "SCREENSHOT",
+          "target": "SCREENSHOT"
+        }
+      ],
+      "needsReplace": true,
+      "skipped": [
+        {
+          "path": "REMOVABLE0",
+          "reason": "SD card"
+        },
+        {
+          "path": "device.snbak",
+          "reason": "device backup file"
+        }
+      ]
+    }
+  },
+  "importDryRunWithErrors": {
+    "dryRun": {
+      "bytes": 4,
+      "errors": [
+        "Note/.hidden: a name starting with a dot cannot be stored"
+      ],
+      "files": 1,
+      "filesPresent": 0,
+      "folders": [
+        {
+          "bytes": 0,
+          "files": 0,
+          "folders": 0,
+          "source": "Document",
+          "target": "DOCUMENT/Document"
+        },
+        {
+          "bytes": 0,
+          "files": 0,
+          "folders": 0,
+          "source": "EXPORT",
+          "target": "EXPORT"
+        },
+        {
+          "bytes": 0,
+          "files": 0,
+          "folders": 0,
+          "source": "INBOX",
+          "target": "INBOX"
+        },
+        {
+          "bytes": 0,
+          "files": 0,
+          "folders": 0,
+          "source": "MyStyle",
+          "target": "NOTE/MyStyle"
+        },
+        {
+          "bytes": 4,
+          "files": 1,
+          "folders": 0,
+          "source": "Note",
+          "target": "NOTE/Note"
+        },
+        {
+          "bytes": 0,
+          "files": 0,
+          "folders": 0,
+          "source": "SCREENSHOT",
+          "target": "SCREENSHOT"
+        }
+      ],
+      "needsReplace": false,
+      "skipped": [
+        {
+          "path": "REMOVABLE0",
+          "reason": "SD card"
+        },
+        {
+          "path": "device.snbak",
+          "reason": "device backup file"
+        }
+      ]
+    }
+  }
+}

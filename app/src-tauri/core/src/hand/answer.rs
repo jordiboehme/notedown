@@ -197,6 +197,31 @@ mod tests {
         assert!(written.strokes[0].0 == [[0.5, 1.0], [2.0, 3.25]]);
     }
 
+    /// What the real program says of made-up data. The main workspace keeps the file up to date
+    /// (`crates/notedown/tests/app_answers.rs`). A look and a learning of the program are not in
+    /// it: they need the big base model.
+    #[test]
+    fn the_answers_of_the_real_program_are_read() {
+        let answers = include_str!("../../tests/answers/hand.json");
+        let mut answers: Value = serde_json::from_str(answers).unwrap();
+        let before = state(answers["statusBefore"].take()).info().ok().unwrap();
+        assert!(!before.model && !before.stored && before.look.is_none());
+        let status = state(answers["status"].take()).info().ok().unwrap();
+        assert!(!status.base && status.model && status.stored);
+        let look = status.look.unwrap();
+        assert_eq!((look.good, look.left_out), (5, 6));
+        assert_eq!((look.waiting, look.unreadable, look.landscape), (1, 2, 3));
+        assert_eq!(look.rare, "JQ");
+        assert_eq!(look.ask.len(), 1);
+        assert_eq!(look.ask[0].strokes.len(), 1);
+        assert_eq!(look.ask[0].strokes[0].0.len(), 2);
+        let practice = Practice::read(&answers["practice"]).ok().unwrap();
+        assert_eq!(practice.sentences.len(), 2);
+        let written = Written::read(&answers["write"]).ok().unwrap();
+        assert!(!written.strokes.is_empty());
+        assert!(written.strokes.iter().all(|stroke| !stroke.0.is_empty()));
+    }
+
     /// Also the two fields that can be `null`: without them the answer is not the known one.
     #[test]
     fn a_missing_field_is_an_error_without_the_answer() {

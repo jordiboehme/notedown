@@ -201,6 +201,61 @@ mod tests {
         );
     }
 
+    /// What the real program says of made-up data. The main workspace keeps the file up to date
+    /// (`crates/notedown/tests/app_answers.rs`).
+    #[test]
+    fn the_answers_of_the_real_program_are_read() {
+        let answers = include_str!("../../tests/answers/setup.json");
+        let answers: Value = serde_json::from_str(answers).unwrap();
+        let data = |name: &str, kind: JobKind| {
+            let last = answers[name].get(kind.final_key()).unwrap();
+            result(kind, last.clone()).data().unwrap()
+        };
+
+        let ResultData::Backup(backup) = data("backup", JobKind::Backup) else {
+            panic!("no backup");
+        };
+        assert_eq!(backup.errors.len(), 1);
+        assert_eq!(backup.errors[0].message, "the name contains / or NUL");
+        assert_eq!(backup.stale, ["Note/old.note"]);
+
+        let plan = |name| match data(name, JobKind::ImportDryRun) {
+            ResultData::ImportDryRun(plan) => plan,
+            other => panic!("{other:?}"),
+        };
+        let first = plan("importDryRunWithErrors");
+        assert_eq!(first.errors.len(), 1);
+        assert_eq!((first.files, first.files_present), (1, 0));
+        assert!(!first.needs_replace);
+        assert_eq!(first.folders.len(), 6);
+        assert_eq!(first.skipped[0].path, "REMOVABLE0");
+        assert_eq!(first.skipped[0].reason, "SD card");
+        let again = plan("importDryRunAgain");
+        assert_eq!((again.files_present, again.needs_replace), (1, true));
+        assert!(again.errors.is_empty());
+
+        assert_eq!(data("import", JobKind::Import), ResultData::Import);
+        let done = AppDataResult {
+            dry_run: false,
+            digests: 1,
+            groups: 0,
+            marks: 0,
+            left_to_device: 1,
+            without_group: 1,
+            skipped: 0,
+            replaced: 0,
+        };
+        let planned = AppDataResult {
+            dry_run: true,
+            ..done.clone()
+        };
+        assert_eq!(
+            data("appDataDryRun", JobKind::AppDataDryRun),
+            ResultData::AppDataDryRun(planned)
+        );
+        assert_eq!(data("appData", JobKind::AppData), ResultData::AppData(done));
+    }
+
     #[test]
     fn a_missing_field_is_an_error_without_the_answer() {
         for (kind, answer, fields) in [

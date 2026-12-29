@@ -72,8 +72,9 @@ pub fn end_expired_pause_with(
 }
 
 /// The longest time between two looks at a timed pause. Its end is a time of the wall clock, and
-/// the wait does not count the time the Mac sleeps: this long after the Mac woke or somebody set
-/// the clock, the watch looks again.
+/// the wait does not count the time the Mac sleeps. The app says when the Mac woke
+/// ([`AppCore::clock_moved`](crate::app::AppCore::clock_moved)); without that word, and after
+/// somebody set the clock, the watch looks again at most this long after it.
 pub const LOOK_EVERY: Duration = Duration::from_secs(30);
 
 /// The time to the next look at `pause`: to its end, at most [`LOOK_EVERY`]. Zero when the end

@@ -811,6 +811,53 @@ fn a_pause_set_later_wakes_the_watch() {
     assert_eq!(rig.called("pipeline --data").len(), 2);
 }
 
+/// The waits are real time: without the call each of these would come much later.
+#[test]
+fn a_moved_clock_ends_the_waits_whose_time_came() {
+    let rig = Rig::new();
+    std::fs::write(rig.path("ends"), "").unwrap();
+    let (now, clock) = hand_clock();
+    let started = rig.start_on(&rig.config(Mode::Local), clock);
+    let core = &started.core;
+    running_pid(core.processes.server());
+    let start = Instant::now();
+
+    // The pipeline fails six times: its waits are 1, 2, 4, 8, 16 and 32 seconds, 63 in all.
+    let mut last = 0;
+    for _ in 0..6 {
+        let mut until = 0;
+        assert!(wait_until(|| match core.processes.pipeline().state() {
+            ChildState::Backoff { until_ms, .. } if until_ms > last => {
+                until = until_ms;
+                true
+            }
+            _ => false,
+        }));
+        last = until;
+        now.store(until, Ordering::SeqCst);
+        core.clock_moved();
+    }
+    std::fs::remove_file(rig.path("ends")).unwrap();
+
+    // A pause is looked at twice a minute.
+    core.pause_ocr(PauseChoice::OneMinute).unwrap();
+    watch_sleeps(core, Some(Duration::from_secs(30)));
+    now.fetch_add(MIN, Ordering::SeqCst);
+    core.clock_moved();
+    watch_sleeps(core, None);
+    assert_eq!(core.config.current().ocr_pause, None);
+
+    // The poller sleeps for a minute.
+    core.poller.only_wakes();
+    assert!(wait_until(|| core.poller.asleep()));
+    let polls = rig.called("pipeline status").len();
+    now.fetch_add(MIN, Ordering::SeqCst);
+    core.clock_moved();
+    assert!(wait_until(|| rig.called("pipeline status").len() > polls));
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(25), "{took:?}");
+}
+
 /// Nothing wakes the watch here but the time.
 #[test]
 fn a_pause_ends_at_its_time_by_itself() {

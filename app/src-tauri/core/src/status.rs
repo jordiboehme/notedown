@@ -421,9 +421,9 @@ fn over(since: u64, limit: u64) -> u64 {
 /// Whether the status shows the pause `p` of the config. A pipeline that is not connected yet,
 /// or that another Notedown runs (the pause cannot stop it), says that instead. A timed pause
 /// shows while it holds, and also after its end while the pipeline is still stopped: the pause
-/// watch wakes at that end (after a sleep of the Mac at most
-/// [`LOOK_EVERY`](crate::pause_control::LOOK_EVERY) later), clears the pause and starts the
-/// pipeline, also when the clear cannot be saved. Until then the status says what the tray menu
+/// watch wakes at that end (at most [`LOOK_EVERY`](crate::pause_control::LOOK_EVERY) later when
+/// nobody told that the clock moved), clears the pause and starts the pipeline, also when the
+/// clear cannot be saved. Until then the status says what the tray menu
 /// says.
 fn pause_shows(p: &pause::OcrPause, pipeline: &ChildState, now_ms: u64) -> bool {
     if pause_follows_time(pipeline) {

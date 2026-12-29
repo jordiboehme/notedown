@@ -111,7 +111,7 @@ struct Inner {
     current: Mutex<ChildState>,
     changed: Condvar,
     /// The wait before a restart. Only the supervising thread sleeps on it. The time the Mac is
-    /// asleep does not count: after it the thread waits out what was left (60 seconds at most).
+    /// asleep does not count: [`ProcessSupervisor::clock_moved`] ends the wait after it.
     sleep: Wake,
     listeners: Mutex<Vec<Listener>>,
     /// Called with every stdout line, on the reader thread.
@@ -237,6 +237,11 @@ impl ProcessSupervisor {
         let mut s = lock(&self.inner.shared);
         s.generation += 1;
         self.inner.set(s, ChildState::NotConnected);
+    }
+
+    /// The clock moved without the wait for the restart: the wait looks at it again.
+    pub(crate) fn clock_moved(&self) {
+        self.inner.sleep.wake();
     }
 
     /// Does what [`process::plan`] decided for this child.

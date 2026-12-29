@@ -310,6 +310,17 @@ impl AppCore {
         self.notes.set_visible(panel || library);
     }
 
+    /// The Mac woke, or somebody set its clock: what waits for a time of the clock looks at it
+    /// again now, as the waits do not count the time the Mac is asleep. These are the restart of
+    /// a child that failed, the end of an OCR pause, the next poll and a notice that waits. The
+    /// UI calls it when the system says so. It only wakes threads and never blocks.
+    pub fn clock_moved(&self) {
+        self.processes.clock_moved();
+        self.ending.pause.wake();
+        self.poller.clock_moved();
+        self.notifier.clock_moved();
+    }
+
     /// Stops both children, the model download, the handwriting step and the setup's backup or
     /// import for good, all at once. It returns when they are gone, and waits for no thread and
     /// no sink. Safe from any thread: a call during another one waits for the children too, a

@@ -185,6 +185,13 @@ impl Processes {
         }
     }
 
+    /// The Mac woke or its clock was set: a child that waits for its restart looks at the clock
+    /// again.
+    pub(crate) fn clock_moved(&self) {
+        self.server.clock_moved();
+        self.pipeline.clock_moved();
+    }
+
     /// Whether another Notedown does the job of one of the children.
     pub fn is_outside(&self) -> bool {
         [&self.server, &self.pipeline]

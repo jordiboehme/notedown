@@ -30,8 +30,9 @@ use crate::wake::Wake;
 /// The longest [`Poller::run`] sleeps. The due times are times of the wall clock, but the wait is
 /// not: on a Mac `Condvar::wait_timeout` gives its time to `pthread_cond_timedwait_relative_np`,
 /// and the kernel measures it on the clock of `Instant` (`mach_absolute_time`). That clock stands
-/// still while the Mac sleeps, and nobody can set it. So the poller looks at the wall clock again
-/// at most this long after the Mac woke or the clock was set. A clock that was set back still
+/// still while the Mac sleeps, and nobody can set it. The app says when the Mac woke
+/// ([`AppCore::clock_moved`](crate::app::AppCore::clock_moved)); without that word, and after
+/// somebody set the clock, the poller looks at the wall clock again at most this long after it. A clock that was set back still
 /// moves the polls away by as much.
 pub const MAX_WAIT: Duration = Duration::from_secs(60);
 
@@ -413,6 +414,11 @@ impl Poller {
     #[cfg(test)]
     pub(crate) fn next_due_ms(&self) -> Option<u64> {
         self.inner.next_due_ms((self.inner.clock)())
+    }
+
+    /// The Mac woke or its clock was set: [`run`](Self::run) looks again what is due.
+    pub(crate) fn clock_moved(&self) {
+        self.inner.wake.wake();
     }
 
     /// Wakes [`run`](Self::run) from outside: the config or an address of the server changed. It

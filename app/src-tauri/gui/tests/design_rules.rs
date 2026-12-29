@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 /// any more fails the test.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
+        "local_time.rs",
+        "const SECOND: f64 = 1000.0",
+        "milliseconds, not a size",
+    ),
+    (
         "theme.rs",
         "const SECOND: f32 = 0.82",
         "a share of a colour, not a size",

@@ -1,10 +1,13 @@
 //! The windows of Notedown in egui. This crate only draws and asks. What the app knows and does
-//! belongs to `notedown-app-core`.
+//! belongs to `notedown-app-core`, and which words and buttons a window has to
+//! `notedown-app-model`.
 
 pub mod fonts;
 pub mod icons;
+pub mod local_time;
 pub mod metrics;
 mod motion;
+pub mod panel;
 pub mod theme;
 pub mod widgets;
 

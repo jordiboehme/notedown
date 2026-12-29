@@ -17,6 +17,7 @@ mod button;
 mod code_box;
 mod field;
 mod focus;
+mod note_rows;
 mod password;
 mod picker;
 mod progress;
@@ -38,8 +39,9 @@ use egui::{
 pub use button::{Button, Kind, button, icon_button, link};
 pub use code_box::{code_box, notes_box};
 pub use field::{TextField, entered, labelled, text_field};
-pub(crate) use focus::install;
 pub use focus::name_clashes;
+pub(crate) use focus::{escape, install};
+pub use note_rows::{NoteLine, note_rows};
 pub use password::{Secret, password_field};
 pub use picker::{drop_down, icon_menu_button, menu_button, segmented};
 pub use progress::progress;

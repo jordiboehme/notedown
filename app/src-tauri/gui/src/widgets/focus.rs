@@ -209,7 +209,7 @@ pub(super) fn escape_in_page(ui: &Ui, id: Id) -> bool {
 
 /// Takes Escape. egui takes the focus away for that key. It stays where it was here, because the
 /// caller may keep the dialog and ask first. A held key closes one thing, not all of them.
-pub(super) fn escape(ctx: &Context) -> bool {
+pub(crate) fn escape(ctx: &Context) -> bool {
     let pressed = ctx.input(|input| key_goes_down(input, Key::Escape));
     if take_key(ctx, Key::Escape)
         && let Some(last) = with(ctx, |window| window.last)

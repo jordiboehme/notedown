@@ -280,7 +280,7 @@ fn rows(
 }
 
 /// Where the arrows, Home and End lead from the entry `at`.
-fn step(ctx: &egui::Context, at: usize, count: usize) -> Option<usize> {
+pub(super) fn step(ctx: &egui::Context, at: usize, count: usize) -> Option<usize> {
     let last = count.checked_sub(1)?;
     let mut to = at;
     for key in keys(ctx) {

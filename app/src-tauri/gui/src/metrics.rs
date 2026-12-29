@@ -67,6 +67,14 @@ pub const INDENT: f32 = SPACE_16;
 pub const START_SIZE: Vec2 = vec2(940.0, 150.0);
 /// The width of the small window under the menu bar icon.
 pub const PANEL_W: f32 = 340.0;
+/// The least height of the small window.
+pub const PANEL_MIN_H: f32 = 60.0;
+/// From the left edge of the small window to its words. The mark of a state stands before them.
+pub const PANEL_TEXT_X: f32 = 34.0;
+/// The part at the foot of the small window.
+pub const PANEL_FOOT: f32 = 52.0;
+/// What stays of the new notes while they scroll. With less room all above the foot scrolls.
+pub const PANEL_NOTES_MIN: f32 = 120.0;
 /// The library when it opens for the first time, and its smallest size.
 pub const LIBRARY_SIZE: Vec2 = vec2(1180.0, 760.0);
 pub const LIBRARY_MIN: Vec2 = vec2(880.0, 560.0);

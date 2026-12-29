@@ -125,6 +125,19 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   is a problem, an empty ring is off.
 - A progress without a known share is three still dots.
 
+## The small window
+
+- It is 340 points wide and as high as its content. The width stays, whatever it says.
+- On top stands what needs you, then what goes on, then small and quiet what is only good to know.
+  When all is well it says so in one line.
+- It has one main button: the one that helps, or Open Library when nothing is wrong. That button has
+  the focus when the window opens.
+- A line shows at most four rows of an error. The tooltip has all of it.
+- When the screen is too low the new notes scroll and what needs you stays. The foot always stays.
+- The title of a problem is a sentence that says what is wrong. The reason stands below it.
+- A note has its title and time, below them the folder and the first words in `muted`, with a middle
+  dot between the lines. The folder Note is left out. The tooltip has the whole path.
+
 ## Motion
 
 Short and rare: a tenth of a second when a control changes. No blinking text cursor and nothing that

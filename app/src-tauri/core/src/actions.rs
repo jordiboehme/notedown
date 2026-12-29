@@ -112,6 +112,10 @@ impl AppCore {
 
     /// Starts one child that waits after a failure, or gave up because another Notedown did its
     /// job (Try Again). The other child runs on.
+    ///
+    /// It blocks: it waits for a start or a stop in work and for the old child to end, so never
+    /// call it on the thread that draws. `Ok` also comes when there was nothing to do, for example
+    /// because the child runs again already: show the state, not this answer.
     pub fn try_again(&self, kind: ChildKind) -> Result<(), String> {
         let _server = self.jobs.use_server()?;
         self.processes

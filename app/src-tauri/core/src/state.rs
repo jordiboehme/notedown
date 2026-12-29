@@ -124,7 +124,7 @@ impl ConfigState {
     }
 
     /// The user read that the config was reset (OK): the note goes away. Without a reset it does
-    /// nothing.
+    /// nothing. It blocks: it writes the file, so never call it on the thread that draws.
     pub fn dismiss_reset(&self) -> Result<(), String> {
         // The save clears the mark, and it replaces a broken file that could not be set aside.
         match self.try_update(|_| if self.was_reset() { Ok(()) } else { Err(()) }) {

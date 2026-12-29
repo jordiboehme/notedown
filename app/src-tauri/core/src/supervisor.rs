@@ -110,7 +110,8 @@ struct Inner {
     /// waits for the listeners.
     current: Mutex<ChildState>,
     changed: Condvar,
-    /// The wait before a restart. Only the supervising thread sleeps on it.
+    /// The wait before a restart. Only the supervising thread sleeps on it. The time the Mac is
+    /// asleep does not count: after it the thread waits out what was left (60 seconds at most).
     sleep: Wake,
     listeners: Mutex<Vec<Listener>>,
     /// Called with every stdout line, on the reader thread.

@@ -2244,13 +2244,32 @@ fn a_server_that_starts_again_and_again_is_asked_once_per_start() {
     assert_eq!(rig.calls(), (1, 11), "no loop after the last start");
 }
 
+/// The first setup: the server starts before it has an account.
 #[test]
-fn a_server_that_listens_is_not_asked_without_a_login() {
+fn a_server_that_listens_is_asked_without_an_account_too() {
     let rig = Rig::local();
     *lock(&rig.fake.account_answer) = silent();
     rig.run_until(T0);
+    let line = || rig.poller.status().device.line;
+    assert_eq!(line().as_deref(), Some("The server does not answer"));
+    *lock(&rig.fake.account_answer) = Some(AccountAnswer::Refused);
     rig.poller.listens()();
-    let ticks = rig.run_until(T0 + 30 * SEC);
-    assert!(ticks <= 2, "{ticks}");
-    assert_eq!(rig.calls(), (1, 1));
+    rig.run_until(T0);
+    assert_eq!(line().as_deref(), Some("Not logged in yet"));
+    assert_eq!(rig.calls(), (1, 2));
+}
+
+/// The line is of this Mac's server: without a mode, or with the server on another machine,
+/// it asks nobody.
+#[test]
+fn a_server_that_listens_is_not_asked_without_its_place() {
+    for (config, calls) in [(AppConfig::default(), (0, 0)), (remote_config(), (1, 1))] {
+        let rig = Rig::new(config);
+        rig.run_until(T0);
+        assert_eq!(rig.calls(), calls);
+        rig.poller.listens()();
+        let ticks = rig.run_until(T0 + 10 * SEC);
+        assert!(ticks <= 2, "{ticks}");
+        assert_eq!(rig.calls(), calls);
+    }
 }

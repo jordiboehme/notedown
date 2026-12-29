@@ -340,14 +340,14 @@ struct Polls {
     pipeline: bool,
     /// The REST base of `/account`.
     account: Option<String>,
-    /// The config names an account.
-    login: bool,
+    /// The server is this Mac's own, the one [`Poller::listens`] is about.
+    own_server: bool,
 }
 
 impl State {
     /// When the next `pipeline status` and the next `/account` are due. The queue and the
-    /// visibility of this moment give the cadence. A server that `listens` now is asked for the
-    /// account of a login at once.
+    /// visibility of this moment give the cadence. This Mac's server is asked at once when
+    /// it `listens` now.
     fn next_polls(&self, key: &Key, polls: &Polls, listens: bool) -> (Option<u64>, Option<u64>) {
         let queue = queue_not_empty(self.pipeline.of(key));
         let pipeline = pipeline_every(self.visible, queue);
@@ -361,7 +361,13 @@ impl State {
                 .account
                 .as_ref()
                 .and_then(|_| self.account.next_ms(key, account))
-                .map(|at| if listens && polls.login { AT_ONCE } else { at }),
+                .map(|at| {
+                    if listens && polls.own_server {
+                        AT_ONCE
+                    } else {
+                        at
+                    }
+                }),
         )
     }
 }
@@ -436,10 +442,11 @@ impl Poller {
         move || wake.wake()
     }
 
-    /// Tells [`run`](Self::run) that this Mac's server listens now: with a login, `/account` is
-    /// polled at once. While such a poll runs, one more follows after it, as the running one may
-    /// have been sent too early ([`poll_now`](Self::poll_now) leaves it at the running one, and
-    /// polls `pipeline status` too). Blocks and holds as little as a [`waker`](Self::waker).
+    /// Tells [`run`](Self::run) that this Mac's server listens now: `/account` is polled at once,
+    /// also without an account, but only in Local mode. While such a poll runs, one more follows
+    /// after it, as the running one may have been sent too early ([`poll_now`](Self::poll_now)
+    /// leaves it at the running one, and polls `pipeline status` too). Blocks and holds as
+    /// little as a [`waker`](Self::waker).
     pub fn listens(&self) -> impl Fn() + Send + Sync + 'static {
         let wake = self.inner.wake.clone();
         move || {
@@ -575,7 +582,7 @@ impl Inner {
         Polls {
             pipeline,
             account: rest_base(&inputs.config, &inputs.serve_info).filter(|_| pipeline),
-            login: token_key(&inputs.config).is_some(),
+            own_server: inputs.config.mode == Mode::Local,
         }
     }
 

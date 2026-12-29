@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Measure what a running Mac app costs while nobody uses it: its CPU time with that of the helper
-# programs it started and that ended meanwhile, its wakeups and its memory footprint.
-# It starts and stops nothing. Helper programs that still run (the server and the pipeline of
-# Notedown) are not in the numbers: measure each with its own pid.
+# Measure what a running Mac app costs while nobody uses it: its CPU time, its wakeups and, at the
+# end, its memory footprint.
+# The CPU time also has the helper programs that ended meanwhile, each with all the time it used,
+# also from before the measurement. The wakeups and the footprint are those of the app alone.
+# Helper programs that still run (the server and the pipeline of Notedown) are in no number:
+# measure each with its own pid. The script starts and stops nothing.
 # Usage: scripts/app-idle.sh <pid> [seconds]   (600 seconds without a number, 10 for a quick look)
 set -euo pipefail
 
@@ -76,7 +78,7 @@ def read(gone):
     return info
 
 
-ended = f"process {pid} ended during the measurement"
+ended = f"process {pid} ended during the measurement, so there are no numbers"
 first = read(f"there is no process {pid}")
 start = time.monotonic()
 while True:

@@ -1,0 +1,282 @@
+//! Where a typed password ends up: nowhere but in the field.
+//!
+//! An allocator of our own looks at every piece of memory that is given back while a password is
+//! typed, pasted, changed, taken and dropped. Overwritten memory does not have it any more.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
+use egui::{Event, FullOutput, ImeEvent, Key, Modifiers, OutputCommand, RawInput, TextEdit};
+use notedown_gui::theme;
+use notedown_gui::widgets::{Secret, password_field, text_field};
+
+/// The password starts with these letters, and no other text in here has them. Typed letter by
+/// letter, all of them are there after four keys.
+const START: &str = "z9Q#";
+const PASSWORD: &str = "z9Q#müde Katze";
+
+struct Watch;
+
+thread_local! {
+    static WATCHING: Cell<bool> = const { Cell::new(false) };
+    static FOUND: Cell<usize> = const { Cell::new(0) };
+}
+
+fn holds_start(memory: &[u8]) -> bool {
+    let letters: Vec<u8> = START
+        .chars()
+        .flat_map(|c| (c as u32).to_le_bytes())
+        .collect();
+    let has = |part: &[u8]| memory.windows(part.len()).any(|window| window == part);
+    has(START.as_bytes()) || has(&letters)
+}
+
+// SAFETY: everything goes to the allocator of the system. The memory is only read before it is
+// given back, while it still belongs to us.
+unsafe impl GlobalAlloc for Watch {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // Zeroed, so that every byte can be read later.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
+        if WATCHING.try_with(|watching| watching.replace(false)) == Ok(true) {
+            let bytes = unsafe { std::slice::from_raw_parts(memory, layout.size()) };
+            if holds_start(bytes) {
+                FOUND.with(|found| found.set(found.get() + 1));
+            }
+            WATCHING.with(|watching| watching.set(true));
+        }
+        unsafe { System.dealloc(memory, layout) }
+    }
+}
+
+#[global_allocator]
+static WATCH: Watch = Watch;
+
+struct Window {
+    ctx: egui::Context,
+    secret: Secret,
+    email: String,
+    id: egui::Id,
+}
+
+impl Window {
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut window = Self {
+            ctx,
+            secret: Secret::default(),
+            email: String::new(),
+            id: egui::Id::NULL,
+        };
+        window.frame(vec![]);
+        window.frame(vec![]);
+        window
+            .ctx
+            .memory_mut(|memory| memory.request_focus(window.id));
+        window.frame(vec![]);
+        window
+    }
+
+    /// One frame with these events, watched. Checks everything egui gives out and keeps.
+    fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+        let input = RawInput {
+            events,
+            ..Default::default()
+        };
+        WATCHING.set(true);
+        let mut output = self.ctx.run_ui(input, |ui| {
+            text_field(ui, "E-mail", &mut self.email);
+            self.id = password_field(ui, "Password", &mut self.secret).id;
+        });
+        WATCHING.set(false);
+        assert_eq!(FOUND.take(), 0, "given back without being overwritten");
+        // Nobody draws here.
+        output.textures_delta.clear();
+
+        let state = TextEdit::load_state(&self.ctx, self.id);
+        let kept = state.map(|state| {
+            let now = (state.cursor.char_range().unwrap_or_default(), String::new());
+            let mut history = state.undoer();
+            history.undo(&now).cloned()
+        });
+        let given = &output.platform_output;
+        let seen = format!(
+            "{:?} {:?} {:?} {:?} {kept:?} {:?}",
+            given.commands,
+            given.events,
+            given.accesskit_update,
+            self.ctx.input(Clone::clone),
+            self.secret,
+        );
+        assert!(!holds_start(seen.as_bytes()), "{seen}");
+        output
+    }
+
+    fn text(&mut self, text: &str) {
+        self.frame(vec![Event::Text(text.to_owned())]);
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]);
+    }
+
+    /// Takes the password, which is watched too, and gives it as text.
+    fn take(&mut self) -> String {
+        WATCHING.set(true);
+        let password = self.secret.take();
+        WATCHING.set(false);
+        assert_eq!(FOUND.take(), 0, "a copy was left behind");
+        assert!(self.secret.is_empty());
+        password.one_line().unwrap_or_default().to_owned()
+    }
+}
+
+#[test]
+fn the_watch_finds_what_was_not_overwritten() {
+    WATCHING.set(true);
+    drop(PASSWORD.to_owned());
+    drop(PASSWORD.chars().collect::<Vec<char>>());
+    WATCHING.set(false);
+    assert!(FOUND.take() >= 2);
+}
+
+#[test]
+fn a_typed_password_leaves_no_copy_behind() {
+    let mut window = Window::new();
+    for letter in PASSWORD.chars() {
+        window.text(&letter.to_string());
+    }
+    // Some frames later nothing is there either.
+    window.frame(vec![]);
+    assert_eq!(window.take(), PASSWORD);
+    assert!(window.email.is_empty());
+}
+
+#[test]
+fn all_ways_into_the_field_are_closed() {
+    let ways = [
+        Event::Paste(format!("{PASSWORD}\r\n")),
+        Event::Ime(ImeEvent::Commit(PASSWORD.to_owned())),
+        Event::Text(PASSWORD.to_owned()),
+    ];
+    for way in ways {
+        let mut window = Window::new();
+        window.frame(vec![way.clone()]);
+        window.frame(vec![]);
+        assert_eq!(window.take(), PASSWORD, "{way:?}");
+    }
+
+    let mut window = Window::new();
+    window.ctx.memory_mut(|memory| memory.stop_text_input());
+    window.frame(vec![]);
+    window.frame(vec![Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_tree: TreeId::ROOT,
+        target_node: window.id.accesskit_id(),
+        data: Some(ActionData::Value(PASSWORD.into())),
+    })]);
+    window.frame(vec![]);
+    assert_eq!(window.take(), PASSWORD, "VoiceOver");
+}
+
+#[test]
+fn an_input_method_can_change_its_mind() {
+    let mut window = Window::new();
+    window.text(START);
+    for text in ["´", "é"] {
+        window.frame(vec![Event::Ime(ImeEvent::Preedit {
+            text: text.to_owned(),
+            active_range_chars: None,
+        })]);
+    }
+    window.frame(vec![Event::Ime(ImeEvent::Commit("è".to_owned()))]);
+    assert_eq!(window.take(), format!("{START}è"));
+}
+
+#[test]
+fn the_text_can_be_changed_like_any_other() {
+    let mut window = Window::new();
+    // Letters and keys in one frame keep their order.
+    let key = |key| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    window.frame(vec![
+        Event::Text("z9".to_owned()),
+        Event::Text("X".to_owned()),
+        key(Key::Backspace),
+        Event::Text("Q#ü".to_owned()),
+        key(Key::ArrowLeft),
+        Event::Text("日".to_owned()),
+    ]);
+    window.key(Key::Home, Modifiers::NONE);
+    window.key(Key::ArrowRight, Modifiers::SHIFT);
+    window.text("Z");
+    assert_eq!(window.take(), "Z9Q#日ü");
+    window.text("new");
+    assert_eq!(window.take(), "new");
+}
+
+#[test]
+fn nothing_can_be_copied_and_undo_brings_nothing_back() {
+    let mut window = Window::new();
+    window.text(PASSWORD);
+    window.key(Key::A, Modifiers::COMMAND);
+    for event in [Event::Copy, Event::Cut] {
+        let output = window.frame(vec![event]);
+        let commands = &output.platform_output.commands;
+        let copies = commands
+            .iter()
+            .any(|command| matches!(command, OutputCommand::CopyText(_)));
+        assert!(!copies);
+    }
+    assert!(window.secret.is_empty(), "Cut deletes");
+    window.key(Key::Z, Modifiers::COMMAND);
+    assert!(window.secret.is_empty());
+    window.text(PASSWORD);
+    window.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(window.take(), PASSWORD);
+}
+
+#[test]
+fn a_field_that_goes_away_or_is_emptied_is_overwritten() {
+    for empty in [Secret::clear, |secret: &mut Secret| {
+        *secret = Secret::default()
+    }] {
+        let mut window = Window::new();
+        window.text(PASSWORD);
+        WATCHING.set(true);
+        empty(&mut window.secret);
+        WATCHING.set(false);
+        assert_eq!(FOUND.take(), 0);
+        assert!(window.secret.is_empty());
+    }
+}
+
+#[test]
+fn the_accessibility_tree_has_only_dots() {
+    let mut window = Window::new();
+    window.text(PASSWORD);
+    let output = window.frame(vec![]);
+    let update = output.platform_output.accesskit_update.unwrap();
+    let id = window.id.accesskit_id();
+    let (_, node) = update.nodes.iter().find(|(node, _)| *node == id).unwrap();
+    assert_eq!(node.role(), egui::accesskit::Role::PasswordInput);
+    assert_eq!(node.label(), Some("Password"));
+    let dots = "\u{2022}".repeat(PASSWORD.chars().count());
+    assert_eq!(node.value(), Some(dots.as_str()));
+}

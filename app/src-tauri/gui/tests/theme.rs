@@ -124,6 +124,15 @@ fn every_text_can_be_read_on_every_ground_it_stands_on() {
             ("second text on tint", p.second_on_tint(), p.tint),
             ("background on ink", p.background, p.ink),
             ("second text on ink", p.second_on_ink(), p.ink),
+            ("background on ink, pointer", p.background, p.ink_hover()),
+            ("background on ink, pressed", p.background, p.ink_pressed()),
+            ("background on bad", p.background, p.bad),
+            ("ink on tint, pressed", p.ink, p.tint_pressed()),
+            (
+                "second text on tint, pressed",
+                p.second_on_tint(),
+                p.tint_pressed(),
+            ),
             ("ink on side", p.ink, p.side),
             ("muted on side", p.muted, p.side),
         ];

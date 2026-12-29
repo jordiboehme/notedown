@@ -16,9 +16,12 @@ name = "notedown-gui"
 path = "src/main.rs"
 
 [dependencies]
+# What the app knows and does. The password of a field goes into its type.
+notedown-app-core = { path = "../core" }
 # glow draws the windows, accesskit talks to VoiceOver. Everything else of the defaults is off:
 # wgpu, x11 and wayland are not needed on a Mac, and egui's own fonts bring other licences.
-eframe = { version = "=0.38.1", default-features = false, features = ["glow", "accesskit"] }
+# clipboard is for Cut, Copy and Paste.
+eframe = { version = "=0.38.1", default-features = false, features = ["glow", "accesskit", "clipboard"] }
 egui = { version = "=0.38.1", default-features = false }
 # The text part of egui. color_fonts draws the emoji of the Mac, which are pictures: without it
 # they would be boxes.
@@ -29,6 +32,8 @@ resvg = { version = "=0.51.0", default-features = false }
 skrifa = { version = "=0.49.0", default-features = false, features = ["std"] }
 # Tells marks and invisible characters from letters. The one egui uses.
 unicode-general-category = "=1.1.0"
+# Overwrites a password in memory.
+zeroize = "=1.9.2"
 # Maps the big font files of macOS instead of reading them into memory.
 memmap2 = "=0.9.12"
 # Asks macOS which font has a letter.

@@ -59,6 +59,18 @@ pub fn compare(name: &str, size: Vec2, mut draw: impl FnMut(&mut Ui)) {
     }
 }
 
+/// Draws a window for each state of a control and puts them into one picture. `cells` has the place
+/// of the left top corner of each window, in points.
+pub fn montage(size: Vec2, cells: &mut [(egui::Pos2, Harness<'_>)]) -> RgbaImage {
+    let mut whole = RgbaImage::new((size.x * 2.0) as u32, (size.y * 2.0) as u32);
+    for (at, window) in cells {
+        let part = window.render().expect("the window draws");
+        let place = (*at * 2.0).round();
+        image::imageops::replace(&mut whole, &part, place.x as i64, place.y as i64);
+    }
+    whole
+}
+
 struct Texture {
     size: [usize; 2],
     pixels: Vec<Color32>,

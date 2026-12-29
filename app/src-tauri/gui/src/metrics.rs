@@ -36,6 +36,28 @@ pub const CARD: f32 = 96.0;
 pub const SETTING_ROW: f32 = 76.0;
 /// A button, a field, a drop-down.
 pub const CONTROL: f32 = 28.0;
+/// The room left and right of the text on a button.
+pub const BUTTON_PAD: f32 = 18.0;
+/// The room left and right of the text in a field, a drop-down and a menu.
+pub const FIELD_PAD: f32 = 10.0;
+/// A text field.
+pub const FIELD_W: f32 = 240.0;
+/// A switch, and the radius of its knob.
+pub const SWITCH: Vec2 = vec2(40.0, 22.0);
+pub const SWITCH_KNOB: f32 = 8.0;
+/// The box of a tick box.
+pub const TICK: f32 = 15.0;
+/// The bar of a progress.
+pub const PROGRESS: Vec2 = vec2(120.0, 6.0);
+/// The most height of a menu and of a box with code or a log. More of it scrolls.
+pub const MENU_MAX_H: f32 = 320.0;
+pub const CODE_MAX_H: f32 = 240.0;
+/// The share of a row that its control can take.
+pub const CONTROL_SHARE: f32 = 0.6;
+/// The least width of the text of a row. With less, the control goes below the text.
+pub const ROW_TEXT_MIN: f32 = 200.0;
+/// The width of a question or a form on top of a window, when the window has the room.
+pub const SHEET_W: f32 = 420.0;
 /// How far a folder is moved to the right for each folder above it.
 pub const INDENT: f32 = SPACE_16;
 
@@ -65,10 +87,14 @@ pub const FOOT_BAR: f32 = 48.0;
 pub const LINE: f32 = 1.0;
 /// The mark around what has the keyboard focus.
 pub const FOCUS_LINE: f32 = 2.0;
+/// The room between a control and the mark of the focus around it.
+pub const FOCUS_GAP: f32 = SPACE_2;
 /// The bar that shows where the next letter goes.
 pub const TEXT_CURSOR: f32 = 1.5;
 /// The corners of a control and of a row.
 pub const RADIUS: u8 = 6;
+/// The corners of what stands inside a control: the chosen part of a choice, a tick box.
+pub const RADIUS_INNER: u8 = 4;
 /// The corners of a window and of a menu that Notedown draws itself.
 pub const RADIUS_WINDOW: u8 = 12;
 /// The corners of a page.
@@ -85,11 +111,15 @@ pub const ICON: f32 = 16.0;
 pub const ICON_SMALL: f32 = 12.0;
 /// The dot of a state.
 pub const DOT: f32 = 8.0;
+/// The line of a mark that is not filled.
+pub const MARK_LINE: f32 = 1.5;
 
 // Motion
 
 /// How long a change of a control takes, in seconds.
 pub const MOTION: f32 = 0.1;
+/// How long a copy button says that the text was copied, in seconds.
+pub const COPIED: f64 = 1.5;
 
 // Text
 

@@ -6,6 +6,7 @@ pub mod icons;
 pub mod metrics;
 mod motion;
 pub mod theme;
+pub mod widgets;
 
 /// The app. For now one window with nothing but its name and all icons.
 pub struct App;

@@ -86,8 +86,33 @@ when no font on the Mac has the letter.
 ## Icons
 
 [Lucide](https://lucide.dev), in one colour. They are 16 points in rows and 12 points for the small
-arrows. An icon without a word beside it is a control with a name for VoiceOver and a tooltip. Menus
-and file dialogs come from macOS.
+arrows. An icon without a word beside it is a control with a name for VoiceOver and a tooltip. The menu
+bar and file dialogs come from macOS.
+
+## Controls
+
+Every window uses the controls in `app/src-tauri/gui/src/widgets`.
+
+| State | Look |
+|---|---|
+| At rest | A plain control has the ground `field` and an edge. The main button is filled with `ink` |
+| Pointer on it | The ground is `tint`, the main button is a little weaker than `ink` |
+| Pressed | One more step of the same |
+| Keyboard focus | A ring of ink, 2 points away from the control |
+| Off | No ground, an edge in `rule`, text in `muted` |
+| Busy | The ground is `tint` without an edge, and the text says what is going on. It keeps the focus |
+
+- A button after which something is gone has an edge in `bad` and its text in `ink`. Under the pointer
+  it is filled with `bad`. It is never the first one to have the focus.
+- Tab goes to every control, Space and Return press it. In a list and in a choice the arrows move.
+  Escape closes what is on top, one thing at a time. The focus goes back to where it was.
+- A question has one safe answer. It has the focus first, and Escape gives it.
+- What is selected in a list is filled with `ink`. Selected text is on `tint`, one step stronger.
+- A control is at least 24 points high and wide. A text that does not fit ends in "..." and the
+  tooltip has all of it. In a narrow window the control of a setting goes below its text.
+- Each state has a shape of its own: a full dot is fine, a ring that is half full waits, a triangle
+  is a problem, an empty ring is off.
+- A progress without a known share is three still dots.
 
 ## Motion
 

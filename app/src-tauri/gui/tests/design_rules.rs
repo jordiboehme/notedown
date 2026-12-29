@@ -11,6 +11,27 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "const SECOND: f32 = 0.82",
         "a share of a colour, not a size",
     ),
+    ("theme.rs", "const HOVER: f32 = 0.14", "a share of a colour"),
+    (
+        "theme.rs",
+        "const PRESSED: f32 = 0.24",
+        "a share of a colour",
+    ),
+    (
+        "theme.rs",
+        "disabled_alpha = 1.0",
+        "a share, all of the colour",
+    ),
+    (
+        "widgets/progress.rs",
+        "const WHOLE: f32 = 1.0",
+        "a share, not a size",
+    ),
+    (
+        "widgets/progress.rs",
+        "const PERCENT: f32 = 100.0",
+        "a share, not a size",
+    ),
     (
         "icons.rs",
         "pos2(1.0, 1.0)",

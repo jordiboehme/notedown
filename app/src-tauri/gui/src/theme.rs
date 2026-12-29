@@ -78,6 +78,10 @@ const fn rgb(hex: u32) -> Color32 {
 /// The share of the text colour in second text on a filled row.
 const SECOND: f32 = 0.82;
 
+/// How far a filled control goes towards the colour of its text, under the pointer and pressed.
+const HOVER: f32 = 0.14;
+const PRESSED: f32 = 0.24;
+
 impl Palette {
     /// The names of `DESIGN.md` with their colours.
     pub fn colours(&self) -> [(&'static str, Color32); 12] {
@@ -117,6 +121,21 @@ impl Palette {
         }
     }
 
+    /// The ground of the main button under the pointer.
+    pub fn ink_hover(&self) -> Color32 {
+        self.ink.lerp_to_gamma(self.background, HOVER)
+    }
+
+    /// The ground of the main button while it is pressed.
+    pub fn ink_pressed(&self) -> Color32 {
+        self.ink.lerp_to_gamma(self.background, PRESSED)
+    }
+
+    /// The ground of any other control while it is pressed. Under the pointer it is `tint`.
+    pub fn tint_pressed(&self) -> Color32 {
+        self.tint.lerp_to_gamma(self.ink, HOVER)
+    }
+
     fn of(theme: Theme) -> &'static Self {
         match theme {
             Theme::Light => &LIGHT,
@@ -128,6 +147,27 @@ impl Palette {
 /// The colours `ui` is drawn with.
 pub fn palette(ui: &Ui) -> &'static Palette {
     Palette::of(Theme::from_dark_mode(ui.visuals().dark_mode))
+}
+
+/// The colours of one theme.
+pub fn palette_for(theme: Theme) -> &'static Palette {
+    Palette::of(theme)
+}
+
+/// Says that `ui` stands on another ground than `background`, a sidebar for example. The controls
+/// in it then take the edge that can be seen there.
+pub fn set_ground(ui: &mut Ui, ground: Color32) {
+    ui.visuals_mut().panel_fill = ground;
+}
+
+/// The edge of a control in `ui`, see [`Palette::edge_on`].
+pub fn edge(ui: &Ui) -> Color32 {
+    palette(ui).edge_on(ui.visuals().panel_fill)
+}
+
+/// What lies over a window while a question is open.
+pub(crate) fn veil() -> Color32 {
+    Color32::from_black_alpha(100)
 }
 
 /// Gives the context the fonts, the colours and the sizes of the app. Light and dark follow the
@@ -190,7 +230,8 @@ fn style(theme: Theme) -> Style {
     visuals.hyperlink_color = p.ink;
     visuals.warn_fg_color = p.wait;
     visuals.error_fg_color = p.bad;
-    visuals.selection.bg_fill = p.tint;
+    // A step more than `tint`, which can hardly be seen on a dark field.
+    visuals.selection.bg_fill = p.tint_pressed();
     visuals.selection.stroke = line(p.ink);
     visuals.window_stroke = line(p.rule);
     visuals.window_corner_radius = CornerRadius::same(metrics::RADIUS_WINDOW);
@@ -204,6 +245,9 @@ fn style(theme: Theme) -> Style {
     visuals.text_cursor.stroke = Stroke::new(metrics::TEXT_CURSOR, p.ink);
     // A blinking cursor draws the window twice a second for as long as a field has the focus.
     visuals.text_cursor.blink = false;
+
+    // Our controls have a look of their own for off, with text that can still be read.
+    visuals.disabled_alpha = 1.0;
 
     let widget = |ground: Color32, edge: Color32| WidgetVisuals {
         bg_fill: ground,

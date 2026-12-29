@@ -1,0 +1,175 @@
+use egui::text::CCursorRange;
+use egui::{
+    Align2, CornerRadius, Frame, Id, Key, Margin, Response, Stroke, TextBuffer, TextEdit, Ui, pos2,
+    text_edit::TextEditOutput, vec2,
+};
+
+use super::{focus_ring, room, text_menu};
+use crate::icons::{self, Icon};
+use crate::{metrics, theme};
+
+/// A field for one line of text, see [`text_field`] for the short form.
+pub struct TextField<'a> {
+    name: &'a str,
+    text: &'a mut String,
+    hint: &'a str,
+    icon: Option<Icon>,
+    longest: usize,
+    width: f32,
+}
+
+impl<'a> TextField<'a> {
+    pub fn new(name: &'a str, text: &'a mut String) -> Self {
+        Self {
+            name,
+            text,
+            hint: "",
+            icon: None,
+            longest: usize::MAX,
+            width: metrics::FIELD_W,
+        }
+    }
+
+    /// An example of what goes in, shown while the field is empty. It is not the name of the field.
+    pub fn hint(mut self, hint: &'a str) -> Self {
+        self.hint = hint;
+        self
+    }
+
+    /// A picture at the start of the field, a magnifying glass for a search.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// How many characters go in.
+    pub fn longest(mut self, characters: usize) -> Self {
+        self.longest = characters;
+        self
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let look = Look {
+            name: self.name,
+            hint: self.hint,
+            icon: self.icon,
+            width: self.width,
+            longest: self.longest,
+            secret: false,
+        };
+        let (output, response) = look.show(ui, self.text);
+        let cut = output.galley.size().x > output.text_clip_rect.width();
+        if cut && !response.has_focus() {
+            response.on_hover_text(self.text.as_str())
+        } else {
+            response
+        }
+    }
+}
+
+/// A field for one line of text. The text next to it is no name for VoiceOver, so `name` is.
+pub fn text_field(ui: &mut Ui, name: &str, text: &mut String) -> Response {
+    TextField::new(name, text).show(ui)
+}
+
+/// Whether Return was pressed in the field. The field keeps the focus, so whoever made a mistake can
+/// go on typing. A form presses its main button then.
+pub fn entered(field: &Response) -> bool {
+    field.has_focus() && field.ctx.input(|input| input.key_pressed(Key::Enter))
+}
+
+/// What a text field and a password field have in common.
+pub(super) struct Look<'a> {
+    pub name: &'a str,
+    pub hint: &'a str,
+    pub icon: Option<Icon>,
+    pub width: f32,
+    pub longest: usize,
+    pub secret: bool,
+}
+
+impl Look<'_> {
+    /// The id the field will have, for who needs it before the field is drawn.
+    pub fn id(&self, ui: &Ui) -> Id {
+        ui.scope_id().with(("field", self.name))
+    }
+
+    pub fn show(self, ui: &mut Ui, text: &mut dyn TextBuffer) -> (TextEditOutput, Response) {
+        let id = self.id(ui);
+        let access = if self.secret {
+            text_menu::Access::Secret
+        } else {
+            text_menu::Access::Edit
+        };
+        let menu = text_menu::before(ui, id, text, access);
+
+        let p = theme::palette(ui);
+        let enabled = ui.is_enabled();
+        let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+        let (ground, edge, colour) = if !enabled {
+            (egui::Color32::TRANSPARENT, p.rule, p.muted)
+        } else if hovered || ui.memory(|memory| memory.has_focus(id)) {
+            (p.field, p.ink, p.ink)
+        } else {
+            (p.field, theme::edge(ui), p.ink)
+        };
+        let pad = metrics::FIELD_PAD - metrics::LINE;
+        let left = match self.icon {
+            Some(_) => pad + metrics::ICON + metrics::SPACE_6,
+            None => pad,
+        };
+        let frame = Frame::new()
+            .fill(ground)
+            .stroke(Stroke::new(metrics::LINE, edge))
+            .corner_radius(CornerRadius::same(metrics::RADIUS))
+            .inner_margin(Margin {
+                left: left as i8,
+                right: pad as i8,
+                top: 0,
+                bottom: 0,
+            });
+        let size = vec2(self.width.min(room(ui)), metrics::CONTROL);
+        let output = TextEdit::singleline(text)
+            .id(id)
+            .password(self.secret)
+            .hint_text(self.hint)
+            .char_limit(self.longest)
+            .font(metrics::secondary())
+            .text_color(colour)
+            .align(Align2::LEFT_CENTER)
+            .frame(frame)
+            .desired_width(size.x)
+            .min_size(size)
+            // Return is for the form, see `entered`.
+            .return_key(None)
+            .show(ui);
+        let mut response = output.response.response.clone().accessible_name(self.name);
+        if let Some(icon) = self.icon {
+            let x = response.rect.left() + metrics::FIELD_PAD + metrics::ICON * 0.5;
+            let at = pos2(x, response.rect.center().y);
+            icons::paint(ui, icon, at, metrics::ICON, p.muted);
+        }
+        focus_ring(ui, &response, response.rect, metrics::RADIUS);
+        if menu.changed {
+            response.mark_changed();
+        }
+        text_menu::after(ui, &response, menu);
+        (output, response)
+    }
+}
+
+/// The place of the cursor and the selection of the field `id`.
+pub(super) fn selection(ui: &Ui, id: Id) -> Option<CCursorRange> {
+    TextEdit::load_state(ui.ctx(), id)?.cursor.char_range()
+}
+
+pub(super) fn select(ui: &Ui, id: Id, range: CCursorRange) {
+    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    state.cursor.set_char_range(Some(range));
+    state.store(ui.ctx(), id);
+}

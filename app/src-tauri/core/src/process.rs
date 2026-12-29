@@ -8,9 +8,20 @@ use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
 use crate::config::{self, AppConfig, Mode};
 use crate::login;
 use crate::pause;
+
+/// What the user hears of an answer of the sidecar that this app does not know.
+pub const UNKNOWN_ANSWER: &str = "The answer of the notedown program is not known.";
+
+/// An answer of the sidecar as `T`. The message of serde is dropped: it can quote the answer.
+pub(crate) fn read_answer<T: DeserializeOwned>(answer: &Value) -> Result<T, String> {
+    T::deserialize(answer).map_err(|_| UNKNOWN_ANSWER.to_owned())
+}
 
 /// Which child a supervisor runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

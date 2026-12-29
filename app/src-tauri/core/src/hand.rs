@@ -25,6 +25,10 @@ use crate::process::{self, SpawnFn};
 use crate::save_markdown;
 use crate::setup::{BAD_SLUG, LOG_IN_FIRST, valid_slug};
 
+mod answer;
+
+pub use answer::{HandInfo, HandLine, HandLook, Practice, Stroke, Written};
+
 pub const HAND_PROGRESS_EVENT: &str = "hand-progress";
 pub const HAND_DONE_EVENT: &str = "hand-done";
 pub const HAND_FAILED_EVENT: &str = "hand-failed";
@@ -402,12 +406,12 @@ impl HandJobs {
         self.change("answer", Some(&input))
     }
 
-    /// `{"sentences", "rare"}`: at most `count` sentences to copy.
+    /// `{"sentences", "rare"}`: at most `count` sentences to copy. [`Practice::read`] reads it.
     pub fn practice(&self, count: usize) -> Result<Value, String> {
         self.call(&["practice", "--count", &count.to_string()], None, PRACTICE)
     }
 
-    /// `{"strokes", "hardToRead"}`: `text` in the own hand.
+    /// `{"strokes", "hardToRead"}`: `text` in the own hand. [`Written::read`] reads it.
     pub fn write(&self, text: &str, seed: u64) -> Result<Value, String> {
         let input = json!({ "text": text, "seed": seed });
         self.call(&["write"], Some(&input), WRITE)
@@ -512,7 +516,7 @@ impl Inner {
         serde_json::from_slice(&output.stdout)
             .ok()
             .filter(Value::is_object)
-            .ok_or_else(|| "The answer of the notedown program is not known.".to_owned())
+            .ok_or_else(|| process::UNKNOWN_ANSWER.to_owned())
     }
 
     fn ask_status(&self, place: &Place) -> Result<Value, String> {

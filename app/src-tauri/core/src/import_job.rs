@@ -33,6 +33,12 @@ use crate::status::OUTSIDE_LINE;
 use crate::supervisor::ChildState;
 use crate::token::token_key;
 
+mod result;
+
+pub use result::{
+    AppDataResult, BackupProblem, BackupResult, ImportFolder, ImportPlan, ResultData, SkippedFile,
+};
+
 pub const SETUP_JOB_PROGRESS_EVENT: &str = "setup-job-progress";
 pub const SETUP_JOB_DONE_EVENT: &str = "setup-job-done";
 pub const SETUP_JOB_FAILED_EVENT: &str = "setup-job-failed";
@@ -114,7 +120,8 @@ pub struct JobProgress {
 }
 
 /// How a job with a final line ended. `json` is the content of the final line; when `ok` is
-/// false (exit code 1) it also holds the job's error text as `error`.
+/// false (exit code 1) it also holds the job's error text as `error`. [`JobResult::data`]
+/// reads it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobResult {

@@ -167,13 +167,14 @@ impl Rig {
     }
 }
 
-/// Ends the threads that tick by themselves and waits until they are gone and no poll runs: from
+/// Ends the threads that work by themselves and waits until they are gone and no poll runs: from
 /// then on only an action polls.
 pub(crate) fn end_the_ticks(core: &AppCore) {
+    assert!(core.poller.end_the_run(), "the poller still runs");
     core.ending.end();
     assert!(
         wait_until(|| Arc::strong_count(&core.ending) == 1),
-        "a thread still ticks"
+        "a thread still works"
     );
     assert!(wait_until(|| core.poller.idle()), "a poll does not end");
 }
@@ -499,6 +500,59 @@ impl<T: std::fmt::Debug> Shows<T> {
 fn the_hand_events_have_no_debug_output() {
     const { assert!(Shows::<Status>::DEBUG) };
     const { assert!(!Shows::<Event>::DEBUG) };
+}
+
+/// The first event with a status that `pick` takes, well before the poller would look by itself.
+fn soon(started: &Started, what: &str, pick: impl Fn(&Status) -> bool) {
+    let start = Instant::now();
+    started.next(what, |event| match event {
+        Event::Status(status) => pick(&status).then_some(()),
+        _ => None,
+    });
+    assert!(start.elapsed() < Duration::from_secs(30), "{what} is late");
+}
+
+/// The addresses come after the state of the server, so no change of a state tells them.
+#[test]
+fn a_new_address_of_the_server_shows_at_once() {
+    let rig = Rig::new();
+    rig.also(
+        r#"if [ "$1" = serve ]; then
+  while [ ! -e "$dir/go" ]; do "$dir/sleep" 0.1; done
+  echo "notedown cloud server"
+  echo "device URL: http://192.168.1.20:19072"
+fi"#,
+    );
+    let started = rig.start(&rig.config(Mode::Local));
+    running_pid(started.core.processes.server());
+    // Both polls of the start are through: the next ones are a minute away.
+    assert!(wait_until(|| {
+        let status = started.core.poller.status();
+        status.connection != crate::status::Connection::Unknown && started.core.poller.idle()
+    }));
+    std::fs::write(rig.path("go"), "").unwrap();
+    soon(&started, "address", |s| !s.server.device_urls.is_empty());
+}
+
+/// Another account in the config is polled at once, by nothing else than the saved change.
+#[test]
+fn a_saved_change_of_the_config_wakes_the_poller_of_the_core() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Remote));
+    let of = |slug: &str| {
+        rig.called("pipeline status")
+            .iter()
+            .any(|call| call.ends_with(&format!("--account {slug}")))
+    };
+    assert!(wait_until(|| of("jordi") && started.core.poller.idle()));
+    let start = Instant::now();
+    let changed = started.core.config.try_update(|c| {
+        c.account = Some("other".to_owned());
+        Ok::<(), ()>(())
+    });
+    assert!(changed.is_ok());
+    assert!(wait_until(|| of("other")));
+    assert!(start.elapsed() < Duration::from_secs(30), "it came late");
 }
 
 /// The mark and the check of the first sync tell the UI when the config took them, else not.

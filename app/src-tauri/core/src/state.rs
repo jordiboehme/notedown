@@ -42,7 +42,11 @@ pub struct ConfigState {
     /// One change at a time, across its save, so two changes never lose one another.
     saving: Arc<Mutex<()>>,
     save: SaveFn,
+    /// Told after each saved change (see [`ConfigState::on_change`]).
+    changed: Arc<Mutex<Vec<ChangeListener>>>,
 }
+
+type ChangeListener = Arc<dyn Fn() + Send + Sync>;
 
 /// Reads the live config from another thread (the poller), without a handle to the app.
 #[derive(Clone)]
@@ -78,6 +82,7 @@ impl ConfigState {
             reset: Arc::new(AtomicBool::new(loaded.reset)),
             saving: Arc::default(),
             save,
+            changed: Arc::default(),
         }
     }
 
@@ -85,6 +90,29 @@ impl ConfigState {
         ConfigReader {
             config: self.config.clone(),
             reset: self.reset.clone(),
+        }
+    }
+
+    /// `cb` runs after each saved change, on the thread that made it. No lock of the config is
+    /// held then, so it may read and change the config. All handles of this config share the
+    /// callbacks, and a callback stays as long as one of them: it must not hold a handle that
+    /// is meant to end them, and it must not block.
+    pub fn on_change(&self, cb: impl Fn() + Send + Sync + 'static) {
+        self.changed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::new(cb));
+    }
+
+    /// Runs the callbacks of [`on_change`](Self::on_change). Call it without a lock.
+    fn tell_change(&self) {
+        let listeners = self
+            .changed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for listener in listeners {
+            listener();
         }
     }
 
@@ -155,7 +183,7 @@ impl ConfigState {
         &self,
         change: impl FnOnce(&mut AppConfig) -> Result<(), E>,
     ) -> Result<(AppConfig, AppConfig), TryUpdateError<E>> {
-        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let before = self.current();
         let mut next = before.clone();
         change(&mut next).map_err(TryUpdateError::Refused)?;
@@ -163,6 +191,8 @@ impl ConfigState {
             .map_err(|e| TryUpdateError::NotSaved(format!("the config was not saved: {e}")))?;
         *self.config.lock().unwrap_or_else(PoisonError::into_inner) = next.clone();
         self.reset.store(false, Ordering::SeqCst);
+        drop(saving);
+        self.tell_change();
         Ok((before, next))
     }
 
@@ -399,13 +429,16 @@ impl ConfigState {
 
     /// A change of the updater's own: in memory first, then saved; the reset note stays.
     fn save_quietly(&self, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
-        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let next = {
             let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
             change(&mut config);
             config.clone()
         };
-        (self.save)(&self.dir, &next).map_err(|e| format!("the config was not saved: {e}"))
+        (self.save)(&self.dir, &next).map_err(|e| format!("the config was not saved: {e}"))?;
+        drop(saving);
+        self.tell_change();
+        Ok(())
     }
 
     /// Both imports are done: the backup folder and the `.snbak` are no longer needed.
@@ -1245,5 +1278,53 @@ mod tests {
         state.set_ocr_pause(pause(None)).unwrap();
         assert_eq!(state.clear_expired_pause(u64::MAX), Ok(false));
         assert_eq!(config::load(dir.path()).ocr_pause, pause(None));
+    }
+
+    #[test]
+    fn a_saved_change_is_told_outside_the_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ConfigState::load(dir.path().to_owned());
+        let seen: Arc<Mutex<Vec<Option<u64>>>> = Arc::default();
+        // It reads and changes the config itself, once: nothing is locked while it runs.
+        let (inner, into) = (state.clone(), seen.clone());
+        state.on_change(move || {
+            let shown = inner.current().last_update_shown;
+            into.lock()
+                .unwrap()
+                .push(inner.current().last_update_check_ms);
+            if shown.is_none() {
+                inner.set_last_update_shown("1.0.0").unwrap();
+            }
+        });
+        let second = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = second.clone();
+        // Another handle of the same config: all of them share the callbacks.
+        state.clone().on_change(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+
+        state.set_last_update_check(7).unwrap();
+        assert_eq!(*seen.lock().unwrap(), [Some(7), Some(7)]);
+        assert_eq!(second.load(Ordering::SeqCst), 2);
+        state.set_start_view(StartView::default()).unwrap();
+        assert_eq!(second.load(Ordering::SeqCst), 3);
+        // Refused: nothing was saved.
+        assert!(state.set_markdown_dir("/tmp/md".into()).is_err());
+        assert_eq!(second.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_change_that_is_not_saved_is_not_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ConfigState::load_with(
+            dir.path().to_owned(),
+            Arc::new(|_: &Path, _: &AppConfig| Err(std::io::Error::other("disk full"))),
+        );
+        let told = Arc::new(AtomicBool::new(false));
+        let tell = told.clone();
+        state.on_change(move || tell.store(true, Ordering::SeqCst));
+        assert!(state.set_start_view(StartView::default()).is_err());
+        assert!(state.set_last_update_check(7).is_err());
+        assert!(!told.load(Ordering::SeqCst));
     }
 }

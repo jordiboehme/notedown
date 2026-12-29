@@ -27,7 +27,7 @@ use crate::notify::notifier::{self, Notifier, Reads, StopNotifier};
 use crate::notify::store::NotifyStore;
 use crate::page_image;
 use crate::pause_control::{PauseTick, PauseWatch};
-use crate::poller::{Inputs, Poller, RealSources, TICK_EVERY};
+use crate::poller::{Inputs, Poller, RealSources};
 use crate::process::{self, ChildKind, SpawnFn};
 use crate::processes::{Options, Processes, REPROBE_EVERY};
 use crate::rest;
@@ -176,6 +176,8 @@ impl AppCore {
             &notify,
             clock.clone(),
         );
+        // Another server or login is polled at once.
+        config.on_change(poller.waker());
         keep_the_setup_record(&poller, &config, &tell);
         let jobs = import_jobs(spawn.clone(), &config, &processes, &poller, tell.clone());
         // The files of the shares of the last run (page_image.rs): none runs now.
@@ -210,8 +212,11 @@ impl AppCore {
         let rebind = library_worker(library.clone());
         library.start_following(library::FOLLOW_EVERY);
         let again = rebind.clone();
+        let wake = poller.waker();
         processes.on_serve_info(move || {
             let _ = again.send(Nudge::Again);
+            // The status shows the addresses, and no change of a state comes with them.
+            wake();
         });
         let changed = follow_states(&processes, poller.clone(), rebind.clone(), &tell);
         // The first binding reads the Keychain: on the library's own thread.
@@ -238,7 +243,10 @@ impl AppCore {
             poller: poller.clone(),
             tell: tell.clone(),
         });
-        poll(ending.clone(), poller.clone());
+        {
+            let poller = poller.clone();
+            std::thread::spawn(move || poller.run());
+        }
         let visible = Arc::new(AtomicBool::new(false));
         let visibility = {
             let (read, told) = (visible.clone(), poller.clone());
@@ -306,7 +314,7 @@ impl AppCore {
     /// no sink. Safe from any thread: a call during another one waits for the children too, a
     /// later one finds nothing left to stop.
     ///
-    /// The threads that work by themselves are told to end: the poller's tick, the probe of what
+    /// The threads that work by themselves are told to end: the poller's, the probe of what
     /// is outside, the pause watch, the notifier and the two that follow the children. The
     /// others end only when the core and every handle to its parts are dropped: the one that
     /// calls the sink (it still tells what comes, such as the last states of the children), the
@@ -657,19 +665,6 @@ fn watch_the_pause(with: Supervised, mut watch: PauseWatch) {
             }
             let _ = with.tell.send(Event::PauseChanged);
             with.poller.poll_now();
-        }
-    });
-}
-
-/// Ticks the poller once a second: it starts the polls that are due and makes the status
-/// again (the dot for a server that does not answer depends on the time).
-fn poll(ending: Arc<Ending>, poller: Poller) {
-    std::thread::spawn(move || {
-        loop {
-            poller.tick();
-            if ending.wait(TICK_EVERY) {
-                return;
-            }
         }
     });
 }

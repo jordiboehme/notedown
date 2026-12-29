@@ -13,6 +13,7 @@ use super::*;
 use crate::notify::STALE_MS;
 use crate::notify::store::{KeyRecord, SyncCount};
 use crate::probe::test_server::{TestServer, accept_within, free_port, http};
+use crate::state::ConfigState;
 use crate::status::Attention;
 use crate::supervisor::ChildState;
 use crate::token::MemoryStore;
@@ -1734,4 +1735,455 @@ fn a_count_carries_this_macs_clock_only_after_a_recent_poll() {
     rig.poll();
     assert_eq!(rig.record().last_count.map(|c| c.files), Some(Some(1)));
     assert_eq!(counted_at(&rig), None);
+}
+
+// The sleep between the ticks. The fake clock moves only by hand: `run_until` does what
+// `Poller::run` does, with a wait that moves the clock instead of taking time.
+
+/// Far less than `MAX_WAIT`, and far more than a wake takes on a busy machine.
+const SOON: Duration = Duration::from_secs(30);
+
+impl Rig {
+    fn now(&self) -> u64 {
+        self.now.load(Ordering::SeqCst)
+    }
+
+    fn ticks(&self) -> usize {
+        self.poller.inner.hooks.ticks.load(Ordering::SeqCst)
+    }
+
+    /// Runs until the next turn would come after `until`; answers how often it ticked. Every
+    /// poll takes no time.
+    fn run_until(&self, until: u64) -> usize {
+        let before = self.ticks();
+        loop {
+            let wait = Inner::turn(&self.poller.inner);
+            self.settle();
+            let ticks = self.ticks() - before;
+            assert!(ticks < 5_000, "a busy loop");
+            if *lock(&self.poller.inner.wake.woken) {
+                continue;
+            }
+            assert!(wait <= MAX_WAIT, "{wait:?}");
+            let next = self.now() + u64::try_from(wait.as_millis()).unwrap();
+            if next > until {
+                self.now.store(until, Ordering::SeqCst);
+                return ticks;
+            }
+            self.now.store(next, Ordering::SeqCst);
+        }
+    }
+
+    /// Fills with each new attention that is handed out from now on.
+    fn told(&self) -> Told {
+        let told: Told = Arc::default();
+        let (into, now) = (told.clone(), self.now.clone());
+        self.poller.on_status(move |s| {
+            let mut into = lock(&into);
+            if into.last().is_none_or(|(_, last)| *last != s.attention) {
+                into.push((now.load(Ordering::SeqCst), s.attention.clone()));
+            }
+        });
+        told
+    }
+
+    /// `run` on a thread of its own; the receiver hears of its end.
+    fn run(&self) -> std::sync::mpsc::Receiver<()> {
+        let (tx, over) = std::sync::mpsc::channel();
+        let poller = self.poller.clone();
+        std::thread::spawn(move || {
+            poller.run();
+            let _ = tx.send(());
+        });
+        over
+    }
+
+    /// The rig reads its config from `state`, whose changes wake the poller, as in the app.
+    fn follow(&self, state: &ConfigState) -> Poller {
+        let (inputs, reader) = (self.inputs.clone(), state.reader());
+        let now = self.now.clone();
+        let poller = Poller::new(
+            self.fake.clone(),
+            self.tokens.clone(),
+            Arc::new(move || Inputs {
+                config: reader.current(),
+                ..lock(&inputs).clone()
+            }),
+            Arc::new(move || now.load(Ordering::SeqCst)),
+        );
+        state.on_change(poller.waker());
+        poller
+    }
+}
+
+/// Each new attention, with the time of the clock when it was handed out.
+type Told = Arc<Mutex<Vec<(u64, Vec<Attention>)>>>;
+
+fn silent() -> Option<AccountAnswer> {
+    Some(AccountAnswer::Unreachable("refused".into()))
+}
+
+#[test]
+fn hidden_and_idle_the_next_look_is_a_minute_away() {
+    let rig = Rig::local();
+    rig.tick();
+    assert_eq!(rig.poller.next_due_ms(), Some(T0 + 60 * SEC));
+}
+
+#[test]
+fn visible_with_a_queue_the_next_look_is_in_five_seconds() {
+    let rig = Rig::local();
+    rig.poller.set_visible(true);
+    rig.settle();
+    assert_eq!(
+        rig.poller.next_due_ms(),
+        Some(T0 + 10 * SEC),
+        "the account comes first without a queue"
+    );
+    *lock(&rig.fake.pipeline_answer) = Some(PipelineCall::Facts(
+        serde_json::from_str(FACTS_BUSY).unwrap(),
+    ));
+    rig.poller.poll_now();
+    rig.settle();
+    assert_eq!(rig.poller.next_due_ms(), Some(T0 + 5 * SEC));
+}
+
+#[test]
+fn a_running_poll_is_not_due_again() {
+    let rig = Rig::local();
+    rig.fake.hold(true);
+    rig.poller.tick();
+    rig.advance(3_600 * SEC);
+    assert_eq!(rig.poller.next_due_ms(), None, "both run");
+    // It sleeps meanwhile, also when somebody asks for a poll now.
+    rig.poller.poll_now();
+    assert_eq!(rig.poller.next_due_ms(), None);
+    assert_eq!(Inner::turn(&rig.poller.inner), MAX_WAIT);
+    rig.fake.hold(false);
+    rig.settle();
+    assert!(
+        *lock(&rig.poller.inner.wake.woken),
+        "the end of a poll wakes"
+    );
+    assert_eq!(
+        rig.poller.next_due_ms(),
+        Some(T0 + 3_600 * SEC + 60 * SEC),
+        "a minute after the end"
+    );
+}
+
+#[test]
+fn without_a_mode_the_data_folder_is_looked_at_every_15_seconds() {
+    let rig = Rig::new(AppConfig::default());
+    rig.tick();
+    assert_eq!(rig.poller.next_due_ms(), Some(T0 + 15 * SEC));
+    let ticks = rig.run_until(T0 + 60 * SEC);
+    assert_eq!(ticks, 5, "now and four looks");
+    assert_eq!(rig.calls(), (0, 0));
+}
+
+#[test]
+fn a_silent_server_becomes_a_problem_on_time() {
+    let rig = Rig::local();
+    let told = rig.told();
+    *lock(&rig.fake.account_answer) = silent();
+    for _ in 0..2 {
+        rig.tick();
+        rig.advance(60 * SEC);
+    }
+    rig.tick();
+    let due = T0 + 120 * SEC + 1;
+    assert_eq!(rig.poller.next_due_ms(), Some(due));
+    assert_eq!(*lock(&told), [(T0, vec![])]);
+    rig.now.store(due, Ordering::SeqCst);
+    rig.tick();
+    assert_eq!(
+        *lock(&told),
+        [(T0, vec![]), (due, vec![Attention::ServerUnreachable])]
+    );
+    assert_eq!(rig.poller.next_due_ms(), Some(T0 + 180 * SEC));
+}
+
+#[test]
+fn an_old_sync_becomes_a_problem_on_time() {
+    let rig = Rig::local();
+    let told = rig.told();
+    let last = T0 + 30 * SEC - 7 * 24 * 3_600 * SEC;
+    *lock(&rig.fake.account_answer) = Some(synced(Some(last)));
+    rig.tick();
+    let due = T0 + 30 * SEC + 1;
+    assert_eq!(rig.poller.next_due_ms(), Some(due));
+    rig.run_until(due);
+    assert_eq!(
+        *lock(&told),
+        [(T0, vec![]), (due, vec![Attention::OldSync])]
+    );
+    assert_eq!(rig.calls(), (1, 1), "without another poll");
+}
+
+/// The time goes on while a tick makes the status: a change in between is not waited over.
+#[test]
+fn a_change_right_after_the_status_was_made_is_not_missed() {
+    let rig = Rig::local();
+    *lock(&rig.fake.account_answer) = silent();
+    rig.run_until(T0 + 120 * SEC);
+    // The status changes, so the turn calls the listener after it made the status: the clock
+    // passes the limit there.
+    let now = rig.now.clone();
+    rig.poller.on_status(move |_| {
+        now.fetch_max(T0 + 120 * SEC + 5, Ordering::SeqCst);
+    });
+    lock(&rig.inputs).processes.pipeline = ChildState::Stopping;
+    assert_eq!(Inner::turn(&rig.poller.inner), Duration::ZERO);
+    assert!(
+        rig.poller
+            .status()
+            .attention
+            .contains(&Attention::ServerUnreachable)
+    );
+    // The next turn makes it, and then sleeps.
+    assert!(Inner::turn(&rig.poller.inner) > SOON);
+}
+
+#[test]
+fn hidden_for_a_minute_it_ticks_at_most_three_times() {
+    let rig = Rig::local();
+    rig.run_until(T0);
+    assert_eq!(rig.calls(), (1, 1));
+    let ticks = rig.run_until(T0 + 60 * SEC);
+    assert!(ticks <= 3, "{ticks}");
+    assert_eq!(rig.calls(), (2, 2));
+}
+
+/// Something is due and cannot be done now, or fails at once: it still sleeps until the next
+/// time. Ten hidden minutes each.
+#[test]
+fn what_fails_at_once_makes_no_busy_loop() {
+    let end = T0 + 600 * SEC;
+    // Now, then per minute the tick and the one after its polls; the silent server adds one.
+    let most = 1 + 1 + 2 * 10 + 1;
+    let checked = |what: &str, rig: &Rig, calls| {
+        let ticks = rig.run_until(end);
+        assert!(ticks <= most, "{what}: {ticks}");
+        assert_eq!(rig.calls(), calls, "{what}");
+    };
+    let failing = Some(PipelineCall::Failed("the store is damaged".into()));
+
+    let rig = Rig::local();
+    *lock(&rig.fake.account_answer) = silent();
+    *lock(&rig.fake.pipeline_answer) = failing.clone();
+    checked("a server that does not answer", &rig, (11, 11));
+
+    // An account without a login.
+    let rig = Rig::new(local_config(Some("jordi")));
+    checked("no login", &rig, (11, 11));
+
+    let rig = Rig::new(AppConfig {
+        mode: Mode::Remote,
+        ..AppConfig::default()
+    });
+    *lock(&rig.fake.pipeline_answer) = failing;
+    checked("no address", &rig, (11, 0));
+}
+
+/// A server on another machine whose journal end and sync count fail at every poll.
+#[test]
+fn a_failed_mark_and_a_failed_count_wait_for_the_next_poll() {
+    let rig = Rig::new(remote_config());
+    rig.tokens.set(REMOTE_KEY, &Token::new("t")).unwrap();
+    rig.poller.on_sync_mark(|_| {});
+    *lock(&rig.fake.account_answer) = Some(imported());
+    let ticks = rig.run_until(T0 + 600 * SEC);
+    assert!(ticks <= 22, "{ticks}");
+    assert_eq!(rig.calls(), (11, 11));
+}
+
+const REMOTE_KEY: &str = "https://n.example.org|jordi";
+
+fn remote_config() -> AppConfig {
+    AppConfig {
+        mode: Mode::Remote,
+        server_url: Some("https://n.example.org".into()),
+        account: Some("jordi".into()),
+        ..AppConfig::default()
+    }
+}
+
+/// An imported account whose device synced at `T0`.
+fn imported() -> AccountAnswer {
+    let AccountAnswer::Account(info) = synced(Some(T0)) else {
+        unreachable!()
+    };
+    AccountAnswer::Account(AccountInfo {
+        imported: Some(true),
+        ..info
+    })
+}
+
+/// The poller saves the mark and the check in the config, and each save wakes it: it settles.
+#[test]
+fn what_the_poller_saves_itself_does_not_feed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    config::save(dir.path(), &remote_config()).unwrap();
+    let state = ConfigState::load(dir.path().to_owned());
+    let saves = Arc::new(AtomicUsize::new(0));
+    let count = saves.clone();
+    state.on_change(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut rig = Rig::new(remote_config());
+    rig.poller = rig.follow(&state);
+    let (marking, checking) = (state.clone(), state.clone());
+    rig.poller.on_sync_mark(move |mark| {
+        marking.take_sync_mark(mark).unwrap();
+    });
+    rig.poller.on_sync_checked(move |key, check| {
+        checking.set_sync_checked(&key, check).unwrap();
+    });
+    rig.tokens.set(REMOTE_KEY, &Token::new("t")).unwrap();
+    *lock(&rig.fake.events_answer) = Some(Ok(813));
+    *lock(&rig.fake.check_answer) = Some(Ok(SyncCheck::default()));
+    *lock(&rig.fake.changes_answer) = Some(changed(Some(1), 900));
+    *lock(&rig.fake.account_answer) = Some(imported());
+
+    let first = rig.run_until(T0);
+    assert!(first <= 3, "{first}");
+    assert!(state.current().setup.sync_mark.is_some());
+    assert_eq!(rig.calls(), (1, 1), "the mark is no reason for a poll");
+    // A device syncs after the mark: the next poll checks it.
+    *lock(&rig.fake.account_answer) = Some(synced(Some(T0 + SEC)));
+    let ticks = rig.run_until(T0 + 600 * SEC);
+    assert!(state.current().setup.sync_checked.is_some());
+    assert_eq!(saves.load(Ordering::SeqCst), 2, "one mark and one check");
+    assert_eq!(rig.calls(), (11, 11));
+    assert!(ticks <= 21, "{ticks}");
+}
+
+/// A callback of a poll may ask for a poll and for the status. The poll that runs is the one.
+#[test]
+fn poll_now_and_refresh_work_from_a_callback() {
+    let rig = Rig::new(remote_config());
+    rig.tokens.set(REMOTE_KEY, &Token::new("t")).unwrap();
+    let poller = rig.poller.clone();
+    rig.poller.on_sync_mark(move |_| {
+        poller.poll_now();
+        poller.refresh();
+    });
+    *lock(&rig.fake.events_answer) = Some(Ok(813));
+    *lock(&rig.fake.account_answer) = Some(imported());
+    // A `pipeline status` that has its answer and still hands it out runs once more after that,
+    // by the wake at its end: only `run` starts it.
+    rig.run_until(T0);
+    assert_eq!(rig.fake.account_count(), 1, "it ran already");
+    assert_eq!(rig.poller.next_due_ms(), Some(T0 + 60 * SEC));
+    // The callback holds the poller: let it go.
+    rig.poller.on_sync_mark(|_| {});
+}
+
+#[test]
+fn a_clock_that_jumps_makes_no_busy_loop_and_no_long_wait() {
+    let rig = Rig::local();
+    *lock(&rig.fake.account_answer) = Some(synced(Some(T0)));
+    rig.run_until(T0);
+    // An hour back.
+    rig.now.store(T0 - 3_600 * SEC, Ordering::SeqCst);
+    assert_eq!(Inner::turn(&rig.poller.inner), MAX_WAIT);
+    let ticks = rig.run_until(T0 - 3_000 * SEC);
+    assert!(ticks <= 11, "{ticks}");
+    // Ten days ahead: the polls are due at once, and the sync is old.
+    let told = rig.told();
+    let ahead = T0 + 10 * 24 * 3_600 * SEC;
+    rig.now.store(ahead, Ordering::SeqCst);
+    let ticks = rig.run_until(ahead + 600 * SEC);
+    assert!(ticks <= 22, "{ticks}");
+    assert_eq!(lock(&told)[0], (ahead, vec![Attention::OldSync]));
+}
+
+/// A wake that comes while the turn works, or between its end and the wait, ends the wait.
+#[test]
+fn a_wake_before_the_wait_is_not_lost() {
+    let rig = Rig::local();
+    rig.run_until(T0);
+    let ends_at_once = |what: &str| {
+        let start = Instant::now();
+        rig.poller.inner.wake.wait(WAIT);
+        assert!(start.elapsed() < SOON, "{what}");
+    };
+    let wakes: [(&str, &dyn Fn()); 6] = [
+        ("set_visible", &|| rig.poller.set_visible(true)),
+        ("poll_now", &|| rig.poller.poll_now()),
+        ("refresh", &|| rig.poller.refresh()),
+        ("the waker", &rig.poller.waker()),
+        ("a child, in the middle of a turn", &|| {
+            // The status changes, so the turn calls the listener.
+            lock(&rig.inputs).processes.pipeline = ChildState::Stopping;
+            let wake = rig.poller.waker();
+            rig.poller.on_status(move |_| wake());
+            Inner::turn(&rig.poller.inner);
+        }),
+        ("stop", &|| rig.poller.stop()),
+    ];
+    for (what, wake) in wakes {
+        // Nothing is due: without the wake it would sleep.
+        rig.settle();
+        assert!(
+            Inner::turn(&rig.poller.inner) > Duration::from_secs(4),
+            "{what}"
+        );
+        assert!(!*lock(&rig.poller.inner.wake.woken), "{what}");
+        wake();
+        ends_at_once(what);
+    }
+}
+
+#[test]
+fn a_new_login_wakes_the_poller() {
+    let dir = tempfile::tempdir().unwrap();
+    config::save(dir.path(), &local_config(None)).unwrap();
+    let state = ConfigState::load(dir.path().to_owned());
+    let mut rig = Rig::local();
+    rig.poller = rig.follow(&state);
+    let over = rig.run();
+    wait_until("the first polls", || rig.calls() == (1, 1));
+    rig.settle();
+    // The clock stands still: no poll is due by itself.
+    rig.tokens.set("local|jordi", &Token::new("t")).unwrap();
+    let start = Instant::now();
+    let changed = state.try_update(|c| {
+        c.account = Some("jordi".to_owned());
+        Ok::<(), ()>(())
+    });
+    assert!(changed.is_ok());
+    wait_until("the poll of the login", || rig.calls() == (2, 2));
+    assert!(start.elapsed() < SOON);
+    assert!(lock(&rig.fake.account_calls)[1].1, "with its token");
+    rig.poller.stop();
+    over.recv_timeout(WAIT).unwrap();
+}
+
+#[test]
+fn stop_ends_the_thread_while_it_waits() {
+    let rig = Rig::local();
+    let over = rig.run();
+    wait_until("the first polls", || rig.calls() == (1, 1));
+    rig.settle();
+    let start = Instant::now();
+    rig.poller.stop();
+    over.recv_timeout(WAIT).unwrap();
+    assert!(start.elapsed() < SOON);
+}
+
+#[test]
+fn stop_ends_the_thread_while_a_poll_hangs() {
+    let rig = Rig::local();
+    rig.fake.hold(true);
+    let over = rig.run();
+    wait_until("both polls to wait", || rig.calls() == (1, 1));
+    let start = Instant::now();
+    rig.poller.stop();
+    over.recv_timeout(WAIT).unwrap();
+    assert!(start.elapsed() < SOON);
+    assert!(!rig.poller.idle(), "the polls still hang");
+    rig.fake.hold(false);
+    rig.settle();
 }

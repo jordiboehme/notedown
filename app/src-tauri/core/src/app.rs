@@ -256,12 +256,7 @@ impl AppCore {
             let (read, told) = (visible.clone(), poller.clone());
             visibility_worker(
                 move || read.load(Ordering::SeqCst),
-                move |visible, panel_opened| {
-                    told.set_visible(visible);
-                    if panel_opened {
-                        told.poll_now();
-                    }
-                },
+                move |visible, panel_opened| told.set_visible(visible, panel_opened),
             )
         };
         Ok(Arc::new(AppCore {

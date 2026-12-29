@@ -4,8 +4,8 @@
 //! Cadence: `pipeline status` every 5 s while a window or the panel is visible and the queue
 //! is not empty, 15 s while visible otherwise, 60 s when hidden; `/account` every 10 s while
 //! visible, 60 s when hidden. A poll never starts while the last one of its kind still runs.
-//! [`Poller::tick`] starts what is due, each call on a thread of its own. [`Poller::run`] ticks
-//! and then sleeps until something is due or something wakes it, so an idle app does nothing.
+//! [`Poller::run`] starts what is due, each call on a thread of its own, and then sleeps until
+//! something is due or something wakes it, so an idle app does nothing.
 
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use std::process::Output;
@@ -322,6 +322,12 @@ struct Polls {
 }
 
 impl State {
+    /// Every poll is due now; one that runs is not made again.
+    fn poll_now(&mut self) {
+        self.pipeline.ended_ms = None;
+        self.account.ended_ms = None;
+    }
+
     /// When the next `pipeline status` and the next `/account` are due. The queue and the
     /// visibility of this moment give the cadence. This Mac's server is asked at once when
     /// it `listens` now.
@@ -384,7 +390,7 @@ impl Poller {
         }
     }
 
-    /// Ticks, then sleeps until [`next_due_ms`](Self::next_due_ms), at most [`MAX_WAIT`], or
+    /// Looks what is due and starts it, then sleeps until the next time, at most [`MAX_WAIT`], or
     /// until something wakes it: a change of the visibility, [`poll_now`](Self::poll_now),
     /// [`refresh`](Self::refresh), the end of a poll, or a [`waker`](Self::waker). Ends after
     /// [`stop`](Self::stop), also while a poll hangs. Run it once, on a thread of its own.
@@ -403,10 +409,9 @@ impl Poller {
         }
     }
 
-    /// The earliest time at which a tick has something to do: a poll, a look at the data folder
-    /// without a mode, or a status that changes because time passes. A time that is over means
-    /// now. `None` when nothing waits for a time; a poll that runs does not count.
-    pub fn next_due_ms(&self) -> Option<u64> {
+    /// When the next look is due, from now on.
+    #[cfg(test)]
+    pub(crate) fn next_due_ms(&self) -> Option<u64> {
         self.inner.next_due_ms((self.inner.clock)())
     }
 
@@ -429,27 +434,31 @@ impl Poller {
         }
     }
 
-    /// Starts every poll that is due, then makes the status again. Never waits for a call.
-    pub fn tick(&self) {
+    /// One look, as [`run`](Self::run) makes it: starts every poll that is due, then makes the
+    /// status again.
+    #[cfg(test)]
+    pub(crate) fn tick(&self) {
         Inner::tick(&self.inner);
     }
 
-    /// A window or the panel became visible or hidden. A poll that is due by the visible
-    /// cadence starts at once.
-    pub fn set_visible(&self, visible: bool) {
-        lock(&self.inner.state).visible = visible;
-        self.tick();
-        self.inner.wake.wake();
+    /// A window or the panel became visible or hidden: [`run`](Self::run) looks what is due by the
+    /// new cadence. When the panel just opened it polls at once, as after
+    /// [`poll_now`](Self::poll_now). Without anything new it wakes nobody.
+    pub fn set_visible(&self, visible: bool, panel_opened: bool) {
+        let mut state = lock(&self.inner.state);
+        let changed = std::mem::replace(&mut state.visible, visible) != visible;
+        if panel_opened {
+            state.poll_now();
+        }
+        if changed || panel_opened {
+            self.inner.wake.wake();
+        }
     }
 
-    /// Polls at once what is not running (the panel opened).
+    /// Wakes [`run`](Self::run), which polls at once what is not running.
     pub fn poll_now(&self) {
-        {
-            let mut state = lock(&self.inner.state);
-            state.pipeline.ended_ms = None;
-            state.account.ended_ms = None;
-        }
-        self.tick();
+        let mut state = lock(&self.inner.state);
+        state.poll_now();
         self.inner.wake.wake();
     }
 
@@ -541,7 +550,10 @@ impl Inner {
         })
     }
 
-    /// See [`Poller::next_due_ms`]; the status was made at `made_ms` or later.
+    /// The earliest time at which a tick has something to do: a poll, a look at the data folder
+    /// without a mode, or a status that changes because time passes. A time that is over means
+    /// now. `None` when nothing waits for a time; a poll that runs does not count.
+    /// The status was made at `made_ms` or later.
     fn next_due_ms(&self, made_ms: u64) -> Option<u64> {
         let inputs = (self.inputs)();
         let key = Key::of(&inputs.config);

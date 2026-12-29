@@ -99,8 +99,7 @@ impl Deliver for FakeDeliver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notify::{NoticeKind, Target};
-    use crate::windows::LibraryAt;
+    use crate::notify::{LibraryAt, NoticeKind, Target};
 
     fn notice() -> Notice {
         Notice {

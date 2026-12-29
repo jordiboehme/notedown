@@ -28,8 +28,7 @@ use objc2_user_notifications::{
 use serde::{Deserialize, Serialize};
 
 use super::deliver::{Authorization, Deliver};
-use super::{Notice, NoticeKind, Target};
-use crate::windows::LibraryAt;
+use super::{LibraryAt, Notice, NoticeKind, Target};
 
 /// The `userInfo` key of the click target (JSON, see [`target_json`]).
 const TARGET_KEY: &str = "target";
@@ -312,7 +311,6 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::windows::LibraryAt;
 
     #[test]
     fn only_an_app_bundle_with_an_id_is_bundled() {

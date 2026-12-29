@@ -7,10 +7,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::commands::{ConfigState, change_place, log_in_to, log_out_of};
 use crate::config::{self, Mode};
 use crate::login::{LoginGate, Password};
+use crate::place::{change_place, log_in_to, log_out_of};
 use crate::rest::test_http::{Scripted, answer};
+use crate::state::ConfigState;
 use crate::token::{MemoryStore, Token, TokenError};
 
 pub(super) const TOKEN: &str = "tok-SECRET-4711";

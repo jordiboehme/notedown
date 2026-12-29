@@ -5,122 +5,20 @@ use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Rect, Runtime, Wry};
 
-use crate::pause::{self, OcrPause, PauseChoice};
-use crate::status::Attention;
+use crate::menu_model::{
+    CHECK_UPDATES_ID, CONTEXT_PREFIX, OPEN_LIBRARY_ID, QUIT_ID, RESUME_OCR_ID, SETTINGS_ID,
+    TrayEntry, TrayIconKind, pause_choice, tray_entries,
+};
+use crate::pause;
 use crate::windows;
 
 /// The id of the one tray icon.
 pub const TRAY_ID: &str = "main";
 
-/// Menu item ids. The app menu's own Quit uses [`QUIT_ID`] too.
-pub const OPEN_LIBRARY_ID: &str = "open-library";
-pub const SETTINGS_ID: &str = "settings";
-pub const CHECK_UPDATES_ID: &str = "check-updates";
-pub const QUIT_ID: &str = "quit";
-/// The Pause OCR submenu, and the lines while a pause holds.
-pub const PAUSE_1M_ID: &str = "pause-1m";
-pub const PAUSE_5M_ID: &str = "pause-5m";
-pub const PAUSE_1H_ID: &str = "pause-1h";
-pub const PAUSE_UNTIL_RESUMED_ID: &str = "pause-until-resumed";
-pub const RESUME_OCR_ID: &str = "resume-ocr";
-/// The disabled line that says until when the OCR is paused.
-pub const PAUSE_STATUS_ID: &str = "pause-status";
-
-/// One entry of the tray menu, before it is made into a native one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TrayEntry {
-    Item {
-        id: String,
-        text: String,
-        enabled: bool,
-    },
-    Submenu {
-        text: String,
-        items: Vec<TrayEntry>,
-    },
-    Separator,
-}
-
-fn entry(id: &str, text: &str, enabled: bool) -> TrayEntry {
-    TrayEntry::Item {
-        id: id.to_owned(),
-        text: text.to_owned(),
-        enabled,
-    }
-}
-
-/// The tray menu with the OCR pause `pause` at `now_ms`. While it holds, a disabled line says
-/// until when (`clock` gives the clock time of its end) and Resume OCR Now ends it. The Pause
-/// OCR submenu is always there, also to change a pause.
-pub fn tray_entries(
-    pause: Option<&OcrPause>,
-    now_ms: u64,
-    clock: impl Fn(u64) -> String,
-) -> Vec<TrayEntry> {
-    let mut entries = vec![
-        entry(OPEN_LIBRARY_ID, "Open Library", true),
-        entry(SETTINGS_ID, "Settings...", true),
-        entry(CHECK_UPDATES_ID, "Check for Updates...", true),
-        TrayEntry::Separator,
-    ];
-    if let Some(p) = pause.filter(|p| pause::active(Some(p), now_ms)) {
-        entries.push(entry(PAUSE_STATUS_ID, &pause::pause_line(p, clock), false));
-        entries.push(entry(RESUME_OCR_ID, "Resume OCR Now", true));
-    }
-    entries.extend([
-        TrayEntry::Submenu {
-            text: "Pause OCR".to_owned(),
-            items: pause_items(),
-        },
-        TrayEntry::Separator,
-        entry(QUIT_ID, "Quit Notedown", true),
-    ]);
-    entries
-}
-
-/// The items of the Pause OCR menu: the tray's submenu and the panel's menu
-/// (`commands::panel_pause_menu`). [`on_menu_event`] pauses for the one picked.
-pub fn pause_items() -> Vec<TrayEntry> {
-    vec![
-        entry(PAUSE_1M_ID, "For 1 Minute", true),
-        entry(PAUSE_5M_ID, "For 5 Minutes", true),
-        entry(PAUSE_1H_ID, "For 1 Hour", true),
-        entry(PAUSE_UNTIL_RESUMED_ID, "Until I Resume", true),
-    ]
-}
-
-/// The pause a menu item id picks.
-pub fn pause_choice(id: &str) -> Option<PauseChoice> {
-    match id {
-        PAUSE_1M_ID => Some(PauseChoice::OneMinute),
-        PAUSE_5M_ID => Some(PauseChoice::FiveMinutes),
-        PAUSE_1H_ID => Some(PauseChoice::OneHour),
-        PAUSE_UNTIL_RESUMED_ID => Some(PauseChoice::UntilResumed),
-        _ => None,
-    }
-}
-
 // The 2x images: tray-icon draws any image 18 pt high, so these stay sharp on a Retina
 // screen. `app/scripts/tray-icons.sh` renders them from docs/assets/icon-menubar.svg.
 const NORMAL_PNG: &[u8] = include_bytes!("../icons/tray/icon@2x.png");
 const ATTENTION_PNG: &[u8] = include_bytes!("../icons/tray/attention@2x.png");
-
-/// Which tray image to show.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrayIconKind {
-    Normal,
-    /// The image with the dot: something needs a look.
-    Attention,
-}
-
-/// The tray image for the attention list of the status.
-pub fn tray_icon_for(attention: &[Attention]) -> TrayIconKind {
-    if attention.is_empty() {
-        TrayIconKind::Normal
-    } else {
-        TrayIconKind::Attention
-    }
-}
 
 /// What a left click on the tray icon does with the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,7 +102,7 @@ pub(crate) fn render(
 fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     // The setup builds the icon before the config is managed; the menu is set again after.
     let pause = app
-        .try_state::<crate::commands::ConfigState>()
+        .try_state::<crate::state::ConfigState>()
         .and_then(|c| c.current().ocr_pause);
     let now = app
         .try_state::<std::sync::Arc<crate::processes::Processes>>()
@@ -308,7 +206,7 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         }
         QUIT_ID => crate::request_quit(app),
         crate::save_markdown::MENU_ID => crate::save_markdown::on_menu(app),
-        _ if id.starts_with(crate::menus::CONTEXT_PREFIX) => crate::menus::on_context(app, id),
+        _ if id.starts_with(CONTEXT_PREFIX) => crate::menus::on_context(app, id),
         _ => {}
     }
 }
@@ -569,163 +467,12 @@ mod tests {
         );
     }
 
-    const NOW: u64 = 1_763_300_000_000;
-
-    fn item(id: &str, text: &str, enabled: bool) -> TrayEntry {
-        TrayEntry::Item {
-            id: id.to_owned(),
-            text: text.to_owned(),
-            enabled,
-        }
-    }
-
-    /// The menu with `status` (the pause lines) between the first separator and the submenu.
-    fn menu_with(status: Vec<TrayEntry>) -> Vec<TrayEntry> {
-        let mut entries = vec![
-            item(OPEN_LIBRARY_ID, "Open Library", true),
-            item(SETTINGS_ID, "Settings...", true),
-            item(CHECK_UPDATES_ID, "Check for Updates...", true),
-            TrayEntry::Separator,
-        ];
-        entries.extend(status);
-        entries.extend([
-            TrayEntry::Submenu {
-                text: "Pause OCR".to_owned(),
-                items: vec![
-                    item(PAUSE_1M_ID, "For 1 Minute", true),
-                    item(PAUSE_5M_ID, "For 5 Minutes", true),
-                    item(PAUSE_1H_ID, "For 1 Hour", true),
-                    item(PAUSE_UNTIL_RESUMED_ID, "Until I Resume", true),
-                ],
-            },
-            TrayEntry::Separator,
-            item(QUIT_ID, "Quit Notedown", true),
-        ]);
-        entries
-    }
-
-    fn clock(ms: u64) -> String {
-        assert_eq!(ms, NOW + 60_000);
-        "14:32".to_owned()
-    }
-
-    #[test]
-    fn the_menu_without_a_pause_offers_one() {
-        assert_eq!(tray_entries(None, NOW, clock), menu_with(Vec::new()));
-        // A pause whose time came is over.
-        let over = OcrPause {
-            until_ms: Some(NOW),
-        };
-        assert_eq!(tray_entries(Some(&over), NOW, clock), menu_with(Vec::new()));
-    }
-
-    #[test]
-    fn the_menu_of_a_timed_pause_says_until_when() {
-        let timed = OcrPause {
-            until_ms: Some(NOW + 60_000),
-        };
-        assert_eq!(
-            tray_entries(Some(&timed), NOW, clock),
-            menu_with(vec![
-                item(PAUSE_STATUS_ID, "OCR paused until 14:32", false),
-                item(RESUME_OCR_ID, "Resume OCR Now", true),
-            ])
-        );
-    }
-
-    #[test]
-    fn the_menu_of_a_pause_until_resumed() {
-        let open = OcrPause { until_ms: None };
-        assert_eq!(
-            tray_entries(Some(&open), NOW, |_| unreachable!()),
-            menu_with(vec![
-                item(PAUSE_STATUS_ID, "OCR paused", false),
-                item(RESUME_OCR_ID, "Resume OCR Now", true),
-            ])
-        );
-    }
-
-    #[test]
-    fn the_panels_pause_menu_is_the_tray_submenu() {
-        // The panel's Pause OCR menu has the tray's items and ids: a pick goes through
-        // on_menu_event to pause_ocr, as one in the tray menu does.
-        let submenu = tray_entries(None, NOW, clock)
-            .into_iter()
-            .find_map(|e| match e {
-                TrayEntry::Submenu { text, items } if text == "Pause OCR" => Some(items),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(pause_items(), submenu);
-        let picks: Vec<_> = pause_items()
-            .iter()
-            .map(|e| match e {
-                TrayEntry::Item { id, text, enabled } => {
-                    assert!(enabled, "{text}");
-                    (text.clone(), pause_choice(id))
-                }
-                other => panic!("not an item: {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            picks,
-            [
-                ("For 1 Minute".to_owned(), Some(PauseChoice::OneMinute)),
-                ("For 5 Minutes".to_owned(), Some(PauseChoice::FiveMinutes)),
-                ("For 1 Hour".to_owned(), Some(PauseChoice::OneHour)),
-                ("Until I Resume".to_owned(), Some(PauseChoice::UntilResumed)),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_pause_ids_are_the_choices() {
-        assert_eq!(pause_choice(PAUSE_1M_ID), Some(PauseChoice::OneMinute));
-        assert_eq!(pause_choice(PAUSE_5M_ID), Some(PauseChoice::FiveMinutes));
-        assert_eq!(pause_choice(PAUSE_1H_ID), Some(PauseChoice::OneHour));
-        assert_eq!(
-            pause_choice(PAUSE_UNTIL_RESUMED_ID),
-            Some(PauseChoice::UntilResumed)
-        );
-        assert_eq!(pause_choice(RESUME_OCR_ID), None);
-        assert_eq!(pause_choice(QUIT_ID), None);
-        assert_eq!(
-            [
-                PAUSE_1M_ID,
-                PAUSE_5M_ID,
-                PAUSE_1H_ID,
-                PAUSE_UNTIL_RESUMED_ID,
-                RESUME_OCR_ID
-            ],
-            [
-                "pause-1m",
-                "pause-5m",
-                "pause-1h",
-                "pause-until-resumed",
-                "resume-ocr"
-            ]
-        );
-    }
-
     #[test]
     fn only_the_quit_item_is_taken_for_the_native_quit() {
         assert!(is_quit_text("Quit Notedown"));
         assert!(is_quit_text("&Quit"));
         assert!(!is_quit_text("Hide Others"));
         assert!(!is_quit_text("Services"));
-    }
-
-    #[test]
-    fn tray_icon_shows_attention() {
-        assert_eq!(tray_icon_for(&[]), TrayIconKind::Normal);
-        assert_eq!(
-            tray_icon_for(&[Attention::OcrError]),
-            TrayIconKind::Attention
-        );
-        assert_eq!(
-            tray_icon_for(&[Attention::ServerUnreachable, Attention::OldSync]),
-            TrayIconKind::Attention
-        );
     }
 
     #[test]

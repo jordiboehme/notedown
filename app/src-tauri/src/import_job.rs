@@ -23,12 +23,12 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::commands::ConfigState;
 use crate::config::{AppConfig, Mode, SyncMark};
 use crate::poller::Poller;
 use crate::process::{self, SpawnFn};
 use crate::processes::Processes;
 use crate::rest::Rest;
+use crate::state::ConfigState;
 use crate::status::OUTSIDE_LINE;
 use crate::supervisor::ChildState;
 use crate::token::token_key;
@@ -463,7 +463,7 @@ pub fn backup_fresh(dir: &Path, now_ms: u64, last_sync_ms: Option<u64>) -> Resul
 
 /// The app data import's own guard: the `.snbak` file was written within 24 hours of `now_ms`.
 pub fn snbak_fresh(path: &Path, now_ms: u64) -> Result<(), String> {
-    let written = crate::commands::file_time_ms(path)?;
+    let written = crate::state::file_time_ms(path)?;
     if now_ms.saturating_sub(written) <= FRESH_MS {
         Ok(())
     } else {

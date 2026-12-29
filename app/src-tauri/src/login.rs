@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::commands::{ConfigAnswer, ConfigState, TryUpdateError};
 use crate::config::AppConfig;
 use crate::poller::rest_base;
 use crate::rest::{Rest, RestError};
 use crate::serve_info::ServeInfo;
+use crate::state::{ConfigAnswer, ConfigState, TryUpdateError};
 use crate::token::{Token, TokenStore, token_key};
 
 /// How the token is listed on the server.

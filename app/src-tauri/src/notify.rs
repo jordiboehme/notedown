@@ -15,10 +15,11 @@ pub mod store;
 
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::config::{Mode, NotificationChoices};
 use crate::status::{AgentStatus, Attention, Connection, Status};
 use crate::supervisor::ChildState;
-use crate::windows::LibraryAt;
 use store::{ConsumerRecord, KeyRecord, ProblemState};
 
 /// At most one Sync and one OCR notice per this time (10 minutes); counts within it add up
@@ -98,6 +99,20 @@ impl NoticeKind {
             Self::Problem(_) => "Needs attention",
         }
     }
+}
+
+/// Where the library window opens: at a note (its review), or at New.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "at", rename_all = "camelCase")]
+pub enum LibraryAt {
+    Note {
+        path: String,
+    },
+    New,
+    /// All notes (a click on a sync notification).
+    All,
+    /// The recycle bin (Settings > Setup, after a first sync that deleted files).
+    Bin,
 }
 
 /// Where a click on a notice goes.

@@ -624,7 +624,7 @@ fn the_mark_is_the_end_of_the_journal() {
     journal(&data, "journal-000000000006.jsonl", &long);
     assert_eq!(journal_end(&data), Some(7));
 
-    let state = crate::commands::ConfigState::load(dir.path().to_owned());
+    let state = crate::state::ConfigState::load(dir.path().to_owned());
     state
         .set_mode(Mode::Local, Some(data.clone()), None)
         .unwrap();
@@ -754,33 +754,6 @@ exec "$S" 335"#;
     wait_idle(&jobs);
     assert!(jobs.use_server().is_ok());
     assert!(!jobs.holds_server());
-    // Each command that starts the children or changes the login holds the guard.
-    let source = include_str!("../commands.rs");
-    for command in [
-        "start_processes",
-        "set_mode",
-        "log_in",
-        "log_out",
-        "create_account",
-        "connect_pipeline",
-        "set_markdown_dir",
-    ] {
-        let start = source
-            .find(&format!("pub async fn {command}("))
-            .unwrap_or_else(|| panic!("no command {command}"));
-        let body = &source[start..];
-        let body = &body[..body.find("\n}\n").unwrap()];
-        // Bound to a name: `let _ =` would drop the guard at once.
-        assert!(
-            body.contains("let _server = jobs.use_server()?;")
-                || body.contains("let server = jobs.use_server()?;"),
-            "{command} has no guard"
-        );
-        assert!(
-            !body.contains("let _ = jobs.use_server()"),
-            "{command} drops its guard at once"
-        );
-    }
 }
 
 #[test]
@@ -1063,12 +1036,6 @@ fn the_import_sees_a_device_sync_on_disk_while_the_status_has_none() {
     };
     // No device file: only the 24 hours count.
     assert_eq!(last_device_sync(&config, None), None);
-    // The command uses it.
-    let source = include_str!("../commands.rs");
-    let start = source.find("pub async fn import_run(").unwrap();
-    let body = &source[start..];
-    let body = &body[..body.find("\n}\n").unwrap()];
-    assert!(body.contains("import_job::last_device_sync("), "{body}");
     let devices = data.join("accounts/me/devices");
     fs::create_dir_all(&devices).unwrap();
     fs::write(

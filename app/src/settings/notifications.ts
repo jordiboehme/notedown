@@ -2,7 +2,7 @@
 // (config.rs NotificationChoices, the set_notifications and notification_authorization commands).
 import type { AppConfig, Authorization, NotificationChoices } from "./api";
 
-/** The Notifications pane of System Settings (commands.rs NOTIFICATIONS_PANE). */
+/** The Notifications pane of System Settings (links.rs NOTIFICATIONS_PANE). */
 export const NOTIFICATIONS_PANE = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
 export const DOT_LINE = "The dot on the menu bar icon shows problems also with notifications off.";

@@ -5,14 +5,13 @@ use std::sync::mpsc::Sender;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use serde::Serialize;
 use serde_json::Value;
 
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
-use crate::notify::Target;
+use crate::notify::{LibraryAt, Target};
 use crate::poller::Poller;
 use crate::tray::{self, Area, PanelAction, Screen};
 
@@ -85,20 +84,6 @@ pub const SETTINGS_PAGE_EVENT: &str = "settings-page";
 
 /// The event that tells an open library window where to go: a [`LibraryAt`].
 pub const LIBRARY_AT_EVENT: &str = "library-at";
-
-/// Where the library window opens: at a note (its review), or at New.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "at", rename_all = "camelCase")]
-pub enum LibraryAt {
-    Note {
-        path: String,
-    },
-    New,
-    /// All notes (a click on a sync notification).
-    All,
-    /// The recycle bin (Settings > Setup, after a first sync that deleted files).
-    Bin,
-}
 
 /// How a window is opened: as it is, at a settings page, or at a place of the library.
 #[derive(Debug, Clone, PartialEq, Eq)]

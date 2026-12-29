@@ -13,10 +13,10 @@ use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
 use tauri::{AppHandle, Manager, Runtime, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-use crate::commands::ConfigState;
 use crate::config::AppConfig;
 use crate::notes::{NoteSummary, Notes};
 use crate::process::{self, SpawnFn};
+use crate::state::ConfigState;
 use crate::windows::WindowKind;
 
 /// How long the sidecar may take for one note.

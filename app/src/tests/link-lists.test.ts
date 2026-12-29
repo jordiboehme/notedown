@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
-import commands from "../../src-tauri/src/commands.rs?raw";
+import links from "../../src-tauri/src/links.rs?raw";
 import { ABOUT } from "../settings/about";
 import { FLATCRAFT, SETUP_LINKS } from "../settings/api";
 import { NOTIFICATIONS_PANE } from "../settings/notifications";
 import { licenceGroups } from "../settings/modelText";
 
-/** The strings of the Rust constant `name` in commands.rs (an array or a single string). */
+/** The strings of the Rust constant `name` in links.rs (an array or a single string). */
 function rustLinks(name: string): string[] {
-  const start = commands.indexOf(`pub const ${name}:`);
+  const start = links.indexOf(`pub const ${name}:`);
   expect(start, name).toBeGreaterThan(-1);
   // The value: after " = ", up to the ";" that ends it (the type has a ";" of its own).
-  const value = commands.indexOf(" =", start);
-  const end = commands.indexOf(";", value);
-  return [...commands.slice(value, end).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const value = links.indexOf(" =", start);
+  const end = links.indexOf(";", value);
+  return [...links.slice(value, end).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 }
 
 describe("the links the settings open", () => {
@@ -25,7 +25,7 @@ describe("the links the settings open", () => {
 
   it("link a model page only in the form open_link allows: https://huggingface.co/<owner>/<model>", () => {
     // Rust's model_page: a path of exactly two plain parts.
-    const model = commands.slice(commands.indexOf("fn model_page("), commands.indexOf("\n}\n", commands.indexOf("fn model_page(")));
+    const model = links.slice(links.indexOf("fn model_page("), links.indexOf("\n}\n", links.indexOf("fn model_page(")));
     expect(model).toContain('strip_prefix("https://huggingface.co/")');
     expect(model).toContain("parts.len() == 2");
     const linked = (page: string) => licenceGroups([{ model: "M", page, licence: "L", licensor: "O" }])[0].models[0].page;

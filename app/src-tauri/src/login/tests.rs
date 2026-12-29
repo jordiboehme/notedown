@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 
 use super::*;
-use crate::commands::{ConfigAnswer, set_mode_then};
 use crate::config::{self, Mode};
+use crate::place::set_place;
 use crate::probe::test_server::free_port;
 use crate::rest::test_http::{Scripted, answer};
+use crate::state::ConfigAnswer;
 use crate::token::{MemoryStore, TokenError};
 
 const PASSWORD: &str = "correct horse 1";
@@ -701,7 +702,7 @@ fn a_log_out_during_a_login_leaves_no_token() {
             let (gate, store) = (hook_gate.clone(), hook_store.clone());
             let state = hook_slot.lock().unwrap().clone().unwrap();
             *hook_leaving.lock().unwrap() = Some(std::thread::spawn(move || {
-                crate::commands::log_out_of(
+                crate::place::log_out_of(
                     &gate,
                     &*store,
                     &state,
@@ -764,18 +765,18 @@ fn set_mode_now(
     server_url: Option<&str>,
     serve_info: &ServeInfo,
 ) -> ConfigAnswer {
-    tauri::async_runtime::block_on(set_mode_then(
+    set_place(
         state,
-        Arc::new(LoginGate::default()),
-        store,
-        crate::library::idle(),
+        &LoginGate::default(),
+        &*store,
+        &crate::library::idle(),
         mode,
         data_dir,
         server_url.map(str::to_owned),
         || {},
         serve_info,
         || {},
-    ))
+    )
     .unwrap()
 }
 
@@ -1021,7 +1022,7 @@ fn kept_login(dir: &Path, port: u16) -> (ConfigState, MemoryStore) {
 
 /// Log out of `state` as the command does it.
 fn log_out_now(state: &ConfigState, store: &dyn TokenStore, serve_info: &ServeInfo) -> AppConfig {
-    crate::commands::log_out_of(
+    crate::place::log_out_of(
         &LoginGate::default(),
         store,
         state,
@@ -1124,7 +1125,7 @@ fn log_out_does_not_wait_for_a_silent_server() {
         let (tx, rx) = std::sync::mpsc::channel();
         let (state, store) = (&state, &store);
         scope.spawn(move || {
-            let _ = tx.send(crate::commands::log_out_with(
+            let _ = tx.send(crate::place::log_out_with(
                 &LoginGate::default(),
                 store,
                 state,
@@ -1252,11 +1253,11 @@ fn a_new_server_revokes_the_old_token() {
     };
     let stopped_after: Arc<Mutex<Option<bool>>> = Arc::default();
     let restart_saw = stopped_after.clone();
-    let answer = tauri::async_runtime::block_on(set_mode_then(
+    let answer = set_place(
         &state,
-        Arc::new(LoginGate::default()),
-        store.clone(),
-        crate::library::idle(),
+        &LoginGate::default(),
+        &*store,
+        &crate::library::idle(),
         Mode::Remote,
         None,
         Some("http://other.example:19072".to_owned()),
@@ -1265,7 +1266,7 @@ fn a_new_server_revokes_the_old_token() {
         },
         &serve_info,
         || {},
-    ))
+    )
     .unwrap();
     let request = server.next();
     assert_eq!(request.target, "/rest/v1/logout");

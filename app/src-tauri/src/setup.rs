@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::commands::{ConfigAnswer, ConfigState, log_in_to};
 use crate::config::{AppConfig, Mode, SyncCheck, existing_setup, pipeline_server_url};
 use crate::library::Library;
 use crate::login::{self, LoginGate, Password};
+use crate::place::log_in_to;
 use crate::process::{self, SpawnFn};
 use crate::rest::{Rest, RestError};
 use crate::serve_info::ServeInfo;
+use crate::state::{ConfigAnswer, ConfigState};
 use crate::token::{TokenStore, token_key};
 
 /// How long `cloud account add` and `connect` may take.

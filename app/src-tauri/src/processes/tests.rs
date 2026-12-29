@@ -562,8 +562,10 @@ fn a_quit_during_the_stop_of_the_old_pipeline_starts_none() {
 
 #[test]
 fn a_log_in_and_a_log_out_restart_the_pipeline() {
-    use crate::commands::{ConfigState, log_out_of, relaunch_pipeline};
     use crate::login::LoginGate;
+    use crate::pause_control::relaunch_pipeline;
+    use crate::place::log_out_of;
+    use crate::state::ConfigState;
     use crate::token::MemoryStore;
     let rig = Rig::new();
     rig.listen_on(free_port());
@@ -733,7 +735,7 @@ fn a_markdown_folder_change_during_a_pause_keeps_it_paused() {
 
 #[test]
 fn a_login_during_a_pause_keeps_it_paused() {
-    use crate::commands::ConfigState;
+    use crate::state::ConfigState;
     let rig = Rig::new();
     rig.listen_on(free_port());
     let config_dir = rig.dir.path().join("config");

@@ -10,11 +10,11 @@ use base64::Engine as _;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::commands::ConfigState;
 use crate::menus::MENU_ERROR_EVENT;
 use crate::notes::Notes;
 use crate::review::Review;
 use crate::save_markdown::{SaveTarget, SaveTurn, safe_title, start_folder, write_atomically};
+use crate::state::ConfigState;
 use crate::windows::WindowKind;
 
 /// The ids of the menu items.

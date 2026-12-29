@@ -5,14 +5,18 @@ pub mod config;
 pub mod hand;
 pub mod import_job;
 pub mod library;
+pub mod links;
 pub mod login;
+pub mod menu_model;
 pub mod menus;
 pub mod model;
 pub mod notes;
 pub mod notify;
 pub mod page_image;
 pub mod pause;
+pub mod pause_control;
 pub mod pidfile;
+pub mod place;
 pub mod poller;
 pub mod probe;
 pub mod process;
@@ -24,6 +28,7 @@ pub mod save_markdown;
 pub mod search;
 pub mod serve_info;
 pub mod setup;
+pub mod state;
 pub mod status;
 pub mod supervisor;
 #[cfg(test)]
@@ -42,6 +47,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use hand::{HandEvent, HandJobs};
 use import_job::{AppHost as ImportHost, ImportJobs, JobEvent};
 use library::{LIBRARY_EVENT, Library, LibraryEvent};
+use menu_model::{TrayIconKind, tray_icon_for};
 use model::{ModelControl, ModelEvent};
 use notes::{NOTES_EVENT, NOTES_EVERY, Notes, NotesChanged};
 #[cfg(target_os = "macos")]
@@ -56,7 +62,6 @@ use quit::{ExitDecision, QuitFlow};
 use status::Status;
 use supervisor::ChildState;
 use token::KeychainStore;
-use tray::{TrayIconKind, tray_icon_for};
 use update::{Round, UpdateInfo, UpdateState, Updates};
 use windows::{Opening, Shown, WindowKind};
 
@@ -131,7 +136,7 @@ pub fn run() {
                 rx
             };
             let config_dir = app.path().app_config_dir()?;
-            let config = commands::ConfigState::load(config_dir.clone());
+            let config = state::ConfigState::load(config_dir.clone());
             // Before the pipeline first starts with `--markdown-dir`: an account without a
             // Markdown folder in the app keeps the one the pipeline was set up with.
             if let Err(why) = config.seed_markdown_dir() {
@@ -163,7 +168,7 @@ pub fn run() {
             app.manage(setup::Sidecar(sidecar_spawn.clone()));
             app.manage(Arc::new(search::Searches::default()));
             let poller = status_poller(sidecar_spawn.clone(), reader, processes.clone(), notify);
-            let marking = app.state::<commands::ConfigState>().inner().clone();
+            let marking = app.state::<state::ConfigState>().inner().clone();
             let told = app.handle().clone();
             poller.on_sync_mark(move |mark| match marking.take_sync_mark(mark) {
                 Ok(true) => {
@@ -172,7 +177,7 @@ pub fn run() {
                 Ok(false) => {}
                 Err(why) => eprintln!("notedown: the import mark was not saved: {why}"),
             });
-            let checking = app.state::<commands::ConfigState>().inner().clone();
+            let checking = app.state::<state::ConfigState>().inner().clone();
             let told = app.handle().clone();
             poller.on_sync_checked(move |key, check| {
                 match checking.set_sync_checked(&key, check) {
@@ -187,7 +192,7 @@ pub fn run() {
                 app.handle().clone(),
                 sidecar_spawn.clone(),
                 ImportHost {
-                    config: app.state::<commands::ConfigState>().inner().clone(),
+                    config: app.state::<state::ConfigState>().inner().clone(),
                     processes: processes.clone(),
                     poller: poller.clone(),
                 },
@@ -238,7 +243,7 @@ pub fn run() {
             // poller, the library and the notes, which are all managed by now.
             // A config that cannot be saved still gets the setup (then at the next start too).
             let first = app
-                .state::<commands::ConfigState>()
+                .state::<state::ConfigState>()
                 .take_first_start()
                 .unwrap_or_else(|why| {
                     eprintln!("notedown: the first start was not saved: {why}");
@@ -428,7 +433,7 @@ fn show_about(app: &AppHandle) {
 /// Saves when the updater last got an answer.
 fn save_update_check(app: &AppHandle, at_ms: u64) {
     if let Err(why) = app
-        .state::<commands::ConfigState>()
+        .state::<state::ConfigState>()
         .set_last_update_check(at_ms)
     {
         eprintln!("notedown: the time of the update check was not saved: {why}");
@@ -438,7 +443,7 @@ fn save_update_check(app: &AppHandle, at_ms: u64) {
 /// Saves the version a found update was shown for.
 fn save_update_shown(app: &AppHandle, version: &str) {
     if let Err(why) = app
-        .state::<commands::ConfigState>()
+        .state::<state::ConfigState>()
         .set_last_update_shown(version)
     {
         eprintln!("notedown: the update shown was not saved: {why}");
@@ -453,7 +458,7 @@ fn check_updates(app: AppHandle) {
         let clock = supervisor::system_clock();
         loop {
             let last = app
-                .state::<commands::ConfigState>()
+                .state::<state::ConfigState>()
                 .current()
                 .last_update_check_ms;
             let round = update::auto_round(
@@ -466,7 +471,7 @@ fn check_updates(app: AppHandle) {
             match round {
                 Round::Checked(Ok(Some(found))) => {
                     let shown = app
-                        .state::<commands::ConfigState>()
+                        .state::<state::ConfigState>()
                         .current()
                         .last_update_shown;
                     if update::should_show(&found.version, shown.as_deref()) {
@@ -541,7 +546,7 @@ pub fn request_quit(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let ask = match (
-            app.try_state::<commands::ConfigState>(),
+            app.try_state::<state::ConfigState>(),
             app.try_state::<Arc<Processes>>(),
         ) {
             (Some(config), Some(processes)) => {
@@ -571,7 +576,7 @@ pub fn reprobe_outside(app: &AppHandle) {
     std::thread::spawn(move || {
         // A second launch can open the panel before `setup` has managed these.
         if let (Some(config), Some(processes)) = (
-            app.try_state::<commands::ConfigState>(),
+            app.try_state::<state::ConfigState>(),
             app.try_state::<Arc<Processes>>(),
         ) {
             let config = config.reader();
@@ -641,7 +646,7 @@ fn model_control(app: AppHandle, spawn: process::SpawnFn) -> ModelControl {
 /// The handwriting steps. Their events only go into a channel; a thread of its own sends them
 /// to the settings window alone: they hold texts and strokes.
 fn hand_jobs(app: AppHandle, spawn: process::SpawnFn) -> HandJobs {
-    let config = app.state::<commands::ConfigState>().reader();
+    let config = app.state::<state::ConfigState>().reader();
     let (tx, rx) = mpsc::channel::<HandEvent>();
     std::thread::spawn(move || {
         for event in rx {
@@ -696,13 +701,13 @@ fn import_jobs(app: AppHandle, spawn: process::SpawnFn, host: ImportHost) -> Imp
 fn supervise(app: AppHandle) {
     std::thread::spawn(move || {
         let processes = app.state::<Arc<Processes>>().inner().clone();
-        let state = app.state::<commands::ConfigState>().inner().clone();
+        let state = app.state::<state::ConfigState>().inner().clone();
         // The watch starts after this clear: a failure is told here once, not again by it.
         let watch = match state.clear_expired_pause(processes.now_ms()) {
-            Ok(_) => commands::PauseWatch::default(),
+            Ok(_) => pause_control::PauseWatch::default(),
             Err(e) => {
                 eprintln!("notedown: the ended OCR pause was not cleared: {e}");
-                commands::PauseWatch::after_failed_clear(state.current().ocr_pause)
+                pause_control::PauseWatch::after_failed_clear(state.current().ocr_pause)
             }
         };
         watch_the_pause(app.clone(), watch);
@@ -722,7 +727,7 @@ const PAUSE_TICK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Ends a timed OCR pause at its time: clears it and starts the pipeline, as Resume does. A
 /// clear that cannot be saved still starts the pipeline, and is told once.
-fn watch_the_pause(app: AppHandle, mut watch: commands::PauseWatch) {
+fn watch_the_pause(app: AppHandle, mut watch: pause_control::PauseWatch) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(PAUSE_TICK);
@@ -735,7 +740,7 @@ fn watch_the_pause(app: AppHandle, mut watch: commands::PauseWatch) {
 /// it holds no handle to the app.
 fn status_poller(
     spawn: process::SpawnFn,
-    config: commands::ConfigReader,
+    config: state::ConfigReader,
     processes: Arc<Processes>,
     notify: Arc<notify::store::NotifyStore>,
 ) -> Poller {
@@ -768,7 +773,7 @@ fn poll(poller: Poller) {
 /// the deliverer, the config, the import jobs and the notes managed.
 #[cfg(target_os = "macos")]
 fn notify_statuses(app: &AppHandle, poller: &Poller) {
-    let config = app.state::<commands::ConfigState>().reader();
+    let config = app.state::<state::ConfigState>().reader();
     let jobs = app.state::<ImportJobs>().inner().clone();
     let notes = app.state::<Notes>().inner().clone();
     let reads = Reads {
@@ -786,7 +791,7 @@ fn notify_statuses(app: &AppHandle, poller: &Poller) {
         reads,
         tx.clone(),
     );
-    let login = app.state::<commands::ConfigState>().reader();
+    let login = app.state::<state::ConfigState>().reader();
     poller.on_status(notifier::listener(tx, move || {
         token::token_key(&login.current())
     }));
@@ -832,7 +837,7 @@ fn report_status(app: AppHandle, poller: &Poller) {
 /// baseline at its login.
 fn library_for(
     app: AppHandle,
-    config: commands::ConfigReader,
+    config: state::ConfigReader,
     processes: Arc<Processes>,
     notes: Notes,
 ) -> Library {
@@ -872,7 +877,7 @@ fn library_for(
 
 /// The notes index of the account in the config. It reads the config through a handle of its
 /// own; its events go into a channel, and a thread of its own tells the panel and the library.
-fn notes_for(app: AppHandle, config: commands::ConfigReader, config_dir: PathBuf) -> Notes {
+fn notes_for(app: AppHandle, config: state::ConfigReader, config_dir: PathBuf) -> Notes {
     let (tx, rx) = mpsc::channel::<NotesChanged>();
     std::thread::spawn(move || {
         for changed in rx {
@@ -935,6 +940,68 @@ fn report_states(app: AppHandle, processes: &Processes, poller: Poller, rebind: 
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    /// `<name>.rs` and every `.rs` file below `<name>/`.
+    fn rust_files_of(src: &std::path::Path, name: &str) -> Vec<PathBuf> {
+        let mut files = vec![src.join(format!("{name}.rs"))];
+        let mut folders = vec![src.join(name)];
+        while let Some(folder) = folders.pop() {
+            if !folder.is_dir() {
+                continue;
+            }
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    }
+
+    /// These modules move to the core: they may not name a UI toolkit or a module of the shell.
+    #[test]
+    fn the_core_modules_know_no_ui() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let shell = ["commands", "tray", "windows", "menus"];
+        for name in [
+            "state",
+            "place",
+            "pause_control",
+            "links",
+            "menu_model",
+            "notify",
+            "login",
+            "setup",
+            "import_job",
+            "library",
+            "processes",
+        ] {
+            for file in rust_files_of(&src, name) {
+                let text = std::fs::read_to_string(&file).unwrap();
+                for (n, line) in text.lines().enumerate() {
+                    let code = line.trim_start();
+                    if code.starts_with("//") {
+                        continue;
+                    }
+                    assert!(
+                        !code.contains("tauri::") && !code.contains("tauri_"),
+                        "{file:?}:{}",
+                        n + 1
+                    );
+                    for module in shell {
+                        assert!(
+                            !code.contains(&format!("crate::{module}")),
+                            "{file:?}:{}",
+                            n + 1
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     /// The capability files, read from the folder, so a new file is never left out.
     fn capability_files() -> Vec<(String, serde_json::Value)> {

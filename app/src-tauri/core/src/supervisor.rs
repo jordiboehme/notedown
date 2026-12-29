@@ -20,6 +20,7 @@ use serde::Serialize;
 
 use crate::pidfile::{self, PidFile};
 use crate::process::{self, ChildKind, Launch, SpawnFn};
+use crate::wake::Wake;
 
 /// Milliseconds since the Unix epoch. Injected, so tests move time by hand.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -45,8 +46,6 @@ const RESET_AFTER_MS: u64 = 5 * 60 * 1000;
 /// How long the reaper waits for the last stderr lines after the exit. Bounded, as a
 /// grandchild can hold the pipe.
 const DRAIN: Duration = Duration::from_millis(250);
-/// How often a backoff looks at the clock.
-const TICK: Duration = Duration::from_millis(20);
 
 /// The state of one supervised child.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -111,6 +110,8 @@ struct Inner {
     /// waits for the listeners.
     current: Mutex<ChildState>,
     changed: Condvar,
+    /// The wait before a restart. Only the supervising thread sleeps on it.
+    sleep: Wake,
     listeners: Mutex<Vec<Listener>>,
     /// Called with every stdout line, on the reader thread.
     line_listeners: Arc<Mutex<Vec<LineListener>>>,
@@ -161,6 +162,7 @@ impl ProcessSupervisor {
                 shared: Mutex::new(shared),
                 current: Mutex::new(ChildState::Stopped),
                 changed: Condvar::new(),
+                sleep: Wake::default(),
                 listeners: Mutex::new(Vec::new()),
                 line_listeners: Arc::new(Mutex::new(Vec::new())),
                 log: Arc::new(Mutex::new(VecDeque::new())),
@@ -314,6 +316,7 @@ impl Inner {
             drop(s);
             self.changed.notify_all();
         }
+        self.sleep.wake();
 
         if let Some((pgid, grace)) = term {
             let _ = process::signal_group(pgid, libc::SIGTERM);
@@ -398,7 +401,8 @@ impl Inner {
             if ended.ran_ms >= RESET_AFTER_MS {
                 attempt = 0;
             }
-            let until_ms = (self.clock)().saturating_add(backoff_ms(attempt));
+            let wait_ms = backoff_ms(attempt);
+            let until_ms = (self.clock)().saturating_add(wait_ms);
             attempt = attempt.saturating_add(1);
             let backoff = ChildState::Backoff {
                 until_ms,
@@ -407,21 +411,23 @@ impl Inner {
             if !self.set_if(generation, backoff) {
                 return;
             }
-            let mut s = lock(&self.shared);
             loop {
+                // Before the look at the generation: a stop changes that first, then wakes.
+                self.sleep.clear();
+                let s = lock(&self.shared);
                 if s.generation != generation {
                     return;
                 }
-                if (self.clock)() >= until_ms {
+                let left_ms = until_ms.saturating_sub((self.clock)());
+                if left_ms == 0 {
+                    self.set(s, ChildState::Starting);
                     break;
                 }
-                s = self
-                    .changed
-                    .wait_timeout(s, TICK)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0;
+                drop(s);
+                // Never longer than the whole wait, also when somebody sets the clock back.
+                let left = Duration::from_millis(left_ms.min(wait_ms));
+                self.sleep.wait(Some(left));
             }
-            self.set(s, ChildState::Starting);
         }
     }
 

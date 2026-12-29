@@ -307,7 +307,10 @@ fn show_share(
     let shown = app.clone();
     window
         .with_webview(move |webview| {
-            if !share(webview.inner(), &file, at) {
+            // SAFETY: Tauri runs this closure on the main thread, and `inner` is the WKWebView of
+            // the window (an NSView), which Tauri keeps alive while the closure runs.
+            let shared = unsafe { share(webview.inner(), &file, at) };
+            if !shared {
                 let _ = shown.emit_to(WindowKind::Library.label(), MENU_ERROR_EVENT, NOT_SHARED);
             }
         })

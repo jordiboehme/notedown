@@ -195,9 +195,13 @@ mod mac {
     }
 
     /// Shows the share menu for `file` at `at` (CSS pixels from the top left) of `view`, the
-    /// library window's WKWebView. False when there is no view. Main thread only, and `view` is
-    /// null or an NSView that lives.
-    pub fn share(view: *mut c_void, file: &Path, at: (f64, f64)) -> bool {
+    /// library window's WKWebView. False when there is no view.
+    ///
+    /// # Safety
+    ///
+    /// Call it on the main thread. `view` is null or points to an NSView that lives for the
+    /// whole call.
+    pub unsafe fn share(view: *mut c_void, file: &Path, at: (f64, f64)) -> bool {
         if view.is_null() {
             return false;
         }

@@ -54,6 +54,7 @@ backup for that reason.
   it over MCP.
 - **Your own handwriting, learned.** Notedown can learn your handwriting from your notes and write a
   line that looks like yours. Your Mac does it alone, in about 10 minutes.
+  [FlatCraft](https://flatcraft.diy/) 0.6.0 or later can write with it on a cutting plotter.
 - **Everything local.** OCR runs with Metal on your Mac. Nothing leaves your machine.
 
 ```mermaid

@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { FLATCRAFT, openLink } from "../api";
   import { type HandRows, HAND_TEXT } from "../hand";
   import { exportModel, hand, swap, write } from "../handState.svelte";
   import Row from "../kit/Row.svelte";
   import HandInk from "./HandInk.svelte";
 
   // What the model can do: a line in the own hand, a field for another one, how the last
-  // learning went, the export and the way back to the model before.
+  // learning went, the export, FlatCraft that writes with it and the way back to the model before.
   let { rows }: { rows: HandRows } = $props();
 
   let text = $state("");
@@ -15,6 +16,10 @@
     event.preventDefault();
     // Without a text of its own the sample is written again.
     void write(text.trim() || (hand.sample?.text ?? HAND_TEXT.firstSample));
+  }
+
+  function openFlatCraft() {
+    openLink(FLATCRAFT).catch((error: unknown) => console.error("notedown: the link did not open", error));
   }
 </script>
 
@@ -57,6 +62,9 @@
     aria-disabled={hand.busy !== null || undefined}
     onclick={exportModel}>Export...</button
   >
+</Row>
+<Row title="Write with a plotter" note={HAND_TEXT.flatcraft}>
+  <button type="button" class="button" disabled={hand.deleting} onclick={openFlatCraft}>Get FlatCraft</button>
 </Row>
 {#if rows.before}
   <Row title="Model before" note={problems.swap ?? HAND_TEXT.swap} tone={problems.swap ? "bad" : "secondary"}>

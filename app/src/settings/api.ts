@@ -272,6 +272,9 @@ export const SETUP_LINKS = {
   pipelineOnMac: "https://github.com/jordiboehme/notedown/blob/main/docs/getting-started.md#a-pipeline-on-a-mac",
 };
 
+/** The website of FlatCraft, which writes with an exported handwriting model. */
+export const FLATCRAFT = "https://flatcraft.diy/";
+
 export const getConfig = () => invoke<AppConfig>("get_config");
 export const setMode = (mode: Mode, dataDir: string | null, serverUrl: string | null) =>
   invoke<ConfigAnswer>("set_mode", { mode, dataDir, serverUrl });

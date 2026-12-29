@@ -368,6 +368,7 @@ Good to know:
 - Notedown doesn't learn from lines with umlauts, accents or signs like `@` yet. It can still write umlauts and accents: it adds the marks to your letters. Landscape pages are left out too.
 - Everything happens on your Mac and stays in the folder `hand` of the data folder. Nothing is sent anywhere. Delete removes it from that folder, but not from a [backup or a synced copy](#daily-use).
 - **The model can imitate your handwriting.** Only let it learn a hand whose owner agrees, and keep an exported file private. [Gargot](https://github.com/jordiboehme/gargot) 0.3.0 or later can write with the exported file.
+- Do you have a cutting plotter? [FlatCraft](https://flatcraft.diy/) writes longer texts with the exported file, and the plotter draws them with a pen. This needs FlatCraft 0.6.0 or later. Add the file there under Settings, Handwriting.
 
 ## What to expect
 

@@ -853,6 +853,14 @@ describe("the page", () => {
     expect(html).toContain("The terms of the base model apply: non-commercial research.");
   });
 
+  it("names FlatCraft next to the export, and only when there is a model", async () => {
+    await open(state({ model: true }));
+    expect(body()).toContain(HAND_TEXT.flatcraft);
+    expect(body()).toContain("Get FlatCraft");
+    await open(state());
+    expect(body()).not.toContain("FlatCraft");
+  });
+
   it("shows the terms with the download and nothing of the later steps", async () => {
     await open(state({ base: false, look: null }));
     const html = body();

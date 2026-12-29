@@ -155,8 +155,9 @@ off.
 
 ## Commands
 
-The Setup page calls these Tauri commands (`src-tauri/src/commands.rs`). The ones that run the
-`notedown` program use its `--json` output:
+The Setup page calls these Tauri commands (`src-tauri/src/commands.rs`). What they do is in the
+core (`src-tauri/core/src/actions.rs`). The ones that run the `notedown` program use its `--json`
+output:
 
 - `create_account`, `connect_pipeline`: make the account and connect the pipeline. The password
   goes to the program on stdin and never into its arguments.

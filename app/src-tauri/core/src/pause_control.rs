@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use crate::import_job;
+use crate::menu_model::{self, TrayEntry};
 use crate::pause::{self, OcrPause, PauseChoice};
 use crate::processes::Processes;
 use crate::state::ConfigState;
@@ -132,6 +133,34 @@ fn relaunch_unless_held(
     if let Ok(server) = server.try_use() {
         relaunch_pipeline(config, processes, server);
     }
+}
+
+/// What the pause controls ask of the app: show the Pause OCR menu, pause, resume. The app's
+/// side shows the native menu and calls [`AppCore`](crate::app::AppCore); the tests use a fake.
+pub trait OcrPauseControl {
+    /// Pops up `items` at `at` (logical points of the window), or at the pointer.
+    fn popup(&self, items: &[TrayEntry], at: Option<(f64, f64)>) -> Result<(), String>;
+    fn pause(&self, choice: PauseChoice) -> Result<(), String>;
+    fn resume(&self) -> Result<(), String>;
+}
+
+/// Shows the Pause OCR menu at `x`, `y` (CSS pixels of the window: under the pressed button),
+/// with the tray's Pause OCR items. A point off the window is moved onto it; one that is not a
+/// number shows the menu at the pointer.
+pub fn panel_pause_menu_with(control: &impl OcrPauseControl, x: f64, y: f64) -> Result<(), String> {
+    let at = (x.is_finite() && y.is_finite()).then(|| (x.max(0.0), y.max(0.0)));
+    control.popup(&menu_model::pause_items(), at)
+}
+
+/// The pick of menu item `id`: pauses for its choice, `None` when `id` is no pause item. The
+/// tray's submenu and the panel's menu both end here (the app's menu handler).
+pub fn pause_pick_with(control: &impl OcrPauseControl, id: &str) -> Option<Result<(), String>> {
+    menu_model::pause_choice(id).map(|choice| control.pause(choice))
+}
+
+/// Resume OCR Now in the panel.
+pub fn panel_ocr_resume_with(control: &impl OcrPauseControl) -> Result<(), String> {
+    control.resume()
 }
 
 #[cfg(test)]
@@ -363,5 +392,95 @@ mod tests {
         running_pid(p.pipeline());
         assert_eq!(rig.pipeline_spawns(), 2);
         p.stop_all();
+    }
+
+    mod panel_pause {
+        use super::*;
+        use std::cell::RefCell;
+
+        /// One popup: its items and where it showed.
+        type Popup = (Vec<TrayEntry>, Option<(f64, f64)>);
+
+        /// Records what the panel's commands asked of the app.
+        #[derive(Default)]
+        struct FakeControl {
+            calls: RefCell<Vec<String>>,
+            popups: RefCell<Vec<Popup>>,
+        }
+
+        impl OcrPauseControl for FakeControl {
+            fn popup(&self, items: &[TrayEntry], at: Option<(f64, f64)>) -> Result<(), String> {
+                self.calls.borrow_mut().push("popup".into());
+                self.popups.borrow_mut().push((items.to_vec(), at));
+                Ok(())
+            }
+            fn pause(&self, choice: PauseChoice) -> Result<(), String> {
+                self.calls.borrow_mut().push(format!("pause {choice:?}"));
+                Ok(())
+            }
+            fn resume(&self) -> Result<(), String> {
+                self.calls.borrow_mut().push("resume".into());
+                Ok(())
+            }
+        }
+
+        fn ids(items: &[TrayEntry]) -> Vec<String> {
+            items
+                .iter()
+                .filter_map(|e| match e {
+                    TrayEntry::Item { id, .. } => Some(id.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn the_menu_pops_up_the_tray_items_under_the_button() {
+            let fake = FakeControl::default();
+            panel_pause_menu_with(&fake, 12.0, 40.5).unwrap();
+            // Off the window or not a number: clamped, or at the pointer.
+            panel_pause_menu_with(&fake, -3.0, 8.0).unwrap();
+            panel_pause_menu_with(&fake, f64::NAN, 8.0).unwrap();
+            panel_pause_menu_with(&fake, 8.0, f64::INFINITY).unwrap();
+            let popups = fake.popups.borrow();
+            let at: Vec<_> = popups.iter().map(|(_, at)| *at).collect();
+            assert_eq!(at, [Some((12.0, 40.5)), Some((0.0, 8.0)), None, None]);
+            for (items, _) in popups.iter() {
+                assert_eq!(*items, menu_model::pause_items());
+            }
+            assert_eq!(*fake.calls.borrow(), ["popup"; 4]);
+        }
+
+        #[test]
+        fn a_pick_in_the_menu_pauses_for_its_choice() {
+            // Every item the panel's menu shows pauses with its choice through the control,
+            // which the app gives to `AppCore::pause_ocr`.
+            let fake = FakeControl::default();
+            panel_pause_menu_with(&fake, 0.0, 0.0).unwrap();
+            let shown = fake.popups.borrow()[0].0.clone();
+            for id in ids(&shown) {
+                assert_eq!(pause_pick_with(&fake, &id), Some(Ok(())), "{id}");
+            }
+            assert_eq!(
+                fake.calls.borrow()[1..],
+                [
+                    "pause OneMinute",
+                    "pause FiveMinutes",
+                    "pause OneHour",
+                    "pause UntilResumed"
+                ]
+            );
+            // Other ids are no pause.
+            assert_eq!(pause_pick_with(&fake, menu_model::RESUME_OCR_ID), None);
+            assert_eq!(pause_pick_with(&fake, menu_model::QUIT_ID), None);
+            assert_eq!(fake.calls.borrow().len(), 5);
+        }
+
+        #[test]
+        fn resume_ocr_now_resumes_through_the_control() {
+            let fake = FakeControl::default();
+            panel_ocr_resume_with(&fake).unwrap();
+            assert_eq!(*fake.calls.borrow(), ["resume"]);
+        }
     }
 }

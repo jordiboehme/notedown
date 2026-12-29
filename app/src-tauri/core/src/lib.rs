@@ -2,6 +2,7 @@
 //! the config, the login, the library, the notes, the notifications and more. It knows no UI
 //! toolkit; the app crate (`notedown-app`) is the shell around it.
 
+pub mod actions;
 pub mod app;
 pub mod config;
 pub mod hand;

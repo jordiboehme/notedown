@@ -74,7 +74,8 @@ pub fn tray_entries(
 }
 
 /// The items of the Pause OCR menu: the tray's submenu and the panel's menu
-/// (`commands::panel_pause_menu`). `tray::on_menu_event` pauses for the one picked.
+/// ([`crate::pause_control::panel_pause_menu_with`]). The app's menu handler pauses for the one
+/// picked ([`crate::pause_control::pause_pick_with`]).
 pub fn pause_items() -> Vec<TrayEntry> {
     vec![
         entry(PAUSE_1M_ID, "For 1 Minute", true),

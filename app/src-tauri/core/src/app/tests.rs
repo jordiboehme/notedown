@@ -19,10 +19,12 @@ use crate::test_procs::{HANG_GUARD, gone, kill_in, left_in, tagged_sleep};
 use crate::token::MemoryStore;
 
 /// The sidecar of a rig: it writes each call into `calls`. `serve` waits, and `pipeline` waits
-/// or, while there is a file `ends`, ends at once. Every other call fails.
+/// or, while there is a file `ends`, ends at once. Every other call fails, unless the script of
+/// [`Rig::also`] takes it.
 const SIDECAR: &str = r#"#!/bin/sh
 dir="${0%/*}"
 echo "$*" >> "$dir/calls"
+if [ -e "$dir/also" ]; then . "$dir/also"; fi
 case "$1 $2" in
   "serve --data") exec "$dir/sleep" 331 ;;
   "pipeline --data")
@@ -33,9 +35,10 @@ echo "error: not in this test" >&2
 exit 1
 "#;
 
-struct Rig {
+pub(crate) struct Rig {
     dir: tempfile::TempDir,
-    deliver: Arc<FakeDeliver>,
+    pub(crate) deliver: Arc<FakeDeliver>,
+    pub(crate) tokens: Arc<MemoryStore>,
 }
 
 /// Whatever a failed test leaves running goes with its folder.
@@ -46,23 +49,20 @@ impl Drop for Rig {
 }
 
 /// A started core and what it told.
-struct Started {
-    core: Arc<AppCore>,
-    told: Receiver<Event>,
+pub(crate) struct Started {
+    pub(crate) core: Arc<AppCore>,
+    pub(crate) told: Receiver<Event>,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let rig = Self {
             dir: tempfile::tempdir().unwrap(),
             deliver: Arc::new(FakeDeliver::default()),
+            tokens: Arc::new(MemoryStore::new()),
         };
         std::fs::create_dir_all(rig.data()).unwrap();
-        std::fs::write(
-            rig.data().join("server.toml"),
-            format!("listen = [\"127.0.0.1:{}\"]\n", free_port()),
-        )
-        .unwrap();
+        rig.listen_on(free_port());
         tagged_sleep(rig.dir.path());
         let sidecar = rig.sidecar();
         std::fs::write(&sidecar, SIDECAR).unwrap();
@@ -70,20 +70,40 @@ impl Rig {
         rig
     }
 
+    /// Points `server.toml` at `port` on loopback.
+    pub(crate) fn listen_on(&self, port: u16) {
+        std::fs::write(
+            self.data().join("server.toml"),
+            format!("listen = [\"127.0.0.1:{port}\"]\n"),
+        )
+        .unwrap();
+    }
+
+    /// The sidecar runs `script` first in each call; it goes on when that does not end it.
+    /// `$dir` is the rig's folder and `$dir/sleep` its own sleep.
+    pub(crate) fn also(&self, script: &str) {
+        std::fs::write(self.path("also"), script).unwrap();
+    }
+
+    /// `name` in the rig's folder.
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
     fn sidecar(&self) -> PathBuf {
-        self.dir.path().join("notedown")
+        self.path("notedown")
     }
 
-    fn data(&self) -> PathBuf {
-        self.dir.path().join("data")
+    pub(crate) fn data(&self) -> PathBuf {
+        self.path("data")
     }
 
-    fn config_dir(&self) -> PathBuf {
-        self.dir.path().join("config")
+    pub(crate) fn config_dir(&self) -> PathBuf {
+        self.path("config")
     }
 
     /// A config of this folder. The Markdown folder is named, so nobody asks for the default.
-    fn config(&self, mode: Mode) -> AppConfig {
+    pub(crate) fn config(&self, mode: Mode) -> AppConfig {
         AppConfig {
             mode,
             data_dir: self.data(),
@@ -112,13 +132,13 @@ impl Rig {
         crate::config::save(&self.config_dir(), config).unwrap();
         let outside = Outside {
             deliver: self.deliver.clone(),
-            tokens: Arc::new(MemoryStore::new()),
+            tokens: self.tokens.clone(),
             clock: system_clock(),
         };
         AppCore::start(self.paths(), outside, sink).unwrap()
     }
 
-    fn start(&self, config: &AppConfig) -> Started {
+    pub(crate) fn start(&self, config: &AppConfig) -> Started {
         let (tx, told) = mpsc::channel();
         let core = self.start_with(
             config,
@@ -130,11 +150,18 @@ impl Rig {
     }
 
     /// The calls of the sidecar that run a child.
-    fn children_called(&self) -> Vec<String> {
-        std::fs::read_to_string(self.dir.path().join("calls"))
+    pub(crate) fn children_called(&self) -> Vec<String> {
+        let mut calls = self.called("serve");
+        calls.extend(self.called("pipeline --data"));
+        calls
+    }
+
+    /// The calls of the sidecar that begin with `start`.
+    pub(crate) fn called(&self, start: &str) -> Vec<String> {
+        std::fs::read_to_string(self.path("calls"))
             .unwrap_or_default()
             .lines()
-            .filter(|l| l.starts_with("serve") || l.starts_with("pipeline --data"))
+            .filter(|l| l.starts_with(start))
             .map(str::to_owned)
             .collect()
     }
@@ -297,11 +324,11 @@ fn stop_for_good_ends_the_children_and_shows_no_notice() {
     assert!(gone(rig.dir.path()), "{}", left_in(rig.dir.path()));
 
     // Something to say, had the notifier lived: its thread is gone, and with it its hold of
-    // the deliverer (the rig has the only other one).
+    // the deliverer (the rig and the core have the only other ones).
     synced(core);
     core.poller.refresh();
     assert!(
-        wait_until(|| Arc::strong_count(&rig.deliver) == 1),
+        wait_until(|| Arc::strong_count(&rig.deliver) == 2),
         "the notifier still runs"
     );
     assert_eq!(rig.deliver.shown().len(), 0);

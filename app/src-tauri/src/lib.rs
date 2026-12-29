@@ -96,15 +96,7 @@ pub fn run() {
             check_updates(app.handle().clone());
             // The first start opens Settings at Setup, once. Last: showing a window tells the
             // core, which is managed by now.
-            // A config that cannot be saved still gets the setup (then at the next start too).
-            let first = app
-                .state::<state::ConfigState>()
-                .take_first_start()
-                .unwrap_or_else(|why| {
-                    eprintln!("notedown: the first start was not saved: {why}");
-                    true
-                });
-            if first
+            if app.state::<Arc<AppCore>>().take_first_start()
                 && let Err(why) = windows::show_window(
                     app.handle(),
                     WindowKind::Settings,
@@ -284,16 +276,6 @@ fn show_about(app: &AppHandle) {
     }
 }
 
-/// Saves when the updater last got an answer.
-fn save_update_check(app: &AppHandle, at_ms: u64) {
-    if let Err(why) = app
-        .state::<state::ConfigState>()
-        .set_last_update_check(at_ms)
-    {
-        eprintln!("notedown: the time of the update check was not saved: {why}");
-    }
-}
-
 /// Saves the version a found update was shown for.
 fn save_update_shown(app: &AppHandle, version: &str) {
     if let Err(why) = app
@@ -335,7 +317,7 @@ fn check_updates(app: AppHandle) {
                 app.state::<AppUpdates>().inner(),
                 last,
                 clock(),
-                |at| save_update_check(&app, at),
+                |at| app.state::<Arc<AppCore>>().check_done(at),
                 || check_github(&app),
             );
             match round {
@@ -362,7 +344,8 @@ fn check_updates(app: AppHandle) {
 pub fn check_update_now(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
     let answer = app.state::<AppUpdates>().check_now(|| check_github(app));
     if let Ok(found) = &answer {
-        save_update_check(app, supervisor::system_clock()());
+        app.state::<Arc<AppCore>>()
+            .check_done(supervisor::system_clock()());
         // The user sees it now: the daily check does not open About for it again.
         if let Some(found) = found {
             save_update_shown(app, &found.version);
@@ -413,15 +396,9 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<(), String> {
 pub fn request_quit(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let ask = match (
-            app.try_state::<state::ConfigState>(),
-            app.try_state::<Arc<Processes>>(),
-        ) {
-            (Some(config), Some(processes)) => {
-                quit::quit_needs_question(config.current().mode, &processes.states().server)
-            }
-            _ => false,
-        };
+        let ask = app
+            .try_state::<Arc<AppCore>>()
+            .is_some_and(|core| core.needs_quit_question());
         if ask {
             if !app.state::<Shown>().is_visible(windows::WindowKind::Panel) {
                 windows::show_panel(&app);
@@ -464,8 +441,6 @@ fn manage_core(app: &AppHandle, core: Arc<AppCore>) {
     app.manage(core.model.clone());
     app.manage(core.hand.clone());
     app.manage(core.jobs.clone());
-    app.manage(core.searches.clone());
-    app.manage(core.gate.clone());
     app.manage(setup::Sidecar(core.sidecar.clone()));
     app.manage(core);
 }

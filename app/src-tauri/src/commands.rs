@@ -3,42 +3,43 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Serialize;
+use notedown_app_core::actions::{McpInfo, NotificationsAnswer, ProcessLogs, ShownListing};
+use notedown_app_core::app::AppCore;
 use tauri::{AppHandle, Manager, State};
 
 use crate::config::{self, AppConfig, Mode, NotificationChoices, StartView};
 use crate::hand::{HandJob, HandJobs, HandState};
 use crate::import_job::{self, BackupFolder, ImportJobs, JobKind};
 use crate::library::{
-    Choice, Entry, Found, Job, Key, Library, Listed, RecyclePage, StateView, UploadAsk,
+    Choice, Entry, Found, Job, Library, Listed, RecyclePage, StateView, UploadAsk,
 };
-use crate::links::allowed_link;
-use crate::login::{self, LoginGate, Password};
-use crate::menu_model::{self, MenuTarget, TrayEntry};
+use crate::login::Password;
+use crate::menu_model::{MenuTarget, TrayEntry};
 use crate::model::{ModelControl, ModelState};
 use crate::notes::{NoteSummary, Notes};
 use crate::notify::LibraryAt;
 use crate::notify::deliver::{Authorization, Deliver};
 use crate::pause::PauseChoice;
-use crate::pause_control::{pause_ocr_with, relaunch_pipeline, resume_ocr_with};
-use crate::place::{log_in_to, log_out_of, set_place};
+use crate::pause_control::{OcrPauseControl, panel_ocr_resume_with, panel_pause_menu_with};
 use crate::poller::Poller;
 use crate::processes::{ProcessStates, Processes};
 use crate::review::{DataUrl, NoteView, Review};
-use crate::search::{self, ContentHit};
-use crate::setup::{self, ExistingFolder, Sidecar};
+use crate::search::ContentHit;
+use crate::setup::{self, ExistingFolder};
 use crate::state::{ConfigAnswer, ConfigState, NEEDS_ACCOUNT, expand_home, file_time_ms};
 use crate::status::Status;
-use crate::token::KeychainStore;
 use crate::windows::{self, Opening, WindowKind};
 
-/// How many lines of each child's log the Server page shows.
-pub const LOG_SHOWN: usize = 30;
-
-pub fn last_lines(mut lines: Vec<String>, n: usize) -> Vec<String> {
-    let skip = lines.len().saturating_sub(n);
-    lines.drain(..skip);
-    lines
+/// Runs `work` with the core on a blocking thread: an action can wait for the disk, a call, the
+/// Keychain or a child that ends, and the caller is the main thread or the async runtime.
+async fn act<T: Send + 'static>(
+    core: State<'_, Arc<AppCore>>,
+    work: impl FnOnce(&AppCore) -> T + Send + 'static,
+) -> Result<T, String> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || work(&core))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -54,52 +55,22 @@ pub fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, String> {
 /// or the address changed, both children start afresh for it, off the main thread: the start
 /// first stops what runs.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn set_mode(
     app: AppHandle,
-    state: State<'_, ConfigState>,
-    processes: State<'_, Arc<Processes>>,
-    gate: State<'_, Arc<LoginGate>>,
-    library: State<'_, Library>,
-    jobs: State<'_, ImportJobs>,
-    hand: State<'_, HandJobs>,
+    core: State<'_, Arc<AppCore>>,
     mode: Mode,
     data_dir: Option<PathBuf>,
     server_url: Option<String>,
 ) -> Result<ConfigAnswer, String> {
-    let _server = jobs.use_server()?;
-    let processes = processes.inner().clone();
-    let serve_info = processes.serve_info();
-    let reader = state.reader();
-    let hand = hand.inner().clone();
-    let state = state.inner().clone();
-    let gate = gate.inner().clone();
-    let library = library.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        set_place(
-            &state,
-            &gate,
-            &KeychainStore::new(),
-            &library,
-            mode,
-            data_dir,
-            server_url,
-            // The start reads the config inside its lock: the newest place wins.
-            || {
-                hand.follow_account();
-                processes.start_with(|| reader.current());
-            },
-            &serve_info,
-            || {
-                use tauri_plugin_autostart::ManagerExt;
-                if let Err(e) = app.autolaunch().enable() {
-                    eprintln!("notedown: Start at login could not be turned on: {e}");
-                }
-            },
-        )
+    act(core, move |core| {
+        core.set_mode(mode, data_dir, server_url, || {
+            use tauri_plugin_autostart::ManagerExt;
+            if let Err(e) = app.autolaunch().enable() {
+                eprintln!("notedown: Start at login could not be turned on: {e}");
+            }
+        })
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await?
 }
 
 /// Saves the folder view, off the main thread: the save waits for the disk.
@@ -114,51 +85,14 @@ pub async fn set_start_view(
         .map_err(|e| e.to_string())?
 }
 
-/// What the Notifications page gets back from a change: the saved config and the permission.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NotificationsAnswer {
-    pub config: AppConfig,
-    pub authorization: Authorization,
-}
-
-/// Saves the choices, then asks macOS for the permission when the switch went from off to on
-/// (a system dialog the first time); any other change only reads the permission. The question
-/// comes after the save and outside the config's lock, so a dialog never holds up another
-/// change. A denial keeps the switch on: the page says how to allow it. Blocks while macOS
-/// answers, so it never runs on the main thread.
-pub fn apply_notifications(
-    state: &ConfigState,
-    deliver: &dyn Deliver,
-    choices: NotificationChoices,
-) -> Result<NotificationsAnswer, String> {
-    let (before, config) = state.set_notifications(choices)?;
-    let authorization = if !before.notifications.enabled && config.notifications.enabled {
-        deliver.request()
-    } else {
-        deliver.authorization()
-    };
-    Ok(NotificationsAnswer {
-        config,
-        authorization,
-    })
-}
-
 /// Saves the notification choices (the Notifications page), off the main thread: the save
 /// waits for the disk and turning them on waits for the answer of macOS.
 #[tauri::command]
 pub async fn set_notifications(
-    state: State<'_, ConfigState>,
-    deliver: State<'_, Arc<dyn Deliver>>,
+    core: State<'_, Arc<AppCore>>,
     choices: NotificationChoices,
 ) -> Result<NotificationsAnswer, String> {
-    let state = state.inner().clone();
-    let deliver = deliver.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        apply_notifications(&state, deliver.as_ref(), choices)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    act(core, move |core| core.set_notifications(choices)).await?
 }
 
 /// Whether macOS lets Notedown show notifications, without asking. Off the main thread: the
@@ -176,32 +110,14 @@ pub async fn notification_authorization(
 /// Starts both children afresh as the config asks (Start on the Server page). Off the main
 /// thread: a start first stops what runs, which can take the grace.
 #[tauri::command]
-pub async fn start_processes(
-    config: State<'_, ConfigState>,
-    processes: State<'_, Arc<Processes>>,
-    jobs: State<'_, ImportJobs>,
-) -> Result<ProcessStates, String> {
-    let _server = jobs.use_server()?;
-    let config = config.reader();
-    let processes = processes.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        processes.start_with(|| config.current());
-        processes.states()
-    })
-    .await
-    .map_err(|e| e.to_string())
+pub async fn start_processes(core: State<'_, Arc<AppCore>>) -> Result<ProcessStates, String> {
+    act(core, AppCore::start_processes).await?
 }
 
 /// Stops both children (Stop on the Server page), off the main thread.
 #[tauri::command]
-pub async fn stop_processes(processes: State<'_, Arc<Processes>>) -> Result<ProcessStates, String> {
-    let processes = processes.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        processes.stop_all();
-        processes.states()
-    })
-    .await
-    .map_err(|e| e.to_string())
+pub async fn stop_processes(core: State<'_, Arc<AppCore>>) -> Result<ProcessStates, String> {
+    act(core, AppCore::stop_processes).await
 }
 
 /// The status as it is now, from the last answers of the poller. It waits for no call.
@@ -275,99 +191,23 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<(), String> {
 /// and the token never come back. Then the library binds to the new login and the status polls
 /// again.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn log_in(
-    config: State<'_, ConfigState>,
-    processes: State<'_, Arc<Processes>>,
-    poller: State<'_, Poller>,
-    gate: State<'_, Arc<LoginGate>>,
-    library: State<'_, Library>,
-    jobs: State<'_, ImportJobs>,
-    hand: State<'_, HandJobs>,
+    core: State<'_, Arc<AppCore>>,
     email: String,
     password: String,
 ) -> Result<ConfigAnswer, String> {
-    let server = jobs.use_server()?;
-    let state = config.inner().clone();
-    let gate = gate.inner().clone();
-    let library = library.inner().clone();
-    let serve_info = processes.serve_info();
     let password = Password::new(password);
-    let hand = hand.inner().clone();
-    let saved = tauri::async_runtime::spawn_blocking(move || {
-        let saved = log_in_to(
-            &gate,
-            &state,
-            &serve_info,
-            &KeychainStore::new(),
-            &library,
-            &email,
-            &password,
-        )
-        .map_err(|e| e.to_string());
-        hand.follow_account();
-        saved
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    relaunch_pipeline(config.inner(), processes.inner(), server);
-    poller.poll_now();
-    Ok(saved)
+    act(core, move |core| core.log_in(&email, password)).await?
 }
 
-/// [`pause_ocr_with`] in the app, for the menu bar: then the status polls again.
-pub fn pause_ocr(app: &AppHandle, choice: PauseChoice) -> Result<(), String> {
-    let processes = app.state::<Arc<Processes>>();
-    pause_ocr_with(
-        app.state::<ConfigState>().inner(),
-        processes.inner(),
-        &app.state::<ImportJobs>().server_use(),
-        choice,
-        processes.now_ms(),
-    )?;
-    pause_changed(app);
-    Ok(())
-}
-
-/// [`resume_ocr_with`] in the app, for the command and the menu bar.
-pub fn resume_ocr(app: &AppHandle) -> Result<(), String> {
-    resume_ocr_with(
-        app.state::<ConfigState>().inner(),
-        app.state::<Arc<Processes>>().inner(),
-        &app.state::<ImportJobs>().server_use(),
-    )?;
-    pause_changed(app);
-    Ok(())
-}
-
-/// After a pause or a resume: the tray menu and the status show it at once. The end of a timed
-/// pause comes from the core (`Event::PauseChanged`).
-fn pause_changed(app: &AppHandle) {
-    crate::tray::set_menu(app);
-    if let Some(poller) = app.try_state::<Poller>() {
-        poller.poll_now();
-    }
-}
-
-/// Ends the OCR pause (Settings > OCR); the menu bar calls [`resume_ocr`] itself, the panel
-/// has [`panel_ocr_resume`].
+/// Ends the OCR pause (Settings > OCR); the menu bar calls the core itself, the panel has
+/// [`panel_ocr_resume`]. The core tells the tray menu.
 #[tauri::command]
-pub async fn ocr_resume(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || resume_ocr(&app))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn ocr_resume(core: State<'_, Arc<AppCore>>) -> Result<(), String> {
+    act(core, AppCore::resume_ocr).await?
 }
 
-/// What the pause controls ask of the app: show the Pause OCR menu, pause, resume. The app's
-/// side is [`AppPause`]; the tests use a fake.
-pub trait OcrPauseControl {
-    /// Pops up `items` at `at` (logical points of the window), or at the pointer.
-    fn popup(&self, items: &[TrayEntry], at: Option<(f64, f64)>) -> Result<(), String>;
-    fn pause(&self, choice: PauseChoice) -> Result<(), String>;
-    fn resume(&self) -> Result<(), String>;
-}
-
-/// The app's pause control: [`pause_ocr`] and [`resume_ocr`], and the native menu over
+/// The app's pause control: the core's pause and resume, and the native menu over
 /// `window` (the panel; `None` for the tray, which shows no popup).
 pub struct AppPause<'a> {
     pub app: &'a AppHandle,
@@ -390,36 +230,17 @@ impl OcrPauseControl for AppPause<'_> {
     }
 
     fn pause(&self, choice: PauseChoice) -> Result<(), String> {
-        pause_ocr(self.app, choice)
+        self.app.state::<Arc<AppCore>>().pause_ocr(choice)
     }
 
     fn resume(&self) -> Result<(), String> {
-        resume_ocr(self.app)
+        self.app.state::<Arc<AppCore>>().resume_ocr()
     }
 }
 
-/// Shows the Pause OCR menu at `x`, `y` (CSS pixels of the window: under the pressed button),
-/// with the tray's Pause OCR items. A point off the window is moved onto it; one that is not a
-/// number shows the menu at the pointer.
-pub fn panel_pause_menu_with(control: &impl OcrPauseControl, x: f64, y: f64) -> Result<(), String> {
-    let at = (x.is_finite() && y.is_finite()).then(|| (x.max(0.0), y.max(0.0)));
-    control.popup(&menu_model::pause_items(), at)
-}
-
-/// The pick of menu item `id`: pauses for its choice, `None` when `id` is no pause item. The
-/// tray's submenu and the panel's menu both end here (`tray::on_menu_event`).
-pub fn pause_pick_with(control: &impl OcrPauseControl, id: &str) -> Option<Result<(), String>> {
-    menu_model::pause_choice(id).map(|choice| control.pause(choice))
-}
-
-/// Resume OCR Now in the panel.
-pub fn panel_ocr_resume_with(control: &impl OcrPauseControl) -> Result<(), String> {
-    control.resume()
-}
-
 /// The panel opens the Pause OCR menu ([`panel_pause_menu_with`]). A pick goes through the
-/// menu bar's handler to [`pause_ocr`]: the tray menu, the status and Settings show it at once.
-/// On the main thread, as every native menu.
+/// menu bar's handler to [`AppCore::pause_ocr`]: the tray menu, the status and Settings show it
+/// at once. On the main thread, as every native menu.
 #[tauri::command]
 pub fn panel_pause_menu(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), String> {
     let app = window.app_handle().clone();
@@ -445,42 +266,16 @@ pub async fn panel_ocr_resume(app: AppHandle) -> Result<(), String> {
 
 /// Whether the Keychain keeps a login for the account in the config, off the main thread.
 #[tauri::command]
-pub async fn has_login(config: State<'_, ConfigState>) -> Result<bool, String> {
-    let config = config.current();
-    tauri::async_runtime::spawn_blocking(move || login::has_login(&KeychainStore::new(), &config))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn has_login(core: State<'_, Arc<AppCore>>) -> Result<bool, String> {
+    act(core, AppCore::has_login).await?
 }
 
 /// Log out: deletes the token from the Keychain, forgets the account, stops the library and
 /// asks the server to revoke the token (without waiting for it), off the main thread (where
 /// it may wait for a running login), then polls again.
 #[tauri::command]
-pub async fn log_out(
-    config: State<'_, ConfigState>,
-    processes: State<'_, Arc<Processes>>,
-    poller: State<'_, Poller>,
-    gate: State<'_, Arc<LoginGate>>,
-    library: State<'_, Library>,
-    jobs: State<'_, ImportJobs>,
-    hand: State<'_, HandJobs>,
-) -> Result<AppConfig, String> {
-    let server = jobs.use_server()?;
-    let state = config.inner().clone();
-    let gate = gate.inner().clone();
-    let library = library.inner().clone();
-    let serve_info = processes.serve_info();
-    let hand = hand.inner().clone();
-    let after = tauri::async_runtime::spawn_blocking(move || {
-        let after = log_out_of(&gate, &KeychainStore::new(), &state, &library, &serve_info);
-        hand.follow_account();
-        after
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    relaunch_pipeline(config.inner(), processes.inner(), server);
-    poller.poll_now();
-    Ok(after)
+pub async fn log_out(core: State<'_, Arc<AppCore>>) -> Result<AppConfig, String> {
+    act(core, AppCore::log_out).await?
 }
 
 /// Polls the server and the pipeline now (Check again on the Setup page). The new status
@@ -497,49 +292,17 @@ pub async fn recheck(poller: State<'_, Poller>) -> Result<(), String> {
 /// it as Log in does, off the main thread. The password goes to the sidecar over stdin only.
 /// When the account was made but the login failed, the error says to log in with it.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn create_account(
-    config: State<'_, ConfigState>,
-    processes: State<'_, Arc<Processes>>,
-    poller: State<'_, Poller>,
-    gate: State<'_, Arc<LoginGate>>,
-    library: State<'_, Library>,
-    sidecar: State<'_, Sidecar>,
-    jobs: State<'_, ImportJobs>,
-    hand: State<'_, HandJobs>,
+    core: State<'_, Arc<AppCore>>,
     slug: String,
     email: String,
     password: String,
 ) -> Result<ConfigAnswer, String> {
-    let server = jobs.use_server()?;
-    let state = config.inner().clone();
-    let gate = gate.inner().clone();
-    let library = library.inner().clone();
-    let spawn = sidecar.0.clone();
-    let serve_info = processes.serve_info();
     let password = Password::new(password);
-    let hand = hand.inner().clone();
-    let answer = tauri::async_runtime::spawn_blocking(move || {
-        let answer = setup::create_and_log_in(
-            &spawn,
-            &gate,
-            &state,
-            &serve_info,
-            &KeychainStore::new(),
-            &library,
-            &slug,
-            &email,
-            &password,
-        );
-        hand.follow_account();
-        answer
+    act(core, move |core| {
+        core.create_account(&slug, &email, password)
     })
-    .await
-    .map_err(|e| e.to_string())?;
-    // Also after a failed login: the server has the account now.
-    relaunch_pipeline(config.inner(), processes.inner(), server);
-    poller.poll_now();
-    answer
+    .await?
 }
 
 /// Connects this Mac's pipeline to the server on another machine (Remote mode only) with the
@@ -547,28 +310,11 @@ pub async fn create_account(
 /// status polls again. The password goes to the sidecar over stdin only.
 #[tauri::command]
 pub async fn connect_pipeline(
-    config: State<'_, ConfigState>,
-    processes: State<'_, Arc<Processes>>,
-    poller: State<'_, Poller>,
-    sidecar: State<'_, Sidecar>,
-    jobs: State<'_, ImportJobs>,
+    core: State<'_, Arc<AppCore>>,
     password: String,
 ) -> Result<ConfigAnswer, String> {
-    let server = jobs.use_server()?;
-    let current = config.current();
-    let spawn = sidecar.0.clone();
     let password = Password::new(password);
-    tauri::async_runtime::spawn_blocking(move || {
-        setup::connect_configured(&spawn, &current, &password)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    relaunch_pipeline(config.inner(), processes.inner(), server);
-    poller.poll_now();
-    Ok(ConfigAnswer {
-        config: config.current(),
-        keychain: None,
-    })
+    act(core, move |core| core.connect_pipeline(password)).await?
 }
 
 /// The home folder of this Mac's user, for the setup to write paths with `~`; null when the
@@ -606,18 +352,10 @@ pub fn markdown_dir(config: State<'_, ConfigState>) -> Option<String> {
 /// its own after the answer (its stop can take the grace); the server runs on.
 #[tauri::command]
 pub async fn set_markdown_dir(
-    config: State<'_, ConfigState>,
-    processes: State<'_, Arc<Processes>>,
-    jobs: State<'_, ImportJobs>,
+    core: State<'_, Arc<AppCore>>,
     dir: PathBuf,
 ) -> Result<Option<String>, String> {
-    let server = jobs.use_server()?;
-    let state = config.inner().clone();
-    let saved = tauri::async_runtime::spawn_blocking(move || state.set_markdown_dir(dir))
-        .await
-        .map_err(|e| e.to_string())??;
-    relaunch_pipeline(config.inner(), processes.inner(), server);
-    Ok(saved.markdown_dir().map(|dir| dir.display().to_string()))
+    act(core, move |core| core.set_markdown_dir(dir)).await?
 }
 
 /// Sets the model idle time of the pipeline (Free memory after on the OCR page) and answers the
@@ -625,18 +363,10 @@ pub async fn set_markdown_dir(
 /// thread of its own after the answer; the server runs on.
 #[tauri::command]
 pub async fn set_model_idle(
-    config: State<'_, ConfigState>,
-    processes: State<'_, Arc<Processes>>,
-    jobs: State<'_, ImportJobs>,
+    core: State<'_, Arc<AppCore>>,
     minutes: u32,
 ) -> Result<AppConfig, String> {
-    let server = jobs.use_server()?;
-    let state = config.inner().clone();
-    let saved = tauri::async_runtime::spawn_blocking(move || state.set_model_idle(minutes))
-        .await
-        .map_err(|e| e.to_string())??;
-    relaunch_pipeline(config.inner(), processes.inner(), server);
-    Ok(saved)
+    act(core, move |core| core.set_model_idle(minutes)).await?
 }
 
 /// Show in Finder for the Markdown folder: makes it when it is not there yet (the pipeline
@@ -691,32 +421,18 @@ pub async fn library_list(
     .map_err(|e| e.to_string())
 }
 
-/// A listing the library window shows: a folder, or only its folders (the tree).
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ShownListing {
-    pub path: String,
-    #[serde(default)]
-    pub folders_only: bool,
-}
-
 /// The listings the library window shows now, and whether it shows the recycle bin. The
 /// library keeps and follows only these, and lists only these again after a gap or a long
 /// pause; while the bin is shown it follows the events even without a listing, so a delete
-/// from elsewhere sends `recycle`. Async, so it never waits on the main thread.
+/// from elsewhere sends `recycle`. Async, so it never waits on the main thread; not on a blocking
+/// thread, where a later call could overtake an earlier one.
 #[tauri::command]
 pub async fn library_shown(
-    library: State<'_, Library>,
+    core: State<'_, Arc<AppCore>>,
     listings: Vec<ShownListing>,
     bin_shown: bool,
 ) -> Result<(), String> {
-    let keys: Vec<Key> = listings
-        .iter()
-        .map(|l| Key::new(&l.path, l.folders_only))
-        .collect();
-    // The bin first: a step between the two calls never sees neither.
-    library.set_bin_shown(bin_shown);
-    library.set_shown(&keys);
+    core.library_shown(&listings, bin_shown);
     Ok(())
 }
 
@@ -928,25 +644,15 @@ pub async fn notes_seen_all(notes: State<'_, Notes>) -> Result<usize, String> {
         .map_err(|e| e.to_string())?
 }
 
-/// The most files a name search answers.
-pub const FIND_LIMIT: usize = 200;
-
 /// The files below the folder `under` (the whole library without it) whose name holds `text`,
-/// at most [`FIND_LIMIT`], and whether there were more. Off the main thread.
+/// at most [`FIND_LIMIT`](notedown_app_core::actions::FIND_LIMIT), and whether there were more. Off the main thread.
 #[tauri::command]
 pub async fn library_find(
-    library: State<'_, Library>,
+    core: State<'_, Arc<AppCore>>,
     text: String,
     under: Option<String>,
 ) -> Result<Found, String> {
-    let library = library.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        library
-            .find(&text, under.as_deref().unwrap_or(""), FIND_LIMIT)
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    act(core, move |core| core.library_find(&text, under.as_deref())).await?
 }
 
 /// The notes whose text holds `query`, one per note at its first block, by the bundled
@@ -955,24 +661,16 @@ pub async fn library_find(
 /// thread.
 #[tauri::command]
 pub async fn notes_search(
-    notes: State<'_, Notes>,
-    config: State<'_, ConfigState>,
-    sidecar: State<'_, Sidecar>,
-    searches: State<'_, Arc<search::Searches>>,
+    core: State<'_, Arc<AppCore>>,
     query: String,
     under: Option<String>,
 ) -> Result<Vec<ContentHit>, String> {
-    let notes = notes.inner().clone();
-    let config = config.current();
-    let spawn = sidecar.0.clone();
-    let searches = searches.inner().clone();
-    let mine = searches.begin();
-    tauri::async_runtime::spawn_blocking(move || {
-        let wanted = || searches.is_current(mine);
-        search::notes_search(&spawn, &config, &notes, &query, under.as_deref(), &wanted)
+    // Before the wait for a thread: a newer search makes one that still waits stale.
+    let number = core.searches.begin();
+    act(core, move |core| {
+        core.notes_search(number, &query, under.as_deref())
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await?
 }
 
 /// The library opens the native context menu of `target` at the pointer. The items and their
@@ -1059,42 +757,22 @@ pub async fn note_page_drop(
 }
 
 /// The last lines of both children's output, for the Server page.
-#[derive(Debug, Clone, Serialize)]
-pub struct ProcessLogs {
-    pub server: Vec<String>,
-    pub pipeline: Vec<String>,
-}
-
 #[tauri::command]
-pub fn process_logs(processes: State<'_, Arc<Processes>>) -> ProcessLogs {
-    ProcessLogs {
-        server: last_lines(processes.server().log(), LOG_SHOWN),
-        pipeline: last_lines(processes.pipeline().log(), LOG_SHOWN),
-    }
+pub fn process_logs(core: State<'_, Arc<AppCore>>) -> ProcessLogs {
+    core.process_logs()
 }
 
 /// What the MCP config of an agent names: the sidecar and the data folder.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpInfo {
-    pub sidecar: String,
-    pub data_dir: String,
-}
-
 #[tauri::command]
-pub fn mcp_info(config: State<'_, ConfigState>) -> Result<McpInfo, String> {
-    let sidecar = crate::process::sidecar_path().map_err(|e| e.to_string())?;
-    Ok(McpInfo {
-        sidecar: sidecar.display().to_string(),
-        data_dir: config.current().data_dir.display().to_string(),
-    })
+pub fn mcp_info(core: State<'_, Arc<AppCore>>) -> Result<McpInfo, String> {
+    core.mcp_info()
 }
 
 /// Opens one of the About links, the setup's links, FlatCraft's website or a model's page on
 /// Hugging Face (the licences of the OCR page) in the browser. No other address opens.
 #[tauri::command]
-pub async fn open_link(model: State<'_, ModelControl>, url: String) -> Result<(), String> {
-    if !allowed_link(&url, &model.model_pages()) {
+pub async fn open_link(core: State<'_, Arc<AppCore>>, url: String) -> Result<(), String> {
+    if !core.may_open(&url) {
         return Err("This link does not open.".to_owned());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -1290,26 +968,17 @@ pub async fn hand_export(app: AppHandle) -> Result<Option<String>, String> {
     Ok(saved.map(|path| path.display().to_string()))
 }
 
-/// What the import commands refuse without a backup folder in the setup record.
-pub const NO_BACKUP_DIR: &str = "Choose the backup folder first.";
-/// What the app data commands refuse without a `.snbak` file (and without the empty choice).
-pub const NO_SNBAK: &str = "Choose the .snbak file first.";
-
 /// Backs the Supernote at `url` up into `dir` (Make a backup, or Resume with `resume`). The
 /// folder is checked first; progress and the end come as events. Off the main thread: the
 /// check reads the folder.
 #[tauri::command]
 pub async fn backup_start(
-    jobs: State<'_, ImportJobs>,
+    core: State<'_, Arc<AppCore>>,
     url: String,
     dir: PathBuf,
     resume: bool,
 ) -> Result<(), String> {
-    let jobs = jobs.inner().clone();
-    let dir = expand_home(&dir)?;
-    tauri::async_runtime::spawn_blocking(move || jobs.backup(&url, &dir, resume))
-        .await
-        .map_err(|e| e.to_string())?
+    act(core, move |core| core.backup_start(&url, &dir, resume)).await?
 }
 
 /// Stops the running backup; Resume continues it. Returns when it is gone.
@@ -1330,103 +999,46 @@ pub async fn backup_folder(dir: PathBuf) -> Result<BackupFolder, String> {
         .map_err(|e| e.to_string())
 }
 
-/// The backup folder of the setup record.
-fn backup_dir(config: &ConfigState) -> Result<PathBuf, String> {
-    config
-        .current()
-        .setup
-        .backup_dir
-        .ok_or_else(|| NO_BACKUP_DIR.to_owned())
-}
-
-/// The `.snbak` of the setup record, or none for the empty choice.
-fn snbak(config: &ConfigState, empty: bool) -> Result<Option<PathBuf>, String> {
-    if empty {
-        return Ok(None);
-    }
-    config
-        .current()
-        .setup
-        .snbak
-        .map(Some)
-        .ok_or_else(|| NO_SNBAK.to_owned())
-}
-
 /// Checks the import of the backup folder of the setup record (`cloud import --dry-run`).
 #[tauri::command]
 pub async fn import_dry_run(
-    config: State<'_, ConfigState>,
-    jobs: State<'_, ImportJobs>,
+    core: State<'_, Arc<AppCore>>,
     replace: bool,
     allow_empty: bool,
 ) -> Result<(), String> {
-    let dir = backup_dir(&config)?;
-    let jobs = jobs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || jobs.import_dry_run(&dir, replace, allow_empty))
-        .await
-        .map_err(|e| e.to_string())?
+    act(core, move |core| core.import_dry_run(replace, allow_empty)).await?
 }
 
 /// Imports the backup folder of the setup record, with the app's server stopped. Off the main
-/// thread: the stop can take the children's grace. A backup older than 24 hours, or not newer
-/// than the last device sync (the status or the device files on disk), is refused (design note 12; the Setup page
-/// checks it too).
+/// thread: the stop can take the children's grace. An old backup is refused
+/// ([`AppCore::import_run`]).
 #[tauri::command]
 pub async fn import_run(
-    config: State<'_, ConfigState>,
-    jobs: State<'_, ImportJobs>,
-    poller: State<'_, Poller>,
+    core: State<'_, Arc<AppCore>>,
     replace: bool,
     allow_empty: bool,
 ) -> Result<(), String> {
-    let dir = backup_dir(&config)?;
-    let jobs = jobs.inner().clone();
-    let from_status = poller.status().device.last_sync_ms;
-    let current = config.current();
-    tauri::async_runtime::spawn_blocking(move || {
-        // The status knows no sync while the server is not running: the disk is read too.
-        let last_sync_ms = import_job::last_device_sync(&current, from_status);
-        import_job::backup_fresh(&dir, import_job::now_ms(), last_sync_ms)?;
-        jobs.import(&dir, replace, allow_empty)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    act(core, move |core| core.import_run(replace, allow_empty)).await?
 }
 
 /// Checks the import of the app data: the `.snbak` of the setup record, or none with `empty`.
 #[tauri::command]
 pub async fn app_data_dry_run(
-    config: State<'_, ConfigState>,
-    jobs: State<'_, ImportJobs>,
+    core: State<'_, Arc<AppCore>>,
     empty: bool,
     replace: bool,
 ) -> Result<(), String> {
-    let snbak = snbak(&config, empty)?;
-    let jobs = jobs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || jobs.app_data_dry_run(snbak.as_deref(), replace))
-        .await
-        .map_err(|e| e.to_string())?
+    act(core, move |core| core.app_data_dry_run(empty, replace)).await?
 }
 
 /// Imports the app data, with the app's server stopped.
 #[tauri::command]
 pub async fn app_data_run(
-    config: State<'_, ConfigState>,
-    jobs: State<'_, ImportJobs>,
+    core: State<'_, Arc<AppCore>>,
     empty: bool,
     replace: bool,
 ) -> Result<(), String> {
-    let snbak = snbak(&config, empty)?;
-    let jobs = jobs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        // A .snbak older than 24 hours is refused (design note 12; the Setup page checks it too).
-        if let Some(path) = snbak.as_deref() {
-            import_job::snbak_fresh(path, import_job::now_ms())?;
-        }
-        jobs.app_data(snbak.as_deref(), replace)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    act(core, move |core| core.app_data_run(empty, replace)).await?
 }
 
 /// The step that runs, if any.
@@ -1473,7 +1085,6 @@ pub async fn snbak_time(path: PathBuf) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notify::deliver::FakeDeliver;
 
     #[test]
     fn show_in_finder_makes_the_markdown_folder_first() {
@@ -1493,221 +1104,41 @@ mod tests {
         assert!(err.starts_with("The folder could not be made:"), "{err}");
     }
 
-    fn choices(enabled: bool) -> NotificationChoices {
-        NotificationChoices {
-            enabled,
-            ..NotificationChoices::default()
-        }
-    }
-
+    /// The commands of the core's actions cannot run without the app, and their webview sees no
+    /// difference when one blocks the async runtime: so this reads the file as text. What the
+    /// actions do is tested in the core (`actions/tests.rs`).
     #[test]
-    fn turning_notifications_on_asks_and_a_denial_keeps_them_on() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = ConfigState::load(dir.path().to_owned());
-        let deliver = FakeDeliver::new(Authorization::Unknown, Authorization::Denied);
-        let answer = apply_notifications(&state, &deliver, choices(true)).unwrap();
-        assert!(answer.config.notifications.enabled);
-        assert_eq!(answer.authorization, Authorization::Denied);
-        assert_eq!(deliver.requests(), 1);
-        assert_eq!(config::load(dir.path()).notifications, choices(true));
-        let json = serde_json::to_value(&answer).unwrap();
-        assert_eq!(json["authorization"], "denied");
-        assert_eq!(json["config"]["notifications"]["enabled"], true);
-    }
-
-    #[test]
-    fn only_a_change_from_off_to_on_asks() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = ConfigState::load(dir.path().to_owned());
-        let deliver = FakeDeliver::new(Authorization::Allowed, Authorization::Allowed);
-        // Off to off with one choice changed.
-        let off = NotificationChoices {
-            sync: false,
-            ..choices(false)
-        };
-        let answer = apply_notifications(&state, &deliver, off).unwrap();
-        assert_eq!(answer.config.notifications, off);
-        assert_eq!(answer.authorization, Authorization::Allowed);
-        assert_eq!(deliver.requests(), 0);
-        // Off to on asks once.
-        apply_notifications(&state, &deliver, choices(true)).unwrap();
-        assert_eq!(deliver.requests(), 1);
-        // On to on with one choice changed, then on to off: no question.
-        let on = NotificationChoices {
-            agent: false,
-            ..choices(true)
-        };
-        let answer = apply_notifications(&state, &deliver, on).unwrap();
-        assert_eq!(answer.config.notifications, on);
-        apply_notifications(&state, &deliver, choices(false)).unwrap();
-        assert_eq!(deliver.requests(), 1);
-        assert_eq!(state.current().notifications, choices(false));
-    }
-
-    #[test]
-    fn notifications_not_saved_do_not_ask() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = ConfigState::load_with(
-            dir.path().to_owned(),
-            Arc::new(|_: &Path, _: &AppConfig| Err(std::io::Error::other("disk full"))),
-        );
-        let deliver = FakeDeliver::new(Authorization::Unknown, Authorization::Allowed);
-        assert!(apply_notifications(&state, &deliver, choices(true)).is_err());
-        assert_eq!(deliver.requests(), 0);
-        assert!(!state.current().notifications.enabled);
-    }
-
-    #[test]
-    fn the_log_shows_its_last_lines() {
-        let lines: Vec<String> = (0..50).map(|i| i.to_string()).collect();
-        let last = last_lines(lines, 3);
-        assert_eq!(last, vec!["47", "48", "49"]);
-        assert_eq!(last_lines(vec!["a".into()], 3), vec!["a"]);
-    }
-
-    // The next three read this file as text: the commands cannot run without the app.
-
-    #[test]
-    fn the_commands_that_touch_the_server_hold_the_guard() {
-        // Each command that starts the children or changes the login holds the guard.
+    fn the_actions_that_wait_run_on_a_blocking_thread() {
         let source = include_str!("commands.rs");
+        let body = |start: &str| {
+            let at = source.find(start).unwrap_or_else(|| panic!("no {start}"));
+            let body = &source[at..];
+            &body[..body.find("\n}\n").unwrap()]
+        };
+        assert!(body("async fn act<").contains("spawn_blocking(move || work(&core))"));
         for command in [
-            "start_processes",
             "set_mode",
+            "start_processes",
+            "stop_processes",
             "log_in",
             "log_out",
+            "has_login",
             "create_account",
             "connect_pipeline",
             "set_markdown_dir",
+            "set_model_idle",
+            "set_notifications",
+            "ocr_resume",
+            "library_find",
+            "notes_search",
+            "backup_start",
+            "import_dry_run",
+            "import_run",
+            "app_data_dry_run",
+            "app_data_run",
         ] {
-            let start = source
-                .find(&format!("pub async fn {command}("))
-                .unwrap_or_else(|| panic!("no command {command}"));
-            let body = &source[start..];
-            let body = &body[..body.find("\n}\n").unwrap()];
-            // Bound to a name: `let _ =` would drop the guard at once.
-            assert!(
-                body.contains("let _server = jobs.use_server()?;")
-                    || body.contains("let server = jobs.use_server()?;"),
-                "{command} has no guard"
-            );
-            assert!(
-                !body.contains("let _ = jobs.use_server()"),
-                "{command} drops its guard at once"
-            );
-        }
-    }
-
-    #[test]
-    fn the_import_command_reads_the_last_sync_from_the_disk() {
-        // The command uses `last_device_sync`.
-        let source = include_str!("commands.rs");
-        let start = source.find("pub async fn import_run(").unwrap();
-        let body = &source[start..];
-        let body = &body[..body.find("\n}\n").unwrap()];
-        assert!(body.contains("import_job::last_device_sync("), "{body}");
-    }
-
-    #[test]
-    fn set_mode_places_and_restarts_off_the_calling_thread() {
-        // set_place blocks for the restart of the children: it runs on a blocking thread.
-        let source = include_str!("commands.rs");
-        let start = source.find("pub async fn set_mode(").unwrap();
-        let body = &source[start..];
-        let body = &body[..body.find("\n}\n").unwrap()];
-        let blocking = body.find("spawn_blocking(").expect("no blocking thread");
-        let placing = body.find("set_place(").expect("no set_place");
-        assert!(blocking < placing, "{body}");
-    }
-
-    mod panel_pause {
-        use super::*;
-        use crate::menu_model::{self, TrayEntry};
-        use std::cell::RefCell;
-
-        /// One popup: its items and where it showed.
-        type Popup = (Vec<TrayEntry>, Option<(f64, f64)>);
-
-        /// Records what the panel's commands asked of the app.
-        #[derive(Default)]
-        struct FakeControl {
-            calls: RefCell<Vec<String>>,
-            popups: RefCell<Vec<Popup>>,
-        }
-
-        impl OcrPauseControl for FakeControl {
-            fn popup(&self, items: &[TrayEntry], at: Option<(f64, f64)>) -> Result<(), String> {
-                self.calls.borrow_mut().push("popup".into());
-                self.popups.borrow_mut().push((items.to_vec(), at));
-                Ok(())
-            }
-            fn pause(&self, choice: PauseChoice) -> Result<(), String> {
-                self.calls.borrow_mut().push(format!("pause {choice:?}"));
-                Ok(())
-            }
-            fn resume(&self) -> Result<(), String> {
-                self.calls.borrow_mut().push("resume".into());
-                Ok(())
-            }
-        }
-
-        fn ids(items: &[TrayEntry]) -> Vec<String> {
-            items
-                .iter()
-                .filter_map(|e| match e {
-                    TrayEntry::Item { id, .. } => Some(id.clone()),
-                    _ => None,
-                })
-                .collect()
-        }
-
-        #[test]
-        fn the_menu_pops_up_the_tray_items_under_the_button() {
-            let fake = FakeControl::default();
-            panel_pause_menu_with(&fake, 12.0, 40.5).unwrap();
-            // Off the window or not a number: clamped, or at the pointer.
-            panel_pause_menu_with(&fake, -3.0, 8.0).unwrap();
-            panel_pause_menu_with(&fake, f64::NAN, 8.0).unwrap();
-            panel_pause_menu_with(&fake, 8.0, f64::INFINITY).unwrap();
-            let popups = fake.popups.borrow();
-            let at: Vec<_> = popups.iter().map(|(_, at)| *at).collect();
-            assert_eq!(at, [Some((12.0, 40.5)), Some((0.0, 8.0)), None, None]);
-            for (items, _) in popups.iter() {
-                assert_eq!(*items, menu_model::pause_items());
-            }
-            assert_eq!(*fake.calls.borrow(), ["popup"; 4]);
-        }
-
-        #[test]
-        fn a_pick_in_the_menu_pauses_for_its_choice() {
-            // Every item the panel's menu shows pauses with its choice through the control,
-            // whose app side is commands::pause_ocr.
-            let fake = FakeControl::default();
-            panel_pause_menu_with(&fake, 0.0, 0.0).unwrap();
-            let shown = fake.popups.borrow()[0].0.clone();
-            for id in ids(&shown) {
-                assert_eq!(pause_pick_with(&fake, &id), Some(Ok(())), "{id}");
-            }
-            assert_eq!(
-                fake.calls.borrow()[1..],
-                [
-                    "pause OneMinute",
-                    "pause FiveMinutes",
-                    "pause OneHour",
-                    "pause UntilResumed"
-                ]
-            );
-            // Other ids are no pause.
-            assert_eq!(pause_pick_with(&fake, menu_model::RESUME_OCR_ID), None);
-            assert_eq!(pause_pick_with(&fake, menu_model::QUIT_ID), None);
-            assert_eq!(fake.calls.borrow().len(), 5);
-        }
-
-        #[test]
-        fn resume_ocr_now_resumes_through_the_control() {
-            let fake = FakeControl::default();
-            panel_ocr_resume_with(&fake).unwrap();
-            assert_eq!(*fake.calls.borrow(), ["resume"]);
+            let body = body(&format!("pub async fn {command}("));
+            assert_eq!(body.matches("act(core, ").count(), 1, "{command}");
         }
     }
 }

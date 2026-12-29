@@ -1,5 +1,8 @@
 //! The menu bar icon and the panel under it.
 
+use std::sync::Arc;
+
+use notedown_app_core::app::AppCore;
 use tauri::image::Image;
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -10,6 +13,7 @@ use crate::menu_model::{
     TrayEntry, TrayIconKind, pause_choice, tray_entries,
 };
 use crate::pause;
+use crate::pause_control::pause_pick_with;
 use crate::windows;
 
 /// The id of the one tray icon.
@@ -181,12 +185,12 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
                 windows::show_window(app, windows::WindowKind::Settings, windows::Opening::Plain);
         }
         CHECK_UPDATES_ID => crate::check_update_from_menu(app),
-        // Off the main thread: the config is saved with an fsync. The menu is built again
-        // when the pause changed.
+        // Off the main thread: the config is saved with an fsync. The menu is built again when
+        // the core tells the change (events.rs).
         RESUME_OCR_ID => {
             let app = app.clone();
             std::thread::spawn(move || {
-                if let Err(e) = crate::commands::resume_ocr(&app) {
+                if let Err(e) = app.state::<Arc<AppCore>>().resume_ocr() {
                     eprintln!("notedown: the OCR pause did not end: {e}");
                 }
             });
@@ -198,7 +202,7 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
                     app: &app,
                     window: None,
                 };
-                if let Some(Err(e)) = crate::commands::pause_pick_with(&control, &id) {
+                if let Some(Err(e)) = pause_pick_with(&control, &id) {
                     eprintln!("notedown: the OCR was not paused: {e}");
                 }
             });

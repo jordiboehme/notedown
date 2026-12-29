@@ -77,8 +77,8 @@ pub enum Event {
     Job(JobEvent),
     /// The poller saved the import mark or the check of the first sync in the config.
     SetupRecord,
-    /// A timed OCR pause ended. Also told once at the start, when a pause that ended while the
-    /// app was closed is cleared: the config then says whether one holds.
+    /// An OCR pause began, got another end or is over: the config says whether one holds. Also
+    /// told once at the start, when a pause that ended while the app was closed is cleared.
     PauseChanged,
 }
 
@@ -109,10 +109,15 @@ pub struct AppCore {
     pub hand: HandJobs,
     pub jobs: ImportJobs,
     pub searches: Arc<Searches>,
-    pub gate: Arc<LoginGate>,
+    pub(crate) gate: LoginGate,
     pub notify: Arc<NotifyStore>,
     /// Runs the `notedown` program.
     pub sidecar: SpawnFn,
+    /// Where the login of the account is.
+    pub(crate) tokens: Arc<dyn TokenStore>,
+    pub(crate) deliver: Arc<dyn Deliver>,
+    /// To the thread that calls the sink.
+    pub(crate) tell: Sender<Event>,
     /// Any window is visible, for the thread behind `visibility`.
     visible: Arc<AtomicBool>,
     /// The library was visible at the last [`set_visible`](Self::set_visible).
@@ -174,7 +179,7 @@ impl AppCore {
         page_image::clear_shares(&paths.cache_dir);
         let leaving = Arc::new(OnceLock::new());
         let library = library_for(
-            tokens,
+            tokens.clone(),
             &config,
             &processes,
             &notes,
@@ -214,7 +219,7 @@ impl AppCore {
             &jobs,
             &notes,
             notify.clone(),
-            deliver,
+            deliver.clone(),
             clock,
         );
         let statuses = tell.clone();
@@ -228,7 +233,7 @@ impl AppCore {
             processes: processes.clone(),
             server: jobs.server_use(),
             poller: poller.clone(),
-            tell,
+            tell: tell.clone(),
         });
         poll(ending.clone(), poller.clone());
         let visible = Arc::new(AtomicBool::new(false));
@@ -255,9 +260,12 @@ impl AppCore {
             hand,
             jobs,
             searches: Arc::default(),
-            gate: Arc::default(),
+            gate: LoginGate::default(),
             notify,
             sidecar: spawn,
+            tokens,
+            deliver,
+            tell,
             visible,
             library_visible: AtomicBool::new(false),
             visibility,
@@ -680,4 +688,4 @@ fn visibility_worker(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -212,10 +212,11 @@ fn a_pause_and_a_resume_are_told_once_each() {
     assert!(core.config.current().ocr_pause.is_some());
     core.resume_ocr().unwrap();
     assert_eq!(core.config.current().ocr_pause, None);
-    // Nothing is told of a pause that was not saved: a file is where the folder was.
+    core.pause_ocr(PauseChoice::OneHour).unwrap();
+    // Nothing is told of a change that was not saved: a file is where the folder was.
     std::fs::remove_dir_all(rig.config_dir()).unwrap();
     std::fs::write(rig.config_dir(), "").unwrap();
-    assert!(core.pause_ocr(PauseChoice::OneHour).is_err());
+    assert!(core.pause_ocr(PauseChoice::UntilResumed).is_err());
     assert!(core.resume_ocr().is_err());
     // Everything that was told, up to the end of the core.
     drop(core);
@@ -230,7 +231,28 @@ fn a_pause_and_a_resume_are_told_once_each() {
             }
         }
     }
-    assert_eq!(changes, 2);
+    assert_eq!(changes, 3);
+}
+
+/// Such as a second press, or one right after the pause ended by itself.
+#[test]
+fn a_resume_without_a_pause_is_no_failure_and_tells_nothing() {
+    let rig = Rig::new();
+    let Started { core, told } = rig.start(&rig.config(Mode::NotSet));
+    while !matches!(
+        told.recv_timeout(HANG_GUARD).expect("the start tells none"),
+        Event::PauseChanged
+    ) {}
+    // A save would fail: a file is where the folder was.
+    std::fs::remove_dir_all(rig.config_dir()).unwrap();
+    std::fs::write(rig.config_dir(), "").unwrap();
+    core.resume_ocr().unwrap();
+    drop(core);
+    assert!(
+        !told
+            .iter()
+            .any(|event| matches!(event, Event::PauseChanged))
+    );
 }
 
 #[test]

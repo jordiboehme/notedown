@@ -123,6 +123,16 @@ impl ConfigState {
         self.reset.load(Ordering::SeqCst)
     }
 
+    /// The user read that the config was reset (OK): the note goes away. Without a reset it does
+    /// nothing.
+    pub fn dismiss_reset(&self) -> Result<(), String> {
+        // The save clears the mark, and it replaces a broken file that could not be set aside.
+        match self.try_update(|_| if self.was_reset() { Ok(()) } else { Err(()) }) {
+            Ok(_) | Err(TryUpdateError::Refused(())) => Ok(()),
+            Err(TryUpdateError::NotSaved(why)) => Err(why),
+        }
+    }
+
     /// Keeps `dir` as the folder of the last Save Markdown.
     pub fn set_last_markdown_save_dir(&self, dir: PathBuf) -> Result<(), String> {
         self.update(|c| c.last_markdown_save_dir = Some(dir))
@@ -140,15 +150,12 @@ impl ConfigState {
         self.update(|c| c.ocr_pause = p)
     }
 
-    /// Ends the OCR pause. True when there was one.
+    /// Ends the OCR pause. True when there was one; else nothing is saved.
     pub fn end_ocr_pause(&self) -> Result<bool, String> {
-        match self.try_update(|c| {
-            c.ocr_pause = None;
-            Ok::<(), ()>(())
-        }) {
-            Ok((before, _)) => Ok(before.ocr_pause.is_some()),
+        match self.try_update(|c| c.ocr_pause.take().map(drop).ok_or(())) {
+            Ok(_) => Ok(true),
+            Err(TryUpdateError::Refused(())) => Ok(false),
             Err(TryUpdateError::NotSaved(why)) => Err(why),
-            Err(TryUpdateError::Refused(())) => unreachable!("the change never refuses"),
         }
     }
 
@@ -724,6 +731,67 @@ mod tests {
         assert!(!reader.was_reset());
         assert_eq!(reader.current().start_view, StartView::Columns);
         assert!(!ConfigState::load(dir.path().to_owned()).was_reset());
+    }
+
+    /// Counts the saves of a config folder.
+    fn counting(dir: &Path) -> (ConfigState, Arc<std::sync::atomic::AtomicUsize>) {
+        let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = saves.clone();
+        let save: SaveFn = Arc::new(move |dir, config| {
+            count.fetch_add(1, Ordering::SeqCst);
+            config::save(dir, config)
+        });
+        (ConfigState::load_with(dir.to_owned(), save), saves)
+    }
+
+    #[test]
+    fn the_reset_note_goes_away_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+        let (state, saves) = counting(dir.path());
+        // Not set aside, as after a rename that failed: the next start would report it again.
+        std::fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+        let told = Arc::new(AtomicBool::new(false));
+        let tells = told.clone();
+        state.on_change(move || tells.store(true, Ordering::SeqCst));
+        let before = state.current();
+        state.dismiss_reset().unwrap();
+        assert!(!state.was_reset());
+        assert!(!state.reader().was_reset());
+        assert!(told.load(Ordering::SeqCst), "the status does not hear it");
+        assert_eq!(state.current(), before);
+        assert!(!ConfigState::load(dir.path().to_owned()).was_reset());
+        // Without a note there is nothing to save.
+        state.dismiss_reset().unwrap();
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_reset_note_that_is_not_saved_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+        let state = ConfigState::load_with(
+            dir.path().to_owned(),
+            Arc::new(|_, _| Err(std::io::Error::other("no space"))),
+        );
+        assert_eq!(
+            state.dismiss_reset().unwrap_err(),
+            "the config was not saved: no space"
+        );
+        assert!(state.was_reset());
+    }
+
+    #[test]
+    fn a_resume_without_a_pause_saves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, saves) = counting(dir.path());
+        assert_eq!(state.end_ocr_pause(), Ok(false));
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
+        let pause = OcrPause { until_ms: None };
+        state.set_ocr_pause(Some(pause)).unwrap();
+        assert_eq!(state.end_ocr_pause(), Ok(true));
+        assert_eq!(state.current().ocr_pause, None);
+        assert_eq!(saves.load(Ordering::SeqCst), 2);
     }
 
     #[test]

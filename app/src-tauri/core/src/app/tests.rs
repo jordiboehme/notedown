@@ -153,7 +153,7 @@ impl Rig {
     /// A core that only a wake gets to work, once its start is over: the clock stands still, so
     /// no poll gets due by itself, and no time ends the sleep of the poller. The start is over
     /// when the poller followed the `changes` of the children's states and sleeps.
-    fn start_asleep(&self, config: &AppConfig, changes: usize) -> Started {
+    pub(crate) fn start_asleep(&self, config: &AppConfig, changes: usize) -> Started {
         let now = system_clock()();
         let started = self.start_on(config, Arc::new(move || now));
         let poller = &started.core.poller;
@@ -194,18 +194,6 @@ impl Rig {
             .map(str::to_owned)
             .collect()
     }
-}
-
-/// Ends the threads that work by themselves and waits until they are gone and no poll runs: from
-/// then on only an action polls.
-pub(crate) fn end_the_ticks(core: &AppCore) {
-    assert!(core.poller.end_the_run(), "the poller still runs");
-    core.ending.end();
-    assert!(
-        wait_until(|| Arc::strong_count(&core.ending) == 1),
-        "a thread still works"
-    );
-    assert!(wait_until(|| core.poller.idle()), "a poll does not end");
 }
 
 impl Started {

@@ -6,8 +6,8 @@ use std::sync::{Arc, OnceLock, mpsc};
 
 use super::*;
 use crate::app::Event;
-use crate::app::tests::{Rig, Started, end_the_ticks};
-use crate::config::{self, AppConfig, Mode, NotificationChoices};
+use crate::app::tests::{Rig, Started};
+use crate::config::{self, AppConfig, Mode, NotificationChoices, StartView};
 use crate::import_job::{BACKUP_TOO_OLD, HoldGuard, SNBAK_TOO_OLD, ServerUse, now_ms};
 use crate::library::{EntryKind, LibraryState};
 use crate::login::Password;
@@ -351,41 +351,46 @@ fn an_entry_is_asked_of_the_server_by_its_path() {
     );
 }
 
-/// `action` polls at once. Nothing else can: the ticks are over, so neither the hidden cadence of
-/// a minute nor the tick that sees another account helps.
+/// `action` polls at once, with the account `jordi` before and after it. Nothing else can: the
+/// clock stands still, and only a new account or a new place would make a poll due.
 #[track_caller]
-fn polls(rig: &Rig, core: &AppCore, action: impl FnOnce(&AppCore)) {
-    end_the_ticks(core);
-    let before = rig.called("pipeline status").len();
-    assert!(before > 0, "the start did not poll");
+fn polls(config: impl FnOnce(&Rig) -> AppConfig, action: impl FnOnce(&AppCore)) {
+    let rig = Rig::new();
+    // The pipeline is not set up: its only new state.
+    let started = rig.start_asleep(&config(&rig), 1);
+    let core = &started.core;
+    let account = core.config.current().account;
+    let polls = || rig.called("pipeline status").len();
+    let before = polls();
+    // A saved change of the config wakes the poller, and that alone polls nothing.
+    core.config.set_start_view(StartView::Columns).unwrap();
+    assert!(wait_until(|| core.poller.asleep()));
+    assert_eq!(polls(), before);
     action(core);
-    assert!(
-        wait_until(|| rig.called("pipeline status").len() > before),
-        "no poll"
-    );
+    assert_eq!(core.config.current().account, account);
+    assert!(wait_until(|| polls() > before), "no poll");
 }
 
 #[test]
 fn a_login_polls_at_once() {
-    let rig = Rig::new();
     let server = Routed::start_with(login_routes("jordi"), |_| {});
-    let started = rig.start(&AppConfig {
-        server_url: Some(format!("http://127.0.0.1:{}", server.port)),
-        account: None,
-        ..rig.config(Mode::Remote)
-    });
-    polls(&rig, &started.core, |core| {
-        core.log_in("me@example.org", password()).unwrap();
-    });
+    polls(
+        |rig| AppConfig {
+            server_url: Some(format!("http://127.0.0.1:{}", server.port)),
+            ..rig.config(Mode::Remote)
+        },
+        |core| {
+            core.log_in("me@example.org", password()).unwrap();
+        },
+    );
 }
 
 #[test]
 fn a_pause_polls_at_once() {
-    let rig = Rig::new();
-    let started = rig.start(&rig.config(Mode::Remote));
-    polls(&rig, &started.core, |core| {
-        core.pause_ocr(PauseChoice::OneHour).unwrap();
-    });
+    polls(
+        |rig| rig.config(Mode::Remote),
+        |core| core.pause_ocr(PauseChoice::OneHour).unwrap(),
+    );
 }
 
 #[test]

@@ -176,13 +176,11 @@ struct Inner {
     hooks: Hooks,
 }
 
-/// What the tests see of [`Poller::run`], and how they end it without a stop.
+/// What the tests see of [`Poller::run`].
 #[cfg(test)]
 #[derive(Default)]
 struct Hooks {
     ticks: std::sync::atomic::AtomicUsize,
-    end_run: AtomicBool,
-    run_over: AtomicBool,
     /// No time ends the sleep of `run`, only a wake.
     only_wakes: AtomicBool,
     /// The calls of [`Poller::refresh`] that are through.
@@ -398,17 +396,11 @@ impl Poller {
             if stopped() {
                 break;
             }
-            #[cfg(test)]
-            if self.inner.hooks.end_run.load(Ordering::SeqCst) {
-                break;
-            }
             let wait = Some(wait);
             #[cfg(test)]
             let wait = wait.filter(|_| !self.inner.hooks.only_wakes.load(Ordering::SeqCst));
             self.inner.wake.wait(wait);
         }
-        #[cfg(test)]
-        self.inner.hooks.run_over.store(true, Ordering::SeqCst);
     }
 
     /// The earliest time at which a tick has something to do: a poll, a look at the data folder
@@ -522,15 +514,6 @@ impl Poller {
     #[cfg(test)]
     pub(crate) fn asleep(&self) -> bool {
         self.idle() && self.inner.wake.sleeps().is_some()
-    }
-
-    /// Ends [`run`](Self::run) without a stop and waits until it is over: from then on only an
-    /// action polls.
-    #[cfg(test)]
-    pub(crate) fn end_the_run(&self) -> bool {
-        self.inner.hooks.end_run.store(true, Ordering::SeqCst);
-        self.inner.wake.wake();
-        crate::processes::tests::wait_until(|| self.inner.hooks.run_over.load(Ordering::SeqCst))
     }
 
     /// Starts no poll any more (Quit) and ends [`run`](Self::run). It waits for neither.

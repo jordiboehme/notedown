@@ -20,6 +20,23 @@ updates:
       cargo-minor-patch:
         update-types: [minor, patch]
 
+  # The Mac app: a workspace of its own (the app, its core and the new windows)
+  # with its own Cargo.lock and exact pins.
+  - package-ecosystem: cargo
+    directory: /app/src-tauri
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
   # The SHA pins in .github/workflows. Dependabot updates the SHA and the
   # version comment together.
   - package-ecosystem: github-actions

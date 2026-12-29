@@ -36,6 +36,8 @@ use std::time::Duration;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
+mod first_lines;
+
 /// The event that tells the panel and the library window that the notes changed. It carries
 /// [`NotesChanged`]: the windows ask `notes_new` or `notes_all` again, and an open review reads
 /// its note again when its path is named.
@@ -117,6 +119,25 @@ struct StoredPage {
     /// Only counted: a page with blocks has text, as `pipeline status` counts it.
     #[serde(default)]
     blocks: Vec<IgnoredAny>,
+}
+
+/// The texts of a store file, for [`Notes::first_lines`].
+#[derive(Deserialize)]
+struct StoredTexts {
+    #[serde(default)]
+    pages: Vec<StoredTextPage>,
+}
+
+#[derive(Deserialize)]
+struct StoredTextPage {
+    #[serde(default)]
+    blocks: Vec<StoredText>,
+}
+
+#[derive(Deserialize)]
+struct StoredText {
+    #[serde(default)]
+    text: String,
 }
 
 /// A note of the index.
@@ -458,20 +479,25 @@ impl Notes {
         self.scan(&mut state);
         self.save_seen(&mut state);
         self.tell(&mut state);
-        let (data_dir, account) = state.place.clone()?;
-        let winner = by_path(&state).remove(path)?;
-        let name = state
-            .files
-            .iter()
-            .find(|(_, f)| f.note.as_ref().is_some_and(|n| std::ptr::eq(n, winner)))
-            .map(|(name, _)| name.clone())?;
-        Some(
-            data_dir
-                .join("pipeline")
-                .join(account)
-                .join("notes")
-                .join(name),
-        )
+        store_file_of(&state, path)
+    }
+
+    /// The first `lines` lines of text of the note at the wire path `path`, without Markdown
+    /// signs and at most 200 characters, for its card. `None` without text. It uses the index as
+    /// it is and reads the one store file of the note. Blocking.
+    pub fn first_lines(&self, path: &str, lines: usize) -> Option<String> {
+        let file = {
+            let state = lock(&self.inner.state);
+            // Until the next scan the index can be of the account before this one.
+            if state.place != self.place_now() {
+                return None;
+            }
+            store_file_of(&state, path)?
+        };
+        let file = io::BufReader::new(fs::File::open(file).ok()?);
+        let note: StoredTexts = serde_json::from_reader(file).ok()?;
+        let texts = note.pages.iter().flat_map(|page| &page.blocks);
+        first_lines::plain(texts.map(|block| block.text.as_str()), lines)
     }
 
     /// A window that shows notes (the panel, the library) was shown or hidden. It never
@@ -513,13 +539,18 @@ impl Notes {
         }
     }
 
+    /// The data folder and the account of now; `None` without an account.
+    fn place_now(&self) -> Option<(PathBuf, String)> {
+        let (data_dir, account) = (self.inner.place)();
+        account
+            .filter(|a| safe_component(a))
+            .map(|account| (data_dir, account))
+    }
+
     /// Brings the index up to the store, then sets the baseline, brings markers along and
     /// prunes them.
     fn scan(&self, state: &mut State) {
-        let (data_dir, account) = (self.inner.place)();
-        let place = account
-            .filter(|a| safe_component(a))
-            .map(|account| (data_dir, account));
+        let place = self.place_now();
         if state.place != place {
             state.place = place.clone();
             state.files.clear();
@@ -826,16 +857,37 @@ fn scan_loop(weak: &Weak<Inner>, rx: &Receiver<()>, every: Duration) {
     }
 }
 
-/// For each path the note that wins: one that is not deleted or unscoped over one that is,
-/// then the newer file.
+/// Whether `held` keeps its path against `note`, which comes later in the index: a note that is
+/// not deleted or unscoped wins over one that is, then the newer file.
+fn keeps_path(held: &Note, note: &Note) -> bool {
+    (held.live(), held.summary.changed_ms) >= (note.live(), note.summary.changed_ms)
+}
+
+/// The store file of the note that wins the path `path`.
+fn store_file_of(state: &State, path: &str) -> Option<PathBuf> {
+    let (data_dir, account) = state.place.as_ref()?;
+    let (name, _) = state
+        .files
+        .iter()
+        .filter_map(|(name, f)| Some((name, f.note.as_ref()?)))
+        .filter(|(_, note)| note.summary.path == path)
+        .reduce(|held, new| if keeps_path(held.1, new.1) { held } else { new })?;
+    Some(
+        data_dir
+            .join("pipeline")
+            .join(account)
+            .join("notes")
+            .join(name),
+    )
+}
+
+/// For each path the note that wins it.
 fn by_path(state: &State) -> HashMap<&str, &Note> {
     let mut paths: HashMap<&str, &Note> = HashMap::new();
     for note in state.files.values().filter_map(|f| f.note.as_ref()) {
         let path = note.summary.path.as_str();
         match paths.get(path) {
-            Some(held)
-                if (held.live(), held.summary.changed_ms)
-                    >= (note.live(), note.summary.changed_ms) => {}
+            Some(held) if keeps_path(held, note) => {}
             _ => {
                 paths.insert(path, note);
             }

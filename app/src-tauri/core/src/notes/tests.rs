@@ -954,3 +954,86 @@ fn try_at_path_does_not_wait_for_a_scan() {
     assert_eq!(f.notes.try_at_path("NOTE/Note/a.note"), None);
     drop(held);
 }
+
+/// `note` with these texts as the blocks of its pages, one list per page.
+fn with_texts(mut note: Value, texts: &[&[&str]]) -> Value {
+    for (page, texts) in note["pages"].as_array_mut().unwrap().iter_mut().zip(texts) {
+        page["blocks"] = texts
+            .iter()
+            .map(|text| json!({"id": "b", "label": "text", "bbox": [1, 2, 3, 4], "text": text}))
+            .collect();
+    }
+    note
+}
+
+#[test]
+fn the_first_lines_of_a_note_are_its_text_without_signs() {
+    let f = Fixture::new();
+    let pages = [
+        ("P1", Some(1), true),
+        ("P2", None, false),
+        ("P3", Some(2), true),
+    ];
+    let plan = with_texts(
+        note("F1", "NOTE/Note/Plan.note", &pages),
+        &[
+            &["# Plan\n", "- [ ] call **Ann**"],
+            &[],
+            &["Page three", "more"],
+        ],
+    );
+    f.write(&plan, 1);
+    f.write(
+        &note("F2", "NOTE/Note/Empty.note", &[("P1", None, false)]),
+        1,
+    );
+    f.notes.refresh();
+    let events = f.events();
+    let lines = |path: &str, lines| f.notes.first_lines(path, lines);
+    assert_eq!(
+        lines("NOTE/Note/Plan.note", 3).as_deref(),
+        Some("Plan\ncall Ann\nPage three")
+    );
+    assert_eq!(lines("NOTE/Note/Plan.note", 1).as_deref(), Some("Plan"));
+    assert_eq!(lines("NOTE/Note/Empty.note", 3), None);
+    assert_eq!(lines("NOTE/Note/Unknown.note", 3), None);
+    assert_eq!(f.events(), events, "a card is no change");
+}
+
+#[test]
+fn the_first_lines_are_of_the_note_that_wins_its_path() {
+    let f = Fixture::new();
+    let path = "NOTE/Note/Plan.note";
+    let page = [("P1", Some(1), true)];
+    let mut gone = with_texts(note("F1", path, &page), &[&["deleted"]]);
+    gone["deleted"] = json!(true);
+    f.write(&with_texts(note("F2", path, &page), &[&["older"]]), 1);
+    f.write(&with_texts(note("F3", path, &page), &[&["newer"]]), 2);
+    f.write(&gone, 3);
+    f.notes.refresh();
+    assert_eq!(f.notes.first_lines(path, 1).as_deref(), Some("newer"));
+}
+
+#[test]
+fn the_first_lines_read_one_file_and_no_other_account() {
+    let f = Fixture::new();
+    let path = "NOTE/Note/Plan.note";
+    let page = [("P1", Some(1), true)];
+    f.write(&with_texts(note("F1", path, &page), &[&["before"]]), 1);
+    f.notes.refresh();
+    // A newer note at the path that no scan saw: the index is used as it is.
+    f.write(&with_texts(note("F2", path, &page), &[&["unseen"]]), 9);
+    f.write(&with_texts(note("F1", path, &page), &[&["now"]]), 2);
+    assert_eq!(f.notes.first_lines(path, 1).as_deref(), Some("now"));
+
+    // After a login of another account, until the next scan.
+    *lock(&f.account) = Some("other".to_owned());
+    assert_eq!(f.notes.first_lines(path, 1), None);
+    *lock(&f.account) = None;
+    assert_eq!(f.notes.first_lines(path, 1), None);
+    *lock(&f.account) = Some(ACCOUNT.to_owned());
+    fs::write(f.file_of("F1"), "{ not json").unwrap();
+    assert_eq!(f.notes.first_lines(path, 1), None);
+    f.remove("F1");
+    assert_eq!(f.notes.first_lines(path, 1), None);
+}

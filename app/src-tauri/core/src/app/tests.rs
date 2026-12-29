@@ -167,6 +167,17 @@ impl Rig {
     }
 }
 
+/// Ends the threads that tick by themselves and waits until they are gone and no poll runs: from
+/// then on only an action polls.
+pub(crate) fn end_the_ticks(core: &AppCore) {
+    core.ending.end();
+    assert!(
+        wait_until(|| Arc::strong_count(&core.ending) == 1),
+        "a thread still ticks"
+    );
+    assert!(wait_until(|| core.poller.idle()), "a poll does not end");
+}
+
 impl Started {
     /// The next event that `pick` takes.
     fn next<T>(&self, what: &str, mut pick: impl FnMut(Event) -> Option<T>) -> T {

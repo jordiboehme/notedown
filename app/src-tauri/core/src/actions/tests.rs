@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 
 use super::*;
 use crate::app::Event;
-use crate::app::tests::{Rig, Started};
+use crate::app::tests::{Rig, Started, end_the_ticks};
 use crate::config::{self, AppConfig, Mode, NotificationChoices};
 use crate::import_job::{BACKUP_TOO_OLD, HoldGuard, SNBAK_TOO_OLD, ServerUse, now_ms};
 use crate::login::Password;
@@ -183,8 +183,10 @@ fn a_pause_and_a_resume_are_told_once_each() {
     let rig = Rig::new();
     let Started { core, told } = rig.start(&rig.config(Mode::NotSet));
     // The one of the start.
-    let first = |event: Result<Event, _>| matches!(event, Ok(Event::PauseChanged));
-    while !first(told.recv_timeout(HANG_GUARD)) {}
+    while !matches!(
+        told.recv_timeout(HANG_GUARD).expect("the start tells none"),
+        Event::PauseChanged
+    ) {}
     core.pause_ocr(PauseChoice::OneHour).unwrap();
     assert!(core.config.current().ocr_pause.is_some());
     core.resume_ocr().unwrap();
@@ -264,6 +266,43 @@ fn login_routes(slug: &str) -> Vec<(String, Act)> {
             )),
         ),
     ]
+}
+
+/// `action` polls at once. Nothing else can: the ticks are over, so neither the hidden cadence of
+/// a minute nor the tick that sees another account helps.
+#[track_caller]
+fn polls(rig: &Rig, core: &AppCore, action: impl FnOnce(&AppCore)) {
+    end_the_ticks(core);
+    let before = rig.called("pipeline status").len();
+    assert!(before > 0, "the start did not poll");
+    action(core);
+    assert!(
+        wait_until(|| rig.called("pipeline status").len() > before),
+        "no poll"
+    );
+}
+
+#[test]
+fn a_login_polls_at_once() {
+    let rig = Rig::new();
+    let server = Routed::start_with(login_routes("jordi"), |_| {});
+    let started = rig.start(&AppConfig {
+        server_url: Some(format!("http://127.0.0.1:{}", server.port)),
+        account: None,
+        ..rig.config(Mode::Remote)
+    });
+    polls(&rig, &started.core, |core| {
+        core.log_in("me@example.org", password()).unwrap();
+    });
+}
+
+#[test]
+fn a_pause_polls_at_once() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Remote));
+    polls(&rig, &started.core, |core| {
+        core.pause_ocr(PauseChoice::OneHour).unwrap();
+    });
 }
 
 #[test]
@@ -492,6 +531,28 @@ fn only_the_newest_search_runs() {
     let why = core.notes_search(newer, "plan", None).unwrap_err();
     assert!(why.starts_with(crate::search::NOT_SEARCHED), "{why}");
     assert_eq!(rig.called("pipeline search").len(), 1);
+}
+
+#[test]
+fn the_library_keeps_what_the_window_shows_last() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::NotSet));
+    let core = &started.core;
+    // The first binding forgets what was shown before it.
+    assert!(
+        wait_until(|| core.library.state().is_some()),
+        "the library does not bind"
+    );
+    assert_eq!(core.library.shown(), (None, false));
+    let listing = |path: &str, folders_only| ShownListing {
+        path: path.to_owned(),
+        folders_only,
+    };
+    core.library_shown(&[listing("NOTE/Note/", false), listing("NOTE", true)], true);
+    let shown = vec![Key::new("NOTE", true), Key::new("NOTE/Note", false)];
+    assert_eq!(core.library.shown(), (Some(shown), true));
+    core.library_shown(&[], false);
+    assert_eq!(core.library.shown(), (Some(Vec::new()), false));
 }
 
 #[test]

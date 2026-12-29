@@ -645,7 +645,8 @@ pub async fn notes_seen_all(notes: State<'_, Notes>) -> Result<usize, String> {
 }
 
 /// The files below the folder `under` (the whole library without it) whose name holds `text`,
-/// at most [`FIND_LIMIT`](notedown_app_core::actions::FIND_LIMIT), and whether there were more. Off the main thread.
+/// at most [`FIND_LIMIT`](notedown_app_core::actions::FIND_LIMIT), and whether there were more.
+/// Off the main thread.
 #[tauri::command]
 pub async fn library_find(
     core: State<'_, Arc<AppCore>>,

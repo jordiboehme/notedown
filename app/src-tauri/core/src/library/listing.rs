@@ -517,6 +517,14 @@ impl Library {
     pub fn set_bin_shown(&self, shown: bool) {
         lock(&self.inner.follow).bin_shown = shown;
     }
+
+    /// What the window said it shows: its listings (`None` until it says so), in order, and
+    /// whether it shows the recycle bin.
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> (Option<Vec<Key>>, bool) {
+        let listings = lock(&self.inner.cache).shown();
+        (listings, lock(&self.inner.follow).bin_shown)
+    }
 }
 
 fn follow_loop(weak: &Weak<Inner>, rx: &Receiver<()>, visible: &AtomicBool, every: Duration) {

@@ -357,7 +357,8 @@ struct Inner {
     clock: Clock,
     limit: u64,
     /// The running renders and who waits for them. Held only for short changes and signals,
-    /// never across a call, a file read or a wait: `close_all` runs on the main thread.
+    /// never across a call (also none of the library), a file read or a wait: `close_all` runs on
+    /// the main thread and under a lock of the library.
     table: Mutex<Table>,
     /// The pages of note files by md5, as `render --info` counted them.
     infos: Mutex<HashMap<String, Arc<Vec<FilePage>>>>,
@@ -871,8 +872,10 @@ impl Review {
         self.inner.wake_runs();
     }
 
-    /// Every review closed (the library window hid). Runs on the main thread: it only takes
-    /// short locks and sends signals.
+    /// Every review closed: the library window hid, or the account changed. It runs on the main
+    /// thread, and in the library's callback while the library holds its `bound` lock. So it only
+    /// takes short locks and sends signals, and it must never call the library: that would wait
+    /// for itself.
     pub fn close_all(&self) {
         {
             let mut table = lock(&self.inner.table);
@@ -907,8 +910,8 @@ impl Review {
         self.inner.wake_runs();
     }
 
-    /// A handle that does not keep the review alive, for a thread that the review's own library
-    /// feeds.
+    /// A handle that does not keep the review alive, for the callback of the review's own library:
+    /// the review holds the library, so a callback that held the review would keep both forever.
     pub fn downgrade(&self) -> WeakReview {
         WeakReview(Arc::downgrade(&self.inner))
     }

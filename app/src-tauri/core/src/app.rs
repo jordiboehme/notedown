@@ -84,7 +84,8 @@ pub enum Event {
 
 /// Gets every event, one at a time, on a thread of the core. The first ones can come before
 /// [`AppCore::start`] returns. A sink that holds the core (or a part of it) keeps it alive. A
-/// sink that panics loses that event only.
+/// sink that panics loses that event only. Rust prints the message of the panic on stderr, so a
+/// panic in a sink must never hold data of an event: it can be handwriting.
 pub type Sink = Box<dyn Fn(Event) + Send>;
 
 /// What the core needs of the system around it.

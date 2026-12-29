@@ -284,6 +284,12 @@ impl Cache {
         self.generation
     }
 
+    /// The listings the window said it shows; `None` until it says so.
+    #[cfg(test)]
+    pub fn shown(&self) -> Option<Vec<Key>> {
+        self.shown.as_ref().map(|s| s.iter().cloned().collect())
+    }
+
     /// The window shows `keys`: every other listing is dropped and no longer followed.
     pub fn set_shown(&mut self, keys: &[Key]) {
         let shown: BTreeSet<Key> = keys.iter().cloned().collect();

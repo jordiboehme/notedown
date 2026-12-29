@@ -1,0 +1,870 @@
+//! What the small window shows in every state. The names S12 to S33 are the ones of the feature list.
+
+mod common;
+
+use common::*;
+use notedown_app_core::config::Mode;
+use notedown_app_core::process::ChildKind::{Pipeline, Server};
+use notedown_app_core::status::{Attention, Connection, InWork, RESET_NOTE, Status};
+use notedown_app_core::supervisor::ChildState;
+use notedown_app_core::update::UpdateState;
+use notedown_app_model::SettingsPage as Page;
+use notedown_app_model::panel::{
+    Action, Entry, Failed, Known, Mark, NewNotes, PanelView, Pause, QUIT_QUESTION, ready_version,
+    view,
+};
+use notedown_app_model::time::LocalTime;
+
+fn known<'a>(status: &'a Status, notes: &'a NewNotes) -> Known<'a> {
+    Known {
+        status: Some(status),
+        update: None,
+        notes,
+        quit_asked: false,
+        running: &[],
+        failed: None,
+    }
+}
+
+fn shown(status: &Status) -> PanelView {
+    view(&known(status, &NewNotes::default()), NOW, &Utc)
+}
+
+fn with(change: impl FnOnce(&mut Status)) -> PanelView {
+    let mut s = status();
+    change(&mut s);
+    shown(&s)
+}
+
+/// An entry in one line: its mark, its words, and its buttons.
+fn said(entry: &Entry) -> String {
+    let mark = match entry.mark {
+        Mark::Fine => "+",
+        Mark::Waits => "~",
+        Mark::Problem => "!",
+        Mark::Off => "o",
+    };
+    let mut line = format!("{mark} {}", entry.title);
+    for part in [&entry.when, &entry.text].into_iter().flatten() {
+        line += " | ";
+        line += part;
+    }
+    for button in &entry.buttons {
+        line += &format!(" [{}]", button.text);
+    }
+    line
+}
+
+fn lines(view: &PanelView) -> Vec<String> {
+    view.entries.iter().map(said).collect()
+}
+
+fn actions(view: &PanelView) -> Vec<Action> {
+    let buttons = view.entries.iter().flat_map(|entry| &entry.buttons);
+    buttons.map(|button| button.action.clone()).collect()
+}
+
+#[test]
+fn s13_all_is_well() {
+    let v = shown(&status());
+    assert_eq!(lines(&v), ["+ All in sync | 4 min ago"]);
+    assert_eq!(v.synced, None);
+    assert!(v.library);
+    assert_eq!(v.pause, Pause::Offered);
+    // On another machine.
+    let v = with(|s| {
+        s.setup.mode = Mode::Remote;
+        s.server.state = None;
+        s.server.line = "Runs on https://notes.example".to_owned();
+    });
+    assert_eq!(lines(&v), ["+ All in sync | 4 min ago"]);
+}
+
+/// Every single thing that is not well takes "All in sync" away.
+#[test]
+fn s13_not_all_is_well() {
+    let changes: [(&str, fn(&mut Status)); 16] = [
+        ("not set up", |s| *s = not_set_up()),
+        ("no account", |s| s.setup.ready = false),
+        ("reset", |s| s.setup.note = Some(RESET_NOTE.to_owned())),
+        ("refused", token_refused),
+        ("server", server_backoff),
+        ("unreachable", unreachable),
+        ("pipeline", pipeline_backoff),
+        ("ocr", ocr_error),
+        ("old", old_sync),
+        ("stopped", |s| s.server.state = Some(ChildState::Stopped)),
+        ("no device", |s| device(s, "No Supernote yet")),
+        ("syncing", |s| s.device.syncing = true),
+        ("paused", |s| paused(s, "OCR paused")),
+        ("queued", |s| s.ocr.queued = 1),
+        ("settles", |s| s.ocr.waiting = 1),
+        ("no facts", |s| {
+            s.ocr.facts = false;
+            s.ocr.line = "Checking...".to_owned();
+        }),
+    ];
+    for (name, change) in changes {
+        let v = with(change);
+        assert!(!v.entries.is_empty(), "{name} says nothing");
+        assert!(v.entries.iter().all(|e| e.mark != Mark::Fine), "{name}");
+    }
+}
+
+#[test]
+fn s9_waits_for_the_first_status() {
+    let notes = one_note();
+    let mut k = known(&NOTHING, &notes);
+    k.status = None;
+    let v = view(&k, NOW, &Utc);
+    assert_eq!(lines(&v), ["o Looking at the status..."]);
+    assert!(v.library && v.notes.is_some());
+    assert_eq!(v.pause, Pause::Off("Looking at the status..."));
+}
+
+static NOTHING: std::sync::LazyLock<Status> = std::sync::LazyLock::new(status);
+
+#[test]
+fn s14_the_server() {
+    let stopped = |s: &mut Status, state: ChildState, line: &str| {
+        s.server.state = Some(state);
+        s.server.line = line.to_owned();
+        device(s, "Waiting for the server");
+    };
+    let v = with(|s| stopped(s, ChildState::Starting, "Starting..."));
+    assert_eq!(lines(&v), ["~ Server | Starting..."]);
+    let v = with(|s| stopped(s, ChildState::Stopping, "Stopping..."));
+    assert_eq!(lines(&v), ["~ Server | Stopping..."]);
+    // Stop stops both, and that is said once.
+    let v = with(|s| {
+        stopped(s, ChildState::Stopped, "Stopped");
+        s.pipeline.state = ChildState::Stopped;
+        s.pipeline.line = "Stopped".to_owned();
+    });
+    assert_eq!(lines(&v), ["o Server | Stopped"]);
+    // Another Notedown does the work of both, and the Supernote syncs with it.
+    let v = with(|s| {
+        s.server.state = Some(outside());
+        s.server.line = OUTSIDE.to_owned();
+        s.pipeline.state = outside();
+        s.pipeline.line = OUTSIDE.to_owned();
+        device(s, "No Supernote yet");
+    });
+    let server = format!("o Server | {OUTSIDE}");
+    assert_eq!(
+        lines(&v),
+        [server.as_str(), "o Supernote | No Supernote yet"]
+    );
+
+    // On another machine.
+    let remote = |line: &str, connection| {
+        with(|s| {
+            s.setup.mode = Mode::Remote;
+            s.server.state = None;
+            s.server.line = line.to_owned();
+            s.connection = connection;
+            let device_line = match connection {
+                Connection::Unknown => "Checking...",
+                _ => "The server does not answer",
+            };
+            device(s, device_line);
+        })
+    };
+    for (line, connection) in [
+        (
+            "https://notes.example does not answer",
+            Connection::Unreachable,
+        ),
+        ("Checking https://notes.example...", Connection::Unknown),
+        ("No server address yet", Connection::Unknown),
+    ] {
+        let v = remote(line, connection);
+        assert_eq!(lines(&v), [format!("o Server | {line}")]);
+    }
+}
+
+#[test]
+fn s15_the_supernote() {
+    for line in [
+        "No Supernote yet",
+        "Not synced yet",
+        "Not logged in yet",
+        "Checking...",
+        // Not for long enough to be a problem.
+        "The server does not answer",
+        "The device status is not available: 500",
+    ] {
+        let v = with(|s| device(s, line));
+        assert_eq!(lines(&v), [format!("o Supernote | {line}")]);
+    }
+    let v = with(|s| s.device.syncing = true);
+    assert_eq!(lines(&v), ["~ Syncing now"]);
+}
+
+#[test]
+fn s16_agents_that_are_behind() {
+    let v = with(|s| s.agents = vec![agent("Codex", 0), agent("Claude", 3)]);
+    // An agent with something to read is no problem.
+    assert_eq!(lines(&v), ["+ All in sync | 4 min ago"]);
+    assert_eq!(v.agents, ["Claude: 3 notes behind"]);
+    assert_eq!(v.more_agents, None);
+
+    let mut many = agent("Many", 0);
+    many.more = true;
+    many.behind = "0+ notes behind".to_owned();
+    let v = with(|s| s.agents = vec![many]);
+    assert_eq!(v.agents, ["Many: 0+ notes behind"]);
+
+    let of = |n: usize| with(|s| s.agents = (1..=n).map(|i| agent(&format!("A{i}"), 1)).collect());
+    assert_eq!((of(3).agents.len(), of(3).more_agents), (3, None));
+    let v = of(4);
+    assert_eq!(v.agents.last().unwrap(), "A3: 1 note behind");
+    assert_eq!(v.more_agents.unwrap(), "1 more agent is behind");
+    assert_eq!(of(6).more_agents.unwrap(), "3 more agents are behind");
+}
+
+#[test]
+fn s17_the_ocr() {
+    let ocr = |queued, pending, waiting, line: &str| {
+        with(|s| {
+            (s.ocr.queued, s.ocr.pending, s.ocr.waiting) = (queued, pending, waiting);
+            s.ocr.line = line.to_owned();
+        })
+    };
+    let v = ocr(3, 1, 0, "4 pages waiting");
+    assert_eq!(lines(&v), ["~ 4 pages waiting"]);
+    let v = ocr(0, 0, 2, "2 pages wait for the note to settle");
+    assert_eq!(lines(&v), ["~ 2 pages wait for the note to settle"]);
+
+    let work = |queued, pending| {
+        with(|s| {
+            (s.ocr.queued, s.ocr.pending) = (queued, pending);
+            s.ocr.line = "pages waiting".to_owned();
+            s.ocr.in_work = Some(InWork {
+                note: "Meeting".to_owned(),
+                page: 2,
+                pages: 5,
+                ..InWork::default()
+            });
+        })
+    };
+    let v = work(1_200, 4);
+    assert_eq!(lines(&v), ["~ Reading 1,204 pages | Meeting, page 2 of 5"]);
+    assert_eq!(
+        lines(&work(1, 0)),
+        ["~ Reading 1 page | Meeting, page 2 of 5"]
+    );
+    assert_eq!(
+        lines(&work(0, 0)),
+        ["~ Reading 1 page | Meeting, page 2 of 5"]
+    );
+
+    // Without an answer of the pipeline.
+    let why = "OCR status is not available: timeout";
+    let v = with(|s| {
+        s.ocr.facts = false;
+        s.ocr.line = why.to_owned();
+    });
+    assert_eq!(lines(&v), [format!("o OCR | {why}")]);
+    let v = with(|s| {
+        s.pipeline.state = ChildState::NotConnected;
+        s.ocr.facts = false;
+        s.ocr.line = "Not connected yet".to_owned();
+    });
+    assert_eq!(lines(&v), ["o OCR | Not connected yet"]);
+    // The pipeline does not run: the page it had in work does not count.
+    let v = with(|s| {
+        s.pipeline.state = ChildState::Starting;
+        s.pipeline.line = "Starting...".to_owned();
+        s.ocr.in_work = Some(InWork::default());
+    });
+    assert_eq!(lines(&v), ["~ OCR | Starting..."]);
+    // At the start both are asked, and that is said once.
+    let v = with(|s| {
+        device(s, "Checking...");
+        s.ocr.facts = false;
+        s.ocr.line = "Checking...".to_owned();
+    });
+    assert_eq!(lines(&v), ["o Supernote | Checking..."]);
+    // Both work.
+    let v = with(|s| {
+        s.device.syncing = true;
+        s.ocr.queued = 2;
+        s.ocr.line = "2 pages waiting".to_owned();
+    });
+    assert_eq!(lines(&v), ["~ Syncing now", "~ 2 pages waiting"]);
+}
+
+#[test]
+fn s18_each_problem_has_its_buttons() {
+    type Case = (fn(&mut Status), String, Vec<Action>);
+    let settings = |page| Action::OpenSettings(Some(page));
+    let cases: [Case; 7] = [
+        (
+            token_refused,
+            "! Server | The server refused the login [Log In]".to_owned(),
+            vec![settings(Page::Account)],
+        ),
+        (
+            server_backoff,
+            format!("! Server | {BACKOFF} [Try Again]"),
+            vec![Action::TryAgain(Server)],
+        ),
+        (
+            unreachable,
+            "! Server | Runs on this Mac but does not answer [Check Again] [Show Server]"
+                .to_owned(),
+            vec![Action::CheckAgain, settings(Page::Server)],
+        ),
+        (
+            pipeline_backoff,
+            format!("! OCR | {BACKOFF} [Try Again]"),
+            vec![Action::TryAgain(Pipeline)],
+        ),
+        (
+            ocr_error,
+            "! OCR | 3 min ago | The last OCR pass failed: no model [Show OCR]".to_owned(),
+            vec![settings(Page::Ocr)],
+        ),
+        (
+            |s| {
+                ocr_error(s);
+                s.ocr.token_refused = true;
+                s.ocr.line = "The server no longer accepts the OCR's login.".to_owned();
+            },
+            "! OCR | 3 min ago | The server no longer accepts the OCR's login. [Connect Again]"
+                .to_owned(),
+            vec![settings(Page::Ocr)],
+        ),
+        (
+            old_sync,
+            "! Supernote | No sync for 9 days [Show Supernote]".to_owned(),
+            vec![settings(Page::Supernote)],
+        ),
+    ];
+    for (change, line, wanted) in cases {
+        let v = with(change);
+        assert_eq!(lines(&v), [line]);
+        assert_eq!(actions(&v), wanted);
+    }
+}
+
+#[test]
+fn s18_problems_stand_by_rank() {
+    // All six at once, in the wrong order. The core never says that, but the rank must hold.
+    let v = with(|s| {
+        old_sync(s);
+        ocr_error(s);
+        pipeline_backoff(s);
+        unreachable(s);
+        server_backoff(s);
+        token_refused(s);
+    });
+    let ids: Vec<_> = v.entries.iter().map(|e| e.id).collect();
+    assert_eq!(
+        ids,
+        [
+            "token refused",
+            "server stopped",
+            "server silent",
+            "ocr stopped",
+            "ocr failed",
+            "old sync"
+        ]
+    );
+    // Two at once, and the sync below them. Each has the words of its own part.
+    let v = with(|s| {
+        ocr_error(s);
+        pipeline_backoff(s);
+    });
+    assert_eq!(
+        lines(&v),
+        [
+            format!("! OCR | {BACKOFF} [Try Again]"),
+            "! OCR | 3 min ago | The last OCR pass failed: no model [Show OCR]".to_owned(),
+        ]
+    );
+    assert_eq!(v.synced.as_deref(), Some("Supernote synced 4 min ago"));
+}
+
+#[test]
+fn a_problem_stands_above_what_works() {
+    let v = with(|s| {
+        old_sync(s);
+        s.device.syncing = true;
+        s.ocr.queued = 2;
+        s.ocr.line = "2 pages waiting".to_owned();
+    });
+    assert_eq!(
+        lines(&v),
+        [
+            "! Supernote | No sync for 9 days [Show Supernote]",
+            "~ Syncing now",
+            "~ 2 pages waiting"
+        ]
+    );
+    // The problem says it already.
+    assert_eq!(v.synced, None);
+    assert_eq!(with(old_sync).synced, None);
+    assert_eq!(with(unreachable).synced, None);
+}
+
+#[test]
+fn s20_paused() {
+    let v = with(|s| {
+        paused(s, "OCR paused until 14:32");
+        s.ocr.queued = 3;
+    });
+    assert_eq!(lines(&v), ["o OCR paused until 14:32 [Resume]"]);
+    assert_eq!(actions(&v), [Action::ResumeOcr]);
+    assert_eq!(v.pause, Pause::Hidden);
+    let v = with(|s| paused(s, "OCR paused"));
+    assert_eq!(lines(&v), ["o OCR paused [Resume]"]);
+    // Right after the pause the pipeline still runs, and it says so.
+    let v = with(|s| {
+        paused(s, "OCR paused");
+        s.pipeline.state = running();
+    });
+    assert_eq!(lines(&v), ["o OCR paused [Resume]"]);
+}
+
+#[test]
+fn s21_the_settings_were_reset() {
+    let v = with(|s| {
+        s.setup.note = Some(RESET_NOTE.to_owned());
+        pipeline_backoff(s);
+    });
+    let note = "~ Settings | The settings file could not be read. It was set aside and the \
+                settings were reset. [OK]";
+    let problem = format!("! OCR | {BACKOFF} [Try Again]");
+    assert_eq!(lines(&v), [note, &problem]);
+    assert_eq!(actions(&v)[0], Action::DismissReset);
+    // Alone it leaves the last sync below.
+    let v = with(|s| s.setup.note = Some(RESET_NOTE.to_owned()));
+    assert_eq!(lines(&v), [note]);
+    assert_eq!(v.synced.as_deref(), Some("Supernote synced 4 min ago"));
+    let mut s = not_set_up();
+    s.setup.note = Some(RESET_NOTE.to_owned());
+    assert_eq!(lines(&shown(&s)).len(), 2);
+    assert_eq!(lines(&shown(&s))[0], note);
+}
+
+#[test]
+fn s22_not_set_up() {
+    let mut no_account = status();
+    no_account.setup.ready = false;
+    no_account.setup.line = Some("Notedown has no account yet".to_owned());
+    no_account.agents = vec![agent("Claude", 3)];
+    server_backoff(&mut no_account);
+    let notes = one_note();
+    for (s, line) in [
+        (not_set_up(), "Notedown is not set up yet"),
+        (no_account, "Notedown has no account yet"),
+    ] {
+        let mut k = known(&s, &notes);
+        k.update = Some("0.5.0");
+        let v = view(&k, NOW, &Utc);
+        assert_eq!(lines(&v), [format!("o Set up Notedown | {line} [Set up]")]);
+        assert_eq!(actions(&v), [Action::OpenSettings(Some(Page::Setup))]);
+        assert!(v.notes.is_none() && v.update.is_none() && v.agents.is_empty());
+        assert!(!v.library && v.synced.is_none());
+        assert_eq!(v.pause, Pause::Hidden);
+    }
+}
+
+#[test]
+fn s23_an_update_is_ready() {
+    let notes = NewNotes::default();
+    let s = status();
+    let mut k = known(&s, &notes);
+    k.update = Some("0.5.0");
+    let v = view(&k, NOW, &Utc);
+    assert_eq!(v.update.as_deref(), Some("Notedown 0.5.0 is ready"));
+    assert_eq!(lines(&v), ["+ All in sync | 4 min ago"]);
+
+    let version = |v: &str| v.to_owned();
+    let found = UpdateState::Found {
+        version: version("0.5.1"),
+        notes: None,
+    };
+    let failed = UpdateState::InstallFailed {
+        version: version("0.5.1"),
+        reason: String::new(),
+    };
+    let installing = UpdateState::Installing {
+        version: version("0.5.1"),
+    };
+    let no_answer = UpdateState::Failed {
+        reason: String::new(),
+    };
+    for (state, wanted) in [
+        (found, Some("0.5.1")),
+        (failed, Some("0.5.1")),
+        (installing, None),
+        (UpdateState::UpToDate, None),
+        (UpdateState::Idle, Some("0.5.0")),
+        // The check of each day does not make the line come and go.
+        (UpdateState::Checking, Some("0.5.0")),
+        (no_answer, Some("0.5.0")),
+    ] {
+        assert_eq!(ready_version(&state, Some("0.5.0")), wanted, "{state:?}");
+    }
+    assert_eq!(ready_version(&UpdateState::Idle, None), None);
+}
+
+#[test]
+fn s25_the_quit_question() {
+    assert_eq!(
+        QUIT_QUESTION,
+        "The Supernote cannot sync while Notedown is not running. Quit anyway?"
+    );
+    let notes = one_note();
+    let s = status();
+    let mut k = known(&s, &notes);
+    assert!(!view(&k, NOW, &Utc).quit_asked);
+    k.quit_asked = true;
+    let v = view(&k, NOW, &Utc);
+    assert!(v.quit_asked);
+    // The rest stays below.
+    assert_eq!(lines(&v), ["+ All in sync | 4 min ago"]);
+    assert!(v.notes.is_some());
+}
+
+fn one_note() -> NewNotes {
+    NewNotes::read(
+        &[note("Garden plan", "NOTE/Note/Home/Garden plan.note", NOW)],
+        |_| None,
+    )
+}
+
+fn notes_part(notes: &NewNotes) -> Option<notedown_app_model::panel::NotesPart> {
+    view(&known(&status(), notes), NOW, &Utc).notes
+}
+
+#[test]
+fn s27_new_notes() {
+    let all = [
+        note(
+            "Garden plan",
+            "NOTE/Note/Home/Garden plan.note",
+            NOW - 4 * MINUTE,
+        ),
+        note("Ideas", "NOTE/Note/Work/2026/Ideas.note", NOW - DAY),
+        note("Top", "NOTE/Note/Top.note", NOW - 30 * DAY),
+        note("Loose", "Loose.note", NOW),
+        note("Other", "DOCUMENT/Document/a/Other.note", NOW),
+        note("Sixth", "NOTE/Note/Sixth.note", NOW),
+    ];
+    let mut asked = Vec::new();
+    let notes = NewNotes::read(&all, |path| {
+        asked.push(path.to_owned());
+        (asked.len() == 1).then(|| "Two raised beds\nTomatoes".to_owned())
+    });
+    // Only the ones that show cost a read.
+    assert_eq!(asked.len(), 5);
+    assert_eq!(notes.more, 1);
+    let part = notes_part(&notes).unwrap();
+    let rows: Vec<_> = part
+        .rows
+        .iter()
+        .map(|r| (r.title.as_str(), r.folder.as_str(), r.when.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Garden plan", "Note / Home", "14:02"),
+            ("Ideas", "Note / Work / 2026", "Yesterday"),
+            ("Top", "Note", "day 20770"),
+            ("Loose", "", "14:06"),
+            ("Other", "Document / a", "14:06"),
+        ]
+    );
+    let text = part.rows[0].text.as_ref().unwrap();
+    assert_eq!(text.as_str(), "Two raised beds Tomatoes");
+    assert_eq!(part.rows[1].text, None);
+    assert_eq!(part.rows[0].path, "NOTE/Note/Home/Garden plan.note");
+    assert_eq!(part.more.as_deref(), Some("1 more"));
+    assert_eq!(part.not_read, None);
+    // Nothing new, nothing shown.
+    assert_eq!(notes_part(&NewNotes::read(&[], |_| None)), None);
+}
+
+#[test]
+fn a_folder_that_only_starts_like_one_of_the_device() {
+    let all = [note("x", "NOTE/Notebook/x.note", NOW)];
+    let part = notes_part(&NewNotes::read(&all, |_| None)).unwrap();
+    assert_eq!(part.rows[0].folder, "NOTE / Notebook");
+}
+
+#[test]
+fn an_ocr_that_failed_and_goes_on() {
+    let v = with(|s| {
+        ocr_error(s);
+        s.ocr.queued = 2;
+    });
+    assert_eq!(v.entries.len(), 1);
+    let v = with(|s| {
+        ocr_error(s);
+        s.ocr.queued = 2;
+        s.ocr.in_work = Some(InWork {
+            note: "Plan".to_owned(),
+            page: 1,
+            pages: 3,
+            ..InWork::default()
+        });
+    });
+    assert_eq!(lines(&v)[1], "~ Reading 2 pages | Plan, page 1 of 3");
+}
+
+#[test]
+fn s28_n_more() {
+    let of = |n: u64| {
+        let all: Vec<_> = (0..n)
+            .map(|i| note(&i.to_string(), "a.note", NOW))
+            .collect();
+        notes_part(&NewNotes::read(&all, |_| None)).unwrap()
+    };
+    assert_eq!((of(5).rows.len(), of(5).more), (5, None));
+    assert_eq!(of(1_209).more.as_deref(), Some("1,204 more"));
+}
+
+#[test]
+fn the_new_notes_cannot_be_read() {
+    let part = notes_part(&NewNotes::default().read_failed()).unwrap();
+    assert!(part.rows.is_empty());
+    let again = part.not_read.unwrap();
+    assert_eq!((again.text, again.busy), ("Try Again", false));
+    assert_eq!(again.action, Action::ReadNotes);
+    // The last list stays.
+    let notes = one_note().read_failed();
+    let part = notes_part(&notes).unwrap();
+    assert_eq!(part.rows.len(), 1);
+    assert!(part.not_read.is_some());
+    let s = status();
+    let mut k = known(&s, &notes);
+    k.running = &[Action::ReadNotes];
+    assert!(view(&k, NOW, &Utc).notes.unwrap().not_read.unwrap().busy);
+}
+
+#[test]
+fn s30_when_a_pause_is_offered() {
+    let v = with(|s| s.pipeline.state = ChildState::NotConnected);
+    assert_eq!(v.pause, Pause::Off("The OCR is not connected yet"));
+    let v = with(|s| s.pipeline.state = outside());
+    assert_eq!(v.pause, Pause::Off("Notedown runs outside the app"));
+    for state in [ChildState::Stopped, ChildState::Starting, backoff()] {
+        let v = with(|s| s.pipeline.state = state);
+        assert_eq!(v.pause, Pause::Offered);
+    }
+}
+
+#[test]
+fn s33_a_failure_stands_at_its_line() {
+    let notes = NewNotes::default();
+    let mut s = status();
+    server_backoff(&mut s);
+    pipeline_backoff(&mut s);
+    let fail = |action| Failed {
+        action,
+        reason: "The import\nuses the server.".to_owned(),
+    };
+    let failed = fail(Action::TryAgain(Pipeline));
+    let mut k = known(&s, &notes);
+    k.failed = Some(&failed);
+    let v = view(&k, NOW, &Utc);
+    assert_eq!(v.entries.len(), 2);
+    assert_eq!(v.entries[0].failed, None);
+    let reason = v.entries[1].failed.as_deref();
+    assert_eq!(reason, Some("The import uses the server."));
+
+    // Without a line of its own it gets one, below the problems.
+    for (action, title) in [
+        (Action::PauseMenu, "! The OCR was not paused"),
+        (Action::OpenLibrary, "! That did not work"),
+    ] {
+        let failed = fail(action);
+        let mut k = known(&s, &notes);
+        k.failed = Some(&failed);
+        let v = view(&k, NOW, &Utc);
+        let line = format!("{title} | The import uses the server.");
+        assert_eq!(lines(&v)[2], line);
+        let mut calm = known(&NOTHING, &notes);
+        calm.failed = Some(&failed);
+        assert_eq!(lines(&view(&calm, NOW, &Utc)), [line]);
+    }
+    // It never stands above the note about the settings.
+    let mut s = status();
+    s.setup.note = Some(RESET_NOTE.to_owned());
+    let failed = fail(Action::PauseMenu);
+    let mut k = known(&s, &notes);
+    k.failed = Some(&failed);
+    let v = view(&k, NOW, &Utc);
+    assert_eq!((v.entries[0].id, v.entries[1].id), ("reset", "failed"));
+    // The problem went away, and its failure with it.
+    for action in [
+        Action::TryAgain(Pipeline),
+        Action::CheckAgain,
+        Action::ResumeOcr,
+        Action::DismissReset,
+        Action::ReadNotes,
+    ] {
+        let failed = fail(action);
+        let mut calm = known(&NOTHING, &notes);
+        calm.failed = Some(&failed);
+        let v = view(&calm, NOW, &Utc);
+        assert_eq!(lines(&v), ["+ All in sync | 4 min ago"]);
+    }
+}
+
+#[test]
+fn a_running_action_makes_its_button_busy() {
+    let notes = NewNotes::default();
+    let mut s = status();
+    server_backoff(&mut s);
+    pipeline_backoff(&mut s);
+    let running = [Action::TryAgain(Server)];
+    let mut k = known(&s, &notes);
+    k.running = &running;
+    let v = view(&k, NOW, &Utc);
+    let busy: Vec<_> = v.entries.iter().map(|e| e.buttons[0].busy).collect();
+    assert_eq!(busy, [true, false]);
+    assert_eq!(v.entries[0].buttons[0].busy_text, "Starting");
+}
+
+#[test]
+fn long_and_hostile_texts_get_short() {
+    let long = "x\u{202e}\n".repeat(500_000);
+    let mut s = status();
+    s.pipeline.line = long.clone();
+    s.pipeline.state = backoff();
+    s.attention = vec![Attention::PipelineBackoff];
+    s.agents = vec![agent(&long, 2)];
+    let summary = note(
+        &long,
+        &format!("NOTE/Note/{}/a.note", long.replace('\n', "/")),
+        NOW,
+    );
+    let notes = NewNotes::read(&[summary], |_| Some(long.clone()));
+    let mut k = known(&s, &notes);
+    k.update = Some(&long);
+    let v = view(&k, NOW, &Utc);
+    // The path is kept as it is, it says which note to open.
+    let mut texts = 0;
+    for text in v.texts() {
+        texts += 1;
+        assert!(
+            text.chars().count() < 500,
+            "{} letters",
+            text.chars().count()
+        );
+        assert!(!text.contains(['\n', '\u{202e}']));
+    }
+    assert!(texts >= 9, "{texts}");
+    assert!(v.agents[0].ends_with(": 2 notes behind"));
+}
+
+/// The caller looks for the letters of all of them before the window draws.
+#[test]
+fn the_texts_are_all_there() {
+    let mut s = status();
+    s.agents = (0..5).map(|_| agent("agent", 1)).collect();
+    s.setup.note = Some("reset".to_owned());
+    ocr_error(&mut s);
+    let failed = Failed {
+        action: Action::PauseMenu,
+        reason: "reason".to_owned(),
+    };
+    let notes = [note("title", "NOTE/Note/folder/a.note", NOW)];
+    let notes = NewNotes::read(&notes, |_| Some("words".to_owned()));
+    let mut k = known(&s, &notes);
+    k.failed = Some(&failed);
+    k.update = Some("9.9.9");
+    let v = view(&k, NOW, &Utc);
+    let texts: Vec<_> = v.texts().collect();
+    for wanted in [
+        "reset",
+        "OCR",
+        "3 min ago",
+        "The last OCR pass failed: no model",
+        "reason",
+        "Supernote synced 4 min ago",
+        "agent: 1 note behind",
+        "Notedown 9.9.9 is ready",
+        "title",
+        "Note / folder",
+        "words",
+        "14:06",
+    ] {
+        assert!(texts.contains(&wanted), "{wanted}");
+    }
+}
+
+#[test]
+fn handwriting_is_not_in_debug() {
+    let all = [note("Plan", "a.note", NOW)];
+    let notes = NewNotes::read(&all, |_| Some("my secret".to_owned()));
+    let s = status();
+    let v = view(&known(&s, &notes), NOW, &Utc);
+    let debug = format!("{notes:?} {v:?} {:?}", known(&s, &notes));
+    assert!(!debug.contains("secret"), "{debug}");
+    assert!(v.texts().any(|text| text == "my secret"));
+}
+
+/// At `next_change_ms` something reads differently, and one ms before it nothing does.
+#[test]
+fn the_window_sleeps_until_the_next_change() {
+    let words = |k: &Known<'_>, now| {
+        let v = view(k, now, &Utc);
+        v.texts().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let check = |s: &Status, notes: &NewNotes| {
+        let k = known(s, notes);
+        let mut now = NOW;
+        for _ in 0..300 {
+            let Some(next) = view(&k, now, &Utc).next_change_ms else {
+                return now;
+            };
+            assert!(next > now);
+            assert_eq!(words(&k, next - 1), words(&k, now));
+            assert_ne!(words(&k, next), words(&k, now));
+            now = next;
+        }
+        now
+    };
+    let none = NewNotes::default();
+    let next = |s: &Status, notes: &NewNotes| view(&known(s, notes), NOW, &Utc).next_change_ms;
+
+    let s = status();
+    assert_eq!(next(&s, &none), Some(NOW + MINUTE));
+    check(&s, &none);
+    // The time of the notes changes at midnight only.
+    let mut syncing = status();
+    syncing.device.syncing = true;
+    assert_eq!(next(&syncing, &one_note()), Some(20_801 * DAY));
+    assert_eq!(next(&syncing, &none), None);
+    check(&syncing, &one_note());
+    let mut s = status();
+    ocr_error(&mut s);
+    check(&s, &one_note());
+    let mut s = status();
+    old_sync(&mut s);
+    assert_eq!(next(&s, &none), Some(NOW + DAY - HOUR));
+    check(&s, &none);
+    assert_eq!(next(&not_set_up(), &one_note()), None);
+}
+
+#[test]
+fn no_long_dashes() {
+    for change in [
+        token_refused,
+        unreachable,
+        ocr_error,
+        old_sync,
+        server_backoff,
+    ] {
+        let v = with(change);
+        let words = format!("{v:?}{QUIT_QUESTION}");
+        assert!(!words.contains(['\u{2013}', '\u{2014}']), "{words}");
+    }
+    assert_eq!(Utc.midnight(NOW, 0), 20_800 * DAY);
+}

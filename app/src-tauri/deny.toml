@@ -9,7 +9,7 @@ targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 [licenses]
 # Only the licences the released app uses; add one when a new crate needs it.
 allow = [
-    # notedown-app and notedown-app-core themselves.
+    # notedown-app and the other crates of this workspace.
     "AGPL-3.0-or-later",
     # Most of the Tauri tree.
     "MIT",

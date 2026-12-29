@@ -1,0 +1,680 @@
+//! The small window under the menu bar icon: one look tells whether all is well, what needs the
+//! user and what is new.
+//!
+//! [`view`] turns what the app knows into a [`PanelView`]. Its texts are short and in one line each,
+//! whatever came from outside.
+
+use notedown_app_core::config::Mode;
+pub use notedown_app_core::notes::NOTES_NOT_READ;
+use notedown_app_core::notes::NoteSummary;
+use notedown_app_core::process::ChildKind;
+use notedown_app_core::status::{Attention, Connection, Status};
+use notedown_app_core::supervisor::ChildState;
+use notedown_app_core::update::UpdateState;
+
+use crate::SettingsPage;
+use crate::text::{Handwriting, grouped, one_line};
+use crate::time::{DAY, LocalTime, Said, ago, day};
+
+pub const QUIT_QUESTION: &str =
+    "The Supernote cannot sync while Notedown is not running. Quit anyway?";
+
+/// How many new notes are shown; the rest is "N more".
+pub const NOTES_SHOWN: usize = 5;
+/// How many agents that are behind are shown.
+pub const AGENTS_SHOWN: usize = 3;
+
+/// The most characters of what comes from outside: a name that gets one line of the window, and an
+/// error that gets a few.
+const NAME: usize = 200;
+const AGENT: usize = 60;
+const ERROR: usize = 400;
+
+const LOOKING: &str = "Looking at the status...";
+
+/// What a person asked for in the small window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// The question before Quit was answered with Cancel, or with Escape.
+    CancelQuit,
+    /// Quit, without asking again.
+    Quit,
+    /// The note about the reset settings file was read.
+    DismissReset,
+    /// Settings at a page, or as they were with `None`.
+    OpenSettings(Option<SettingsPage>),
+    /// Start this child now and do not touch the other one.
+    TryAgain(ChildKind),
+    /// Ask the server again now.
+    CheckAgain,
+    /// Show the menu with the times of a pause.
+    PauseMenu,
+    ResumeOcr,
+    /// Read the new notes again.
+    ReadNotes,
+    /// The note at this wire path, with New as its list.
+    OpenNote(String),
+    /// The library at New.
+    OpenNewNotes,
+    /// The library as it was.
+    OpenLibrary,
+    /// Close the small window.
+    Close,
+}
+
+/// An action that did not work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub action: Action,
+    pub reason: String,
+}
+
+/// One new note as the window shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewNote {
+    /// The name of the note that stays when it is moved.
+    pub key: String,
+    pub path: String,
+    pub title: String,
+    /// "Note / Work". Empty for a note without a folder.
+    pub folder: String,
+    /// The first words of its text.
+    pub text: Option<Handwriting>,
+    pub changed_ms: u64,
+}
+
+/// The new notes, as far as the window needs them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewNotes {
+    pub first: Vec<NewNote>,
+    /// How many there are after `first`.
+    pub more: usize,
+    /// The last read failed. The notes are the ones from before.
+    pub not_read: bool,
+}
+
+impl NewNotes {
+    /// The new notes `all`, newest first as the core gives them. `first_lines` reads the first lines
+    /// of the note at a path and is asked only for the notes that show. It reads files: call this on
+    /// a worker.
+    pub fn read(all: &[NoteSummary], mut first_lines: impl FnMut(&str) -> Option<String>) -> Self {
+        let first = all.iter().take(NOTES_SHOWN).map(|note| {
+            let text = first_lines(&note.path).map(|text| one_line(&text, NAME));
+            NewNote {
+                key: note.key.clone(),
+                path: note.path.clone(),
+                title: one_line(&note.title, NAME),
+                folder: one_line(&folder_of(&note.path), NAME),
+                text: text.filter(|text| !text.is_empty()).map(Handwriting::new),
+                changed_ms: note.changed_ms.try_into().unwrap_or(0),
+            }
+        });
+        Self {
+            first: first.collect(),
+            more: all.len().saturating_sub(NOTES_SHOWN),
+            not_read: false,
+        }
+    }
+
+    /// The same notes after a read that failed. After a change of the account start with
+    /// `NewNotes::default()` instead, so that no note of the old one stays.
+    #[must_use]
+    pub fn read_failed(self) -> Self {
+        Self {
+            not_read: true,
+            ..self
+        }
+    }
+}
+
+/// The folders of the device as the library names them. The rest of a path keeps its names.
+const ROOTS: [(&str, &str); 6] = [
+    ("NOTE/Note", "Note"),
+    ("DOCUMENT/Document", "Document"),
+    ("INBOX", "Inbox"),
+    ("EXPORT", "Export"),
+    ("SCREENSHOT", "Screenshot"),
+    ("NOTE/MyStyle", "MyStyle"),
+];
+
+/// The folder of the note at a wire path: "Note / Work". Empty without one.
+fn folder_of(path: &str) -> String {
+    let Some((folder, _)) = path.rsplit_once('/') else {
+        return String::new();
+    };
+    let root = ROOTS.iter().find_map(|(root, name)| {
+        let rest = folder.strip_prefix(root)?;
+        (rest.is_empty() || rest.starts_with('/')).then_some((*name, rest))
+    });
+    let (name, rest) = root.unwrap_or(("", folder));
+    let parts = std::iter::once(name).chain(rest.split('/'));
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+    parts.join(" / ")
+}
+
+/// Everything the window depends on.
+#[derive(Clone, Copy, Debug)]
+pub struct Known<'a> {
+    /// `None` until the first status is there.
+    pub status: Option<&'a Status>,
+    /// The version of [`ready_version`].
+    pub update: Option<&'a str>,
+    pub notes: &'a NewNotes,
+    /// The app was asked to quit and has to ask first.
+    pub quit_asked: bool,
+    /// What the user asked for and what is still going on.
+    pub running: &'a [Action],
+    /// The last action that failed. The caller forgets it when the window closes or something else
+    /// is asked for.
+    pub failed: Option<&'a Failed>,
+}
+
+/// How a line stands: fine, waits or works, a problem, or off and not there yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Fine,
+    Waits,
+    Problem,
+    Off,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Button {
+    pub text: &'static str,
+    /// What it says while its action runs.
+    pub busy_text: &'static str,
+    pub busy: bool,
+    pub action: Action,
+}
+
+/// One thing the window says about the state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// A name that stays while the words change.
+    pub id: &'static str,
+    pub mark: Mark,
+    pub title: String,
+    /// On the right of the title: when it was.
+    pub when: Option<String>,
+    pub text: Option<String>,
+    pub buttons: Vec<Button>,
+    /// Why the last press of one of its buttons did not work.
+    pub failed: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteRow {
+    pub key: String,
+    pub path: String,
+    pub title: String,
+    pub folder: String,
+    pub text: Option<Handwriting>,
+    pub when: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotesPart {
+    pub rows: Vec<NoteRow>,
+    /// "7 more", opens New.
+    pub more: Option<String>,
+    /// The notes could not be read. The rows are then the ones from before.
+    pub not_read: Option<Button>,
+}
+
+/// The small window, from top to bottom.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelView {
+    pub quit_asked: bool,
+    /// The note about the settings, the problems by rank, then what works or is not there yet, or
+    /// "All in sync".
+    pub entries: Vec<Entry>,
+    /// The last sync in one quiet line, when something else stands on top.
+    pub synced: Option<String>,
+    /// The agents with notes to read: "Claude: 3 notes behind".
+    pub agents: Vec<String>,
+    /// "2 more agents are behind", opens Settings at Agents.
+    pub more_agents: Option<String>,
+    /// "Notedown 0.5.0 is ready", opens About.
+    pub update: Option<String>,
+    pub notes: Option<NotesPart>,
+    pub library: bool,
+    pub pause: Pause,
+    /// When the next word changes only because time passes. Make the view again then, and not
+    /// before.
+    pub next_change_ms: Option<u64>,
+}
+
+/// The pause icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pause {
+    /// Not there: paused already, or not set up.
+    Hidden,
+    Offered,
+    /// Turned off, with the reason for its tooltip.
+    Off(&'static str),
+}
+
+impl PanelView {
+    /// Every text that came from outside or can have letters of any script. Give them to
+    /// `fonts::ensure` on the worker before the window draws them.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let entries = self.entries.iter().flat_map(|entry| {
+            let more = [&entry.when, &entry.text, &entry.failed];
+            std::iter::once(&entry.title).chain(more.into_iter().flatten())
+        });
+        let lines = [&self.synced, &self.more_agents, &self.update];
+        let notes = self.notes.iter().flat_map(|notes| {
+            let rows = notes.rows.iter().flat_map(|row| {
+                let text = row.text.as_ref().map(Handwriting::as_str);
+                [row.title.as_str(), &row.folder, &row.when]
+                    .into_iter()
+                    .chain(text)
+            });
+            rows.chain(notes.more.as_deref())
+        });
+        entries
+            .chain(lines.into_iter().flatten())
+            .chain(&self.agents)
+            .map(String::as_str)
+            .chain(notes)
+    }
+}
+
+/// The version that waits to be installed. `remembered` is the one that was found in an earlier run
+/// or before the check that runs now; the caller forgets it once it is installed.
+pub fn ready_version<'a>(state: &'a UpdateState, remembered: Option<&'a str>) -> Option<&'a str> {
+    match state {
+        UpdateState::Found { version, .. } | UpdateState::InstallFailed { version, .. } => {
+            Some(version)
+        }
+        UpdateState::Installing { .. } | UpdateState::UpToDate => None,
+        // A check that runs or got no answer says nothing new.
+        UpdateState::Idle | UpdateState::Checking | UpdateState::Failed { .. } => remembered,
+    }
+}
+
+/// What the small window shows at `now_ms`.
+pub fn view(known: &Known<'_>, now_ms: u64, local: &dyn LocalTime) -> PanelView {
+    let mut times = Times {
+        now_ms,
+        local,
+        next_ms: None,
+    };
+    let mut view = PanelView {
+        quit_asked: known.quit_asked,
+        entries: Vec::new(),
+        synced: None,
+        agents: Vec::new(),
+        more_agents: None,
+        update: None,
+        notes: None,
+        library: true,
+        pause: Pause::Off(LOOKING),
+        next_change_ms: None,
+    };
+    if let Some(status) = known.status {
+        view.entries.extend(reset_note(status));
+        if status.setup.mode == Mode::NotSet || !status.setup.ready {
+            view.entries.push(set_up(status));
+            view.library = false;
+            view.pause = Pause::Hidden;
+            presses(&mut view.entries, known);
+            return view;
+        }
+        view.entries.extend(problems(status, &mut times));
+        let lines = lines(status);
+        let calm = lines.is_empty();
+        view.entries.extend(lines);
+        presses(&mut view.entries, known);
+        if calm {
+            all_is_well(&mut view, status, &mut times);
+        }
+        (view.agents, view.more_agents) = agents(status);
+        view.pause = pause(status);
+    } else {
+        view.entries.push(Entry::new("looking", Mark::Off, LOOKING));
+        presses(&mut view.entries, known);
+    }
+    view.update = known
+        .update
+        .map(|version| format!("Notedown {} is ready", one_line(version, AGENT)));
+    view.notes = notes_part(known, &mut times);
+    view.next_change_ms = times.next_ms;
+    view
+}
+
+/// Says times and keeps the first moment at which one of them changes.
+struct Times<'a> {
+    now_ms: u64,
+    local: &'a dyn LocalTime,
+    next_ms: Option<u64>,
+}
+
+impl Times<'_> {
+    fn say(&mut self, said: Said) -> String {
+        self.next_ms = self.next_ms.into_iter().chain(said.until_ms).min();
+        said.text
+    }
+
+    fn ago(&mut self, at_ms: u64) -> String {
+        self.say(ago(at_ms, self.now_ms, self.local))
+    }
+
+    fn day(&mut self, at_ms: u64) -> String {
+        self.say(day(at_ms, self.now_ms, self.local))
+    }
+
+    /// The whole days since `at_ms`.
+    fn days(&mut self, at_ms: u64) -> String {
+        let days = self.now_ms.saturating_sub(at_ms) / DAY;
+        self.say(Said {
+            text: grouped(days),
+            until_ms: Some(at_ms.saturating_add((days + 1) * DAY)),
+        })
+    }
+}
+
+impl Entry {
+    fn new(id: &'static str, mark: Mark, title: impl Into<String>) -> Self {
+        Self {
+            id,
+            mark,
+            title: title.into(),
+            when: None,
+            text: None,
+            buttons: Vec::new(),
+            failed: None,
+        }
+    }
+
+    fn text(mut self, text: &str) -> Self {
+        self.text = Some(one_line(text, ERROR));
+        self
+    }
+
+    fn button(self, text: &'static str, action: Action) -> Self {
+        self.slow_button(text, text, action)
+    }
+
+    /// A button whose action takes a while.
+    fn slow_button(mut self, text: &'static str, busy_text: &'static str, action: Action) -> Self {
+        self.buttons.push(Button {
+            text,
+            busy_text,
+            busy: false,
+            action,
+        });
+        self
+    }
+}
+
+fn reset_note(status: &Status) -> Option<Entry> {
+    let note = status.setup.note.as_deref()?;
+    let entry = Entry::new("reset", Mark::Waits, "Settings").text(note);
+    Some(entry.button("OK", Action::DismissReset))
+}
+
+fn set_up(status: &Status) -> Entry {
+    let line = status.setup.line.as_deref();
+    Entry::new("set up", Mark::Off, "Set up Notedown")
+        .text(line.unwrap_or("Notedown is not set up yet"))
+        .button("Set up", Action::OpenSettings(Some(SettingsPage::Setup)))
+}
+
+/// The problems in the order in which they help each other: without the login or the server nothing
+/// else works.
+const RANKS: [Attention; 6] = [
+    Attention::TokenRefused,
+    Attention::ServerBackoff,
+    Attention::ServerUnreachable,
+    Attention::PipelineBackoff,
+    Attention::OcrError,
+    Attention::OldSync,
+];
+
+fn problems(status: &Status, times: &mut Times<'_>) -> Vec<Entry> {
+    let there = |problem: &&Attention| status.attention.contains(*problem);
+    let ranked = RANKS.iter().filter(there);
+    ranked.map(|p| problem(*p, status, times)).collect()
+}
+
+fn problem(problem: Attention, status: &Status, times: &mut Times<'_>) -> Entry {
+    let new = |id, title| Entry::new(id, Mark::Problem, title);
+    let show = |page| Action::OpenSettings(Some(page));
+    let try_again =
+        |entry: Entry, child| entry.slow_button("Try Again", "Starting", Action::TryAgain(child));
+    match problem {
+        Attention::TokenRefused => new("token refused", "Server")
+            .text("The server refused the login")
+            .button("Log In", show(SettingsPage::Account)),
+        Attention::ServerBackoff => {
+            let entry = new("server stopped", "Server").text(&status.server.line);
+            try_again(entry, ChildKind::Server)
+        }
+        Attention::ServerUnreachable => new("server silent", "Server")
+            .text(&status.server.line)
+            .slow_button("Check Again", "Checking", Action::CheckAgain)
+            .button("Show Server", show(SettingsPage::Server)),
+        Attention::PipelineBackoff => {
+            let entry = new("ocr stopped", "OCR").text(&status.pipeline.line);
+            try_again(entry, ChildKind::Pipeline)
+        }
+        Attention::OcrError => {
+            let mut entry = new("ocr failed", "OCR").text(&status.ocr.line);
+            entry.when = status.ocr.last_error.as_ref().map(|e| times.ago(e.at_ms));
+            let button = if status.ocr.token_refused {
+                "Connect Again"
+            } else {
+                "Show OCR"
+            };
+            entry.button(button, show(SettingsPage::Ocr))
+        }
+        Attention::OldSync => {
+            let days = times.days(status.device.last_sync_ms.unwrap_or(times.now_ms));
+            new("old sync", "Supernote")
+                .text(&format!("No sync for {days} days"))
+                .button("Show Supernote", show(SettingsPage::Supernote))
+        }
+    }
+}
+
+fn has(status: &Status, problems: &[Attention]) -> bool {
+    problems.iter().any(|p| status.attention.contains(p))
+}
+
+/// What works now or is not there yet, without the problems. Empty when all is well. What says the
+/// same as a line above it is left out: Stop stops the server and the OCR.
+fn lines(status: &Status) -> Vec<Entry> {
+    let mut lines: Vec<Entry> = Vec::new();
+    let all = [server_line(status), device_line(status), ocr_line(status)];
+    for line in all.into_iter().flatten() {
+        let said = line.text.is_some() && lines.iter().any(|above| above.text == line.text);
+        if !said {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+fn child_mark(state: &ChildState) -> Mark {
+    match state {
+        ChildState::Starting | ChildState::Stopping => Mark::Waits,
+        _ => Mark::Off,
+    }
+}
+
+/// Whether the server says something of its own. While it runs it does not.
+fn server_talks(status: &Status) -> bool {
+    match &status.server.state {
+        Some(state) => !matches!(state, ChildState::Running { .. }),
+        // On another machine only the words tell it.
+        None => !status.server.line.starts_with("Runs on "),
+    }
+}
+
+fn server_line(status: &Status) -> Option<Entry> {
+    let problems = [Attention::ServerBackoff, Attention::ServerUnreachable];
+    if has(status, &problems) || !server_talks(status) {
+        return None;
+    }
+    let mark = status.server.state.as_ref().map_or(Mark::Off, child_mark);
+    Some(Entry::new("server", mark, "Server").text(&status.server.line))
+}
+
+fn device_line(status: &Status) -> Option<Entry> {
+    let Some(line) = &status.device.line else {
+        let syncing = Entry::new("syncing", Mark::Waits, "Syncing now");
+        return status.device.syncing.then_some(syncing);
+    };
+    // Without the server nobody knows about the Supernote, and the line of the server is enough.
+    let waits = !matches!(
+        status.server.state,
+        None | Some(ChildState::Running { .. } | ChildState::Outside { .. })
+    );
+    let unknown = matches!(
+        status.connection,
+        Connection::Unknown | Connection::Unreachable
+    );
+    let server = server_talks(status) || has(status, &[Attention::ServerUnreachable]);
+    if (server && (waits || unknown)) || has(status, &[Attention::TokenRefused]) {
+        return None;
+    }
+    Some(Entry::new("supernote", Mark::Off, "Supernote").text(line))
+}
+
+fn ocr_line(status: &Status) -> Option<Entry> {
+    let ocr = &status.ocr;
+    if ocr.paused {
+        let entry = Entry::new("paused", Mark::Off, one_line(&ocr.line, NAME));
+        return Some(entry.slow_button("Resume", "Resuming", Action::ResumeOcr));
+    }
+    if has(status, &[Attention::PipelineBackoff]) {
+        return None;
+    }
+    let state = &status.pipeline.state;
+    if !matches!(state, ChildState::Running { .. } | ChildState::NotConnected) {
+        let entry = Entry::new("ocr", child_mark(state), "OCR");
+        return Some(entry.text(&status.pipeline.line));
+    }
+    let left = ocr.queued + ocr.pending;
+    if let Some(work) = &ocr.in_work {
+        let title = match left {
+            0 | 1 => "Reading 1 page".to_owned(),
+            n => format!("Reading {} pages", grouped(n)),
+        };
+        let note = one_line(&work.note, NAME);
+        let page = format!("{note}, page {} of {}", work.page, work.pages);
+        return Some(Entry::new("reading", Mark::Waits, title).text(&page));
+    }
+    if has(status, &[Attention::OcrError]) {
+        return None;
+    }
+    if left + ocr.waiting > 0 {
+        return Some(Entry::new(
+            "waiting",
+            Mark::Waits,
+            one_line(&ocr.line, NAME),
+        ));
+    }
+    (!ocr.facts).then(|| Entry::new("ocr", Mark::Off, "OCR").text(&ocr.line))
+}
+
+/// "All in sync", or the last sync in small below what stands above it.
+fn all_is_well(view: &mut PanelView, status: &Status, times: &mut Times<'_>) {
+    let old = has(status, &[Attention::OldSync]);
+    let Some(at_ms) = status.device.last_sync_ms.filter(|_| {
+        // With a line there is something else to say about the Supernote.
+        status.device.line.is_none() && !old
+    }) else {
+        return;
+    };
+    let when = times.ago(at_ms);
+    if view.entries.is_empty() {
+        let mut entry = Entry::new("in sync", Mark::Fine, "All in sync");
+        entry.when = Some(when);
+        view.entries.push(entry);
+    } else {
+        view.synced = Some(format!("Supernote synced {when}"));
+    }
+}
+
+/// Marks the buttons whose action runs, and puts the last failure where it belongs.
+fn presses(entries: &mut Vec<Entry>, known: &Known<'_>) {
+    for button in entries.iter_mut().flat_map(|entry| &mut entry.buttons) {
+        button.busy = known.running.contains(&button.action);
+    }
+    let Some(failed) = known.failed else {
+        return;
+    };
+    let reason = one_line(&failed.reason, ERROR);
+    let pressed = |entry: &&mut Entry| entry.buttons.iter().any(|b| b.action == failed.action);
+    if let Some(entry) = entries.iter_mut().find(pressed) {
+        entry.failed = Some(reason);
+        return;
+    }
+    let title = match failed.action {
+        // Their line is gone, so what they were for is over.
+        Action::TryAgain(_)
+        | Action::CheckAgain
+        | Action::ResumeOcr
+        | Action::DismissReset
+        | Action::ReadNotes => return,
+        Action::PauseMenu => "The OCR was not paused",
+        _ => "That did not work",
+    };
+    let entry = Entry::new("failed", Mark::Problem, title).text(&reason);
+    let above = |entry: &Entry| matches!(entry.id, "reset") || entry.mark == Mark::Problem;
+    let at = entries.iter().take_while(|entry| above(entry)).count();
+    entries.insert(at, entry);
+}
+
+fn agents(status: &Status) -> (Vec<String>, Option<String>) {
+    let behind = status
+        .agents
+        .iter()
+        .filter(|a| a.notes_behind > 0 || a.more);
+    let mut lines: Vec<_> = behind
+        .map(|agent| format!("{}: {}", one_line(&agent.name, AGENT), agent.behind))
+        .collect();
+    let more = match lines.len().saturating_sub(AGENTS_SHOWN) {
+        0 => None,
+        1 => Some("1 more agent is behind".to_owned()),
+        n => Some(format!("{} more agents are behind", grouped(n as u64))),
+    };
+    lines.truncate(AGENTS_SHOWN);
+    (lines, more)
+}
+
+fn pause(status: &Status) -> Pause {
+    match status.pipeline.state {
+        _ if status.ocr.paused => Pause::Hidden,
+        ChildState::NotConnected => Pause::Off("The OCR is not connected yet"),
+        ChildState::Outside { .. } => Pause::Off("Notedown runs outside the app"),
+        _ => Pause::Offered,
+    }
+}
+
+fn notes_part(known: &Known<'_>, times: &mut Times<'_>) -> Option<NotesPart> {
+    let notes = known.notes;
+    if notes.first.is_empty() && !notes.not_read {
+        return None;
+    }
+    let rows = notes.first.iter().map(|note| NoteRow {
+        key: note.key.clone(),
+        path: note.path.clone(),
+        title: note.title.clone(),
+        folder: note.folder.clone(),
+        text: note.text.clone(),
+        when: times.day(note.changed_ms),
+    });
+    Some(NotesPart {
+        rows: rows.collect(),
+        more: (notes.more > 0).then(|| format!("{} more", grouped(notes.more as u64))),
+        not_read: notes.not_read.then(|| Button {
+            text: "Try Again",
+            busy_text: "Reading",
+            busy: known.running.contains(&Action::ReadNotes),
+            action: Action::ReadNotes,
+        }),
+    })
+}

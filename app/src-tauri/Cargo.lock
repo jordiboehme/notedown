@@ -3135,6 +3135,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "notedown-app-model"
+version = "0.3.1"
+dependencies = [
+ "notedown-app-core",
+]
+
+[[package]]
 name = "notedown-gui"
 version = "0.3.1"
 dependencies = [

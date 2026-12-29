@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::{AppCore, Event};
 use crate::config::{AppConfig, Mode, NotificationChoices};
 use crate::import_job::{self, UseGuard};
-use crate::library::{Found, Key};
+use crate::library::{Entry, Found, Key};
 use crate::links::allowed_link;
 use crate::login::{self, Password};
 use crate::notify::deliver::{Authorization, Deliver};
@@ -380,6 +380,11 @@ impl AppCore {
         self.library
             .find(text, under.unwrap_or(""), FIND_LIMIT)
             .map_err(|e| e.to_string())
+    }
+
+    /// The file or folder at `path` as the server has it now. Blocking.
+    pub fn entry_at(&self, path: &str) -> Result<Entry, String> {
+        self.library.entry_at(path).map_err(|e| e.to_string())
     }
 
     /// The notes whose text holds `query`, one per note at its first block, by the bundled

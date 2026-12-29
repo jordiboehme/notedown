@@ -9,6 +9,7 @@ use crate::app::Event;
 use crate::app::tests::{Rig, Started, end_the_ticks};
 use crate::config::{self, AppConfig, Mode, NotificationChoices};
 use crate::import_job::{BACKUP_TOO_OLD, HoldGuard, SNBAK_TOO_OLD, ServerUse, now_ms};
+use crate::library::{EntryKind, LibraryState};
 use crate::login::Password;
 use crate::notify::deliver::{Authorization, FakeDeliver};
 use crate::pause::PauseChoice;
@@ -309,6 +310,45 @@ fn login_routes(slug: &str) -> Vec<(String, Act)> {
             )),
         ),
     ]
+}
+
+#[test]
+fn an_entry_is_asked_of_the_server_by_its_path() {
+    let rig = Rig::new();
+    let mut routes = login_routes("jordi");
+    routes.push((
+        "GET /rest/v1/entries?path=NOTE%2FNote%2FTo+do+%26+more.note".to_owned(),
+        Act::Answer(answer(
+            "200 OK",
+            r#"{"id":9,"path":"NOTE/Note/To do & more.note","name":"To do & more.note",
+                "kind":"file","size":3,"md5":null,"mtimeMs":1,"writable":true,"later":[1]}"#,
+        )),
+    ));
+    routes.push((
+        "GET /rest/v1/entries?path=NOTE%2FNote%2Fgone.note".to_owned(),
+        Act::Answer(answer("404 Not Found", r#"{"error":"not_found"}"#)),
+    ));
+    let server = Routed::start_with(routes, |_| {});
+    let started = rig.start(&AppConfig {
+        server_url: Some(format!("http://127.0.0.1:{}", server.port)),
+        account: None,
+        ..rig.config(Mode::Remote)
+    });
+    let core = &started.core;
+    assert!(core.entry_at("NOTE/Note/gone.note").is_err());
+    core.log_in("me@example.org", password()).unwrap();
+    assert!(wait_until(|| {
+        core.library
+            .state()
+            .is_some_and(|view| view.state == LibraryState::Ready)
+    }));
+    let entry = core.entry_at("NOTE/Note/To do & more.note").unwrap();
+    assert_eq!((entry.id, entry.kind), (9, EntryKind::File));
+    assert_eq!(entry.path, "NOTE/Note/To do & more.note");
+    assert_eq!(
+        core.entry_at("NOTE/Note/gone.note").unwrap_err(),
+        "This is not there anymore."
+    );
 }
 
 /// `action` polls at once. Nothing else can: the ticks are over, so neither the hidden cadence of

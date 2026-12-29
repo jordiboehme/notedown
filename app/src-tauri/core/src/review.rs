@@ -22,7 +22,8 @@
 //! **The images.** `note_page_image(path, index)` asks the server for the entry, checks that it
 //! is a file with an md5 of 32 lower-case hex characters (server data never becomes a path
 //! unchecked), and answers `pages/<md5>/<index>.png` of the app cache as a
-//! `data:image/png;base64,...` URL. A page that is not cached is rendered alone:
+//! `data:image/png;base64,...` URL. `Review::page_png` gives the same page as its bytes. A page
+//! that is not cached is rendered alone:
 //!
 //! 1. The bytes of the note are cached at `notes/<md5>.note`. They are downloaded into a temp
 //!    file (`.<md5>.<job>.part`, made with `O_EXCL` and `O_NOFOLLOW`) under the stall watchdog
@@ -150,12 +151,18 @@ pub enum PageState {
     Truncated,
 }
 
-/// A page image as a `data:image/png;base64,...` URL. Shared: every call that waited for one
-/// render gets the same string, not a copy.
+/// A page image as a `data:image/png;base64,...` URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DataUrl(Arc<str>);
+pub struct DataUrl(String);
 
 impl DataUrl {
+    fn of(png: &[u8]) -> Self {
+        Self(format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        ))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -169,7 +176,7 @@ impl Serialize for DataUrl {
 
 impl PartialEq<String> for DataUrl {
     fn eq(&self, other: &String) -> bool {
-        *self.0 == **other
+        self.0 == *other
     }
 }
 
@@ -414,8 +421,8 @@ struct Slot {
 
 #[derive(Default)]
 struct SlotState {
-    /// The data URL, or why there is none.
-    result: Option<Result<DataUrl, String>>,
+    /// The bytes of the PNG, or why there are none.
+    result: Option<Result<Arc<[u8]>, String>>,
     /// The reviews (by note path) that wait for it.
     paths: HashSet<String>,
     /// Why a review stopped waiting: it closed, or it dropped the page.
@@ -509,13 +516,6 @@ impl Drop for Leftover {
             };
         }
     }
-}
-
-fn data_url(png: &[u8]) -> String {
-    format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(png)
-    )
 }
 
 /// The file name without `.note`, as the pipeline names a note.
@@ -688,10 +688,7 @@ impl Review {
                 Err(_) => return Err(NOT_READ.to_owned()),
             },
         };
-        let entry = match inner
-            .library
-            .call(|rest| rest.get_json::<Entry>("/entries", &[("path", path)]))
-        {
+        let entry = match inner.library.entry_at(path) {
             Ok(entry) if entry.kind == EntryKind::File => entry,
             Ok(_) | Err(LibraryError::Rest(RestError::NotFound)) => {
                 return Err(NOTE_GONE.to_owned());
@@ -724,9 +721,16 @@ impl Review {
         Ok(inner.opened(path, view))
     }
 
-    /// Page `index` (0-based) of the note at `path` as a `data:image/png;base64,...` URL.
-    /// Blocking: it asks the server, may download the note and waits for the render.
+    /// Page `index` (0-based) of the note at `path` as a `data:image/png;base64,...` URL: the
+    /// bytes of [`page_png`](Self::page_png). Blocking.
     pub fn page_image(&self, path: &str, index: usize) -> Result<DataUrl, String> {
+        self.page_png(path, index).map(|png| DataUrl::of(&png))
+    }
+
+    /// Page `index` (0-based) of the note at `path` as the bytes of its PNG. Shared: every call
+    /// that waited for one render gets the same bytes, not a copy. Blocking: it asks the
+    /// server, may download the note and waits for the render.
+    pub fn page_png(&self, path: &str, index: usize) -> Result<Arc<[u8]>, String> {
         let inner = &self.inner;
         if lock(&inner.table).quitting {
             return Err(QUITTING.to_owned());
@@ -748,10 +752,7 @@ impl Review {
             }
             table.marks(path)
         };
-        let entry = inner
-            .library
-            .call(|rest| rest.get_json::<Entry>("/entries", &[("path", path)]))
-            .map_err(gone_or)?;
+        let entry = inner.library.entry_at(path).map_err(gone_or)?;
         if entry.kind != EntryKind::File {
             return Err(if count.is_some() {
                 NOT_A_FILE.to_owned()
@@ -770,8 +771,8 @@ impl Review {
             return Err(NO_SUCH_PAGE.to_owned());
         }
         let png = inner.page_file(&md5, index);
-        if let Some(url) = cached(&png) {
-            return Ok(url);
+        if let Some(bytes) = cached(&png) {
+            return Ok(bytes);
         }
         let slot = {
             let mut table = lock(&inner.table);
@@ -1014,14 +1015,14 @@ fn kill_until_empty_in_background(pgid: u32) {
     });
 }
 
-/// The cached page at `png` as a data URL, touched; none when it is not there.
-fn cached(png: &Path) -> Option<DataUrl> {
+/// The bytes of the cached page at `png`, touched; none when it is not there.
+fn cached(png: &Path) -> Option<Arc<[u8]>> {
     let bytes = read_regular(png)?;
     if !bytes.starts_with(PNG_SIGNATURE) {
         return None;
     }
     touch(png);
-    Some(DataUrl(data_url(&bytes).into()))
+    Some(bytes.into())
 }
 
 /// A run of the sidecar; the next waiter may go when it is dropped.
@@ -1041,7 +1042,7 @@ struct Finish<'a> {
     inner: &'a Inner,
     key: (String, usize),
     slot: &'a Arc<Slot>,
-    result: Option<Result<DataUrl, String>>,
+    result: Option<Result<Arc<[u8]>, String>>,
 }
 
 impl Drop for Finish<'_> {
@@ -1088,9 +1089,7 @@ impl Inner {
             slot,
             result: None,
         };
-        let result = self
-            .render(entry, md5, index, slot)
-            .map(|url| DataUrl(url.into()));
+        let result = self.render(entry, md5, index, slot).map(Arc::from);
         // While the job is still in the table, so its own files stay.
         self.trim();
         finish.result = Some(result);
@@ -1233,7 +1232,7 @@ impl Inner {
         md5: &str,
         index: usize,
         slot: &Arc<Slot>,
-    ) -> Result<String, String> {
+    ) -> Result<Vec<u8>, String> {
         if !self.cache.is_absolute() {
             return Err(NO_CACHE.to_owned());
         }
@@ -1346,14 +1345,14 @@ impl Inner {
         }
     }
 
-    /// Moves the PNG the render printed into the cache and answers it as a data URL.
+    /// Moves the PNG the render printed into the cache and answers its bytes.
     fn keep_page(
         &self,
         tmp: &Path,
         lines: &[String],
         md5: &str,
         index: usize,
-    ) -> Result<String, String> {
+    ) -> Result<Vec<u8>, String> {
         let printed = lines
             .iter()
             .find(|l| !l.is_empty())
@@ -1372,7 +1371,7 @@ impl Inner {
             fs::create_dir_all(dir).map_err(|_| NO_CACHE.to_owned())?;
         }
         fs::rename(&printed, &target).map_err(|_| NO_CACHE.to_owned())?;
-        Ok(data_url(&bytes))
+        Ok(bytes)
     }
 
     /// The bytes of the note with `md5`, cached at `notes/<md5>.note`: checked once a run,

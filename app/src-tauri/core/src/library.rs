@@ -561,6 +561,11 @@ impl Library {
         self.settle(&session, &result);
         result.map_err(LibraryError::Rest)
     }
+
+    /// The file or folder at `path` as the server has it now. Blocking.
+    pub fn entry_at(&self, path: &str) -> Result<Entry, LibraryError> {
+        self.call(|rest| rest.get_json("/entries", &[("path", path)]))
+    }
 }
 
 mod cache;

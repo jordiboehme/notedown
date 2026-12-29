@@ -3006,7 +3006,10 @@ checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 name = "notedown-app"
 version = "0.3.1"
 dependencies = [
+ "block2 0.6.2",
  "notedown-app-core",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
  "tauri",

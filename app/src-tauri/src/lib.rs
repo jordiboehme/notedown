@@ -5,6 +5,7 @@ pub mod events;
 pub mod menus;
 pub mod save_ui;
 pub mod tray;
+mod wake;
 pub mod windows;
 
 /// Everything that is not UI, under the names the modules here use (`crate::status::...`).
@@ -90,6 +91,8 @@ pub fn run() {
                 },
                 events::sink(app.handle().clone(), wait),
             )?;
+            let awake = core.clone();
+            wake::on_wake(move || awake.clock_moved());
             manage_core(app.handle(), core);
             drop(managed);
             app.manage(updates_for(app.handle().clone()));

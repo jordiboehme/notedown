@@ -205,7 +205,7 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
             });
         }
         QUIT_ID => crate::request_quit(app),
-        crate::save_markdown::MENU_ID => crate::save_markdown::on_menu(app),
+        crate::save_ui::MENU_ID => crate::save_ui::on_menu(app),
         _ if id.starts_with(CONTEXT_PREFIX) => crate::menus::on_context(app, id),
         _ => {}
     }
@@ -214,7 +214,7 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
 /// The app menu that macOS shows while a window makes the app Regular, with its native Quit
 /// replaced by ours: the native one ends the process without the event loop, so the children
 /// would not be stopped first. The File submenu gets "Save Markdown...", whose item is kept in
-/// [`crate::save_markdown::SaveMenuItem`].
+/// [`crate::save_ui::SaveMenuItem`].
 pub fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     use tauri::menu::MenuItemKind;
     let menu = Menu::default(app)?;
@@ -235,8 +235,8 @@ pub fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             Some("CmdOrCtrl+Q"),
         )?)?;
     }
-    let save = crate::save_markdown::add_to_file_menu(app, &menu)?;
-    if let Some(kept) = app.try_state::<crate::save_markdown::SaveMenuItem>() {
+    let save = crate::save_ui::add_to_file_menu(app, &menu)?;
+    if let Some(kept) = app.try_state::<crate::save_ui::SaveMenuItem>() {
         *kept
             .0
             .lock()

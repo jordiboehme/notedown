@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use crate::config::Mode;
 use crate::supervisor::ChildState;
 
-/// The exit code of [`tauri::AppHandle::restart`]. Tauri ignores `prevent_exit` for it.
-pub use tauri::RESTART_EXIT_CODE;
+/// The exit code of Tauri's `AppHandle::restart`. Tauri ignores `prevent_exit` for it.
+pub const RESTART_EXIT_CODE: i32 = i32::MAX;
 
 /// The event that asks the panel to put the Quit question.
 pub const CONFIRM_QUIT_EVENT: &str = "confirm-quit";

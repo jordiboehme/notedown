@@ -4,18 +4,11 @@
 //! the page's index; Rust reads the PNG it rendered for the review.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 
 use base64::Engine as _;
-use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::DialogExt;
 
-use crate::menus::MENU_ERROR_EVENT;
 use crate::notes::Notes;
-use crate::review::Review;
-use crate::save_markdown::{SaveTarget, SaveTurn, safe_title, start_folder, write_atomically};
-use crate::state::ConfigState;
-use crate::windows::WindowKind;
+use crate::save_markdown::{SaveTarget, SaveTurn, safe_title, write_atomically};
 
 /// The ids of the menu items.
 pub const COPY_ID: &str = "ctx-copy-image";
@@ -28,9 +21,9 @@ pub const SAVE_TEXT: &str = "Save Image...";
 pub const SHARE_TEXT: &str = "Share...";
 
 /// What a failed copy says.
-const NOT_COPIED: &str = "The page could not be copied.";
+pub(crate) const NOT_COPIED: &str = "The page could not be copied.";
 /// What a failed share says.
-const NOT_SHARED: &str = "The page could not be shared.";
+pub(crate) const NOT_SHARED: &str = "The page could not be shared.";
 /// What Save Image... says while another save panel is open.
 pub const SAVE_OPEN: &str = "Finish the save that is open first.";
 
@@ -146,142 +139,13 @@ pub fn save_turn(target: &SaveTarget) -> Result<SaveTurn<'_>, String> {
     target.turn().ok_or_else(|| SAVE_OPEN.to_owned())
 }
 
-/// The PNG of page `index` of the note at `path`, as the review rendered it. Blocking.
-fn page_png(app: &AppHandle, path: &str, index: usize) -> Result<Vec<u8>, String> {
-    let review = app.state::<Review>().inner().clone();
-    png_of(review.page_image(path, index)?.as_str())
-}
-
-/// Saves page `index` of the note at `path` into a file the user picks. Blocking (the
-/// dialog waits for the user): never on the main thread. `Ok(None)` for Cancel; refused while
-/// another save's panel is open.
-fn save(app: &AppHandle, path: &str, index: usize) -> Result<Option<PathBuf>, String> {
-    let target = app.state::<SaveTarget>();
-    let _turn = save_turn(&target)?;
-    let library = crate::save_markdown::shown_library(app);
-    let config_state = app.state::<ConfigState>().inner().clone();
-    let config = config_state.current();
-    let name = image_name(&note_title(&app.state::<Notes>(), path), index);
-    let downloads = crate::save_markdown::downloads(app);
-    save_with(
-        || page_png(app, path, index),
-        || {
-            let dialog = app.dialog().file();
-            let dialog = match &library {
-                Some(window) => dialog.set_parent(window),
-                None => dialog,
-            };
-            dialog
-                .set_file_name(&name)
-                .set_directory(start_folder(
-                    config.last_image_save_dir.as_deref(),
-                    &downloads,
-                ))
-                .add_filter("PNG Image", &["png"])
-                .blocking_save_file()
-                .and_then(|file| file.into_path().ok())
-        },
-        |dir| {
-            if let Err(why) = config_state.set_last_image_save_dir(dir.to_path_buf()) {
-                eprintln!("notedown: the folder of the save was not kept: {why}");
-            }
-        },
-    )
-}
-
-/// Runs `work` on the main thread and waits for its answer. Blocking: never on the main
-/// thread.
-fn on_main<T: Send + 'static>(
-    app: &AppHandle,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, String> {
-    let (tx, rx) = mpsc::channel();
-    app.run_on_main_thread(move || {
-        let _ = tx.send(work());
-    })
-    .map_err(|e| e.to_string())?;
-    rx.recv().map_err(|e| e.to_string())
-}
-
-/// Does `action` with page `index` of the note at `path`, right-clicked at `x`, `y` of the
-/// library window's web view. Blocking.
-fn run(
-    app: &AppHandle,
-    action: PageAction,
-    path: &str,
-    index: usize,
-    at: (f64, f64),
-) -> Result<(), String> {
-    match action {
-        PageAction::Copy => {
-            let png = page_png(app, path, index).map_err(|e| failed_as(e, NOT_COPIED))?;
-            on_main(app, move || copy(&png))?
-                .then_some(())
-                .ok_or_else(|| NOT_COPIED.to_owned())
-        }
-        PageAction::Save => save(app, path, index).map(|_| ()),
-        PageAction::Share => {
-            let png = page_png(app, path, index).map_err(|e| failed_as(e, NOT_SHARED))?;
-            let name = image_name(&note_title(&app.state::<Notes>(), path), index);
-            let root = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-            let file = write_share(&root, &name, &png)?;
-            let window = app
-                .get_webview_window(WindowKind::Library.label())
-                .ok_or_else(|| NOT_SHARED.to_owned())?;
-            show_share(app, &window, file, at)
-        }
-    }
-}
-
-/// The user picked the page item `action` of the menu opened on page `index` of the note at
-/// `path`, at `x`, `y`. The work runs off the main thread, which is the one that delivers menu
-/// events; a failure goes to the library window as its notice.
-pub fn on_menu(app: &AppHandle, action: PageAction, path: String, index: usize, at: (f64, f64)) {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Err(e) = run(&app, action, &path, index, at) {
-            eprintln!("notedown: the page menu item failed: {e}");
-            let _ = app.emit_to(WindowKind::Library.label(), MENU_ERROR_EVENT, e);
-        }
-    });
-}
-
 #[cfg(target_os = "macos")]
-use mac::{copy, share};
+pub use mac::{copy, share};
 
 /// Only macOS has a clipboard and a share menu here.
 #[cfg(not(target_os = "macos"))]
-fn copy(_png: &[u8]) -> bool {
+pub fn copy(_png: &[u8]) -> bool {
     false
-}
-
-/// Shows the share menu for `file` at `at` of the library window's web view, on the main
-/// thread; a view that is missing then says so through the notice.
-#[cfg(target_os = "macos")]
-fn show_share(
-    app: &AppHandle,
-    window: &tauri::WebviewWindow,
-    file: PathBuf,
-    at: (f64, f64),
-) -> Result<(), String> {
-    let shown = app.clone();
-    window
-        .with_webview(move |webview| {
-            if !share(webview.inner(), &file, at) {
-                let _ = shown.emit_to(WindowKind::Library.label(), MENU_ERROR_EVENT, NOT_SHARED);
-            }
-        })
-        .map_err(|e| format!("{NOT_SHARED} {e}"))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn show_share(
-    _app: &AppHandle,
-    _window: &tauri::WebviewWindow,
-    _file: PathBuf,
-    _at: (f64, f64),
-) -> Result<(), String> {
-    Err(NOT_SHARED.to_owned())
 }
 
 /// The AppKit side: the clipboard and the share menu. Main thread only.
@@ -331,7 +195,8 @@ mod mac {
     }
 
     /// Shows the share menu for `file` at `at` (CSS pixels from the top left) of `view`, the
-    /// library window's WKWebView. False when there is no view.
+    /// library window's WKWebView. False when there is no view. Main thread only, and `view` is
+    /// null or an NSView that lives.
     pub fn share(view: *mut c_void, file: &Path, at: (f64, f64)) -> bool {
         if view.is_null() {
             return false;
@@ -341,7 +206,7 @@ mod mac {
     }
 
     fn share_in_pool(view: *mut c_void, file: &Path, at: (f64, f64)) {
-        // SAFETY: Tauri hands the WKWebView of the window, an NSView, on the main thread, and
+        // SAFETY: the caller hands the WKWebView of the window, an NSView, on the main thread, and
         // it lives while the window does.
         let view: &NSView = unsafe { &*view.cast::<NSView>() };
         let url = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));

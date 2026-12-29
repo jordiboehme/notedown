@@ -1,23 +1,17 @@
 //! Save Markdown (spec 4): the open note's Markdown into a file the user picks. The text is the
 //! one the library serves to agents, made by the bundled sidecar (`notedown pipeline note`).
-//! The review's button, the File menu item and a note's context menu all run [`save`].
+//! The review's button, the File menu item and a note's context menu all run [`save_with`].
 
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
-
-use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
-use tauri::{AppHandle, Manager, Runtime, Wry};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use crate::config::AppConfig;
 use crate::notes::{NoteSummary, Notes};
 use crate::process::{self, SpawnFn};
-use crate::state::ConfigState;
-use crate::windows::WindowKind;
 
 /// How long the sidecar may take for one note.
 pub const NOTE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -25,14 +19,11 @@ pub const NOTE_TIMEOUT: Duration = Duration::from_secs(30);
 /// What a save says for a note without text.
 pub const NO_TEXT: &str = "This note has no text yet.";
 
-/// The id of the File menu item.
-pub const MENU_ID: &str = "save-markdown";
-
 /// The text of the File menu item and of the context menu item.
 pub const MENU_TEXT: &str = "Save Markdown...";
 
 /// The title of the dialog that shows a failed save.
-const ERROR_TITLE: &str = "Save Markdown";
+pub const ERROR_TITLE: &str = "Save Markdown";
 
 /// What the File menu item saves: the note the review shows (its wire path), whether it has
 /// text, and whether the library window is in front. Only all three enable the item, so
@@ -56,7 +47,7 @@ impl SaveState {
 /// The [`SaveState`] of the app, and whether a save panel is open.
 #[derive(Default)]
 pub struct SaveTarget {
-    state: Mutex<SaveState>,
+    pub(crate) state: Mutex<SaveState>,
     saving: AtomicBool,
 }
 
@@ -82,10 +73,6 @@ impl Drop for SaveTurn<'_> {
         self.0.store(false, Ordering::SeqCst);
     }
 }
-
-/// The File menu item, kept from when the menu was built, so it can be enabled and disabled.
-#[derive(Default)]
-pub struct SaveMenuItem(pub Mutex<Option<MenuItem<Wry>>>);
 
 /// The file name a save proposes for a note titled `title`: `<title>.md` (see [`safe_title`]).
 pub fn file_name(title: &str) -> String {
@@ -235,159 +222,6 @@ pub fn save_with(
         remember(dir);
     }
     Ok(Some(target))
-}
-
-/// Saves the Markdown of the note at `path` into a file the user picks in the save dialog.
-/// `Ok(None)` when the user cancels, or while another save's panel is open. Blocking (the
-/// dialog waits for the user): never on the main thread.
-pub fn save(app: &AppHandle, path: &str, from: SaveFrom) -> Result<Option<PathBuf>, String> {
-    let target = app.state::<SaveTarget>();
-    let Some(_turn) = target.turn() else {
-        return Ok(None);
-    };
-    let library = shown_library(app);
-    let notes = app.state::<Notes>().inner().clone();
-    // A page the review shows with text may be newer than the index's last scan.
-    notes.refresh();
-    let config_state = app.state::<ConfigState>().inner().clone();
-    let config = config_state.current();
-    let spawn = app.state::<crate::setup::Sidecar>().0.clone();
-    let downloads = downloads(app);
-    save_with(
-        &notes,
-        path,
-        from,
-        |note| {
-            let dialog = app.dialog().file();
-            let dialog = match &library {
-                Some(window) => dialog.set_parent(window),
-                None => dialog,
-            };
-            dialog
-                .set_file_name(file_name(&note.title))
-                .set_directory(start_folder(
-                    config.last_markdown_save_dir.as_deref(),
-                    &downloads,
-                ))
-                .add_filter("Markdown", &["md"])
-                .blocking_save_file()
-                .and_then(|file| file.into_path().ok())
-        },
-        |note| markdown_of(&spawn, &config, &note.key),
-        |dir| {
-            if let Err(why) = config_state.set_last_markdown_save_dir(dir.to_path_buf()) {
-                eprintln!("notedown: the folder of the save was not kept: {why}");
-            }
-        },
-    )
-}
-
-/// The library window while it shows: a save panel is a sheet on it then.
-pub fn shown_library(app: &AppHandle) -> Option<tauri::WebviewWindow> {
-    app.get_webview_window(WindowKind::Library.label())
-        .filter(|w| w.is_visible().unwrap_or(false))
-}
-
-/// The Downloads folder, where a save starts without an earlier one.
-pub fn downloads(app: &AppHandle) -> PathBuf {
-    app.path()
-        .download_dir()
-        .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))
-        .unwrap_or_default()
-}
-
-/// Shows a failed save in a dialog. It does not wait for the user.
-pub fn show_error(app: &AppHandle, error: &str) {
-    eprintln!("notedown: Save Markdown failed: {error}");
-    app.dialog()
-        .message(error)
-        .title(ERROR_TITLE)
-        .kind(MessageDialogKind::Error)
-        .show(|_| {});
-}
-
-/// Saves the note at `path` on a thread of its own (menu events come on the main thread) and
-/// shows a failure.
-pub fn save_in_background(app: &AppHandle, path: String, from: SaveFrom) {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = save(&app, &path, from) {
-            show_error(&app, &error);
-        }
-    });
-}
-
-/// The File menu item was picked: saves the note the review shows, only while the library is
-/// in front.
-pub fn on_menu(app: &AppHandle) {
-    let path = lock_state(app).target().map(str::to_owned);
-    if let Some(path) = path {
-        save_in_background(app, path, SaveFrom::Review);
-    }
-}
-
-fn lock_state(app: &AppHandle) -> std::sync::MutexGuard<'_, SaveState> {
-    app.state::<SaveTarget>()
-        .inner()
-        .state
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Changes the [`SaveState`] and lets the File menu item follow.
-fn change_state(app: &AppHandle, change: impl FnOnce(&mut SaveState)) {
-    let enabled = {
-        let mut state = lock_state(app);
-        change(&mut state);
-        state.target().is_some()
-    };
-    if let Some(item) = app
-        .state::<SaveMenuItem>()
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        && let Err(why) = item.set_enabled(enabled)
-    {
-        eprintln!("notedown: the Save Markdown menu item did not change: {why}");
-    }
-}
-
-/// The review shows the note at `path` (`None`: no note), which can be saved when `can_save`.
-pub fn review_shown(app: &AppHandle, path: Option<String>, can_save: bool) {
-    change_state(app, |state| {
-        state.path = path;
-        state.can_save = can_save;
-    });
-}
-
-/// The library window came to the front or left it (hidden, or another window in front).
-pub fn library_focused(app: &AppHandle, front: bool) {
-    change_state(app, |state| state.library_front = front);
-}
-
-/// Puts "Save Markdown..." (Cmd+Shift+S, disabled) at the top of the File submenu of `menu`,
-/// and gives it a File submenu when it has none. Answers the item.
-pub fn add_to_file_menu<R: Runtime>(
-    app: &AppHandle<R>,
-    menu: &Menu<R>,
-) -> tauri::Result<MenuItem<R>> {
-    let item = MenuItem::with_id(app, MENU_ID, MENU_TEXT, false, Some("CmdOrCtrl+Shift+S"))?;
-    let file = menu.items()?.into_iter().find_map(|kind| match kind {
-        MenuItemKind::Submenu(sub) if sub.text().is_ok_and(|t| t == "File") => Some(sub),
-        _ => None,
-    });
-    match file {
-        Some(file) => {
-            file.prepend(&PredefinedMenuItem::separator(app)?)?;
-            file.prepend(&item)?;
-        }
-        None => {
-            let file = tauri::menu::Submenu::with_items(app, "File", true, &[&item])?;
-            menu.insert(&file, 1)?;
-        }
-    }
-    Ok(item)
 }
 
 #[cfg(test)]

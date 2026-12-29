@@ -1010,14 +1010,14 @@ pub fn library_menu(window: tauri::WebviewWindow, target: MenuTarget) -> Result<
 pub async fn note_save_markdown(app: tauri::AppHandle, path: String) -> Option<String> {
     let shown = app.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        crate::save_markdown::save(&app, &path, crate::save_markdown::SaveFrom::Review)
+        crate::save_ui::save(&app, &path, crate::save_markdown::SaveFrom::Review)
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     match saved {
         Ok(file) => file.map(|f| f.to_string_lossy().into_owned()),
         Err(error) => {
-            crate::save_markdown::show_error(&shown, &error);
+            crate::save_ui::show_error(&shown, &error);
             None
         }
     }
@@ -1027,7 +1027,7 @@ pub async fn note_save_markdown(app: tauri::AppHandle, path: String) -> Option<S
 /// `can_save`: the File menu's "Save Markdown..." follows.
 #[tauri::command]
 pub fn review_shown(app: tauri::AppHandle, path: Option<String>, can_save: bool) {
-    crate::save_markdown::review_shown(&app, path, can_save);
+    crate::save_ui::review_shown(&app, path, can_save);
 }
 
 /// The note at `path` for the review: the Markdown of each page from the pipeline's store, and
@@ -1305,7 +1305,7 @@ pub async fn hand_delete(hand: State<'_, HandJobs>) -> Result<HandState, String>
 /// Saves the model to a place the person picks; the answer is its path, `null` for Cancel.
 #[tauri::command]
 pub async fn hand_export(app: AppHandle) -> Result<Option<String>, String> {
-    let saved = tauri::async_runtime::spawn_blocking(move || crate::hand::export(&app))
+    let saved = tauri::async_runtime::spawn_blocking(move || crate::save_ui::export(&app))
         .await
         .map_err(|e| e.to_string())??;
     Ok(saved.map(|path| path.display().to_string()))

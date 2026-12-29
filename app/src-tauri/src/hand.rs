@@ -18,15 +18,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::DialogExt;
 
 use crate::config::AppConfig;
 use crate::import_job::{job_error_text, wait_ended};
 use crate::process::{self, SpawnFn};
-use crate::save_markdown::{self, SaveTarget};
+use crate::save_markdown;
 use crate::setup::{BAD_SLUG, LOG_IN_FIRST, valid_slug};
-use crate::windows::WindowKind;
 
 pub const HAND_PROGRESS_EVENT: &str = "hand-progress";
 pub const HAND_DONE_EVENT: &str = "hand-done";
@@ -46,9 +43,6 @@ pub const OTHER_ACCOUNT: &str = "The account changed. Nothing was exported.";
 const QUITTING: &str = "Notedown is quitting.";
 const NOT_WRITTEN: &str = "An answer is still being saved. Try again.";
 const NOT_STOPPED: &str = "The running step could not be stopped. Try again.";
-
-/// The file name that Export proposes.
-const EXPORT_NAME: &str = "my-hand.fchw";
 
 /// How long a stopped job may take to end before SIGKILL. It has nothing to save: every file
 /// changes with a rename.
@@ -702,29 +696,6 @@ impl Inner {
             .unwrap_or_else(PoisonError::into_inner)
             .0
     }
-}
-
-/// Export...: the save dialog over the settings window, then [`HandJobs::export`]. `None` when
-/// the person cancels, or while another save's panel is open. Blocking (the dialog waits for
-/// the person): never on the main thread.
-pub fn export(app: &AppHandle) -> Result<Option<PathBuf>, String> {
-    let target = app.state::<SaveTarget>();
-    let Some(_turn) = target.turn() else {
-        return Ok(None);
-    };
-    app.state::<HandJobs>().export(|| {
-        let dialog = app.dialog().file();
-        let dialog = match app.get_webview_window(WindowKind::Settings.label()) {
-            Some(window) => dialog.set_parent(&window),
-            None => dialog,
-        };
-        dialog
-            .set_file_name(EXPORT_NAME)
-            .set_directory(save_markdown::downloads(app))
-            .add_filter("Handwriting Model", &["fchw"])
-            .blocking_save_file()
-            .and_then(|file| file.into_path().ok())
-    })
 }
 
 #[cfg(test)]

@@ -356,7 +356,7 @@ pub fn hide_window(app: &AppHandle, kind: WindowKind) {
     let visible = app.state::<Shown>().set(kind, false);
     if kind == WindowKind::Library {
         // A hidden library is not in front, whatever focus event comes or not.
-        crate::save_markdown::library_focused(app, false);
+        crate::save_ui::library_focused(app, false);
     }
     apply_policy(app, &visible);
     tell_poller(app, false);
@@ -497,7 +497,7 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         }
         // Save Markdown in the File menu follows whether the library is in front.
         WindowEvent::Focused(front) if kind == WindowKind::Library => {
-            crate::save_markdown::library_focused(app, *front);
+            crate::save_ui::library_focused(app, *front);
         }
         WindowEvent::Focused(false) if kind == WindowKind::Panel => {
             let shown = app.state::<Shown>();

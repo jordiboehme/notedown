@@ -25,6 +25,7 @@ pub mod quit;
 pub mod rest;
 pub mod review;
 pub mod save_markdown;
+pub mod save_ui;
 pub mod search;
 pub mod serve_info;
 pub mod setup;
@@ -62,7 +63,7 @@ use quit::{ExitDecision, QuitFlow};
 use status::Status;
 use supervisor::ChildState;
 use token::KeychainStore;
-use update::{Round, UpdateInfo, UpdateState, Updates};
+use update::{Checked, Round, UpdateInfo, UpdateState, Updates};
 use windows::{Opening, Shown, WindowKind};
 
 /// The updater's state, with the plugin's update handle.
@@ -114,7 +115,7 @@ pub fn run() {
         .manage(Shown::default())
         .manage(menus::MenuTargetState::default())
         .manage(save_markdown::SaveTarget::default())
-        .manage(save_markdown::SaveMenuItem::default())
+        .manage(save_ui::SaveMenuItem::default())
         .manage(Arc::new(QuitFlow::new()))
         .manage(Arc::new(login::LoginGate::default()))
         .setup(|app| {
@@ -450,6 +451,22 @@ fn save_update_shown(app: &AppHandle, version: &str) {
     }
 }
 
+/// Asks GitHub's `latest.json` (the endpoint of tauri.conf.json) whether a newer version is
+/// there; the plugin compares the versions. It blocks: run it off the main thread and off the
+/// async runtime.
+fn check_github(app: &AppHandle) -> Checked<tauri_plugin_updater::Update> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let found = tauri::async_runtime::block_on(updater.check()).map_err(|e| e.to_string())?;
+    Ok(found.map(|update| {
+        let info = UpdateInfo {
+            version: update.version.clone(),
+            notes: update.body.clone().filter(|notes| !notes.trim().is_empty()),
+        };
+        (info, update)
+    }))
+}
+
 /// The automatic check: at start, then every hour it checks when 24 hours have passed since
 /// the last answer. A found update opens Settings on About once per new version
 /// ([`update::should_show`]); a failure is only logged.
@@ -466,7 +483,7 @@ fn check_updates(app: AppHandle) {
                 last,
                 clock(),
                 |at| save_update_check(&app, at),
-                || update::check_github(&app),
+                || check_github(&app),
             );
             match round {
                 Round::Checked(Ok(Some(found))) => {
@@ -490,9 +507,7 @@ fn check_updates(app: AppHandle) {
 /// A check the user asked for (the tray item, the About page). It blocks: run it off the main
 /// thread.
 pub fn check_update_now(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
-    let answer = app
-        .state::<AppUpdates>()
-        .check_now(|| update::check_github(app));
+    let answer = app.state::<AppUpdates>().check_now(|| check_github(app));
     if let Ok(found) = &answer {
         save_update_check(app, supervisor::system_clock()());
         // The user sees it now: the daily check does not open About for it again.
@@ -965,7 +980,7 @@ mod tests {
     #[test]
     fn the_core_modules_know_no_ui() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let shell = ["commands", "tray", "windows", "menus"];
+        let shell = ["commands", "tray", "windows", "menus", "save_ui"];
         for name in [
             "state",
             "place",
@@ -978,6 +993,28 @@ mod tests {
             "import_job",
             "library",
             "processes",
+            "save_markdown",
+            "page_image",
+            "hand",
+            "quit",
+            "update",
+            "model",
+            "notes",
+            "poller",
+            "probe",
+            "process",
+            "pidfile",
+            "rest",
+            "review",
+            "search",
+            "serve_info",
+            "status",
+            "supervisor",
+            "test_procs",
+            "token",
+            "transfer",
+            "pause",
+            "config",
         ] {
             for file in rust_files_of(&src, name) {
                 let text = std::fs::read_to_string(&file).unwrap();
@@ -1001,6 +1038,11 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_restart_code_is_tauris() {
+        assert_eq!(quit::RESTART_EXIT_CODE, tauri::RESTART_EXIT_CODE);
     }
 
     /// The capability files, read from the folder, so a new file is never left out.

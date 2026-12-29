@@ -249,22 +249,6 @@ impl<P: Clone> Updates<P> {
     }
 }
 
-/// Asks GitHub's `latest.json` (the endpoint of tauri.conf.json) whether a newer version is
-/// there; the plugin compares the versions. It blocks: run it off the main thread and off the
-/// async runtime.
-pub fn check_github(app: &tauri::AppHandle) -> Checked<tauri_plugin_updater::Update> {
-    use tauri_plugin_updater::UpdaterExt;
-    let updater = app.updater().map_err(|e| e.to_string())?;
-    let found = tauri::async_runtime::block_on(updater.check()).map_err(|e| e.to_string())?;
-    Ok(found.map(|update| {
-        let info = UpdateInfo {
-            version: update.version.clone(),
-            notes: update.body.clone().filter(|notes| !notes.trim().is_empty()),
-        };
-        (info, update)
-    }))
-}
-
 /// Ends the running check of [`Updates::check`] on drop.
 struct CheckDone<'a, P: Clone>(&'a Updates<P>);
 

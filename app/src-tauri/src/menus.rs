@@ -65,7 +65,7 @@ pub fn on_context(app: &AppHandle, id: &str) {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(MenuTarget::Page { path, index, x, y }) = target {
-            crate::page_image::on_menu(app, action, path, index, (x, y));
+            crate::save_ui::on_page_menu(app, action, path, index, (x, y));
         }
         return;
     }
@@ -78,11 +78,7 @@ pub fn on_context(app: &AppHandle, id: &str) {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(MenuTarget::Note { path }) = target {
-            crate::save_markdown::save_in_background(
-                app,
-                path,
-                crate::save_markdown::SaveFrom::List,
-            );
+            crate::save_ui::save_in_background(app, path, crate::save_markdown::SaveFrom::List);
         }
         return;
     }

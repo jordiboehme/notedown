@@ -652,8 +652,8 @@ jobs:
 
       # cargo-cyclonedx writes a file next to every workspace member's
       # Cargo.toml whatever --manifest-path says, so the one of the asked
-      # crate is kept and the rest removed. The diff checks at the end prove
-      # that neither lock file changed.
+      # crate is kept and the rest removed. The diff check proves that the
+      # runs changed neither lock file.
       - name: Generate the Rust SBOMs
         env:
           CARGO_NET_OFFLINE: 'true'
@@ -677,18 +677,17 @@ jobs:
             "sbom/notedown-v${NAME_VER}-linux-amd64.cdx.json" --no-default-features
           gen crates/notedown/Cargo.toml aarch64-unknown-linux-musl \
             "sbom/notedown-v${NAME_VER}-linux-arm64.cdx.json" --no-default-features
-          # The new app (gui) is not in the release. Cargo joins the features of
-          # all workspace members here, so with it the list would name crates
-          # that the released app does not have. It leaves the workspace for
-          # this one call.
-          sed -i 's/^members = \["core", "gui"\]$/members = ["core"]/' app/src-tauri/Cargo.toml
-          if git diff --quiet app/src-tauri/Cargo.toml; then
-            echo "::error::could not take gui out of the workspace of the app"
-            exit 1
-          fi
-          gen app/src-tauri/Cargo.toml aarch64-apple-darwin "$RUNNER_TEMP/sbom/app-crates.cdx.json"
-          git checkout -- app/src-tauri/Cargo.toml app/src-tauri/Cargo.lock
           git diff --exit-code Cargo.lock app/src-tauri/Cargo.lock
+
+          # The workspace of the app also has crates that are not in the
+          # release. They leave it for this one call, see the script. Cargo
+          # then drops their crates from the lock file; `check` proves that it
+          # did nothing else, and both files go back to what they were.
+          cp app/src-tauri/Cargo.lock "$RUNNER_TEMP/app-Cargo.lock"
+          bash scripts/ci/released-app-workspace.sh cut app/src-tauri
+          gen app/src-tauri/Cargo.toml aarch64-apple-darwin "$RUNNER_TEMP/sbom/app-crates.cdx.json"
+          bash scripts/ci/released-app-workspace.sh check app/src-tauri "$RUNNER_TEMP/app-Cargo.lock"
+          git checkout -- app/src-tauri/Cargo.toml app/src-tauri/Cargo.lock
 
       # npm sbom lists every installed package, dev tools included;
       # app-sbom.sh keeps only the ones built into app/dist. The file stays

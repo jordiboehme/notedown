@@ -827,6 +827,7 @@ jobs:
           bash scripts/ci/test-licence-headers.sh
           bash scripts/ci/test-permissions-fit.sh
           bash scripts/ci/test-app-sbom.sh
+          bash scripts/ci/test-released-app-workspace.sh
           bash scripts/ci/test-check-linux-binary.sh
           bash scripts/ci/test-notarize.sh
           bash scripts/ci/test-updater-key-id.sh

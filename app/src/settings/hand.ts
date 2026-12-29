@@ -62,6 +62,8 @@ export const HAND_TEXT = {
   export:
     "Saves the model as a file. It can imitate your handwriting, so keep it private. The terms of the base model apply: non-commercial research.",
   exported: (path: string) => `Saved to ${path}`,
+  flatcraft:
+    "FlatCraft writes longer texts with the exported file, and a cutting plotter draws them with a pen. This needs FlatCraft 0.6.0 or later.",
   swap: "Two learnings can differ. The model in use is kept, so you can change back.",
   remove: "Removes all that Notedown learned from your handwriting.",
   removeQuestion:

@@ -470,6 +470,9 @@ pub const SETUP_LINKS: [&str; 3] = [
     "https://github.com/jordiboehme/notedown/blob/main/docs/getting-started.md#a-pipeline-on-a-mac",
 ];
 
+/// The website of FlatCraft, which writes with an exported handwriting model.
+pub const FLATCRAFT: &str = "https://flatcraft.diy/";
+
 /// The Notifications pane of System Settings, where a denied permission is allowed again.
 pub const NOTIFICATIONS_PANE: &str =
     "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
@@ -636,12 +639,13 @@ fn resolved(path: &Path) -> PathBuf {
     }
 }
 
-/// Whether `open_link` opens `url`: an About or setup link, the Notifications pane, or one of
-/// `model_pages`, the pages of the models the licences named (only when it is a model page on
-/// Hugging Face).
+/// Whether `open_link` opens `url`: an About or setup link, FlatCraft's website, the
+/// Notifications pane, or one of `model_pages`, the pages of the models the licences named (only
+/// when it is a model page on Hugging Face).
 pub fn allowed_link(url: &str, model_pages: &[String]) -> bool {
     ABOUT_LINKS.contains(&url)
         || SETUP_LINKS.contains(&url)
+        || url == FLATCRAFT
         || url == NOTIFICATIONS_PANE
         || (model_page(url) && model_pages.iter().any(|page| page == url))
 }
@@ -1958,8 +1962,8 @@ pub fn mcp_info(config: State<'_, ConfigState>) -> Result<McpInfo, String> {
     })
 }
 
-/// Opens one of the About links, the setup's links or a model's page on Hugging Face (the
-/// licences of the OCR page) in the browser. No other address opens.
+/// Opens one of the About links, the setup's links, FlatCraft's website or a model's page on
+/// Hugging Face (the licences of the OCR page) in the browser. No other address opens.
 #[tauri::command]
 pub async fn open_link(model: State<'_, ModelControl>, url: String) -> Result<(), String> {
     if !allowed_link(&url, &model.model_pages()) {
@@ -2971,6 +2975,9 @@ mod tests {
             "https://github.com/jordiboehme/notedown/blob/main/docs/other.md",
             &[]
         ));
+        // The Handwriting page opens the website of FlatCraft, no other page of it.
+        assert!(allowed_link("https://flatcraft.diy/", &[]));
+        assert!(!allowed_link("https://flatcraft.diy/other", &[]));
         assert!(!allowed_link("https://example.org", &[]));
         assert!(!allowed_link("file:///etc/passwd", &[]));
         // The Notifications page opens the Notifications pane of System Settings, no other.

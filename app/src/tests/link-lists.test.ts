@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import commands from "../../src-tauri/src/commands.rs?raw";
 import { ABOUT } from "../settings/about";
-import { SETUP_LINKS } from "../settings/api";
+import { FLATCRAFT, SETUP_LINKS } from "../settings/api";
 import { NOTIFICATIONS_PANE } from "../settings/notifications";
 import { licenceGroups } from "../settings/modelText";
 
@@ -19,6 +19,7 @@ describe("the links the settings open", () => {
   it("are the ones open_link allows in Rust", () => {
     expect(ABOUT.links.map((link) => link.url)).toEqual(rustLinks("ABOUT_LINKS"));
     expect(Object.values(SETUP_LINKS)).toEqual(rustLinks("SETUP_LINKS"));
+    expect([FLATCRAFT]).toEqual(rustLinks("FLATCRAFT"));
     expect([NOTIFICATIONS_PANE]).toEqual(rustLinks("NOTIFICATIONS_PANE"));
   });
 

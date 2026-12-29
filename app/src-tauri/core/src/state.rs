@@ -93,7 +93,9 @@ impl ConfigState {
         }
     }
 
-    /// `cb` runs after each saved change, on the thread that made it. No lock of the config is
+    /// `cb` runs after each saved change, on the thread that made it, but not after one of the
+    /// updater's own ([`set_last_update_check`](Self::set_last_update_check) and
+    /// [`set_last_update_shown`](Self::set_last_update_shown)). No lock of the config is
     /// held then, so it may read and change the config. All handles of this config share the
     /// callbacks, and a callback stays as long as one of them: it must not hold a handle that
     /// is meant to end them, and it must not block. The callbacks of two saves may run at the same
@@ -448,18 +450,16 @@ impl ConfigState {
         self.save_quietly(|c| c.last_update_shown = Some(version.to_owned()))
     }
 
-    /// A change of the updater's own: in memory first, then saved; the reset note stays.
+    /// A change of the updater's own: in memory first, then saved; the reset note stays, and
+    /// [`on_change`](Self::on_change) does not tell it, as nobody waits for it.
     fn save_quietly(&self, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
-        let saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let next = {
             let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
             change(&mut config);
             config.clone()
         };
-        (self.save)(&self.dir, &next).map_err(|e| format!("the config was not saved: {e}"))?;
-        drop(saving);
-        self.tell_change();
-        Ok(())
+        (self.save)(&self.dir, &next).map_err(|e| format!("the config was not saved: {e}"))
     }
 
     /// Both imports are done: the backup folder and the `.snbak` are no longer needed.
@@ -1366,16 +1366,14 @@ mod tests {
     fn a_saved_change_is_told_outside_the_locks() {
         let dir = tempfile::tempdir().unwrap();
         let state = ConfigState::load(dir.path().to_owned());
-        let seen: Arc<Mutex<Vec<Option<u64>>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<StartView>>> = Arc::default();
         // It reads and changes the config itself, once: nothing is locked while it runs.
         let (inner, into) = (state.clone(), seen.clone());
         state.on_change(move || {
-            let shown = inner.current().last_update_shown;
-            into.lock()
-                .unwrap()
-                .push(inner.current().last_update_check_ms);
-            if shown.is_none() {
-                inner.set_last_update_shown("1.0.0").unwrap();
+            let now = inner.current();
+            into.lock().unwrap().push(now.start_view);
+            if now.ocr_pause.is_none() {
+                inner.set_ocr_pause(pause(None)).unwrap();
             }
         });
         let second = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1385,14 +1383,30 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
         });
 
-        state.set_last_update_check(7).unwrap();
-        assert_eq!(*seen.lock().unwrap(), [Some(7), Some(7)]);
+        state.set_start_view(StartView::Columns).unwrap();
+        assert_eq!(*seen.lock().unwrap(), [StartView::Columns; 2]);
         assert_eq!(second.load(Ordering::SeqCst), 2);
         state.set_start_view(StartView::default()).unwrap();
         assert_eq!(second.load(Ordering::SeqCst), 3);
         // Refused: nothing was saved.
         assert!(state.set_markdown_dir("/tmp/md".into()).is_err());
         assert_eq!(second.load(Ordering::SeqCst), 3);
+    }
+
+    /// Nobody waits for them: neither the status nor the pause depends on them.
+    #[test]
+    fn what_the_updater_keeps_wakes_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ConfigState::load(dir.path().to_owned());
+        let told = Arc::new(AtomicBool::new(false));
+        let tell = told.clone();
+        state.on_change(move || tell.store(true, Ordering::SeqCst));
+        state.set_last_update_check(7).unwrap();
+        state.set_last_update_shown("0.2.0").unwrap();
+        assert!(!told.load(Ordering::SeqCst));
+        let saved = config::load(dir.path());
+        assert_eq!(saved.last_update_check_ms, Some(7));
+        assert_eq!(saved.last_update_shown.as_deref(), Some("0.2.0"));
     }
 
     #[test]
@@ -1406,7 +1420,6 @@ mod tests {
         let tell = told.clone();
         state.on_change(move || tell.store(true, Ordering::SeqCst));
         assert!(state.set_start_view(StartView::default()).is_err());
-        assert!(state.set_last_update_check(7).is_err());
         assert!(!told.load(Ordering::SeqCst));
     }
 }

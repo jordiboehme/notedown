@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Instant;
 
 use super::*;
-use crate::config::{AppConfig, Mode, NotificationChoices};
+use crate::config::{AppConfig, Mode, NotificationChoices, StartView};
 use crate::notify::deliver::FakeDeliver;
 use crate::notify::store::{KeyRecord, SyncCount};
 use crate::pause::{OcrPause, PauseChoice};
@@ -783,7 +783,7 @@ fn a_pause_set_later_wakes_the_watch() {
 
     // The end came: the next saved change of the config makes it look.
     now.fetch_add(MIN, Ordering::SeqCst);
-    core.config.set_last_update_check(1).unwrap();
+    core.config.set_start_view(StartView::Columns).unwrap();
     running_pid(core.processes.pipeline());
     watch_sleeps(core, None);
     assert_eq!(core.config.current().ocr_pause, None);

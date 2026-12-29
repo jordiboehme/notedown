@@ -60,6 +60,9 @@ const SEEN_FILE: &str = "seen.json";
 const SEEN_TEMP: &str = "seen.json.tmp";
 const SEEN_BROKEN: &str = "seen.json.broken";
 
+/// What [`Notes::read_new`] says when the folder of the notes cannot be read.
+pub const NOTES_NOT_READ: &str = "The notes could not be read.";
+
 /// What `note_seen` says for a key that is not in the index.
 pub const NOTE_GONE: &str = "This note is not there anymore.";
 /// What `note_seen` says while the markers cannot be read.
@@ -240,6 +243,8 @@ struct State {
     place: Option<(PathBuf, String)>,
     /// By file name.
     files: BTreeMap<String, Indexed>,
+    /// The last scan could not read the folder of the notes, so `files` is what was there before.
+    not_read: bool,
     /// Loaded at the first use; `None` also while seen.json cannot be read (nothing is written
     /// then, and every scan tries to load it again).
     seen: Option<Seen>,
@@ -290,6 +295,7 @@ impl Notes {
                 state: Mutex::new(State {
                     place: None,
                     files: BTreeMap::new(),
+                    not_read: false,
                     seen: None,
                     dirty: false,
                     told: None,
@@ -328,6 +334,22 @@ impl Notes {
         self.save_seen(&mut state);
         self.tell(&mut state);
         new_of(&state)
+    }
+
+    /// [`new_notes`](Self::new_notes), or why nobody can say which notes are new: the folder of the
+    /// notes or the seen markers cannot be read. Scans first.
+    pub fn read_new(&self) -> Result<Vec<NoteSummary>, String> {
+        let mut state = lock(&self.inner.state);
+        self.scan(&mut state);
+        self.save_seen(&mut state);
+        self.tell(&mut state);
+        if state.not_read {
+            return Err(NOTES_NOT_READ.to_owned());
+        }
+        if state.place.is_some() && state.seen.is_none() {
+            return Err(SEEN_NOT_READ.to_owned());
+        }
+        Ok(new_of(&state))
     }
 
     /// How many notes of [`all`](Self::all) have text with a seq above `seq`, and the newest
@@ -550,6 +572,7 @@ impl Notes {
     /// Brings the index up to the store, then sets the baseline, brings markers along and
     /// prunes them.
     fn scan(&self, state: &mut State) {
+        state.not_read = false;
         let place = self.place_now();
         if state.place != place {
             state.place = place.clone();
@@ -583,7 +606,10 @@ impl Notes {
                 }
                 return;
             }
-            Err(_) => return,
+            Err(_) => {
+                state.not_read = true;
+                return;
+            }
         };
         let mut old = std::mem::take(&mut state.files);
         let mut files = BTreeMap::new();

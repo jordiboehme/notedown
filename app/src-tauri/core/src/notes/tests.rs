@@ -783,6 +783,51 @@ fn a_seen_file_that_cannot_be_read_is_never_overwritten() {
     assert_eq!(marks_in(&f.seen_file(), Path::new("/x")), json!({"X": 3}));
 }
 
+/// The new app says it when the notes cannot be read, instead of showing none.
+#[test]
+fn new_notes_that_cannot_be_read_are_not_no_new_notes() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = after_baseline();
+    f.write(&note(A, "NOTE/Note/a.note", &[("P1", Some(4), true)]), 10);
+    assert_eq!(f.notes.read_new().unwrap(), f.notes.new_notes());
+    assert_eq!(f.notes.read_new().unwrap().len(), 1);
+
+    // The folder of the notes.
+    let mode = |mode| fs::set_permissions(f.notes_dir(), fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if fs::read_dir(f.notes_dir()).is_err() {
+        assert_eq!(f.notes.read_new(), Err(NOTES_NOT_READ.to_owned()));
+    }
+    mode(0o755);
+    assert_eq!(f.notes.read_new().unwrap().len(), 1);
+
+    // A data folder that is gone, as on a disk that is not there.
+    *lock(&f.data_dir) = f.data.path().join("gone");
+    assert_eq!(f.notes.read_new(), Err(NOTES_NOT_READ.to_owned()));
+    // One without notes yet, and no account, are no failure.
+    fs::create_dir(f.data.path().join("gone")).unwrap();
+    assert_eq!(f.notes.read_new(), Ok(Vec::new()));
+    *lock(&f.data_dir) = f.data.path().join("gone too");
+    *lock(&f.account) = None;
+    assert_eq!(f.notes.read_new(), Ok(Vec::new()));
+}
+
+#[test]
+fn new_notes_without_the_markers_are_not_known() {
+    let f = Fixture::with_seen(Some(json!({})));
+    let path = f.config.path().join("seen.json");
+    if unreadable(&path).is_none() {
+        return;
+    }
+    assert_eq!(f.notes.read_new(), Err(SEEN_NOT_READ.to_owned()));
+    // Without an account there are no notes to know about.
+    *lock(&f.account) = None;
+    assert_eq!(f.notes.read_new(), Ok(Vec::new()));
+    *lock(&f.account) = Some(ACCOUNT.to_owned());
+    readable(&path);
+    assert_eq!(f.notes.read_new(), Ok(Vec::new()));
+}
+
 #[test]
 fn a_store_that_disappears_empties_the_index() {
     let f = after_baseline();

@@ -76,8 +76,10 @@ pub struct NewNote {
     pub key: String,
     pub path: String,
     pub title: String,
-    /// "Note / Work". Empty for a note without a folder.
+    /// "Work / 2026". The folder of all notes is left out, so it is empty for a note right in it.
     pub folder: String,
+    /// The whole path for people: "Note / Work / Plan".
+    pub place: String,
     /// The first words of its text.
     pub text: Option<Handwriting>,
     pub changed_ms: u64,
@@ -99,12 +101,21 @@ impl NewNotes {
     /// a worker.
     pub fn read(all: &[NoteSummary], mut first_lines: impl FnMut(&str) -> Option<String>) -> Self {
         let first = all.iter().take(NOTES_SHOWN).map(|note| {
-            let text = first_lines(&note.path).map(|text| one_line(&text, NAME));
+            let text = first_lines(&note.path).map(|text| beside(&text));
+            let title = one_line(&note.title, NAME);
+            let folders = folders_of(&note.path);
+            let known = folders.strip_prefix(&[HOME]).unwrap_or(&folders);
+            let mut place = one_line(&folders.join(" / "), NAME);
+            if !place.is_empty() {
+                place += " / ";
+            }
+            place += &title;
             NewNote {
                 key: note.key.clone(),
                 path: note.path.clone(),
-                title: one_line(&note.title, NAME),
-                folder: one_line(&folder_of(&note.path), NAME),
+                title,
+                folder: one_line(&known.join(" / "), NAME),
+                place,
                 text: text.filter(|text| !text.is_empty()).map(Handwriting::new),
                 changed_ms: note.changed_ms.try_into().unwrap_or(0),
             }
@@ -127,9 +138,20 @@ impl NewNotes {
     }
 }
 
+/// The lines of a text in one line, with a dot between them.
+fn beside(text: &str) -> String {
+    let lines = text.lines().map(|line| one_line(line, NAME));
+    // More lines than letters do not fit anyway.
+    let lines: Vec<_> = lines.filter(|line| !line.is_empty()).take(NAME).collect();
+    one_line(&lines.join(" \u{b7} "), NAME)
+}
+
+/// The folder of all notes, as the library names it.
+const HOME: &str = "Note";
+
 /// The folders of the device as the library names them. The rest of a path keeps its names.
 const ROOTS: [(&str, &str); 6] = [
-    ("NOTE/Note", "Note"),
+    ("NOTE/Note", HOME),
     ("DOCUMENT/Document", "Document"),
     ("INBOX", "Inbox"),
     ("EXPORT", "Export"),
@@ -137,10 +159,10 @@ const ROOTS: [(&str, &str); 6] = [
     ("NOTE/MyStyle", "MyStyle"),
 ];
 
-/// The folder of the note at a wire path: "Note / Work". Empty without one.
-fn folder_of(path: &str) -> String {
+/// The folders of the note at a wire path: "Note", "Work". Empty without one.
+fn folders_of(path: &str) -> Vec<&str> {
     let Some((folder, _)) = path.rsplit_once('/') else {
-        return String::new();
+        return Vec::new();
     };
     let root = ROOTS.iter().find_map(|(root, name)| {
         let rest = folder.strip_prefix(root)?;
@@ -148,8 +170,7 @@ fn folder_of(path: &str) -> String {
     });
     let (name, rest) = root.unwrap_or(("", folder));
     let parts = std::iter::once(name).chain(rest.split('/'));
-    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
-    parts.join(" / ")
+    parts.filter(|part| !part.is_empty()).collect()
 }
 
 /// Everything the window depends on.
@@ -208,6 +229,8 @@ pub struct NoteRow {
     pub path: String,
     pub title: String,
     pub folder: String,
+    /// Where the note is, with its title, for the tooltip.
+    pub place: String,
     pub text: Option<Handwriting>,
     pub when: String,
 }
@@ -266,7 +289,7 @@ impl PanelView {
         let notes = self.notes.iter().flat_map(|notes| {
             let rows = notes.rows.iter().flat_map(|row| {
                 let text = row.text.as_ref().map(Handwriting::as_str);
-                [row.title.as_str(), &row.folder, &row.when]
+                [row.title.as_str(), &row.folder, &row.place, &row.when]
                     .into_iter()
                     .chain(text)
             });
@@ -392,6 +415,15 @@ impl Entry {
         self
     }
 
+    /// The first sentence of `words` as the title, and the rest below it.
+    fn of_words(id: &'static str, mark: Mark, words: &str) -> Self {
+        let words = one_line(words, ERROR);
+        match words.split_once(". ") {
+            Some((title, rest)) => Self::new(id, mark, title).text(rest),
+            None => Self::new(id, mark, words.trim_end_matches('.')),
+        }
+    }
+
     fn button(self, text: &'static str, action: Action) -> Self {
         self.slow_button(text, text, action)
     }
@@ -410,7 +442,7 @@ impl Entry {
 
 fn reset_note(status: &Status) -> Option<Entry> {
     let note = status.setup.note.as_deref()?;
-    let entry = Entry::new("reset", Mark::Waits, "Settings").text(note);
+    let entry = Entry::of_words("reset", Mark::Waits, note);
     Some(entry.button("OK", Action::DismissReset))
 }
 
@@ -438,42 +470,50 @@ fn problems(status: &Status, times: &mut Times<'_>) -> Vec<Entry> {
     ranked.map(|p| problem(*p, status, times)).collect()
 }
 
+/// How the core begins the line about a pass that failed. The reason comes after it.
+const PASS_FAILED: &str = "The last OCR pass failed";
+
 fn problem(problem: Attention, status: &Status, times: &mut Times<'_>) -> Entry {
     let new = |id, title| Entry::new(id, Mark::Problem, title);
     let show = |page| Action::OpenSettings(Some(page));
     let try_again =
         |entry: Entry, child| entry.slow_button("Try Again", "Starting", Action::TryAgain(child));
     match problem {
-        Attention::TokenRefused => new("token refused", "Server")
-            .text("The server refused the login")
+        Attention::TokenRefused => new("token refused", "The server refused the login")
             .button("Log In", show(SettingsPage::Account)),
         Attention::ServerBackoff => {
-            let entry = new("server stopped", "Server").text(&status.server.line);
+            let entry = new("server stopped", "The server has stopped").text(&status.server.line);
             try_again(entry, ChildKind::Server)
         }
-        Attention::ServerUnreachable => new("server silent", "Server")
+        Attention::ServerUnreachable => new("server silent", "The server does not answer")
             .text(&status.server.line)
             .slow_button("Check Again", "Checking", Action::CheckAgain)
             .button("Show Server", show(SettingsPage::Server)),
         Attention::PipelineBackoff => {
-            let entry = new("ocr stopped", "OCR").text(&status.pipeline.line);
+            let entry = new("ocr stopped", "The OCR has stopped").text(&status.pipeline.line);
             try_again(entry, ChildKind::Pipeline)
         }
         Attention::OcrError => {
-            let mut entry = new("ocr failed", "OCR").text(&status.ocr.line);
-            entry.when = status.ocr.last_error.as_ref().map(|e| times.ago(e.at_ms));
-            let button = if status.ocr.token_refused {
-                "Connect Again"
+            let (mut entry, button) = if status.ocr.token_refused {
+                let entry = Entry::of_words("ocr failed", Mark::Problem, &status.ocr.line);
+                (entry, "Connect Again")
             } else {
-                "Show OCR"
+                let line = &status.ocr.line;
+                let why = line.strip_prefix(PASS_FAILED).unwrap_or(line);
+                let why = why.trim_start_matches([':', ' ']);
+                (new("ocr failed", PASS_FAILED).text(why), "Show OCR")
             };
+            entry.when = status.ocr.last_error.as_ref().map(|e| times.ago(e.at_ms));
             entry.button(button, show(SettingsPage::Ocr))
         }
         Attention::OldSync => {
             let days = times.days(status.device.last_sync_ms.unwrap_or(times.now_ms));
-            new("old sync", "Supernote")
-                .text(&format!("No sync for {days} days"))
-                .button("Show Supernote", show(SettingsPage::Supernote))
+            Entry::new(
+                "old sync",
+                Mark::Problem,
+                format!("No sync for {days} days"),
+            )
+            .button("Show Supernote", show(SettingsPage::Supernote))
         }
     }
 }
@@ -664,6 +704,7 @@ fn notes_part(known: &Known<'_>, times: &mut Times<'_>) -> Option<NotesPart> {
         path: note.path.clone(),
         title: note.title.clone(),
         folder: note.folder.clone(),
+        place: note.place.clone(),
         text: note.text.clone(),
         when: times.day(note.changed_ms),
     });

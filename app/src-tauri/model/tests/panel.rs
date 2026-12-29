@@ -80,10 +80,12 @@ fn s13_all_is_well() {
     assert_eq!(lines(&v), ["+ All in sync | 4 min ago"]);
 }
 
+type Change = fn(&mut Status);
+
 /// Every single thing that is not well takes "All in sync" away.
 #[test]
 fn s13_not_all_is_well() {
-    let changes: [(&str, fn(&mut Status)); 16] = [
+    let changes: [(&str, Change); 16] = [
         ("not set up", |s| *s = not_set_up()),
         ("no account", |s| s.setup.ready = false),
         ("reset", |s| s.setup.note = Some(RESET_NOTE.to_owned())),
@@ -295,50 +297,56 @@ fn s17_the_ocr() {
     assert_eq!(lines(&v), ["~ Syncing now", "~ 2 pages waiting"]);
 }
 
+/// The words of the core. Its own test holds them.
+const REFUSED: &str =
+    "The server no longer accepts the OCR's login. Connect again in Notedown Settings > OCR.";
+
 #[test]
 fn s18_each_problem_has_its_buttons() {
-    type Case = (fn(&mut Status), String, Vec<Action>);
+    type Case = (Change, String, Vec<Action>);
     let settings = |page| Action::OpenSettings(Some(page));
     let cases: [Case; 7] = [
         (
             token_refused,
-            "! Server | The server refused the login [Log In]".to_owned(),
+            "! The server refused the login [Log In]".to_owned(),
             vec![settings(Page::Account)],
         ),
         (
             server_backoff,
-            format!("! Server | {BACKOFF} [Try Again]"),
+            format!("! The server has stopped | {BACKOFF} [Try Again]"),
             vec![Action::TryAgain(Server)],
         ),
         (
             unreachable,
-            "! Server | Runs on this Mac but does not answer [Check Again] [Show Server]"
+            "! The server does not answer | Runs on this Mac but does not answer [Check Again] \
+             [Show Server]"
                 .to_owned(),
             vec![Action::CheckAgain, settings(Page::Server)],
         ),
         (
             pipeline_backoff,
-            format!("! OCR | {BACKOFF} [Try Again]"),
+            format!("! The OCR has stopped | {BACKOFF} [Try Again]"),
             vec![Action::TryAgain(Pipeline)],
         ),
         (
             ocr_error,
-            "! OCR | 3 min ago | The last OCR pass failed: no model [Show OCR]".to_owned(),
+            "! The last OCR pass failed | 3 min ago | no model [Show OCR]".to_owned(),
             vec![settings(Page::Ocr)],
         ),
         (
             |s| {
                 ocr_error(s);
                 s.ocr.token_refused = true;
-                s.ocr.line = "The server no longer accepts the OCR's login.".to_owned();
+                s.ocr.line = REFUSED.to_owned();
             },
-            "! OCR | 3 min ago | The server no longer accepts the OCR's login. [Connect Again]"
+            "! The server no longer accepts the OCR's login | 3 min ago | Connect again in \
+             Notedown Settings > OCR. [Connect Again]"
                 .to_owned(),
             vec![settings(Page::Ocr)],
         ),
         (
             old_sync,
-            "! Supernote | No sync for 9 days [Show Supernote]".to_owned(),
+            "! No sync for 9 days [Show Supernote]".to_owned(),
             vec![settings(Page::Supernote)],
         ),
     ];
@@ -380,8 +388,8 @@ fn s18_problems_stand_by_rank() {
     assert_eq!(
         lines(&v),
         [
-            format!("! OCR | {BACKOFF} [Try Again]"),
-            "! OCR | 3 min ago | The last OCR pass failed: no model [Show OCR]".to_owned(),
+            format!("! The OCR has stopped | {BACKOFF} [Try Again]"),
+            "! The last OCR pass failed | 3 min ago | no model [Show OCR]".to_owned(),
         ]
     );
     assert_eq!(v.synced.as_deref(), Some("Supernote synced 4 min ago"));
@@ -398,7 +406,7 @@ fn a_problem_stands_above_what_works() {
     assert_eq!(
         lines(&v),
         [
-            "! Supernote | No sync for 9 days [Show Supernote]",
+            "! No sync for 9 days [Show Supernote]",
             "~ Syncing now",
             "~ 2 pages waiting"
         ]
@@ -434,9 +442,9 @@ fn s21_the_settings_were_reset() {
         s.setup.note = Some(RESET_NOTE.to_owned());
         pipeline_backoff(s);
     });
-    let note = "~ Settings | The settings file could not be read. It was set aside and the \
+    let note = "~ The settings file could not be read | It was set aside and the \
                 settings were reset. [OK]";
-    let problem = format!("! OCR | {BACKOFF} [Try Again]");
+    let problem = format!("! The OCR has stopped | {BACKOFF} [Try Again]");
     assert_eq!(lines(&v), [note, &problem]);
     assert_eq!(actions(&v)[0], Action::DismissReset);
     // Alone it leaves the last sync below.
@@ -558,7 +566,7 @@ fn s27_new_notes() {
     let mut asked = Vec::new();
     let notes = NewNotes::read(&all, |path| {
         asked.push(path.to_owned());
-        (asked.len() == 1).then(|| "Two raised beds\nTomatoes".to_owned())
+        (asked.len() == 1).then(|| "\nTwo  raised beds\n \nTomatoes\n".to_owned())
     });
     // Only the ones that show cost a read.
     assert_eq!(asked.len(), 5);
@@ -572,15 +580,27 @@ fn s27_new_notes() {
     assert_eq!(
         rows,
         [
-            ("Garden plan", "Note / Home", "14:02"),
-            ("Ideas", "Note / Work / 2026", "Yesterday"),
-            ("Top", "Note", "day 20770"),
+            ("Garden plan", "Home", "14:02"),
+            ("Ideas", "Work / 2026", "Yesterday"),
+            ("Top", "", "day 20770"),
             ("Loose", "", "14:06"),
             ("Other", "Document / a", "14:06"),
         ]
     );
+    // The whole path is there for the tooltip.
+    let places: Vec<_> = part.rows.iter().map(|r| r.place.as_str()).collect();
+    assert_eq!(
+        places,
+        [
+            "Note / Home / Garden plan",
+            "Note / Work / 2026 / Ideas",
+            "Note / Top",
+            "Loose",
+            "Document / a / Other",
+        ]
+    );
     let text = part.rows[0].text.as_ref().unwrap();
-    assert_eq!(text.as_str(), "Two raised beds Tomatoes");
+    assert_eq!(text.as_str(), "Two raised beds \u{b7} Tomatoes");
     assert_eq!(part.rows[1].text, None);
     assert_eq!(part.rows[0].path, "NOTE/Note/Home/Garden plan.note");
     assert_eq!(part.more.as_deref(), Some("1 more"));
@@ -591,9 +611,14 @@ fn s27_new_notes() {
 
 #[test]
 fn a_folder_that_only_starts_like_one_of_the_device() {
-    let all = [note("x", "NOTE/Notebook/x.note", NOW)];
+    let all = [
+        note("x", "NOTE/Notebook/x.note", NOW),
+        note("x", "EXPORT/Note/x.note", NOW),
+    ];
     let part = notes_part(&NewNotes::read(&all, |_| None)).unwrap();
     assert_eq!(part.rows[0].folder, "NOTE / Notebook");
+    // Only the folder of the notes is left out, not each one with its name.
+    assert_eq!(part.rows[1].folder, "Export / Note");
 }
 
 #[test]
@@ -759,7 +784,7 @@ fn long_and_hostile_texts_get_short() {
         );
         assert!(!text.contains(['\n', '\u{202e}']));
     }
-    assert!(texts >= 9, "{texts}");
+    assert!(texts >= 10, "{texts}");
     assert!(v.agents[0].ends_with(": 2 notes behind"));
 }
 
@@ -768,7 +793,7 @@ fn long_and_hostile_texts_get_short() {
 fn the_texts_are_all_there() {
     let mut s = status();
     s.agents = (0..5).map(|_| agent("agent", 1)).collect();
-    s.setup.note = Some("reset".to_owned());
+    s.setup.note = Some("reset.".to_owned());
     ocr_error(&mut s);
     let failed = Failed {
         action: Action::PauseMenu,
@@ -783,15 +808,16 @@ fn the_texts_are_all_there() {
     let texts: Vec<_> = v.texts().collect();
     for wanted in [
         "reset",
-        "OCR",
+        "The last OCR pass failed",
         "3 min ago",
-        "The last OCR pass failed: no model",
+        "no model",
         "reason",
         "Supernote synced 4 min ago",
         "agent: 1 note behind",
         "Notedown 9.9.9 is ready",
         "title",
-        "Note / folder",
+        "folder",
+        "Note / folder / title",
         "words",
         "14:06",
     ] {

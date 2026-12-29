@@ -1,5 +1,5 @@
 //! The first lines of a note's Markdown as plain text, for a card. It knows the Markdown the OCR
-//! writes, with its HTML tags and formulas, not all of it: a sign it does not know stays in the
+//! writes, with its HTML tags, entities and formulas, not all of it: a sign it does not know stays in the
 //! text.
 
 /// The most characters of [`plain`].
@@ -13,50 +13,52 @@ const LINE_CHARS: usize = 2_000;
 pub(super) fn plain<'a>(texts: impl Iterator<Item = &'a str>, lines: usize) -> Option<String> {
     let mut found: Vec<String> = Vec::new();
     for text in texts {
-        // A code block or a formula ends with its text block at the latest.
+        // A code block, a formula or a comment ends with its text block at the latest.
         let mut fence: Option<Fence> = None;
-        let mut formula: Option<&str> = None;
-        // The formula signs that have no end in the rest of the block.
+        let mut open: Option<&Span> = None;
+        // The spans whose end is nowhere in the rest of the block.
         let mut endless: Vec<&str> = Vec::new();
-        let mut rest = text.lines();
+        // Each line as far as it is looked at, for the search of an end too.
+        let mut rest = text.lines().map(cut);
         while found.len() < lines {
             let Some(line) = rest.next() else {
                 break;
             };
-            let line: String = line.trim().chars().take(LINE_CHARS).collect();
-            if let Some(end) = formula {
-                let inside = line.strip_suffix(end);
-                if inside.is_some() {
-                    formula = None;
-                }
-                add(&mut found, &formula_text(inside.unwrap_or(&line)));
-                continue;
+            let mut line = line;
+            if let Some(span) = open {
+                let end = span.end_in(line);
+                add(&mut found, &span.text(&line[..end.unwrap_or(line.len())]));
+                let Some(end) = end else {
+                    continue;
+                };
+                open = None;
+                // What comes after the end is text again.
+                line = line[end + span.end.len()..].trim_start();
             }
             if let Some(open) = &fence {
-                if open.ends_at(&line) {
+                if open.ends_at(line) {
                     fence = None;
                 } else if !open.diagram {
-                    add(&mut found, &line);
+                    add(&mut found, line);
                 }
                 continue;
             }
-            fence = Fence::start(&line);
+            fence = Fence::start(line);
             if fence.is_some() {
                 continue;
             }
-            // A formula over several lines.
-            if let Some((start, end)) = FORMULAS.iter().find(|(start, _)| line.starts_with(start))
-                && !line[start.len()..].contains(end)
-                && !endless.contains(end)
-            {
-                if rest.clone().any(|line| line.trim_end().ends_with(end)) {
-                    formula = Some(end);
-                    add(&mut found, &formula_text(&line[start.len()..]));
-                    continue;
+            if let Some(span) = SPANS.iter().find(|span| line.starts_with(span.start)) {
+                let inside = &line[span.start.len()..];
+                if span.end_in(inside).is_none() && !endless.contains(&span.end) {
+                    if rest.clone().any(|line| span.end_in(line).is_some()) {
+                        open = Some(span);
+                        add(&mut found, &span.text(inside));
+                        continue;
+                    }
+                    endless.push(span.end);
                 }
-                endless.push(end);
             }
-            for line in without_tags_and_formulas(&line).lines() {
+            for line in without_tags_and_formulas(line).lines() {
                 add(&mut found, &plain_line(line.trim()));
             }
         }
@@ -74,11 +76,82 @@ fn add(found: &mut Vec<String>, line: &str) {
     }
 }
 
-/// The signs around a formula that can go over several lines.
-const FORMULAS: [(&str, &str); 2] = [("$$", "$$"), (r"\[", r"\]")];
+/// `line` without the spaces around it, at most [`LINE_CHARS`] of it.
+fn cut(line: &str) -> &str {
+    let line = line.trim();
+    let end = line.char_indices().nth(LINE_CHARS);
+    end.map_or(line, |(end, _)| &line[..end])
+}
 
-/// HTML tags inside a line: nothing stays of them, so that a word stays whole. The tags are those
-/// that the handwriting (`notedown-hand`) knows; anything else in angle brackets is text.
+/// What can go over several lines, when it starts one.
+struct Span {
+    start: &'static str,
+    end: &'static str,
+    /// A comment is no text of the note, a formula is.
+    comment: bool,
+}
+
+const COMMENT: Span = Span {
+    start: "<!--",
+    end: "-->",
+    comment: true,
+};
+
+const SPANS: [Span; 3] = [
+    Span {
+        start: "$$",
+        end: "$$",
+        comment: false,
+    },
+    Span {
+        start: r"\[",
+        end: r"\]",
+        comment: false,
+    },
+    COMMENT,
+];
+
+impl Span {
+    /// Where the end is in `line`. An escaped sign of a formula is none.
+    fn end_in(&self, line: &str) -> Option<usize> {
+        if self.comment {
+            return line.find(self.end);
+        }
+        let mut chars = line.char_indices();
+        while let Some((at, c)) = chars.next() {
+            if line[at..].starts_with(self.end) {
+                return Some(at);
+            }
+            if c == '\\' {
+                chars.next();
+            }
+        }
+        None
+    }
+
+    fn text(&self, inside: &str) -> String {
+        if self.comment {
+            String::new()
+        } else {
+            formula_text(inside)
+        }
+    }
+}
+
+/// HTML entities and their signs. `&amp;` is the last, so that each is decoded once only. The
+/// names are those of `ENTITIES` in `crates/notedown-hand/src/text.rs`.
+const ENTITIES: [(&str, &str); 6] = [
+    ("&lt;", "<"),
+    ("&gt;", ">"),
+    ("&quot;", "\""),
+    ("&apos;", "'"),
+    ("&nbsp;", " "),
+    ("&amp;", "&"),
+];
+
+/// HTML tags inside a line: nothing stays of them, so that a word stays whole. This list and
+/// [`BLOCK_TAGS`] are the same as in `crates/notedown-hand/src/text.rs`: change both. Anything
+/// else in angle brackets is text.
 const INLINE_TAGS: [&str; 17] = [
     "a", "b", "br", "code", "del", "em", "i", "img", "input", "mark", "s", "span", "strike",
     "strong", "sub", "sup", "u",
@@ -110,8 +183,9 @@ const BLOCK_TAGS: [&str; 22] = [
     "ul",
 ];
 
-/// `line` as Markdown without HTML tags and with each formula as escaped text. `<br>` and `</li>`
-/// become a line break, but not in the row of a table. Code and escaped signs stay as they are.
+/// `line` as Markdown without HTML tags and comments, and with each formula and entity as escaped
+/// text. `<br>` and `</li>` become a line break, but not in the row of a table. Code and escaped
+/// signs stay as they are.
 fn without_tags_and_formulas(line: &str) -> String {
     let row = line.starts_with('|');
     let chars: Vec<char> = line.chars().collect();
@@ -120,12 +194,7 @@ fn without_tags_and_formulas(line: &str) -> String {
     while at < chars.len() {
         if let Some((inside, end, after)) = formula(&chars, at) {
             let text: String = chars[inside..end].iter().collect();
-            for c in formula_text(&text).chars() {
-                if c.is_ascii_punctuation() {
-                    out.push('\\');
-                }
-                out.push(c);
-            }
+            push_escaped(&mut out, &formula_text(&text));
             at = after;
             continue;
         }
@@ -136,6 +205,25 @@ fn without_tags_and_formulas(line: &str) -> String {
                 let len = chars[at..].iter().take_while(|c| **c == '`').count();
                 after = run_after(&chars, at + len, chars.len(), len)
                     .map_or(at + len, |close| close + len);
+            }
+            '&' => {
+                let entity = ENTITIES
+                    .iter()
+                    .find(|(name, _)| starts_with(&chars[at..], name));
+                if let Some((name, sign)) = entity {
+                    push_escaped(&mut out, sign);
+                    at += name.len();
+                    continue;
+                }
+            }
+            '<' if starts_with(&chars[at..], COMMENT.start) => {
+                let end = (at..chars.len()).find(|i| starts_with(&chars[*i..], COMMENT.end));
+                if let Some(end) = end {
+                    at = end + COMMENT.end.len();
+                    continue;
+                }
+                // Without an end none of its signs is looked at again.
+                after = at + COMMENT.start.len();
             }
             '<' => {
                 if let Some((name, closing, end)) = tag(&chars, at) {
@@ -155,6 +243,21 @@ fn without_tags_and_formulas(line: &str) -> String {
         at = after;
     }
     out
+}
+
+fn starts_with(chars: &[char], text: &str) -> bool {
+    let mut chars = chars.iter();
+    text.chars().all(|c| chars.next() == Some(&c))
+}
+
+/// Adds `text` so that no sign of it is Markdown.
+fn push_escaped(out: &mut String, text: &str) {
+    for c in text.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
 }
 
 /// The known tag that starts at `at`: its name, whether it closes, and where the text goes on.
@@ -190,6 +293,10 @@ fn formula(chars: &[char], at: usize) -> Option<(usize, usize, usize)> {
         '\\' if next == Some(&'[') => (2, &['\\', ']']),
         _ => return None,
     };
+    // One `$` right after a letter or a digit is money: `10$`, `US$5`.
+    if len == 1 && at > 0 && chars[at - 1].is_alphanumeric() {
+        return None;
+    }
     let start = at + len;
     let mut end = start;
     while end < chars.len() {
@@ -200,7 +307,7 @@ fn formula(chars: &[char], at: usize) -> Option<(usize, usize, usize)> {
     }
     let after = end + len;
     let text = chars.get(start..end).filter(|_| after <= chars.len())?;
-    // One `$` can be money: a formula has no space at its ends and no digit after it.
+    // It can be money too when it comes first: a formula has no space at its ends and no digit after it.
     let money = len == 1
         && (text.first().is_some_and(|c| c.is_whitespace())
             || text.last().is_some_and(|c| c.is_whitespace())
@@ -211,7 +318,14 @@ fn formula(chars: &[char], at: usize) -> Option<(usize, usize, usize)> {
 /// The LaTeX of a formula as text that can be read: no braces and no backslashes, `a/b` for a
 /// fraction and the usual signs. A command without a sign of its own keeps its name.
 fn formula_text(latex: &str) -> String {
+    let latex = ENTITIES
+        .iter()
+        .fold(latex.to_owned(), |text, (name, sign)| {
+            text.replace(name, sign)
+        });
     let mut out = String::with_capacity(latex.len());
+    // Where the name of the last command ended that kept it.
+    let mut named = None;
     let mut chars = latex.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -234,7 +348,7 @@ fn formula_text(latex: &str) -> String {
                     }
                     continue;
                 }
-                out.push_str(match name.as_str() {
+                let sign = match name.as_str() {
                     "frac" | "dfrac" | "tfrac" | "left" | "right" | "text" | "mathrm"
                     | "mathbf" | "mathit" | "operatorname" | "displaystyle" => "",
                     "quad" | "qquad" => " ",
@@ -252,8 +366,16 @@ fn formula_text(latex: &str) -> String {
                     "sqrt" => "√",
                     "sum" => "∑",
                     "int" => "∫",
-                    name => name,
-                });
+                    name => {
+                        if named == Some(out.len()) {
+                            out.push(' ');
+                        }
+                        out.push_str(name);
+                        named = Some(out.len());
+                        ""
+                    }
+                };
+                out.push_str(sign);
             }
             c => out.push(c),
         }
@@ -565,7 +687,7 @@ mod tests {
                 "<table><tr><td>Milk</td><td colspan=\"2\">2</td></tr></table>",
                 "Milk 2",
             ),
-            ("<h2>Plan</h2>\n<!-- a note -->", "Plan\n<!-- a note -->"),
+            ("<h2>Plan</h2>\n<!-- a note -->", "Plan"),
             ("| a<br>b | <u>c</u> |", "a b c"),
             ("**<u>both</u>**", "both"),
             ("<div>\n\n</div>", ""),
@@ -581,6 +703,66 @@ mod tests {
     }
 
     #[test]
+    fn comments_go() {
+        for (markdown, want) in [
+            ("to<!-- x -->day <!-- <b> --> on", "today  on"),
+            (
+                "a\n<!-- one\ntwo\nthree --> **four**\nfive",
+                "a\nfour\nfive",
+            ),
+            // Without an end, or in code, it is text.
+            ("<!-- a\n**b**", "<!-- a\nb"),
+            ("`<!-- a -->`", "<!-- a -->"),
+        ] {
+            assert_eq!(all(markdown), want, "{markdown}");
+        }
+    }
+
+    #[test]
+    fn entities_become_their_signs_once() {
+        for (markdown, want) in [
+            ("Tom &amp; Ann&nbsp;B", "Tom & Ann B"),
+            ("&lt;b&gt; &quot;x&quot; &apos;y&apos;", "<b> \"x\" 'y'"),
+            ("&amp;lt; &copy; &amp & b", "&lt; &copy; &amp & b"),
+            // The sign is text, no quote; an escaped one and code stay.
+            ("&gt; a", "> a"),
+            (r"\&amp; and `&amp;`", "&amp; and &amp;"),
+            (r"$a &lt; b$", "a < b"),
+            ("$$\na &lt; b\n$$", "a < b"),
+        ] {
+            assert_eq!(all(markdown), want, "{markdown}");
+        }
+    }
+
+    #[test]
+    fn text_after_a_formula_over_several_lines_is_text() {
+        for (markdown, want) in [
+            (
+                "$$\nx=1\n$$ (1)\n**bold** text\n$$\ny_1\n$$\n*end*",
+                "x=1\n(1)\nbold text\ny_1\nend",
+            ),
+            ("\\[\na\n+ b \\] and *c*\n**d**", "a\n+ b\nand c\nd"),
+            // Two right after each other.
+            ("$$\na\n$$ $$\nb\n$$\n*c*", "a\nb\nc"),
+        ] {
+            assert_eq!(all(markdown), want, "{markdown}");
+        }
+    }
+
+    /// The end is looked for in what is shown of a line.
+    #[test]
+    fn a_formula_whose_end_is_far_out_in_a_line_has_no_end() {
+        let long = "a".repeat(LINE_CHARS);
+        let text = all(&format!("$$ *x*\n{long} $$\n**after**"));
+        assert!(text.starts_with("$$ x\n"), "{}", &text[..20]);
+        let short = plain(
+            [format!("$$\n{long} $$\n**after**").as_str()].into_iter(),
+            1,
+        );
+        assert_eq!(short.as_deref(), Some("$$"));
+    }
+
+    #[test]
     fn the_signs_of_formulas_go() {
         for (markdown, want) in [
             ("so $x_1^2 * y*z$ holds", "so x_1^2 * y*z holds"),
@@ -591,8 +773,15 @@ mod tests {
             ("\\[\nx \\\\\n\\]\n**after**", "x\nafter"),
             ("$$ a_1\n+ b_1 $$\nafter", "a_1\n+ b_1\nafter"),
             (r"| $\lvert a|b$ | c |", "lvert a|b c"),
+            (
+                r"$\sin\theta + 2\pi\cdot\sin{\phi}$",
+                "sin theta + 2pi·sin phi",
+            ),
             // Money, an escaped sign and code are no formula.
             ("$5 and $6, $5/$6 or 4 $", "$5 and $6, $5/$6 or 4 $"),
+            ("10$/Monat, 120$/Jahr", "10$/Monat, 120$/Jahr"),
+            ("5$, 10$", "5$, 10$"),
+            ("US$5 (or A$ 6)", "US$5 (or A$ 6)"),
             (r"\$a$ and `$a$`", "$a$ and $a$"),
             // Without an end it is text.
             ("$$ *a*\nb", "$$ a\nb"),

@@ -341,8 +341,8 @@ impl Processes {
 
     /// Starts the pipeline again when what it is to run changed (another Markdown folder, a log
     /// in or a log out, an OCR pause or its end), with the config read inside the lock. During
-    /// a pause the plan stays [`Launch::Paused`], so a change of the arguments starts nothing. The server runs on. Nothing
-    /// starts after a stop, before the first start or after Quit.
+    /// a pause the plan stays [`Launch::Paused`], so a change of the arguments starts nothing.
+    /// The server runs on. Nothing starts after a stop, before the first start or after Quit.
     pub fn relaunch_pipeline_with(&self, read: impl FnOnce() -> AppConfig) {
         let _ops = lock(&self.ops);
         if self.quitting.load(Ordering::SeqCst) {

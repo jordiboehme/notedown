@@ -175,39 +175,28 @@ mod tests {
     use crate::config;
 
     #[test]
-    fn a_new_place_restarts_the_children_off_the_calling_thread() {
+    fn a_new_place_restarts_the_children_once() {
         let dir = tempfile::tempdir().unwrap();
         let state = ConfigState::load(dir.path().to_owned());
-        let caller = std::thread::current().id();
-        let runs: Arc<Mutex<Vec<(std::thread::ThreadId, AppConfig)>>> = Arc::default();
+        let runs: Arc<Mutex<Vec<AppConfig>>> = Arc::default();
         let restart = |state: &ConfigState| {
             let runs = runs.clone();
             let reader = state.reader();
-            move || {
-                runs.lock()
-                    .unwrap()
-                    .push((std::thread::current().id(), reader.current()))
-            }
+            move || runs.lock().unwrap().push(reader.current())
         };
         let set = |mode, dir: &str| {
-            // On a thread of its own, as the command does: set_place blocks for the restart.
-            std::thread::scope(|scope| {
-                let placing = scope.spawn(|| {
-                    set_place(
-                        &state,
-                        &LoginGate::default(),
-                        &crate::token::MemoryStore::new(),
-                        &crate::library::idle(),
-                        mode,
-                        Some(dir.into()),
-                        None,
-                        restart(&state),
-                        &ServeInfo::default(),
-                        || {},
-                    )
-                });
-                placing.join().unwrap()
-            })
+            set_place(
+                &state,
+                &LoginGate::default(),
+                &crate::token::MemoryStore::new(),
+                &crate::library::idle(),
+                mode,
+                Some(dir.into()),
+                None,
+                restart(&state),
+                &ServeInfo::default(),
+                || {},
+            )
             .unwrap()
             .config
         };
@@ -217,11 +206,8 @@ mod tests {
         set(Mode::Local, "/data/b");
         let runs = runs.lock().unwrap();
         assert_eq!(runs.len(), 2);
-        for (thread, _) in runs.iter() {
-            assert_ne!(*thread, caller);
-        }
         // The restart reads the config as it is then.
-        assert_eq!(runs[1].1.data_dir, PathBuf::from("/data/b"));
+        assert_eq!(runs[1].data_dir, PathBuf::from("/data/b"));
         // A refused change restarts nothing.
         drop(runs);
         assert!(

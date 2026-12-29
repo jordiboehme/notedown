@@ -1586,7 +1586,7 @@ mod tests {
         assert_eq!(last_lines(vec!["a".into()], 3), vec!["a"]);
     }
 
-    // The next two read this file as text: the commands cannot run without the app.
+    // The next three read this file as text: the commands cannot run without the app.
 
     #[test]
     fn the_commands_that_touch_the_server_hold_the_guard() {
@@ -1627,6 +1627,18 @@ mod tests {
         let body = &source[start..];
         let body = &body[..body.find("\n}\n").unwrap()];
         assert!(body.contains("import_job::last_device_sync("), "{body}");
+    }
+
+    #[test]
+    fn set_mode_places_and_restarts_off_the_calling_thread() {
+        // set_place blocks for the restart of the children: it runs on a blocking thread.
+        let source = include_str!("commands.rs");
+        let start = source.find("pub async fn set_mode(").unwrap();
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        let blocking = body.find("spawn_blocking(").expect("no blocking thread");
+        let placing = body.find("set_place(").expect("no set_place");
+        assert!(blocking < placing, "{body}");
     }
 
     mod panel_pause {

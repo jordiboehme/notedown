@@ -1,89 +1,34 @@
 //! The Notedown menu bar app.
 
 pub mod commands;
-pub mod config;
-pub mod hand;
-pub mod import_job;
-pub mod library;
-pub mod login;
+pub mod events;
 pub mod menus;
-pub mod model;
-pub mod notes;
-pub mod notify;
-pub mod page_image;
-pub mod pause;
-pub mod pidfile;
-pub mod poller;
-pub mod probe;
-pub mod process;
-pub mod processes;
-pub mod quit;
-pub mod rest;
-pub mod review;
-pub mod save_markdown;
-pub mod search;
-pub mod serve_info;
-pub mod setup;
-pub mod status;
-pub mod supervisor;
-#[cfg(test)]
-mod test_procs;
-pub mod token;
-pub mod transfer;
+pub mod save_ui;
 pub mod tray;
-pub mod update;
 pub mod windows;
 
-use std::path::PathBuf;
+/// Everything that is not UI, under the names the modules here use (`crate::status::...`).
+pub use notedown_app_core::{
+    config, hand, identifier, import_job, library, links, login, menu_model, model, notes, notify,
+    page_image, pause, pause_control, pidfile, place, poller, probe, process, processes, quit,
+    rest, review, save_markdown, search, serve_info, setup, state, status, supervisor, token,
+    transfer, update,
+};
+
 use std::sync::{Arc, mpsc};
 
+use notedown_app_core::app::{AppCore, Outside, Paths};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 
-use hand::{HandEvent, HandJobs};
-use import_job::{AppHost as ImportHost, ImportJobs, JobEvent};
-use library::{LIBRARY_EVENT, Library, LibraryEvent};
-use model::{ModelControl, ModelEvent};
-use notes::{NOTES_EVENT, NOTES_EVERY, Notes, NotesChanged};
-#[cfg(target_os = "macos")]
 use notify::deliver::Deliver;
-use notify::notifier::StopNotifier;
-#[cfg(target_os = "macos")]
-use notify::notifier::{self, Notifier, Reads};
-use poller::{Inputs, Poller, RealSources, TICK_EVERY};
-use process::ChildKind;
-use processes::{Options, Processes, REPROBE_EVERY};
+use processes::Processes;
 use quit::{ExitDecision, QuitFlow};
-use status::Status;
-use supervisor::ChildState;
 use token::KeychainStore;
-use tray::{TrayIconKind, tray_icon_for};
-use update::{Round, UpdateInfo, UpdateState, Updates};
+use update::{Checked, Round, UpdateInfo, UpdateState, Updates};
 use windows::{Opening, Shown, WindowKind};
 
 /// The updater's state, with the plugin's update handle.
 pub type AppUpdates = Updates<tauri_plugin_updater::Update>;
-
-/// The bundle identifier of the app, as `tauri.conf.json` names it. The app's config, data and
-/// Keychain entries are filed under it.
-pub fn identifier() -> &'static str {
-    "io.github.jordiboehme.notedown"
-}
-
-/// The event that reports a new state of a child: `{ kind: "server" | "pipeline", state }`.
-pub const PROCESS_STATE_EVENT: &str = "process-state";
-
-/// How long a stopped model download may take to end before SIGKILL. A download has nothing
-/// to save: its part file is kept as it is.
-const MODEL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// The event that carries a new [`Status`].
-pub const STATUS_EVENT: &str = "status";
-
-#[derive(Clone, serde::Serialize)]
-struct ProcessStateEvent {
-    kind: &'static str,
-    state: ChildState,
-}
 
 pub fn run() {
     let app = tauri::Builder::default()
@@ -109,142 +54,49 @@ pub fn run() {
         .manage(Shown::default())
         .manage(menus::MenuTargetState::default())
         .manage(save_markdown::SaveTarget::default())
-        .manage(save_markdown::SaveMenuItem::default())
+        .manage(save_ui::SaveMenuItem::default())
         .manage(Arc::new(QuitFlow::new()))
-        .manage(Arc::new(login::LoginGate::default()))
         .setup(|app| {
             // A menu bar app: no Dock icon until a library or settings window shows. The
             // Info.plist says so too (LSUIElement), so the bundle never shows one at launch.
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             tray::build(app.handle())?;
-            app.manage(windows::PollerVisibility::start(app.handle()));
             // The notification center's delegate, on every start and whatever the choices
             // say: a click on a notice of an earlier run reaches it too. Kept for the app's
             // life (the center holds it weakly); its clicks wait in the channel until the
             // end of the setup.
-            #[cfg(target_os = "macos")]
-            let clicks = {
-                let (tx, rx) = mpsc::channel::<notify::Target>();
-                let deliver: Arc<dyn Deliver> = Arc::new(notify::macos::MacDeliver::start(tx));
-                app.manage(deliver);
-                rx
-            };
-            let config_dir = app.path().app_config_dir()?;
-            let config = commands::ConfigState::load(config_dir.clone());
-            // Before the pipeline first starts with `--markdown-dir`: an account without a
-            // Markdown folder in the app keeps the one the pipeline was set up with.
-            if let Err(why) = config.seed_markdown_dir() {
-                eprintln!("notedown: the Markdown folder was not kept: {why}");
-            }
-            let reader = config.reader();
-            let library_reader = config.reader();
-            // What the notifications remember; the poller writes the count of each device sync.
-            let notify = Arc::new(notify::store::NotifyStore::load(&config_dir));
-            app.manage(notify.clone());
-            let notes = notes_for(app.handle().clone(), config.reader(), config_dir);
-            notes.start_scanning(NOTES_EVERY);
-            let library_notes = notes.clone();
-            app.manage(notes);
-            app.manage(config);
-            let sidecar = process::sidecar_path()?;
-            let sidecar_spawn = process::spawn_program(sidecar.clone());
-            let processes = Arc::new(Processes::new(Options {
-                spawn: sidecar_spawn.clone(),
-                clock: supervisor::system_clock(),
-                sidecar,
-                run_dir: app.path().app_data_dir()?.join("run"),
-                parent: std::process::id(),
-                server_grace: ChildKind::Server.grace(),
-                pipeline_grace: ChildKind::Pipeline.grace(),
-            }));
-            app.manage(model_control(app.handle().clone(), sidecar_spawn.clone()));
-            app.manage(hand_jobs(app.handle().clone(), sidecar_spawn.clone()));
-            app.manage(setup::Sidecar(sidecar_spawn.clone()));
-            app.manage(Arc::new(search::Searches::default()));
-            let poller = status_poller(sidecar_spawn.clone(), reader, processes.clone(), notify);
-            let marking = app.state::<commands::ConfigState>().inner().clone();
-            let told = app.handle().clone();
-            poller.on_sync_mark(move |mark| match marking.take_sync_mark(mark) {
-                Ok(true) => {
-                    let _ = told.emit(setup::SETUP_RECORD_EVENT, ());
-                }
-                Ok(false) => {}
-                Err(why) => eprintln!("notedown: the import mark was not saved: {why}"),
-            });
-            let checking = app.state::<commands::ConfigState>().inner().clone();
-            let told = app.handle().clone();
-            poller.on_sync_checked(move |key, check| {
-                match checking.set_sync_checked(&key, check) {
-                    Ok(true) => {
-                        let _ = told.emit(setup::SETUP_RECORD_EVENT, ());
-                    }
-                    Ok(false) => {}
-                    Err(why) => eprintln!("notedown: the first sync check was not saved: {why}"),
-                }
-            });
-            app.manage(import_jobs(
-                app.handle().clone(),
-                sidecar_spawn.clone(),
-                ImportHost {
-                    config: app.state::<commands::ConfigState>().inner().clone(),
-                    processes: processes.clone(),
-                    poller: poller.clone(),
+            let (clicked, clicks) = mpsc::channel::<notify::Target>();
+            let deliver: Arc<dyn Deliver> = Arc::new(notify::macos::MacDeliver::start(clicked));
+            app.manage(deliver.clone());
+            // Its first events wait until the parts are managed (events.rs).
+            let (managed, wait) = mpsc::channel::<()>();
+            let core = AppCore::start(
+                Paths {
+                    config_dir: app.path().app_config_dir()?,
+                    data_dir: app.path().app_data_dir()?,
+                    cache_dir: app.path().app_cache_dir()?,
+                    downloads: app
+                        .path()
+                        .home_dir()
+                        .ok()
+                        .map(|home| home.join("Downloads")),
+                    sidecar: process::sidecar_path()?,
                 },
-            ));
-            let library = library_for(
-                app.handle().clone(),
-                library_reader,
-                processes.clone(),
-                library_notes,
-            );
-            // The review renders pages with the sidecar into the app cache. It holds the
-            // library and the notes index; neither holds it.
-            // The files of the shares of the last run (page_image.rs): none runs now.
-            page_image::clear_shares(&app.path().app_cache_dir()?);
-            app.manage(review::Review::new(
-                library.clone(),
-                app.state::<Notes>().inner().clone(),
-                sidecar_spawn.clone(),
-                app.path().app_cache_dir()?,
-                rest::monotonic_clock(),
-                review::CACHE_LIMIT,
-            ));
-            let rebind = library_worker(library.clone());
-            library.start_following(library::FOLLOW_EVERY);
-            app.manage(library);
-            let serve_rebind = rebind.clone();
-            processes.on_serve_info(move || {
-                let _ = serve_rebind.send(());
-            });
-            report_states(
-                app.handle().clone(),
-                &processes,
-                poller.clone(),
-                rebind.clone(),
-            );
-            // The first binding reads the Keychain: on the library's own thread.
-            let _ = rebind.send(());
-            #[cfg(target_os = "macos")]
-            notify_statuses(app.handle(), &poller);
-            report_status(app.handle().clone(), &poller);
-            app.manage(processes);
-            app.manage(poller.clone());
-            supervise(app.handle().clone());
-            poll(poller);
+                Outside {
+                    deliver,
+                    tokens: Arc::new(KeychainStore::new()),
+                    clock: supervisor::system_clock(),
+                },
+                events::sink(app.handle().clone(), wait),
+            )?;
+            manage_core(app.handle(), core);
+            drop(managed);
             app.manage(updates_for(app.handle().clone()));
             check_updates(app.handle().clone());
             // The first start opens Settings at Setup, once. Last: showing a window tells the
-            // poller, the library and the notes, which are all managed by now.
-            // A config that cannot be saved still gets the setup (then at the next start too).
-            let first = app
-                .state::<commands::ConfigState>()
-                .take_first_start()
-                .unwrap_or_else(|why| {
-                    eprintln!("notedown: the first start was not saved: {why}");
-                    true
-                });
-            if first
+            // core, which is managed by now.
+            if app.state::<Arc<AppCore>>().take_first_start()
                 && let Err(why) = windows::show_window(
                     app.handle(),
                     WindowKind::Settings,
@@ -253,8 +105,7 @@ pub fn run() {
             {
                 eprintln!("notedown: the setup did not open: {why}");
             }
-            // Last: a click opens a window, which tells the poller, the library and the notes.
-            #[cfg(target_os = "macos")]
+            // Last: a click opens a window, which tells the core.
             route_clicks(app.handle().clone(), clicks);
             Ok(())
         })
@@ -425,24 +276,30 @@ fn show_about(app: &AppHandle) {
     }
 }
 
-/// Saves when the updater last got an answer.
-fn save_update_check(app: &AppHandle, at_ms: u64) {
-    if let Err(why) = app
-        .state::<commands::ConfigState>()
-        .set_last_update_check(at_ms)
-    {
-        eprintln!("notedown: the time of the update check was not saved: {why}");
-    }
-}
-
 /// Saves the version a found update was shown for.
 fn save_update_shown(app: &AppHandle, version: &str) {
     if let Err(why) = app
-        .state::<commands::ConfigState>()
+        .state::<state::ConfigState>()
         .set_last_update_shown(version)
     {
         eprintln!("notedown: the update shown was not saved: {why}");
     }
+}
+
+/// Asks GitHub's `latest.json` (the endpoint of tauri.conf.json) whether a newer version is
+/// there; the plugin compares the versions. It blocks: run it off the main thread and off the
+/// async runtime.
+fn check_github(app: &AppHandle) -> Checked<tauri_plugin_updater::Update> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let found = tauri::async_runtime::block_on(updater.check()).map_err(|e| e.to_string())?;
+    Ok(found.map(|update| {
+        let info = UpdateInfo {
+            version: update.version.clone(),
+            notes: update.body.clone().filter(|notes| !notes.trim().is_empty()),
+        };
+        (info, update)
+    }))
 }
 
 /// The automatic check: at start, then every hour it checks when 24 hours have passed since
@@ -453,20 +310,20 @@ fn check_updates(app: AppHandle) {
         let clock = supervisor::system_clock();
         loop {
             let last = app
-                .state::<commands::ConfigState>()
+                .state::<state::ConfigState>()
                 .current()
                 .last_update_check_ms;
             let round = update::auto_round(
                 app.state::<AppUpdates>().inner(),
                 last,
                 clock(),
-                |at| save_update_check(&app, at),
-                || update::check_github(&app),
+                |at| app.state::<Arc<AppCore>>().check_done(at),
+                || check_github(&app),
             );
             match round {
                 Round::Checked(Ok(Some(found))) => {
                     let shown = app
-                        .state::<commands::ConfigState>()
+                        .state::<state::ConfigState>()
                         .current()
                         .last_update_shown;
                     if update::should_show(&found.version, shown.as_deref()) {
@@ -485,11 +342,10 @@ fn check_updates(app: AppHandle) {
 /// A check the user asked for (the tray item, the About page). It blocks: run it off the main
 /// thread.
 pub fn check_update_now(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
-    let answer = app
-        .state::<AppUpdates>()
-        .check_now(|| update::check_github(app));
+    let answer = app.state::<AppUpdates>().check_now(|| check_github(app));
     if let Ok(found) = &answer {
-        save_update_check(app, supervisor::system_clock()());
+        app.state::<Arc<AppCore>>()
+            .check_done(supervisor::system_clock()());
         // The user sees it now: the daily check does not open About for it again.
         if let Some(found) = found {
             save_update_shown(app, &found.version);
@@ -540,15 +396,9 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<(), String> {
 pub fn request_quit(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let ask = match (
-            app.try_state::<commands::ConfigState>(),
-            app.try_state::<Arc<Processes>>(),
-        ) {
-            (Some(config), Some(processes)) => {
-                quit::quit_needs_question(config.current().mode, &processes.states().server)
-            }
-            _ => false,
-        };
+        let ask = app
+            .try_state::<Arc<AppCore>>()
+            .is_some_and(|core| core.needs_quit_question());
         if ask {
             if !app.state::<Shown>().is_visible(windows::WindowKind::Panel) {
                 windows::show_panel(&app);
@@ -571,7 +421,7 @@ pub fn reprobe_outside(app: &AppHandle) {
     std::thread::spawn(move || {
         // A second launch can open the panel before `setup` has managed these.
         if let (Some(config), Some(processes)) = (
-            app.try_state::<commands::ConfigState>(),
+            app.try_state::<state::ConfigState>(),
             app.try_state::<Arc<Processes>>(),
         ) {
             let config = config.reader();
@@ -580,223 +430,30 @@ pub fn reprobe_outside(app: &AppHandle) {
     });
 }
 
-/// Stops both children, the model download, the handwriting step and the setup's backup or
-/// import for good, all at once.
+/// Manages the core, and its parts for the commands: each part is a handle to the same thing.
+fn manage_core(app: &AppHandle, core: Arc<AppCore>) {
+    app.manage(core.config.clone());
+    app.manage(core.processes.clone());
+    app.manage(core.poller.clone());
+    app.manage(core.library.clone());
+    app.manage(core.notes.clone());
+    app.manage(core.review.clone());
+    app.manage(core.model.clone());
+    app.manage(core.hand.clone());
+    app.manage(core.jobs.clone());
+    app.manage(setup::Sidecar(core.sidecar.clone()));
+    app.manage(core);
+}
+
+/// Stops everything of the core for good ([`AppCore::stop_for_good`]).
 fn stop_for_good(app: &AppHandle) {
-    if let Some(poller) = app.try_state::<Poller>() {
-        poller.stop();
+    if let Some(core) = app.try_state::<Arc<AppCore>>() {
+        core.stop_for_good();
     }
-    // Quitting the children makes statuses that look like problems: no notice for them.
-    if let Some(notifier) = app.try_state::<StopNotifier>() {
-        notifier.stop();
-    }
-    // Kills the running renders; it does not wait.
-    if let Some(review) = app.try_state::<review::Review>() {
-        review.quit();
-    }
-    let model = app.try_state::<ModelControl>().map(|m| m.inner().clone());
-    let hand = app.try_state::<HandJobs>().map(|h| h.inner().clone());
-    let jobs = app.try_state::<ImportJobs>().map(|j| j.inner().clone());
-    std::thread::scope(|s| {
-        if let Some(model) = model {
-            s.spawn(move || model.quit());
-        }
-        if let Some(hand) = hand {
-            s.spawn(move || hand.quit());
-        }
-        // An import that Quit ends does not start the server again.
-        if let Some(jobs) = jobs {
-            s.spawn(move || jobs.quit());
-        }
-        if let Some(processes) = app.try_state::<Arc<Processes>>() {
-            processes.quit();
-        }
-    });
-}
-
-/// The model download. Its events only go into a channel; a thread of its own emits them.
-fn model_control(app: AppHandle, spawn: process::SpawnFn) -> ModelControl {
-    let (tx, rx) = mpsc::channel::<ModelEvent>();
-    std::thread::spawn(move || {
-        for event in rx {
-            let _ = match event {
-                ModelEvent::Progress(progress) => app.emit(model::MODEL_PROGRESS_EVENT, progress),
-                ModelEvent::Ready(state) => app.emit(model::MODEL_READY_EVENT, state),
-                ModelEvent::Failed { text } => app.emit(
-                    model::MODEL_FAILED_EVENT,
-                    serde_json::json!({ "text": text }),
-                ),
-            };
-        }
-    });
-    ModelControl::new(
-        spawn,
-        MODEL_GRACE,
-        Arc::new(move |event: &ModelEvent| {
-            let _ = tx.send(event.clone());
-        }),
-    )
-}
-
-/// The handwriting steps. Their events only go into a channel; a thread of its own sends them
-/// to the settings window alone: they hold texts and strokes.
-fn hand_jobs(app: AppHandle, spawn: process::SpawnFn) -> HandJobs {
-    let config = app.state::<commands::ConfigState>().reader();
-    let (tx, rx) = mpsc::channel::<HandEvent>();
-    std::thread::spawn(move || {
-        for event in rx {
-            let (name, payload) = event.payload();
-            let _ = app.emit_to(WindowKind::Settings.label(), name, payload);
-        }
-    });
-    HandJobs::new(
-        spawn,
-        hand::HAND_GRACE,
-        Arc::new(move || config.current()),
-        Arc::new(move |event: &HandEvent| {
-            let _ = tx.send(event.clone());
-        }),
-    )
-}
-
-/// The backup and the imports of the setup. Their events only go into a channel; a thread of
-/// its own emits them.
-fn import_jobs(app: AppHandle, spawn: process::SpawnFn, host: ImportHost) -> ImportJobs {
-    let (tx, rx) = mpsc::channel::<JobEvent>();
-    std::thread::spawn(move || {
-        for event in rx {
-            let _ = match event {
-                JobEvent::Progress(progress) => {
-                    app.emit(import_job::SETUP_JOB_PROGRESS_EVENT, progress)
-                }
-                JobEvent::Done(result) => app.emit(import_job::SETUP_JOB_DONE_EVENT, result),
-                JobEvent::Failed { kind, text } => app.emit(
-                    import_job::SETUP_JOB_FAILED_EVENT,
-                    serde_json::json!({ "kind": kind, "text": text }),
-                ),
-                JobEvent::Paused { kind } => app.emit(
-                    import_job::SETUP_JOB_PAUSED_EVENT,
-                    serde_json::json!({ "kind": kind }),
-                ),
-            };
-        }
-    });
-    ImportJobs::new(
-        spawn,
-        import_job::JOB_GRACE,
-        Arc::new(move |event: &JobEvent| {
-            let _ = tx.send(event.clone());
-        }),
-        Arc::new(host),
-    )
-}
-
-/// Starts the children as the config asks, then probes what is `Outside` every 30 s. A pause
-/// whose end came while the app was closed is cleared first.
-fn supervise(app: AppHandle) {
-    std::thread::spawn(move || {
-        let processes = app.state::<Arc<Processes>>().inner().clone();
-        let state = app.state::<commands::ConfigState>().inner().clone();
-        // The watch starts after this clear: a failure is told here once, not again by it.
-        let watch = match state.clear_expired_pause(processes.now_ms()) {
-            Ok(_) => commands::PauseWatch::default(),
-            Err(e) => {
-                eprintln!("notedown: the ended OCR pause was not cleared: {e}");
-                commands::PauseWatch::after_failed_clear(state.current().ocr_pause)
-            }
-        };
-        watch_the_pause(app.clone(), watch);
-        // The icon was built before the config was there: now the menu shows a kept pause.
-        tray::set_menu(&app);
-        let config = state.reader();
-        processes.start_with(|| config.current());
-        loop {
-            std::thread::sleep(REPROBE_EVERY);
-            processes.reprobe_with(|| config.current());
-        }
-    });
-}
-
-/// How often the app looks whether a timed OCR pause has ended.
-const PAUSE_TICK: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Ends a timed OCR pause at its time: clears it and starts the pipeline, as Resume does. A
-/// clear that cannot be saved still starts the pipeline, and is told once.
-fn watch_the_pause(app: AppHandle, mut watch: commands::PauseWatch) {
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(PAUSE_TICK);
-            commands::end_expired_pause(&app, &mut watch);
-        }
-    });
-}
-
-/// The status poller. It reads the config and the children through handles of their own, so
-/// it holds no handle to the app.
-fn status_poller(
-    spawn: process::SpawnFn,
-    config: commands::ConfigReader,
-    processes: Arc<Processes>,
-    notify: Arc<notify::store::NotifyStore>,
-) -> Poller {
-    Poller::new(
-        Arc::new(RealSources::new(spawn)),
-        Arc::new(KeychainStore::new()),
-        Arc::new(move || Inputs {
-            config: config.current(),
-            config_reset: config.was_reset(),
-            processes: processes.states(),
-            serve_info: processes.serve_info(),
-            notify: notify.clone(),
-        }),
-        supervisor::system_clock(),
-    )
-}
-
-/// Ticks the poller once a second: it starts the polls that are due and makes the status
-/// again (the dot for a server that does not answer depends on the time).
-fn poll(poller: Poller) {
-    std::thread::spawn(move || {
-        loop {
-            poller.tick();
-            std::thread::sleep(TICK_EVERY);
-        }
-    });
-}
-
-/// The notifier thread: the poller's listener only puts each status into its channel. Needs
-/// the deliverer, the config, the import jobs and the notes managed.
-#[cfg(target_os = "macos")]
-fn notify_statuses(app: &AppHandle, poller: &Poller) {
-    let config = app.state::<commands::ConfigState>().reader();
-    let jobs = app.state::<ImportJobs>().inner().clone();
-    let notes = app.state::<Notes>().inner().clone();
-    let reads = Reads {
-        config: Box::new(move || config.current()),
-        holds_server: Box::new(move || jobs.holds_server()),
-        notes_newer_than: Box::new(move |seq| notes.notes_newer_than(seq)),
-        now_ms: Box::new(import_job::now_ms),
-    };
-    let (tx, rx) = mpsc::channel();
-    let (notifier, stop) = Notifier::new(
-        app.state::<Arc<notify::store::NotifyStore>>()
-            .inner()
-            .clone(),
-        app.state::<Arc<dyn Deliver>>().inner().clone(),
-        reads,
-        tx.clone(),
-    );
-    let login = app.state::<commands::ConfigState>().reader();
-    poller.on_status(notifier::listener(tx, move || {
-        token::token_key(&login.current())
-    }));
-    std::thread::spawn(move || notifier.run(rx));
-    app.manage(stop);
 }
 
 /// Opens what each clicked notice points to. The delegate only sends the target; this thread
 /// calls the window API.
-#[cfg(target_os = "macos")]
 fn route_clicks(app: AppHandle, clicks: mpsc::Receiver<notify::Target>) {
     std::thread::spawn(move || {
         for target in clicks {
@@ -805,136 +462,15 @@ fn route_clicks(app: AppHandle, clicks: mpsc::Receiver<notify::Target>) {
     });
 }
 
-/// Sends every new status to the webview. The poller's listener only puts it into a channel;
-/// a thread of its own emits the events.
-fn report_status(app: AppHandle, poller: &Poller) {
-    let (tx, rx) = mpsc::channel::<Status>();
-    poller.on_status(move |status| {
-        let _ = tx.send(status.clone());
-    });
-    std::thread::spawn(move || {
-        let mut icon = TrayIconKind::Normal;
-        for status in rx {
-            let kind = tray_icon_for(&status.attention);
-            if kind != icon {
-                tray::set_icon(&app, kind);
-                icon = kind;
-            }
-            let _ = app.emit(STATUS_EVENT, status);
-        }
-    });
-}
-
-/// The library of the account in the config. It reads the config and the server's start lines
-/// through handles of their own, so it holds no handle to the app; its events go into a
-/// channel, and a thread of its own sends them to the library window. Each binding (the start,
-/// a login, a log out, a new place) also wakes a scan of the notes, so a new account gets its
-/// baseline at its login.
-fn library_for(
-    app: AppHandle,
-    config: commands::ConfigReader,
-    processes: Arc<Processes>,
-    notes: Notes,
-) -> Library {
-    // The Downloads folder in the user's home. Nothing reads it before the first download.
-    let downloads = app
-        .path()
-        .home_dir()
-        .ok()
-        .map(|home| home.join("Downloads"));
-    let (tx, rx) = mpsc::channel::<LibraryEvent>();
-    std::thread::spawn(move || {
-        for event in rx {
-            if let LibraryEvent::Relist { leave } = &event {
-                notes.wake();
-                // Another account (a login, a log out, another server) leaves the review: the
-                // window shows another place, and no render of the old one runs on. Looked up
-                // per event, so the review is not held here (it holds the library).
-                if *leave && let Some(review) = app.try_state::<review::Review>() {
-                    review.close_all();
-                }
-            }
-            let _ = app.emit_to(windows::WindowKind::Library.label(), LIBRARY_EVENT, event);
-        }
-    });
-    let library = Library::new(
-        Arc::new(KeychainStore::new()),
-        Arc::new(move || (config.current(), processes.serve_info())),
-        Arc::new(move |event| {
-            let _ = tx.send(event);
-        }),
-    );
-    if let Some(downloads) = downloads {
-        library.set_downloads(downloads);
-    }
-    library
-}
-
-/// The notes index of the account in the config. It reads the config through a handle of its
-/// own; its events go into a channel, and a thread of its own tells the panel and the library.
-fn notes_for(app: AppHandle, config: commands::ConfigReader, config_dir: PathBuf) -> Notes {
-    let (tx, rx) = mpsc::channel::<NotesChanged>();
-    std::thread::spawn(move || {
-        for changed in rx {
-            for kind in [windows::WindowKind::Panel, windows::WindowKind::Library] {
-                let _ = app.emit_to(kind.label(), NOTES_EVENT, changed.clone());
-            }
-        }
-    });
-    Notes::new(
-        Arc::new(move || {
-            let config = config.current();
-            (config.data_dir, config.account)
-        }),
-        config_dir,
-        Arc::new(move |changed| {
-            let _ = tx.send(changed);
-        }),
-    )
-}
-
-/// The thread that binds the library again when the server's address may have changed (a new
-/// start line, a new state of the server) and once at start. A send never blocks; sends that
-/// pile up while it binds make one binding.
-fn library_worker(library: Library) -> mpsc::Sender<()> {
-    let (tx, rx) = mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        while rx.recv().is_ok() {
-            while rx.try_recv().is_ok() {}
-            library.refresh();
-        }
-    });
-    tx
-}
-
-/// Sends every state change to the webview, makes the status again and tells the library,
-/// whose address may have changed with the server. The supervisors' listeners only put the
-/// change into a channel, which never blocks; a thread of its own emits the events.
-fn report_states(app: AppHandle, processes: &Processes, poller: Poller, rebind: mpsc::Sender<()>) {
-    let (tx, rx) = mpsc::channel::<ProcessStateEvent>();
-    for sup in [processes.server(), processes.pipeline()] {
-        let tx = tx.clone();
-        let kind = sup.kind().name();
-        sup.on_change(move |state| {
-            let _ = tx.send(ProcessStateEvent {
-                kind,
-                state: state.clone(),
-            });
-        });
-    }
-    std::thread::spawn(move || {
-        for event in rx {
-            let _ = app.emit(PROCESS_STATE_EVENT, event);
-            poller.refresh();
-            let _ = rebind.send(());
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn the_restart_code_is_tauris() {
+        assert_eq!(quit::RESTART_EXIT_CODE, tauri::RESTART_EXIT_CODE);
+    }
 
     /// The capability files, read from the folder, so a new file is never left out.
     fn capability_files() -> Vec<(String, serde_json::Value)> {

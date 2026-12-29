@@ -740,21 +740,38 @@ jobs:
 
       - name: cargo fmt --check
         if: ${{ needs.changes.outputs.tested != 'true' }}
-        run: cargo fmt --check
+        run: cargo fmt --all --check
         working-directory: app/src-tauri
 
+      # The feature `testing` of the core holds test helpers: only the dev-dependency of the app
+      # may turn it on. A tree without the core fails too, so a new name cannot hide it.
+      - name: No test helpers in a build of the app
+        working-directory: app/src-tauri
+        run: |
+          set -euo pipefail
+          tree="$(cargo tree --locked -e normal,build -f '{p} {f}')"
+          core="$(grep -F 'notedown-app-core v' <<<"$tree")" || {
+            echo "::error::cargo tree does not show notedown-app-core"
+            exit 1
+          }
+          echo "$core"
+          if grep -Eq '[ ,]testing(,| |$)' <<<"$core"; then
+            echo "::error::a build of the app has the feature testing of notedown-app-core"
+            exit 1
+          fi
+
       - name: cargo clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
         working-directory: app/src-tauri
 
       - name: Compile the tests only (the pull request tested this tree)
         if: ${{ needs.changes.outputs.tested == 'true' }}
-        run: cargo test --locked --no-run
+        run: cargo test --workspace --locked --no-run
         working-directory: app/src-tauri
 
       - name: cargo test
         if: ${{ needs.changes.outputs.tested != 'true' }}
-        run: cargo test --locked
+        run: cargo test --workspace --locked
         working-directory: app/src-tauri
 
   # Static checks of the workflows. actionlint catches expression, type and

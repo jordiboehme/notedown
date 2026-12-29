@@ -1,4 +1,4 @@
-// The library's data as Rust sends it (src-tauri/src/library.rs, serde camelCase). Every event
+// The library's data as Rust sends it (src-tauri/core/src/library.rs, serde camelCase). Every event
 // of the library comes as one `LibraryEvent` on the "library" event; none holds the token.
 
 export type Entry = {
@@ -121,7 +121,7 @@ export type UploadAsk = { ask: "many" | "packages"; text: string };
 export const LIBRARY_EVENT = "library";
 
 /**
- * A note of the pipeline's store (src-tauri/src/notes.rs), as `notes_new` and `notes_all` answer
+ * A note of the pipeline's store (src-tauri/core/src/notes.rs), as `notes_new` and `notes_all` answer
  * it. `changedMs` is the time its store file last changed.
  */
 export type NoteSummary = {
@@ -173,7 +173,7 @@ export const MENU_ERROR_EVENT = "library-menu-error";
 export type NotesChanged = { paths: string[] };
 
 /**
- * A note for the review (src-tauri/src/review.rs), as `note_open(path)` answers it: every page
+ * A note for the review (src-tauri/core/src/review.rs), as `note_open(path)` answers it: every page
  * of the note, with the text of the pipeline's store where it has some. Each page has its
  * `pageId` (the store's page id), its `blocks` (id and text, in order) and its `markdown` (the
  * block texts joined by blank lines). Show the text as text (`white-space: pre-wrap`), never as

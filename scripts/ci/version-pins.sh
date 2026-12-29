@@ -10,8 +10,9 @@
 # - taken by every crate in crates/ with `version.workspace = true`
 # - the version of each of those crates in Cargo.lock
 # - `version` of the Mac app crate in app/src-tauri/Cargo.toml (its own
-#   workspace, not linked to the root) and of notedown-app in
-#   app/src-tauri/Cargo.lock. The app bundle and its updater take it
+#   workspace, not linked to the root) and of its core crate in
+#   app/src-tauri/core/Cargo.toml, and of both in app/src-tauri/Cargo.lock.
+#   The app bundle and its updater take the one of the app crate
 # - `version` in app/package.json, and both places in app/package-lock.json
 #   (the top `version` and `packages[""].version`)
 #
@@ -72,25 +73,34 @@ if [ "$crates" = 0 ]; then
   problem Cargo.toml "no crate found in crates/, so there is nothing to check against $version."
 fi
 
-# The Mac app crate.
-app_manifest="$root/app/src-tauri/Cargo.toml"
-app_version="$(awk '
-  /^\[/ { inside = ($0 ~ /^\[package\][[:space:]]*$/) ; next }
-  inside && /^version[[:space:]]*=/ {
-    sub(/^version[[:space:]]*=[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit
-  }' "$app_manifest")"
-if [ "$app_version" != "$version" ]; then
-  problem app/src-tauri/Cargo.toml "app/src-tauri/Cargo.toml has version '$app_version' but the workspace version is $version."
-fi
-app_name="$(awk '
-  /^\[/ { inside = ($0 ~ /^\[package\][[:space:]]*$/) ; next }
-  inside && /^name[[:space:]]*=/ {
-    sub(/^name[[:space:]]*=[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit
-  }' "$app_manifest")"
-locked="$(lock_version "$root/app/src-tauri/Cargo.lock" "${app_name:-notedown-app}")"
-if [ "$locked" != "$version" ]; then
-  problem app/src-tauri/Cargo.lock "app/src-tauri/Cargo.lock has ${app_name:-notedown-app} at version '$locked' but the workspace version is $version. Run cargo update --workspace in app/src-tauri."
-fi
+# The Mac app crate and its core crate.
+package_field() {
+  # The field $2 of [package] in the manifest $1.
+  awk -v f="$2" '
+    /^\[/ { inside = ($0 ~ /^\[package\][[:space:]]*$/) ; next }
+    inside && $0 ~ "^" f "[[:space:]]*=" {
+      sub(/^[a-z]+[[:space:]]*=[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit
+    }' "$1"
+}
+for rel in app/src-tauri/Cargo.toml app/src-tauri/core/Cargo.toml; do
+  if [ ! -f "$root/$rel" ]; then
+    problem "$rel" "$rel is missing."
+    continue
+  fi
+  app_version="$(package_field "$root/$rel" version)"
+  if [ "$app_version" != "$version" ]; then
+    problem "$rel" "$rel has version '$app_version' but the workspace version is $version."
+  fi
+  app_name="$(package_field "$root/$rel" name)"
+  if [ -z "$app_name" ]; then
+    problem "$rel" "$rel has no package name."
+    continue
+  fi
+  locked="$(lock_version "$root/app/src-tauri/Cargo.lock" "$app_name")"
+  if [ "$locked" != "$version" ]; then
+    problem app/src-tauri/Cargo.lock "app/src-tauri/Cargo.lock has $app_name at version '$locked' but the workspace version is $version. Run cargo update --workspace in app/src-tauri."
+  fi
+done
 
 # The frontend.
 pinned="$(jq -r '.version // ""' "$root/app/package.json")"
@@ -104,4 +114,4 @@ if [ "$top" != "$version" ] || [ "$inner" != "$version" ]; then
 fi
 
 [ "$bad" = "0" ] || exit 1
-echo "version pins: $version (Cargo.toml, $crates crates, Cargo.lock, app/src-tauri, app/package.json, app/package-lock.json)"
+echo "version pins: $version (Cargo.toml, $crates crates, Cargo.lock, app/src-tauri, app/src-tauri/core, app/package.json, app/package-lock.json)"

@@ -1,0 +1,695 @@
+//! The whole app without its UI: [`AppCore::start`] starts and connects the children, the
+//! poller, the library, the notes and the jobs, [`AppCore::stop_for_good`] stops them.
+//!
+//! What happens is told as [`Event`]s. Every source only sends into one channel, which never
+//! blocks, and one thread takes the events from it and calls the UI's [`Sink`]: so the order of
+//! the events stays, and a slow UI holds up neither a child nor a poll.
+//!
+//! No thread and no callback holds the [`AppCore`]. They hold the parts they need, and the
+//! threads that would keep those alive (the parts hold each other's channels) end at the stop.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+
+use crate::config::{SyncCheck, SyncMark};
+use crate::hand::{self, HandEvent, HandJobs};
+use crate::import_job::{self, AppHost, ImportJobs, JobEvent, ServerUse};
+use crate::library::{self, Library, LibraryEvent};
+use crate::login::LoginGate;
+use crate::model::{ModelControl, ModelEvent};
+use crate::notes::{NOTES_EVERY, Notes, NotesChanged};
+use crate::notify::deliver::Deliver;
+use crate::notify::notifier::{self, Notifier, Reads, StopNotifier};
+use crate::notify::store::NotifyStore;
+use crate::page_image;
+use crate::pause_control::{PauseTick, PauseWatch};
+use crate::poller::{Inputs, Poller, RealSources, TICK_EVERY};
+use crate::process::{self, ChildKind, SpawnFn};
+use crate::processes::{Options, Processes, REPROBE_EVERY};
+use crate::rest;
+use crate::review::{self, Review, WeakReview};
+use crate::search::Searches;
+use crate::state::ConfigState;
+use crate::status::Status;
+use crate::supervisor::{ChildState, Clock};
+use crate::token::{TokenStore, token_key};
+
+/// How long a stopped model download may take to end before SIGKILL. A download has nothing
+/// to save: its part file is kept as it is.
+const MODEL_GRACE: Duration = Duration::from_secs(2);
+
+/// How often the core looks whether a timed OCR pause has ended.
+const PAUSE_TICK: Duration = Duration::from_secs(1);
+
+/// Where the core finds and keeps its files.
+pub struct Paths {
+    /// `config.json`, `notify.json` and `seen.json`.
+    pub config_dir: PathBuf,
+    /// The app's own data: the pid files of the children, in `run`.
+    pub data_dir: PathBuf,
+    /// The rendered pages and the shared pictures.
+    pub cache_dir: PathBuf,
+    /// The Downloads folder; without one the library downloads nothing. Nothing reads it
+    /// before the first download.
+    pub downloads: Option<PathBuf>,
+    /// The `notedown` program.
+    pub sidecar: PathBuf,
+}
+
+/// What the core tells the UI. It has no `Debug`: `Hand` holds texts and strokes, which are for
+/// the settings window only and never for a log.
+pub enum Event {
+    /// A new status. Told only when it changed.
+    Status(Box<Status>),
+    /// A child has a new state. The status that follows from it comes after it.
+    Process {
+        kind: ChildKind,
+        state: ChildState,
+    },
+    Library(LibraryEvent),
+    Notes(NotesChanged),
+    Model(ModelEvent),
+    Hand(HandEvent),
+    Job(JobEvent),
+    /// The poller saved the import mark or the check of the first sync in the config.
+    SetupRecord,
+    /// An OCR pause began, got another end or is over: the config says whether one holds. Also
+    /// told once at the start, when a pause that ended while the app was closed is cleared.
+    PauseChanged,
+}
+
+/// Gets every event, one at a time, on a thread of the core. The first ones can come before
+/// [`AppCore::start`] returns. A sink that holds the core (or a part of it) keeps it alive. A
+/// sink that panics loses that event only. Rust prints the message of the panic on stderr, so a
+/// panic in a sink must never hold data of an event: it can be handwriting.
+pub type Sink = Box<dyn Fn(Event) + Send>;
+
+/// What the core needs of the system around it.
+pub struct Outside {
+    /// Shows the notices. Their clicks are the UI's: the core never sees them.
+    pub deliver: Arc<dyn Deliver>,
+    pub tokens: Arc<dyn TokenStore>,
+    /// The time in ms since 1970.
+    pub clock: Clock,
+}
+
+/// The running app without its UI. Dropping it stops it, as
+/// [`stop_for_good`](Self::stop_for_good) does.
+pub struct AppCore {
+    pub config: ConfigState,
+    pub processes: Arc<Processes>,
+    pub poller: Poller,
+    pub library: Library,
+    pub notes: Notes,
+    pub review: Review,
+    pub model: ModelControl,
+    pub hand: HandJobs,
+    pub jobs: ImportJobs,
+    pub searches: Arc<Searches>,
+    pub(crate) gate: LoginGate,
+    pub notify: Arc<NotifyStore>,
+    /// Runs the `notedown` program.
+    pub sidecar: SpawnFn,
+    /// Where that program is, as [`Paths::sidecar`] named it.
+    pub(crate) sidecar_path: PathBuf,
+    /// Where the login of the account is.
+    pub(crate) tokens: Arc<dyn TokenStore>,
+    pub(crate) deliver: Arc<dyn Deliver>,
+    /// To the thread that calls the sink.
+    pub(crate) tell: Sender<Event>,
+    /// Any window is visible, for the thread behind `visibility`.
+    visible: Arc<AtomicBool>,
+    /// The library was visible at the last [`set_visible`](Self::set_visible).
+    library_visible: AtomicBool,
+    visibility: Sender<bool>,
+    notifier: StopNotifier,
+    ending: Arc<Ending>,
+    /// The threads that wait for a [`Nudge`].
+    nudged: [Sender<Nudge>; 2],
+}
+
+impl AppCore {
+    /// Starts everything. Call it only once the app knows that it is the only one that runs (the
+    /// single instance check): it stops the children an earlier run left behind, and those of a
+    /// running app look the same.
+    ///
+    /// It waits for no child, no call and no Keychain read. The error is a thread that the
+    /// system did not give; nothing runs then.
+    pub fn start(paths: Paths, outside: Outside, sink: Sink) -> Result<Arc<AppCore>, String> {
+        let Outside {
+            deliver,
+            tokens,
+            clock,
+        } = outside;
+        let (tell, told) = mpsc::channel::<Event>();
+        let config = ConfigState::load(paths.config_dir.clone());
+        // Before the pipeline first starts with `--markdown-dir`: an account without a
+        // Markdown folder in the app keeps the one the pipeline was set up with.
+        if let Err(why) = config.seed_markdown_dir() {
+            eprintln!("notedown: the Markdown folder was not kept: {why}");
+        }
+        // What the notifications remember; the poller writes the count of each device sync.
+        let notify = Arc::new(NotifyStore::load(&paths.config_dir));
+        let notes = notes_for(&config, paths.config_dir, tell.clone());
+        notes.start_scanning(NOTES_EVERY);
+        let spawn = process::spawn_program(paths.sidecar.clone());
+        let processes = Arc::new(Processes::new(Options {
+            spawn: spawn.clone(),
+            clock: clock.clone(),
+            sidecar: paths.sidecar.clone(),
+            run_dir: paths.data_dir.join("run"),
+            parent: std::process::id(),
+            server_grace: ChildKind::Server.grace(),
+            pipeline_grace: ChildKind::Pipeline.grace(),
+        }));
+        let model = model_control(spawn.clone(), tell.clone());
+        let hand = hand_jobs(spawn.clone(), &config, tell.clone());
+        let poller = poller_for(
+            spawn.clone(),
+            tokens.clone(),
+            &config,
+            &processes,
+            &notify,
+            clock.clone(),
+        );
+        keep_the_setup_record(&poller, &config, &tell);
+        let jobs = import_jobs(spawn.clone(), &config, &processes, &poller, tell.clone());
+        // The files of the shares of the last run (page_image.rs): none runs now.
+        page_image::clear_shares(&paths.cache_dir);
+        let leaving = Arc::new(OnceLock::new());
+        let library = library_for(
+            tokens.clone(),
+            &config,
+            &processes,
+            &notes,
+            leaving.clone(),
+            tell.clone(),
+        );
+        if let Some(downloads) = paths.downloads {
+            library.set_downloads(downloads);
+        }
+        // The review renders pages with the sidecar into the app cache. It holds the library and
+        // the notes index; neither holds it.
+        let review = Review::new(
+            library.clone(),
+            notes.clone(),
+            spawn.clone(),
+            paths.cache_dir,
+            rest::monotonic_clock(),
+            review::CACHE_LIMIT,
+        );
+        // Before the library first binds.
+        let _ = leaving.set(review.downgrade());
+        // Before the first thread that nudges, polls or starts a child. The events of the parts
+        // above wait in the channel until here.
+        tell_the_ui(told, sink)?;
+        let rebind = library_worker(library.clone());
+        library.start_following(library::FOLLOW_EVERY);
+        let again = rebind.clone();
+        processes.on_serve_info(move || {
+            let _ = again.send(Nudge::Again);
+        });
+        let changed = follow_states(&processes, poller.clone(), rebind.clone(), &tell);
+        // The first binding reads the Keychain: on the library's own thread.
+        let _ = rebind.send(Nudge::Again);
+        let notifier = notify_statuses(
+            &poller,
+            &config,
+            &jobs,
+            &notes,
+            notify.clone(),
+            deliver.clone(),
+            clock,
+        );
+        let statuses = tell.clone();
+        poller.on_status(move |status| {
+            let _ = statuses.send(Event::Status(Box::new(status.clone())));
+        });
+        let ending = Arc::new(Ending::default());
+        supervise(Supervised {
+            ending: ending.clone(),
+            config: config.clone(),
+            processes: processes.clone(),
+            server: jobs.server_use(),
+            poller: poller.clone(),
+            tell: tell.clone(),
+        });
+        poll(ending.clone(), poller.clone());
+        let visible = Arc::new(AtomicBool::new(false));
+        let visibility = {
+            let (read, told) = (visible.clone(), poller.clone());
+            visibility_worker(
+                move || read.load(Ordering::SeqCst),
+                move |visible, panel_opened| {
+                    told.set_visible(visible);
+                    if panel_opened {
+                        told.poll_now();
+                    }
+                },
+            )
+        };
+        Ok(Arc::new(AppCore {
+            config,
+            processes,
+            poller,
+            library,
+            notes,
+            review,
+            model,
+            hand,
+            jobs,
+            searches: Arc::default(),
+            gate: LoginGate::default(),
+            notify,
+            sidecar: spawn,
+            sidecar_path: paths.sidecar,
+            tokens,
+            deliver,
+            tell,
+            visible,
+            library_visible: AtomicBool::new(false),
+            visibility,
+            notifier,
+            ending,
+            nudged: [changed, rebind],
+        }))
+    }
+
+    /// Which windows are visible now, and whether the panel just opened (the status is then
+    /// polled at once). It never blocks: the poller is told on a thread of its own, since a poll
+    /// start reads locks the children's supervisors also hold. Call it for one change at a time.
+    ///
+    /// - The poller polls more often while any window is visible.
+    /// - The library follows the server's changes while its window is visible. When it hides, its
+    ///   reviews close and their renders stop.
+    /// - The notes are scanned while the panel or the library is visible.
+    pub fn set_visible(&self, panel: bool, library: bool, settings: bool, panel_opened: bool) {
+        self.visible
+            .store(panel || library || settings, Ordering::SeqCst);
+        let _ = self.visibility.send(panel_opened);
+        let was = self.library_visible.swap(library, Ordering::SeqCst);
+        if library != was {
+            self.library.set_visible(library);
+            if !library {
+                self.review.close_all();
+            }
+        }
+        self.notes.set_visible(panel || library);
+    }
+
+    /// Stops both children, the model download, the handwriting step and the setup's backup or
+    /// import for good, all at once. It returns when they are gone, and waits for no thread and
+    /// no sink. Safe from any thread: a call during another one waits for the children too, a
+    /// later one finds nothing left to stop.
+    ///
+    /// The threads that work by themselves are told to end: the poller's tick, the probe of what
+    /// is outside, the pause watch, the notifier and the two that follow the children. The
+    /// others end only when the core and every handle to its parts are dropped: the one that
+    /// calls the sink (it still tells what comes, such as the last states of the children), the
+    /// one behind [`set_visible`](Self::set_visible), the library's follower and the scanner of
+    /// the notes. While a window is visible, the last two go on with their work.
+    pub fn stop_for_good(&self) {
+        self.poller.stop();
+        self.ending.end();
+        // Quitting the children makes statuses that look like problems: no notice for them.
+        self.notifier.stop();
+        // Kills the running renders; it does not wait.
+        self.review.quit();
+        std::thread::scope(|s| {
+            s.spawn(|| self.model.quit());
+            s.spawn(|| self.hand.quit());
+            // An import that Quit ends does not start the server again.
+            s.spawn(|| self.jobs.quit());
+            self.processes.quit();
+        });
+        // After the last states of the children, which are told as every other.
+        for thread in &self.nudged {
+            let _ = thread.send(Nudge::End);
+        }
+    }
+}
+
+impl Drop for AppCore {
+    fn drop(&mut self) {
+        self.stop_for_good();
+    }
+}
+
+/// Says to the threads that work now and then that the core stops, also in the middle of their
+/// wait.
+#[derive(Default)]
+struct Ending {
+    ended: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Ending {
+    fn end(&self) {
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_all();
+    }
+
+    /// Waits for `time`. True when the core stops: the thread then ends.
+    fn wait(&self, time: Duration) -> bool {
+        let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        *self
+            .changed
+            .wait_timeout_while(ended, time, |ended| !*ended)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    }
+}
+
+/// What a thread that waits for work hears.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nudge {
+    Again,
+    /// The core stops. The thread cannot wait for the end of its channel: it holds what holds
+    /// the senders.
+    End,
+}
+
+/// The one thread that calls the sink. It ends when nobody can send any more: every part of the
+/// core is gone then. A panic in the sink costs the event it came with, never the thread.
+fn tell_the_ui(told: Receiver<Event>, sink: Sink) -> Result<(), String> {
+    std::thread::Builder::new()
+        .spawn(move || {
+            for event in told {
+                // The sink is called again after a panic, with the next event: what it keeps is
+                // its own to keep whole.
+                if catch_unwind(AssertUnwindSafe(|| sink(event))).is_err() {
+                    // Not which one: an event can hold handwriting.
+                    eprintln!("notedown: an event was lost, its handler panicked");
+                }
+            }
+        })
+        .map(drop)
+        .map_err(|e| format!("Notedown could not start a thread: {e}"))
+}
+
+/// The notes index of the account in the config.
+fn notes_for(config: &ConfigState, config_dir: PathBuf, tell: Sender<Event>) -> Notes {
+    let config = config.reader();
+    Notes::new(
+        Arc::new(move || {
+            let config = config.current();
+            (config.data_dir, config.account)
+        }),
+        config_dir,
+        Arc::new(move |changed| {
+            let _ = tell.send(Event::Notes(changed));
+        }),
+    )
+}
+
+fn model_control(spawn: SpawnFn, tell: Sender<Event>) -> ModelControl {
+    ModelControl::new(
+        spawn,
+        MODEL_GRACE,
+        Arc::new(move |event: &ModelEvent| {
+            let _ = tell.send(Event::Model(event.clone()));
+        }),
+    )
+}
+
+fn hand_jobs(spawn: SpawnFn, config: &ConfigState, tell: Sender<Event>) -> HandJobs {
+    let config = config.reader();
+    HandJobs::new(
+        spawn,
+        hand::HAND_GRACE,
+        Arc::new(move || config.current()),
+        Arc::new(move |event: &HandEvent| {
+            let _ = tell.send(Event::Hand(event.clone()));
+        }),
+    )
+}
+
+/// The status poller. It reads the config and the children through handles of their own.
+fn poller_for(
+    spawn: SpawnFn,
+    tokens: Arc<dyn TokenStore>,
+    config: &ConfigState,
+    processes: &Arc<Processes>,
+    notify: &Arc<NotifyStore>,
+    clock: Clock,
+) -> Poller {
+    let (config, processes, notify) = (config.reader(), processes.clone(), notify.clone());
+    Poller::new(
+        Arc::new(RealSources::new(spawn)),
+        tokens,
+        Arc::new(move || Inputs {
+            config: config.current(),
+            config_reset: config.was_reset(),
+            processes: processes.states(),
+            serve_info: processes.serve_info(),
+            notify: notify.clone(),
+        }),
+        clock,
+    )
+}
+
+/// The import mark and the check of the first sync that the poller finds go into the config.
+/// Both are saved and told on the poll's thread, before the status with that answer goes out.
+fn keep_the_setup_record(poller: &Poller, config: &ConfigState, tell: &Sender<Event>) {
+    let (marking, told) = (config.clone(), tell.clone());
+    poller.on_sync_mark(move |mark| keep_mark(&marking, &told, mark));
+    let (checking, told) = (config.clone(), tell.clone());
+    poller.on_sync_checked(move |key, check| keep_check(&checking, &told, &key, check));
+}
+
+fn keep_mark(config: &ConfigState, tell: &Sender<Event>, mark: SyncMark) {
+    match config.take_sync_mark(mark) {
+        Ok(true) => {
+            let _ = tell.send(Event::SetupRecord);
+        }
+        Ok(false) => {}
+        Err(why) => eprintln!("notedown: the import mark was not saved: {why}"),
+    }
+}
+
+fn keep_check(config: &ConfigState, tell: &Sender<Event>, key: &str, check: SyncCheck) {
+    match config.set_sync_checked(key, check) {
+        Ok(true) => {
+            let _ = tell.send(Event::SetupRecord);
+        }
+        Ok(false) => {}
+        Err(why) => eprintln!("notedown: the first sync check was not saved: {why}"),
+    }
+}
+
+/// The backup and the imports of the setup.
+fn import_jobs(
+    spawn: SpawnFn,
+    config: &ConfigState,
+    processes: &Arc<Processes>,
+    poller: &Poller,
+    tell: Sender<Event>,
+) -> ImportJobs {
+    ImportJobs::new(
+        spawn,
+        import_job::JOB_GRACE,
+        Arc::new(move |event: &JobEvent| {
+            let _ = tell.send(Event::Job(event.clone()));
+        }),
+        Arc::new(AppHost {
+            config: config.clone(),
+            processes: processes.clone(),
+            poller: poller.clone(),
+        }),
+    )
+}
+
+/// The library of the account in the config. It reads the config and the server's start lines
+/// through handles of their own. Each binding (the start, a login, a log out, a new place) also
+/// wakes a scan of the notes, so a new account gets its baseline at its login. Another account
+/// (a login, a log out, another server) closes the review `leaving` before it is told: the
+/// window shows another place, and no render of the old one runs on, however slow the UI is.
+fn library_for(
+    tokens: Arc<dyn TokenStore>,
+    config: &ConfigState,
+    processes: &Arc<Processes>,
+    notes: &Notes,
+    // The review holds the library: held here, neither would ever end.
+    leaving: Arc<OnceLock<WeakReview>>,
+    tell: Sender<Event>,
+) -> Library {
+    let (config, processes, notes) = (config.reader(), processes.clone(), notes.clone());
+    Library::new(
+        tokens,
+        Arc::new(move || (config.current(), processes.serve_info())),
+        Arc::new(move |event| {
+            // A wake of the scanner's thread: it does not block either.
+            if matches!(event, LibraryEvent::Relist { .. }) {
+                notes.wake();
+            }
+            // It waits for no call and no render, and never takes the library's locks.
+            if let LibraryEvent::Relist { leave: true } = &event
+                && let Some(review) = leaving.get()
+            {
+                review.close_all();
+            }
+            let _ = tell.send(Event::Library(event));
+        }),
+    )
+}
+
+/// The thread that binds the library again when the server's address may have changed (a new
+/// start line, a new state of the server) and once at start. A send never blocks; sends that
+/// pile up while it binds make one binding.
+fn library_worker(library: Library) -> Sender<Nudge> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        while rx.recv() == Ok(Nudge::Again) {
+            if rx.try_iter().any(|nudge| nudge == Nudge::End) {
+                return;
+            }
+            library.refresh();
+        }
+    });
+    tx
+}
+
+/// Tells every state change of the children, then makes the status again and tells the library,
+/// whose address may have changed with the server. The supervisors' listeners only send, which
+/// never blocks; the thread of the sender this answers does the rest.
+fn follow_states(
+    processes: &Processes,
+    poller: Poller,
+    rebind: Sender<Nudge>,
+    tell: &Sender<Event>,
+) -> Sender<Nudge> {
+    let (tx, rx) = mpsc::channel();
+    for sup in [processes.server(), processes.pipeline()] {
+        let (tell, tx) = (tell.clone(), tx.clone());
+        let kind = sup.kind();
+        sup.on_change(move |state| {
+            // First: the status that follows from it comes after it.
+            let _ = tell.send(Event::Process {
+                kind,
+                state: state.clone(),
+            });
+            let _ = tx.send(Nudge::Again);
+        });
+    }
+    std::thread::spawn(move || {
+        while rx.recv() == Ok(Nudge::Again) {
+            poller.refresh();
+            let _ = rebind.send(Nudge::Again);
+        }
+    });
+    tx
+}
+
+/// The notifier thread: the poller's listener only puts each status into its channel.
+fn notify_statuses(
+    poller: &Poller,
+    config: &ConfigState,
+    jobs: &ImportJobs,
+    notes: &Notes,
+    notify: Arc<NotifyStore>,
+    deliver: Arc<dyn Deliver>,
+    clock: Clock,
+) -> StopNotifier {
+    let (read, jobs, notes) = (config.reader(), jobs.clone(), notes.clone());
+    let reads = Reads {
+        config: Box::new(move || read.current()),
+        holds_server: Box::new(move || jobs.holds_server()),
+        notes_newer_than: Box::new(move |seq| notes.notes_newer_than(seq)),
+        now_ms: Box::new(move || clock()),
+    };
+    let (tx, rx) = mpsc::channel();
+    let (notifier, stop) = Notifier::new(notify, deliver, reads, tx.clone());
+    let login = config.reader();
+    poller.on_status(notifier::listener(tx, move || token_key(&login.current())));
+    std::thread::spawn(move || notifier.run(rx));
+    stop
+}
+
+/// What the threads of [`supervise`] work with.
+#[derive(Clone)]
+struct Supervised {
+    ending: Arc<Ending>,
+    config: ConfigState,
+    processes: Arc<Processes>,
+    server: ServerUse,
+    poller: Poller,
+    tell: Sender<Event>,
+}
+
+/// Starts the children as the config asks, then probes what is `Outside` every 30 s. A pause
+/// whose end came while the app was closed is cleared first.
+fn supervise(with: Supervised) {
+    std::thread::spawn(move || {
+        let (config, processes) = (&with.config, &with.processes);
+        // The watch starts after this clear: a failure is told here once, not again by it.
+        let watch = match config.clear_expired_pause(processes.now_ms()) {
+            Ok(_) => PauseWatch::default(),
+            Err(e) => {
+                eprintln!("notedown: the ended OCR pause was not cleared: {e}");
+                PauseWatch::after_failed_clear(config.current().ocr_pause)
+            }
+        };
+        watch_the_pause(with.clone(), watch);
+        let _ = with.tell.send(Event::PauseChanged);
+        processes.start_with(|| config.current());
+        while !with.ending.wait(REPROBE_EVERY) {
+            processes.reprobe_with(|| config.current());
+        }
+    });
+}
+
+/// Ends a timed OCR pause at its time: clears it and starts the pipeline, as Resume does. A
+/// clear that cannot be saved still starts the pipeline, and is told once.
+fn watch_the_pause(with: Supervised, mut watch: PauseWatch) {
+    std::thread::spawn(move || {
+        while !with.ending.wait(PAUSE_TICK) {
+            let now = with.processes.now_ms();
+            match watch.tick(&with.config, &with.processes, &with.server, now) {
+                PauseTick::Holds => continue,
+                PauseTick::Ended => {}
+                PauseTick::EndedNotSaved(why) => {
+                    eprintln!("notedown: the ended OCR pause was not cleared: {why}");
+                }
+            }
+            let _ = with.tell.send(Event::PauseChanged);
+            with.poller.poll_now();
+        }
+    });
+}
+
+/// Ticks the poller once a second: it starts the polls that are due and makes the status
+/// again (the dot for a server that does not answer depends on the time).
+fn poll(ending: Arc<Ending>, poller: Poller) {
+    std::thread::spawn(move || {
+        loop {
+            poller.tick();
+            if ending.wait(TICK_EVERY) {
+                return;
+            }
+        }
+    });
+}
+
+/// One thread tells the poller what is visible, in order, and reads the visibility when it
+/// does so, not when it was asked: a fast show and hide ends on the hidden cadence.
+/// `read` says whether anything is visible; `apply(visible, panel_opened)` tells the poller.
+/// A send of `true` means the panel opened (poll at once).
+fn visibility_worker(
+    read: impl Fn() -> bool + Send + 'static,
+    apply: impl Fn(bool, bool) + Send + 'static,
+) -> Sender<bool> {
+    let (tx, rx) = mpsc::channel::<bool>();
+    std::thread::spawn(move || {
+        for panel_opened in rx {
+            apply(read(), panel_opened);
+        }
+    });
+    tx
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

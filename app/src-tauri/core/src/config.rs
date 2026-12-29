@@ -242,23 +242,45 @@ impl AppConfig {
 }
 
 impl AppConfig {
-    /// Gives the logged-in account the Markdown folder the pipeline's own config names for
-    /// it, when the app has none for it yet ([`pipeline_markdown_dir`]). Answers whether it
-    /// added one. Without one the account keeps [`default_markdown_dir`] and nothing is added.
-    pub fn seed_markdown_dir(&mut self) -> bool {
-        let Some(slug) = self.account_slug() else {
-            return false;
-        };
+    /// The Markdown folder the pipeline's own config names for the logged-in account, when the
+    /// app has none for it yet ([`pipeline_markdown_dir`]). It reads a file in the data folder,
+    /// which can take long: not under a lock. [`plant`](Self::plant) adds it.
+    pub fn markdown_seed(&self) -> Option<MarkdownSeed> {
+        let slug = self.account_slug()?;
         if self.markdown_dirs.contains_key(slug) {
-            return false;
+            return None;
         }
-        let Some(dir) = pipeline_markdown_dir(&self.data_dir, slug) else {
-            return false;
-        };
-        let slug = slug.to_owned();
-        self.markdown_dirs.insert(slug, dir);
-        true
+        Some(MarkdownSeed {
+            slug: slug.to_owned(),
+            data_dir: self.data_dir.clone(),
+            dir: pipeline_markdown_dir(&self.data_dir, slug)?,
+        })
     }
+
+    /// Adds the folder of `seed` when the account and the data folder are still those it was read
+    /// for, and the app still has none. Answers whether it did. Without one the account keeps
+    /// [`default_markdown_dir`].
+    pub fn plant(&mut self, seed: MarkdownSeed) -> bool {
+        let fits = self.account_slug() == Some(seed.slug.as_str())
+            && self.data_dir == seed.data_dir
+            && !self.markdown_dirs.contains_key(&seed.slug);
+        if fits {
+            self.markdown_dirs.insert(seed.slug, seed.dir);
+        }
+        fits
+    }
+
+    #[cfg(test)]
+    fn seed_markdown_dir(&mut self) -> bool {
+        self.markdown_seed().is_some_and(|seed| self.plant(seed))
+    }
+}
+
+/// What [`AppConfig::markdown_seed`] found, and for whom.
+pub struct MarkdownSeed {
+    slug: String,
+    data_dir: PathBuf,
+    dir: PathBuf,
 }
 
 /// The `[pipeline]` table of the file the pipeline reads, as far as the app needs it. Other

@@ -248,13 +248,13 @@ impl ConfigState {
             return Err(NEEDS_ADDRESS.to_owned());
         }
         let data_dir = data_dir.map(|d| expand_home(&d)).transpose()?;
-        self.try_update(|c| {
+        let change = |c: &mut AppConfig| {
             let before = (c.mode, c.server_url.clone(), c.data_dir.clone());
             c.mode = mode;
-            if let Some(dir) = data_dir {
-                c.data_dir = dir;
+            if let Some(dir) = &data_dir {
+                c.data_dir.clone_from(dir);
             }
-            c.server_url = server_url;
+            c.server_url.clone_from(&server_url);
             let new_server = before.0 != c.mode
                 || before.1 != c.server_url
                 || (c.mode == Mode::Local && before.2 != c.data_dir);
@@ -266,9 +266,17 @@ impl ConfigState {
             if before.0 != Mode::Local && c.mode == Mode::Local && !c.setup.autostart_offered {
                 c.setup.autostart_offered = true;
             }
-            // A kept account without a Markdown folder in the app gets the pipeline's, before
-            // the children start again with `--markdown-dir`.
-            c.seed_markdown_dir();
+        };
+        // A kept account without a Markdown folder in the app gets the pipeline's, before the
+        // children start again with `--markdown-dir`. Read before the lock.
+        let mut there = self.current();
+        change(&mut there);
+        let seed = there.markdown_seed();
+        self.try_update(|c| {
+            change(c);
+            if let Some(seed) = seed {
+                c.plant(seed);
+            }
             Ok::<(), std::convert::Infallible>(())
         })
         .map_err(|e| match e {
@@ -297,18 +305,16 @@ impl ConfigState {
     }
 
     /// Gives the logged-in account the Markdown folder of the pipeline's own config when the
-    /// app has none for it yet ([`AppConfig::seed_markdown_dir`]), and saves it. Runs before
+    /// app has none for it yet ([`AppConfig::markdown_seed`]), and saves it. Runs before
     /// the pipeline starts with `--markdown-dir` (at the start of the app and at a login), so
     /// the flag never replaces a folder the user set up for the pipeline. Nothing is saved
-    /// when there is nothing to add.
+    /// when there is nothing to add. It reads the data folder without a lock, so one that
+    /// hangs holds nobody else.
     pub fn seed_markdown_dir(&self) -> Result<AppConfig, String> {
-        match self.try_update(|c| {
-            if c.seed_markdown_dir() {
-                Ok(())
-            } else {
-                Err(())
-            }
-        }) {
+        let Some(seed) = self.current().markdown_seed() else {
+            return Ok(self.current());
+        };
+        match self.try_update(|c| c.plant(seed).then_some(()).ok_or(())) {
             Ok((_, next)) => Ok(next),
             Err(TryUpdateError::Refused(())) => Ok(self.current()),
             Err(TryUpdateError::NotSaved(why)) => Err(why),
@@ -322,9 +328,18 @@ impl ConfigState {
     /// that reaches into the data folder through a link, which the pipeline would take.
     pub fn set_markdown_dir(&self, dir: PathBuf) -> Result<AppConfig, String> {
         let dir = without_dots(&expand_home(&dir)?);
+        // It looks at the folders for links, so before the lock.
+        let data = self.current().data_dir;
+        let in_data = inside(&dir, &without_dots(&data));
         self.try_update(|c| {
             let slug = c.account_slug().ok_or(NEEDS_ACCOUNT)?.to_owned();
-            if inside(&dir, &without_dots(&c.data_dir)) {
+            // Again only when the data folder changed meanwhile.
+            let in_data = if c.data_dir == data {
+                in_data
+            } else {
+                inside(&dir, &without_dots(&c.data_dir))
+            };
+            if in_data {
                 return Err(OUTSIDE_DATA);
             }
             c.markdown_dirs.insert(slug, dir);
@@ -422,10 +437,15 @@ impl ConfigState {
 
     /// Whether this is the first start that opens Settings at Setup: no mode yet and Setup
     /// not shown before. Answers true once; `setupShown` is saved with it. An error means it
-    /// was due but the save failed.
+    /// was due but the save failed. When it is not due it waits for no other change: the thread
+    /// of the UI asks at every start.
     pub fn take_first_start(&self) -> Result<bool, String> {
+        let due = |c: &AppConfig| c.mode == Mode::NotSet && !c.setup.setup_shown;
+        if !due(&self.current()) {
+            return Ok(false);
+        }
         match self.try_update(|c| {
-            if c.mode != Mode::NotSet || c.setup.setup_shown {
+            if !due(c) {
                 return Err(());
             }
             c.setup.setup_shown = true;
@@ -893,6 +913,67 @@ mod tests {
             state.current().markdown_dir(),
             Some(PathBuf::from("/chosen/md"))
         );
+    }
+
+    /// `server.toml` is a pipe: who reads it waits until the test writes it.
+    #[test]
+    fn a_data_folder_that_hangs_holds_no_other_change() {
+        type Work = fn(&ConfigState, &Path);
+        let works: [(&str, Work); 2] = [
+            ("the start", |state, _| {
+                state.seed_markdown_dir().unwrap();
+            }),
+            ("a new place", |state, data| {
+                let to = Some(data.to_owned());
+                state.set_mode(Mode::Local, to, None).unwrap();
+            }),
+        ];
+        for (what, work) in works {
+            for same_account in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let data = dir.path().join("data");
+                std::fs::create_dir_all(&data).unwrap();
+                let pipe = data.join("server.toml");
+                let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+                assert!(made.unwrap().success());
+                let mut config = AppConfig {
+                    mode: Mode::Local,
+                    data_dir: data.clone(),
+                    account: Some("jordi".to_owned()),
+                    ..AppConfig::default()
+                };
+                config.markdown_dirs.clear();
+                config::save(dir.path(), &config).unwrap();
+                let state = ConfigState::load(dir.path().to_owned());
+
+                let (worker, folder) = (state.clone(), data.clone());
+                let working = std::thread::spawn(move || work(&worker, &folder));
+                // It returns once somebody reads the pipe.
+                let mut file = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+                let (done, told) = std::sync::mpsc::channel();
+                let other = state.clone();
+                std::thread::spawn(move || {
+                    if !same_account {
+                        let ann = |c: &mut AppConfig| c.account = Some("ann".to_owned());
+                        other.update(ann).unwrap();
+                    }
+                    other.set_start_view(StartView::Columns).unwrap();
+                    let _ = done.send(());
+                });
+                let changed = told.recv_timeout(std::time::Duration::from_secs(5));
+                let text = "[pipeline.markdown_dirs]\njordi = \"/notes/md\"\nann = \"/ann\"\n";
+                std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+                drop(file);
+                working.join().unwrap();
+                assert!(changed.is_ok(), "{what} holds the other change");
+                let now = state.current();
+                assert_eq!(now.start_view, StartView::Columns);
+                // What was read for an account that is gone is not kept.
+                let kept = now.markdown_dirs.contains_key("jordi");
+                assert_eq!(kept, same_account, "{what}");
+                assert!(!now.markdown_dirs.contains_key("ann"), "{what}");
+            }
+        }
     }
 
     #[test]

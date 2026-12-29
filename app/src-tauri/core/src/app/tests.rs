@@ -289,6 +289,10 @@ fn a_data_folder_that_hangs_does_not_hold_the_start() {
         })
     };
     let started = rig.start(&config);
+    // The thread that starts the children is at the file by now.
+    std::thread::sleep(Duration::from_millis(300));
+    // The app asks this on the thread of the UI right after the start.
+    assert!(!started.core.take_first_start());
     let took = start.elapsed();
     release.join().unwrap();
     drop(started);

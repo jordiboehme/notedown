@@ -264,6 +264,9 @@ pub fn log_in(
     store
         .set(&key, &Token::new(answer.token))
         .map_err(|e| LoginError::Keychain(e.0))?;
+    // The folder the pipeline was set up with, before the pipeline starts again with the account's
+    // `--markdown-dir`. Read before the lock: the data folder can be slow.
+    let seed = next.markdown_seed();
     // Checked under the config's lock: the server must still be the one logged in to (in
     // Local mode the folder is the server, though the key leaves it out), and the key the one
     // of the config, or Log out could never find the token.
@@ -277,9 +280,9 @@ pub fn log_in(
         }
         c.account = Some(answer.slug.clone());
         c.email = Some(email.to_owned());
-        // The folder the pipeline was set up with, before the pipeline starts again with the
-        // account's `--markdown-dir`.
-        c.seed_markdown_dir();
+        if let Some(seed) = seed {
+            c.plant(seed);
+        }
         Ok(())
     });
     let (replaced, saved) = match saved {

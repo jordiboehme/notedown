@@ -134,8 +134,8 @@ impl AppCore {
     /// single instance check): it stops the children an earlier run left behind, and those of a
     /// running app look the same.
     ///
-    /// It waits for no child, no call, no Keychain read and no look at the data folder. The error is a thread that the
-    /// system did not give; nothing runs then.
+    /// It waits for no child, no call, no Keychain read and no look at the data folder. The
+    /// error is a thread that the system did not give; nothing runs then.
     pub fn start(paths: Paths, outside: Outside, sink: Sink) -> Result<Arc<AppCore>, String> {
         let Outside {
             deliver,

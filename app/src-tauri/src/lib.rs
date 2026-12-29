@@ -11,9 +11,8 @@ pub mod windows;
 /// Everything that is not UI, under the names the modules here use (`crate::status::...`).
 pub use notedown_app_core::{
     config, hand, identifier, import_job, library, links, login, menu_model, model, notes, notify,
-    page_image, pause, pause_control, pidfile, place, poller, probe, process, processes, quit,
-    rest, review, save_markdown, search, serve_info, setup, state, status, supervisor, token,
-    transfer, update,
+    page_image, pause, pause_control, place, poller, process, processes, quit, rest, review,
+    save_markdown, search, setup, state, status, supervisor, token, update,
 };
 
 use std::sync::{Arc, mpsc};

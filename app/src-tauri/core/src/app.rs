@@ -109,7 +109,9 @@ pub struct AppCore {
     pub jobs: ImportJobs,
     pub searches: Arc<Searches>,
     pub(crate) gate: LoginGate,
-    pub notify: Arc<NotifyStore>,
+    /// Only the notifier and the poller use it.
+    #[cfg(test)]
+    pub(crate) notify: Arc<NotifyStore>,
     /// Runs the `notedown` program.
     pub sidecar: SpawnFn,
     /// Where that program is, as [`Paths::sidecar`] named it.
@@ -273,6 +275,7 @@ impl AppCore {
             jobs,
             searches: Arc::default(),
             gate: LoginGate::default(),
+            #[cfg(test)]
             notify,
             sidecar: spawn,
             sidecar_path: paths.sidecar,

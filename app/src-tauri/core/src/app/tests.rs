@@ -152,15 +152,16 @@ impl Rig {
 
     /// A core that only a wake gets to work, once its start is over: the clock stands still, so
     /// no poll gets due by itself, and no time ends the sleep of the poller. The start is over
-    /// when the poller followed the `changes` of the children's states and sleeps.
+    /// when the poller made the first status, followed the `changes` of the children's states and
+    /// sleeps.
     pub(crate) fn start_asleep(&self, config: &AppConfig, changes: usize) -> Started {
         let now = system_clock()();
         let started = self.start_on(config, Arc::new(move || now));
         let poller = &started.core.poller;
         poller.only_wakes();
         assert!(
-            wait_until(|| poller.refreshed() == changes && poller.asleep()),
-            "the start does not end, {} changes",
+            wait_until(|| poller.refreshed() == 1 + changes && poller.asleep()),
+            "the start does not end, {} times",
             poller.refreshed()
         );
         started
@@ -233,6 +234,23 @@ fn a_new_mac_starts_without_children_and_tells_a_status() {
     assert_eq!(core.processes.pipeline().state(), ChildState::Stopped);
     core.stop_for_good();
     assert_eq!(rig.children_called(), Vec::<String>::new());
+}
+
+/// A UI has something to show from its first event on, whatever comes first of the rest.
+#[test]
+fn the_first_event_is_the_status() {
+    for mode in [Mode::NotSet, Mode::Local, Mode::Remote] {
+        // The other threads of the start can be fast or slow.
+        for round in 0..5 {
+            let rig = Rig::new();
+            let started = rig.start(&rig.config(mode));
+            let first = started.told.recv_timeout(HANG_GUARD).expect("no event");
+            let Event::Status(status) = first else {
+                panic!("{mode:?}, round {round}: another event came first");
+            };
+            assert_eq!(status.setup.mode, mode);
+        }
+    }
 }
 
 #[test]

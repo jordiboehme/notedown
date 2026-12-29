@@ -61,7 +61,7 @@ pub struct Paths {
 /// What the core tells the UI. It has no `Debug`: `Hand` holds texts and strokes, which are for
 /// the settings window only and never for a log.
 pub enum Event {
-    /// A new status. Told only when it changed.
+    /// A new status. Told only when it changed. The very first event is one.
     Status(Box<Status>),
     /// A child has a new state. The status that follows from it comes after it.
     Process {
@@ -207,6 +207,21 @@ impl AppCore {
         // Before the first thread that nudges, polls or starts a child. The events of the parts
         // above wait in the channel until here.
         tell_the_ui(told, sink)?;
+        let notifier = notify_statuses(
+            &poller,
+            &config,
+            &jobs,
+            &notes,
+            notify.clone(),
+            deliver.clone(),
+            clock,
+        );
+        let statuses = tell.clone();
+        poller.on_status(move |status| {
+            let _ = statuses.send(Event::Status(Box::new(status.clone())));
+        });
+        // The first event is the status: nothing above tells anything yet.
+        poller.refresh();
         let rebind = library_worker(library.clone());
         library.start_following(library::FOLLOW_EVERY);
         let again = rebind.clone();
@@ -221,19 +236,6 @@ impl AppCore {
         let changed = follow_states(&processes, poller.clone(), rebind.clone(), &tell);
         // The first binding reads the Keychain: on the library's own thread.
         let _ = rebind.send(Nudge::Again);
-        let notifier = notify_statuses(
-            &poller,
-            &config,
-            &jobs,
-            &notes,
-            notify.clone(),
-            deliver.clone(),
-            clock,
-        );
-        let statuses = tell.clone();
-        poller.on_status(move |status| {
-            let _ = statuses.send(Event::Status(Box::new(status.clone())));
-        });
         let ending = Arc::new(Ending::default());
         // A pause that is set, moved or ended changes what the watch waits for, and a child that
         // finds another Notedown gives the look outside something to do.

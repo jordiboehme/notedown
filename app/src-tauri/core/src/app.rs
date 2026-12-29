@@ -8,10 +8,11 @@
 //! No thread and no callback holds the [`AppCore`]. They hold the parts they need, and the
 //! threads that would keep those alive (the parts hold each other's channels) end at the stop.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use crate::config::{SyncCheck, SyncMark};
@@ -30,7 +31,7 @@ use crate::poller::{Inputs, Poller, RealSources, TICK_EVERY};
 use crate::process::{self, ChildKind, SpawnFn};
 use crate::processes::{Options, Processes, REPROBE_EVERY};
 use crate::rest;
-use crate::review::{self, Review};
+use crate::review::{self, Review, WeakReview};
 use crate::search::Searches;
 use crate::state::ConfigState;
 use crate::status::Status;
@@ -82,7 +83,8 @@ pub enum Event {
 }
 
 /// Gets every event, one at a time, on a thread of the core. The first ones can come before
-/// [`AppCore::start`] returns. A sink that holds the core (or a part of it) keeps it alive.
+/// [`AppCore::start`] returns. A sink that holds the core (or a part of it) keeps it alive. A
+/// sink that panics loses that event only.
 pub type Sink = Box<dyn Fn(Event) + Send>;
 
 /// What the core needs of the system around it.
@@ -170,7 +172,15 @@ impl AppCore {
         let jobs = import_jobs(spawn.clone(), &config, &processes, &poller, tell.clone());
         // The files of the shares of the last run (page_image.rs): none runs now.
         page_image::clear_shares(&paths.cache_dir);
-        let library = library_for(tokens, &config, &processes, &notes, tell.clone());
+        let leaving = Arc::new(OnceLock::new());
+        let library = library_for(
+            tokens,
+            &config,
+            &processes,
+            &notes,
+            leaving.clone(),
+            tell.clone(),
+        );
         if let Some(downloads) = paths.downloads {
             library.set_downloads(downloads);
         }
@@ -184,9 +194,11 @@ impl AppCore {
             rest::monotonic_clock(),
             review::CACHE_LIMIT,
         );
+        // Before the library first binds.
+        let _ = leaving.set(review.downgrade());
         // Before the first thread that nudges, polls or starts a child. The events of the parts
         // above wait in the channel until here.
-        tell_the_ui(told, &review, sink)?;
+        tell_the_ui(told, sink)?;
         let rebind = library_worker(library.clone());
         library.start_following(library::FOLLOW_EVERY);
         let again = rebind.clone();
@@ -278,9 +290,16 @@ impl AppCore {
     }
 
     /// Stops both children, the model download, the handwriting step and the setup's backup or
-    /// import for good, all at once, and ends the core's threads. It returns when the children
-    /// are gone, and waits for no thread and no sink. Safe from any thread: a call during
-    /// another one waits for the children too, a later one finds nothing left to stop.
+    /// import for good, all at once. It returns when they are gone, and waits for no thread and
+    /// no sink. Safe from any thread: a call during another one waits for the children too, a
+    /// later one finds nothing left to stop.
+    ///
+    /// The threads that work by themselves are told to end: the poller's tick, the probe of what
+    /// is outside, the pause watch, the notifier and the two that follow the children. The
+    /// others end only when the core and every handle to its parts are dropped: the one that
+    /// calls the sink (it still tells what comes, such as the last states of the children), the
+    /// one behind [`set_visible`](Self::set_visible), the library's follower and the scanner of
+    /// the notes. While a window is visible, the last two go on with their work.
     pub fn stop_for_good(&self) {
         self.poller.stop();
         self.ending.end();
@@ -343,19 +362,17 @@ enum Nudge {
 }
 
 /// The one thread that calls the sink. It ends when nobody can send any more: every part of the
-/// core is gone then.
-fn tell_the_ui(told: Receiver<Event>, review: &Review, sink: Sink) -> Result<(), String> {
-    // The review holds the library, whose events come here: held, it would never end.
-    let review = review.downgrade();
+/// core is gone then. A panic in the sink costs the event it came with, never the thread.
+fn tell_the_ui(told: Receiver<Event>, sink: Sink) -> Result<(), String> {
     std::thread::Builder::new()
         .spawn(move || {
             for event in told {
-                // Another account (a login, a log out, another server) leaves the review: the
-                // window shows another place, and no render of the old one runs on.
-                if let Event::Library(LibraryEvent::Relist { leave: true }) = &event {
-                    review.close_all();
+                // The sink is called again after a panic, with the next event: what it keeps is
+                // its own to keep whole.
+                if catch_unwind(AssertUnwindSafe(|| sink(event))).is_err() {
+                    // Not which one: an event can hold handwriting.
+                    eprintln!("notedown: an event was lost, its handler panicked");
                 }
-                sink(event);
             }
         })
         .map(drop)
@@ -476,12 +493,16 @@ fn import_jobs(
 
 /// The library of the account in the config. It reads the config and the server's start lines
 /// through handles of their own. Each binding (the start, a login, a log out, a new place) also
-/// wakes a scan of the notes, so a new account gets its baseline at its login.
+/// wakes a scan of the notes, so a new account gets its baseline at its login. Another account
+/// (a login, a log out, another server) closes the review `leaving` before it is told: the
+/// window shows another place, and no render of the old one runs on, however slow the UI is.
 fn library_for(
     tokens: Arc<dyn TokenStore>,
     config: &ConfigState,
     processes: &Arc<Processes>,
     notes: &Notes,
+    // The review holds the library: held here, neither would ever end.
+    leaving: Arc<OnceLock<WeakReview>>,
     tell: Sender<Event>,
 ) -> Library {
     let (config, processes, notes) = (config.reader(), processes.clone(), notes.clone());
@@ -492,6 +513,12 @@ fn library_for(
             // A wake of the scanner's thread: it does not block either.
             if matches!(event, LibraryEvent::Relist { .. }) {
                 notes.wake();
+            }
+            // It waits for no call and no render, and never takes the library's locks.
+            if let LibraryEvent::Relist { leave: true } = &event
+                && let Some(review) = leaving.get()
+            {
+                review.close_all();
             }
             let _ = tell.send(Event::Library(event));
         }),

@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::sync::mpsc::Receiver;
 
 use notedown_app_core::app::{Event, Sink};
-use serde_json::{Value, json};
+use serde_json::{Value, to_value};
 use tauri::{AppHandle, Emitter};
 
 use crate::import_job::{
@@ -30,7 +30,8 @@ pub const STATUS_EVENT: &str = "status";
 /// of `managed`. Meanwhile the events wait in the core's channel; nobody waits for the sink.
 pub fn sink(app: AppHandle, managed: Receiver<()>) -> Sink {
     let icon = Cell::new(TrayIconKind::Normal);
-    once_managed(managed, move |event| {
+    let wait = move || until_managed(&managed);
+    once_managed(wait, move |event| {
         if let Event::Status(status) = &event {
             let kind = tray_icon_for(&status.attention);
             if kind != icon.replace(kind) {
@@ -41,21 +42,33 @@ pub fn sink(app: AppHandle, managed: Receiver<()>) -> Sink {
     })
 }
 
-/// `handle` for every event, the first one not before the sender of `managed` is dropped (a
-/// setup that failed drops it too).
-fn once_managed(managed: Receiver<()>, handle: impl Fn(Event) + Send + 'static) -> Sink {
+/// Returns when the sender of `managed` is dropped (a setup that failed drops it too), at once
+/// from then on. Nothing is ever sent.
+fn until_managed(managed: &Receiver<()>) {
+    let _ = managed.recv();
+}
+
+/// `handle` for every event, each one after `wait` ([`until_managed`]).
+fn once_managed(wait: impl Fn() + Send + 'static, handle: impl Fn(Event) + Send + 'static) -> Sink {
     Box::new(move |event| {
-        // An error at once as soon as the sender is gone. Nothing is ever sent.
-        let _ = managed.recv();
+        wait();
         handle(event);
     })
 }
 
 /// Sends `event` to its windows, or builds the tray menu again.
 fn emit(app: &AppHandle, event: &Event) {
-    let Some((windows, name, payload)) = route(event) else {
-        tray::set_menu(app);
-        return;
+    let (windows, name, payload) = match route(event) {
+        Ok(Some(routed)) => routed,
+        Ok(None) => {
+            tray::set_menu(app);
+            return;
+        }
+        Err(_) => {
+            // Not why: the error can name a part of the event, which can be handwriting.
+            eprintln!("notedown: an event was lost, it could not be written as JSON");
+            return;
+        }
     };
     if windows == WindowKind::ALL {
         let _ = app.emit(name, payload);
@@ -66,51 +79,66 @@ fn emit(app: &AppHandle, event: &Event) {
     }
 }
 
+/// The windows of an event, its name there and what it carries.
+type Routed = (Vec<WindowKind>, &'static str, Value);
+
 /// The windows that get `event`, its name there and what it carries; `None` for
 /// [`Event::PauseChanged`], which only the tray menu follows. The handwriting goes to the
 /// settings window alone: its events hold texts and strokes.
-fn route(event: &Event) -> Option<(Vec<WindowKind>, &'static str, Value)> {
+fn route(event: &Event) -> serde_json::Result<Option<Routed>> {
     let all = || WindowKind::ALL.to_vec();
-    Some(match event {
-        Event::Status(status) => (all(), STATUS_EVENT, json!(status)),
+    Ok(Some(match event {
+        Event::Status(status) => (all(), STATUS_EVENT, to_value(status)?),
         Event::Process { kind, state } => (
             all(),
             PROCESS_STATE_EVENT,
-            json!({ "kind": kind.name(), "state": state }),
+            object([
+                ("kind", to_value(kind.name())?),
+                ("state", to_value(state)?),
+            ]),
         ),
-        Event::Library(event) => (vec![WindowKind::Library], LIBRARY_EVENT, json!(event)),
+        Event::Library(event) => (vec![WindowKind::Library], LIBRARY_EVENT, to_value(event)?),
         Event::Notes(changed) => (
             vec![WindowKind::Panel, WindowKind::Library],
             NOTES_EVENT,
-            json!(changed),
+            to_value(changed)?,
         ),
         Event::Model(event) => {
             let (name, payload) = match event {
-                ModelEvent::Progress(progress) => (MODEL_PROGRESS_EVENT, json!(progress)),
-                ModelEvent::Ready(state) => (MODEL_READY_EVENT, json!(state)),
-                ModelEvent::Failed { text } => (MODEL_FAILED_EVENT, json!({ "text": text })),
+                ModelEvent::Progress(progress) => (MODEL_PROGRESS_EVENT, to_value(progress)?),
+                ModelEvent::Ready(state) => (MODEL_READY_EVENT, to_value(state)?),
+                ModelEvent::Failed { text } => {
+                    (MODEL_FAILED_EVENT, object([("text", to_value(text)?)]))
+                }
             };
             (all(), name, payload)
         }
         Event::Hand(event) => {
-            let (name, payload) = event.payload();
+            let (name, payload) = event.payload()?;
             (vec![WindowKind::Settings], name, payload)
         }
         Event::Job(event) => {
             let (name, payload) = match event {
-                JobEvent::Progress(progress) => (SETUP_JOB_PROGRESS_EVENT, json!(progress)),
-                JobEvent::Done(result) => (SETUP_JOB_DONE_EVENT, json!(result)),
+                JobEvent::Progress(progress) => (SETUP_JOB_PROGRESS_EVENT, to_value(progress)?),
+                JobEvent::Done(result) => (SETUP_JOB_DONE_EVENT, to_value(result)?),
                 JobEvent::Failed { kind, text } => (
                     SETUP_JOB_FAILED_EVENT,
-                    json!({ "kind": kind, "text": text }),
+                    object([("kind", to_value(kind)?), ("text", to_value(text)?)]),
                 ),
-                JobEvent::Paused { kind } => (SETUP_JOB_PAUSED_EVENT, json!({ "kind": kind })),
+                JobEvent::Paused { kind } => {
+                    (SETUP_JOB_PAUSED_EVENT, object([("kind", to_value(kind)?)]))
+                }
             };
             (all(), name, payload)
         }
         Event::SetupRecord => (all(), SETUP_RECORD_EVENT, Value::Null),
-        Event::PauseChanged => return None,
-    })
+        Event::PauseChanged => return Ok(None),
+    }))
+}
+
+/// A JSON object. `json!` panics where a value cannot be written; [`route`] gives the error.
+fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::from_iter(fields)
 }
 
 #[cfg(test)]
@@ -121,19 +149,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::hand::{HandEvent, HandJob};
+    use crate::hand::{HandEvent, HandJob, HandState, Learned};
     use crate::import_job::{JobKind, JobProgress, JobResult};
     use crate::library::{LibraryEvent, LibraryState, StateView};
+    use crate::model::{ModelState, Progress};
     use crate::notes::NotesChanged;
     use crate::process::ChildKind;
     use crate::supervisor::ChildState;
     use WindowKind::{Library, Panel, Settings};
+    use notedown_app_core::test_procs::HANG_GUARD;
 
     const EVERYWHERE: [WindowKind; 3] = [Panel, Library, Settings];
 
     #[track_caller]
     fn goes(event: Event, windows: &[WindowKind], name: &str, payload: serde_json::Value) {
-        assert_eq!(route(&event), Some((windows.to_vec(), name, payload)));
+        let routed = route(&event).unwrap();
+        assert_eq!(routed, Some((windows.to_vec(), name, payload)));
     }
 
     #[test]
@@ -157,6 +188,35 @@ mod tests {
             "hand-failed",
             json!({ "job": "learn", "done": true, "text": "no" }),
         );
+        goes(
+            Event::Hand(HandEvent::Done {
+                job: HandJob::Learn,
+                status: HandState::for_test(json!({ "base": true })),
+                learned: Some(Learned {
+                    used: 3,
+                    readable: 1,
+                    words: 2,
+                }),
+            }),
+            &[Settings],
+            "hand-done",
+            json!({
+                "job": "learn",
+                "status": { "base": true, "running": null },
+                "learned": { "used": 3, "readable": 1, "words": 2 },
+            }),
+        );
+    }
+
+    /// A state that is no JSON object cannot be written into one.
+    #[test]
+    fn an_event_that_cannot_be_written_is_an_error_and_no_panic() {
+        let event = Event::Hand(HandEvent::Done {
+            job: HandJob::Look,
+            status: HandState::for_test(json!("no object")),
+            learned: None,
+        });
+        assert!(route(&event).is_err());
     }
 
     #[test]
@@ -224,6 +284,36 @@ mod tests {
     #[test]
     fn the_model_goes_to_all_windows() {
         goes(
+            Event::Model(ModelEvent::Progress(Progress {
+                file: "a.gguf".into(),
+                done: 1,
+                total: 2,
+            })),
+            &EVERYWHERE,
+            "model-progress",
+            json!({ "file": "a.gguf", "done": 1, "total": 2 }),
+        );
+        goes(
+            Event::Model(ModelEvent::Ready(ModelState {
+                installed: true,
+                size_bytes: 3,
+                folder: Some("/models".into()),
+                files: vec!["a.gguf".into()],
+                pulling: false,
+                progress: None,
+                problem: None,
+                old_files: false,
+                old_bytes: 0,
+            })),
+            &EVERYWHERE,
+            "model-ready",
+            json!({
+                "installed": true, "sizeBytes": 3, "folder": "/models", "files": ["a.gguf"],
+                "pulling": false, "progress": null, "problem": null,
+                "oldFiles": false, "oldBytes": 0
+            }),
+        );
+        goes(
             Event::Model(ModelEvent::Failed { text: "no".into() }),
             &EVERYWHERE,
             "model-failed",
@@ -286,7 +376,7 @@ mod tests {
             serde_json::Value::Null,
         );
         // Only the tray menu follows it here; the windows see it in the status.
-        assert!(route(&Event::PauseChanged).is_none());
+        assert!(route(&Event::PauseChanged).unwrap().is_none());
     }
 
     /// The status of a poller that asked nobody yet.
@@ -315,16 +405,23 @@ mod tests {
         let handled = std::sync::Arc::new(AtomicUsize::new(0));
         let count = handled.clone();
         let (managed, wait) = mpsc::channel::<()>();
-        let sink = once_managed(wait, move |_| {
-            count.fetch_add(1, Ordering::SeqCst);
-        });
-        let (started, runs) = mpsc::channel();
+        let (waits, waiting) = mpsc::channel();
+        let sink = once_managed(
+            move || {
+                waits.send(()).unwrap();
+                until_managed(&wait);
+            },
+            move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            },
+        );
         let thread = std::thread::spawn(move || {
-            started.send(()).unwrap();
             sink(Event::PauseChanged);
             sink(Event::SetupRecord);
         });
-        runs.recv().unwrap();
+        // The first event is at its wait: a sink that handles it before has done so by now, and
+        // one that does not wait never says so.
+        waiting.recv_timeout(HANG_GUARD).expect("it does not wait");
         assert_eq!(handled.load(Ordering::SeqCst), 0);
         // The setup is done with it, or failed: both let go of the other end.
         drop(managed);

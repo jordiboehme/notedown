@@ -233,6 +233,56 @@ fn leaving_an_account_closes_the_review_before_it_is_told() {
     *review.lock().unwrap() = None;
 }
 
+/// The review closes on the thread that finds the account gone: a sink that hangs holds up what
+/// the window hears, and never the end of the old account's renders.
+#[test]
+fn a_sink_that_hangs_does_not_delay_the_close_of_the_review() {
+    let rig = Rig::new();
+    let (open, gate) = mpsc::channel::<()>();
+    let core = rig.start_with(
+        &rig.config(Mode::Remote),
+        Box::new(move |_| {
+            // Waits until the test lets go of the other end.
+            let _ = gate.recv();
+        }),
+    );
+    assert!(
+        wait_until(|| core.library.state().is_some()),
+        "the library does not bind"
+    );
+    core.config.forget_login().unwrap();
+    core.library.relogin();
+    assert_eq!(core.review.all_closes(), 1);
+    drop(open);
+}
+
+#[test]
+fn a_sink_that_panics_loses_one_event_only() {
+    let rig = Rig::new();
+    let (tx, told) = mpsc::channel();
+    let first = AtomicBool::new(true);
+    let core = rig.start_with(
+        &rig.config(Mode::NotSet),
+        Box::new(move |event| {
+            if first.swap(false, Ordering::SeqCst) {
+                let _ = tx.send(None);
+                panic!("the sink of this test panics once");
+            }
+            let _ = tx.send(Some(event));
+        }),
+    );
+    assert!(matches!(told.recv_timeout(HANG_GUARD), Ok(None)));
+    // One that comes after the panic for certain.
+    core.library.relogin();
+    loop {
+        match told.recv_timeout(HANG_GUARD) {
+            Ok(Some(Event::Library(LibraryEvent::Relist { .. }))) => break,
+            Ok(_) => {}
+            Err(_) => panic!("no event after the panic"),
+        }
+    }
+}
+
 #[test]
 fn stop_for_good_ends_the_children_and_shows_no_notice() {
     let rig = Rig::new();

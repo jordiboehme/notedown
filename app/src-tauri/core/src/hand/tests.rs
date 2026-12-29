@@ -331,8 +331,19 @@ fn the_events_are_what_the_page_reads() {
             json!({"job": "pull", "done": true, "text": "No."}),
         ),
     ] {
-        assert_eq!(event.payload(), (name, payload));
+        assert_eq!(event.payload().unwrap(), (name, payload));
     }
+}
+
+/// A state that is no JSON object cannot be written into one: an error, no panic.
+#[test]
+fn a_state_that_cannot_be_written_is_an_error() {
+    let event = HandEvent::Done {
+        job: HandJob::Look,
+        status: HandState::for_test(json!("no object")),
+        learned: None,
+    };
+    assert!(event.payload().is_err());
 }
 
 #[test]

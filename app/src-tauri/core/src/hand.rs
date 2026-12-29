@@ -17,7 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Value, json, to_value};
 
 use crate::config::AppConfig;
 use crate::import_job::{job_error_text, wait_ended};
@@ -95,6 +95,17 @@ pub struct HandState {
     running: Option<RunningJob>,
 }
 
+#[cfg(any(test, feature = "testing"))]
+impl HandState {
+    /// A state with `hand` as the answer of `hand status`, and no running job.
+    pub fn for_test(hand: Value) -> Self {
+        Self {
+            hand,
+            running: None,
+        }
+    }
+}
+
 /// Without the lines of the look: they are private.
 impl fmt::Debug for HandState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -132,25 +143,35 @@ pub enum HandEvent {
 }
 
 impl HandEvent {
-    /// The name of the event and what it carries.
-    pub fn payload(&self) -> (&'static str, Value) {
-        match self {
-            HandEvent::Progress { job, value } => {
-                (HAND_PROGRESS_EVENT, json!({ "job": job, "value": value }))
-            }
+    /// The name of the event and what it carries. An error can hold a part of it: it is not for
+    /// a log.
+    pub fn payload(&self) -> serde_json::Result<(&'static str, Value)> {
+        Ok(match self {
+            HandEvent::Progress { job, value } => (
+                HAND_PROGRESS_EVENT,
+                Value::from_iter([("job", to_value(job)?), ("value", to_value(value)?)]),
+            ),
             HandEvent::Done {
                 job,
                 status,
                 learned,
             } => (
                 HAND_DONE_EVENT,
-                json!({ "job": job, "status": status, "learned": learned }),
+                Value::from_iter([
+                    ("job", to_value(job)?),
+                    ("status", to_value(status)?),
+                    ("learned", to_value(learned)?),
+                ]),
             ),
             HandEvent::Failed { job, done, text } => (
                 HAND_FAILED_EVENT,
-                json!({ "job": job, "done": done, "text": text }),
+                Value::from_iter([
+                    ("job", to_value(job)?),
+                    ("done", to_value(done)?),
+                    ("text", to_value(text)?),
+                ]),
             ),
-        }
+        })
     }
 }
 

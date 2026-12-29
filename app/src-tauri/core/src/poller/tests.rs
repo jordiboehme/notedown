@@ -2148,7 +2148,8 @@ fn a_wake_before_the_wait_is_not_lost() {
 /// Whoever asks only wakes `run`: the looks do not add up, and none is made by the asking thread.
 #[test]
 fn what_is_asked_for_makes_one_look() {
-    let asks: [(&str, fn(&Poller), usize); 5] = [
+    type Ask = fn(&Poller);
+    let asks: [(&str, Ask, usize); 5] = [
         ("poll_now", Poller::poll_now, 1),
         ("a window shows", |p| p.set_visible(true, false), 1),
         ("the panel opens", |p| p.set_visible(true, true), 1),

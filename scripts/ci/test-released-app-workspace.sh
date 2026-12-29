@@ -16,17 +16,22 @@ fails=0
 pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1" >&2; fails=$((fails + 1)); }
 
-# A copy of the manifests in $tmp/<name>, with one more crate: model.
+# The members the script leaves, as it writes them.
+left="[$(sed -nE 's/^released=\((.*)\)$/\1/p' "$script" | sed -E 's/[^ ]+/"&"/g; s/ /, /g')]"
+[ "$left" != '[]' ] || { echo "FAIL no released=(...) in $script" >&2; exit 1; }
+
+# A copy of the manifests in $tmp/<name>, with one more crate, not-released.
+# No real crate has that name, so its manifest replaces none.
 fixture() {
   local root="$tmp/$1" manifest dir
-  mkdir -p "$root/model"
+  mkdir -p "$root/not-released"
   cp "$app/Cargo.toml" "$app/Cargo.lock" "$root/"
   for manifest in "$app"/*/Cargo.toml; do
     dir="$(basename "$(dirname "$manifest")")"
     mkdir -p "$root/$dir"
     cp "$manifest" "$root/$dir/"
   done
-  printf '[package]\nname = "model"\n' >"$root/model/Cargo.toml"
+  printf '[package]\nname = "not-released"\n' >"$root/not-released/Cargo.toml"
   echo "$root"
 }
 
@@ -45,7 +50,7 @@ run() {
 }
 
 expect_cut() {
-  if [ "$rc" = 0 ] && [ "$(members "$2")" = '["core"]' ]; then
+  if [ "$rc" = 0 ] && [ "$(members "$2")" = "$left" ]; then
     pass "$1"
   else
     fail "$1: exit $rc, members $(members "$2"); output: $out"
@@ -70,19 +75,19 @@ else
 fi
 
 root="$(fixture three)"
-set_members "$root" '["core", "gui", "model"]'
+set_members "$root" '["core", "gui", "not-released"]'
 run cut "$root"
 expect_cut "one more crate" "$root"
 
 root="$(fixture lines)"
-set_members "$root" $'[\n    "model",\n    "core", # everything but the windows\n    "gui",\n]'
+set_members "$root" $'[\n    "not-released",\n    "core", # everything but the windows\n    "gui",\n]'
 run cut "$root"
 expect_cut "a list over some lines" "$root"
 
 root="$(fixture alone)"
-set_members "$root" '["core"]'
+set_members "$root" "$left"
 run cut "$root"
-expect_cut "the core alone" "$root"
+expect_cut "only what is released" "$root"
 
 root="$(fixture none)"
 perl -pi -e 's/^members/others/' "$root/Cargo.toml"
@@ -90,14 +95,14 @@ run cut "$root"
 expect_fail "no members" "no list of workspace members"
 
 root="$(fixture app-uses-it)"
-perl -pi -e 's/^(\[dependencies\])$/$1\nmodel = { path = "model" }/' "$root/Cargo.toml"
+perl -pi -e 's/^(\[dependencies\])$/$1\nnot-released = { path = "not-released" }/' "$root/Cargo.toml"
 run cut "$root"
-expect_fail "the app uses a crate that is taken out" "uses model"
+expect_fail "the app uses a crate that is taken out" "uses not-released"
 
 root="$(fixture core-uses-it)"
-perl -pi -e 's/^(\[dependencies\])$/$1\nmodel = { version = "1", path = "..\/model" }/' "$root/core/Cargo.toml"
+perl -pi -e 's/^(\[dependencies\])$/$1\nnot-released = { version = "1", path = "..\/not-released" }/' "$root/core/Cargo.toml"
 run cut "$root"
-expect_fail "the core uses a crate that is taken out" "uses model"
+expect_fail "the core uses a crate that is taken out" "uses not-released"
 
 root="$(fixture lock)"
 run check "$root" "$app/Cargo.lock"

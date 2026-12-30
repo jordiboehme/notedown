@@ -307,7 +307,9 @@ pub(crate) fn to_mark(
         .max_rect(at.expand2(Vec2::X * metrics::LINE));
     let mut one = ui.new_child(builder);
     one.set_clip_rect(ui.clip_rect());
-    let response = one.put(at, Label::new(lines).selectable(as_it_is));
+    let label = Label::new(lines).selectable(as_it_is);
+    // The caller has the tooltip for a text that was cut, in the right order.
+    let response = one.put(at, label.show_tooltip_when_elided(false));
     if !as_it_is {
         one.ctx()
             .accesskit_node_builder(response.id, |node| node.set_value(text));

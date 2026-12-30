@@ -81,6 +81,41 @@ pub const LIBRARY_MIN: Vec2 = vec2(880.0, 560.0);
 /// The sidebar and the narrow list of the library.
 pub const SIDEBAR_W: f32 = 220.0;
 pub const LIST_W: f32 = 300.0;
+/// How narrow and how wide a drag makes them.
+pub const SIDEBAR_MIN: f32 = 180.0;
+pub const SIDEBAR_MAX: f32 = 340.0;
+pub const LIST_MIN: f32 = 260.0;
+pub const LIST_MAX: f32 = 440.0;
+/// What an open note keeps, however wide the others are.
+pub const NOTE_MIN: f32 = 320.0;
+/// Beside an open note the sidebar folds in a window that is narrower than this, and the list in one
+/// that is narrower than the second.
+pub const SIDEBAR_FOLDS: f32 = 1100.0;
+pub const LIST_FOLDS: f32 = 900.0;
+/// The part of the line between two columns that can be dragged.
+pub const GRAB: f32 = SPACE_8;
+/// The buttons of macOS stand in the left top corner of the library. This is the first place right
+/// of them, and the first one below them in the sidebar.
+pub const WINDOW_BUTTONS_W: f32 = 78.0;
+pub const SIDEBAR_TOP: f32 = 57.0;
+/// The search field of the library.
+pub const SEARCH_W: f32 = 190.0;
+/// The path beside it keeps two thirds of a narrow bar.
+pub fn search_width(bar: f32) -> f32 {
+    (bar / 3.0).clamp(SEARCH_MIN, SEARCH_W)
+}
+const SEARCH_MIN: f32 = 110.0;
+/// The columns of the wide table. The names take what is left.
+pub const TIME_W: f32 = 160.0;
+pub const SIZE_W: f32 = 128.0;
+pub const PAGES_W: f32 = 64.0;
+/// Where the lines of a card start, below its top edge.
+pub const CARD_TEXT_Y: f32 = 30.0;
+pub const CARD_FOLDER_Y: f32 = 68.0;
+/// The mark of a new note, which stands before its name.
+pub const NEW_DOT: f32 = SPACE_6;
+/// The width of a text that stands alone in an empty list.
+pub const EMPTY_W: f32 = 320.0;
 /// The settings window and its sidebar.
 pub const SETTINGS_SIZE: Vec2 = vec2(780.0, 500.0);
 pub const SETTINGS_SIDEBAR_W: f32 = 200.0;

@@ -1,4 +1,4 @@
-use egui::text::CCursorRange;
+use egui::text::{CCursor, CCursorRange};
 use egui::{
     Align2, CornerRadius, Frame, Id, Key, Margin, Response, Sense, Stroke, TextBuffer, TextEdit,
     Ui, UiBuilder, pos2, text_edit::TextEditOutput, vec2,
@@ -206,4 +206,11 @@ pub(super) fn select(ui: &Ui, id: Id, range: CCursorRange) {
     let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     state.cursor.set_char_range(Some(range));
     state.store(ui.ctx(), id);
+}
+
+/// Gives the field `id` the focus with all its `text` selected.
+pub(crate) fn select_all(ui: &Ui, id: Id, text: &str) {
+    let end = CCursor::new(text.chars().count());
+    ui.memory_mut(|memory| memory.request_focus(id));
+    select(ui, id, CCursorRange::two(CCursor::default(), end));
 }

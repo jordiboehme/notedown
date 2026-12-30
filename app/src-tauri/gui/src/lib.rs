@@ -5,6 +5,7 @@
 mod bidi;
 pub mod fonts;
 pub mod icons;
+pub mod library;
 pub mod local_time;
 pub mod metrics;
 mod motion;

@@ -25,7 +25,7 @@ pub fn drop_down(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
     let text = options.get(*chosen).copied().unwrap_or_default();
     let list_width = menu_width(ui, options, true) + frame_width(ui);
     let mut response = opener(ui, name, text, Some(text), widest, list_width);
-    if let Some(choice) = list(&response, name, options, Some(*chosen))
+    if let Some(choice) = list(&response, name, options, Ticks::One(*chosen))
         && choice != *chosen
     {
         *chosen = choice;
@@ -40,7 +40,7 @@ pub fn drop_down(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
 pub fn menu_button(ui: &mut Ui, name: &str, text: &str, entries: &[&str]) -> Option<usize> {
     let width = width_of(ui, text, metrics::button());
     let response = opener(ui, name, text, None, width, 0.0);
-    list(&response, text, entries, None)
+    list(&response, text, entries, Ticks::None)
 }
 
 /// Like [`menu_button`], with only an icon. The text is its tooltip and its name for VoiceOver.
@@ -55,7 +55,70 @@ pub fn icon_menu_button(
     let button = Button::new(text, Kind::Plain).id(name).icon(icon);
     let response = button.show(ui);
     tell_popup(&response, HasPopup::Menu);
-    list(&response, text, entries, None)
+    list(&response, text, entries, Ticks::None)
+}
+
+/// A small button beside a title that opens a list. `ticks` says for each entry whether it holds now.
+#[must_use = "the entry that was chosen"]
+pub(crate) fn quiet_menu(
+    ui: &mut Ui,
+    name: &str,
+    entries: &[&str],
+    ticks: &[bool],
+) -> Option<usize> {
+    let response = Button::new(name, Kind::Quiet).show(ui);
+    tell_popup(&response, HasPopup::Menu);
+    list(&response, name, entries, Ticks::Each(ticks))
+}
+
+/// The menu that a right click on `target` opens under the pointer. `None` while nothing was chosen.
+/// An entry that is off does not get here: leave the menu out when it has nothing to do.
+pub(crate) fn right_click_menu(target: &Response, name: &str, entries: &[&str]) -> Option<usize> {
+    let ctx = &target.ctx;
+    let id = target.id.with("right click");
+    let was_open = Popup::is_id_open(ctx, id);
+    if target.secondary_clicked() {
+        let at = ctx.input(|input| input.pointer.interact_pos());
+        ctx.data_mut(|data| data.insert_temp(id, at.unwrap_or(target.rect.center())));
+        Popup::open_id(ctx, id);
+    } else if !was_open {
+        return None;
+    }
+    let at = ctx.data(|data| data.get_temp::<egui::Pos2>(id))?;
+    let first = (!was_open).then_some(0);
+    let shown = Popup::new(id, ctx.clone(), at, target.layer_id)
+        .kind(PopupKind::Popup)
+        .open_memory(None)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .accessible_name(name)
+        .show(|ui| rows(ui, id, entries, Ticks::None, first, 0.0))?
+        .inner;
+    if !matches!(shown, Step::Stay) {
+        Popup::close_id(ctx, id);
+    }
+    match shown {
+        Step::Choose(entry) => Some(entry),
+        _ => None,
+    }
+}
+
+/// Which entries of a list have a tick.
+#[derive(Clone, Copy)]
+enum Ticks<'a> {
+    /// The list has no ticks.
+    None,
+    One(usize),
+    Each(&'a [bool]),
+}
+
+impl Ticks<'_> {
+    fn of(self, entry: usize) -> Option<bool> {
+        match self {
+            Self::None => None,
+            Self::One(ticked) => Some(ticked == entry),
+            Self::Each(ticks) => Some(ticks.get(entry).copied().unwrap_or(false)),
+        }
+    }
 }
 
 fn list_id(opener: Id) -> Id {
@@ -135,7 +198,7 @@ fn opener(
 }
 
 /// The list below `opener`, while it is open. Gives the entry that was chosen in this frame.
-fn list(opener: &Response, name: &str, entries: &[&str], ticked: Option<usize>) -> Option<usize> {
+fn list(opener: &Response, name: &str, entries: &[&str], ticks: Ticks<'_>) -> Option<usize> {
     let ctx = &opener.ctx;
     let id = list_id(opener.id);
     let was_open = Popup::is_id_open(ctx, id);
@@ -172,7 +235,7 @@ fn list(opener: &Response, name: &str, entries: &[&str], ticked: Option<usize>) 
         return None;
     }
 
-    let known = ticked.filter(|ticked| *ticked < entries.len());
+    let known = (0..entries.len()).find(|entry| ticks.of(*entry) == Some(true));
     let first = (open && !was_open).then(|| known.unwrap_or(0));
     let shown = Popup::from_response(opener)
         .id(id)
@@ -181,7 +244,7 @@ fn list(opener: &Response, name: &str, entries: &[&str], ticked: Option<usize>) 
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .accessible_name(name)
         .gap(metrics::SPACE_4)
-        .show(|ui| rows(ui, id, entries, ticked, first, opener.rect.width()))?
+        .show(|ui| rows(ui, id, entries, ticks, first, opener.rect.width()))?
         .inner;
     match shown {
         Step::Stay => None,
@@ -211,14 +274,14 @@ fn rows(
     ui: &mut Ui,
     id: Id,
     entries: &[&str],
-    ticked: Option<usize>,
+    ticks: Ticks<'_>,
     first: Option<usize>,
     least: f32,
 ) -> Step {
     let ctx = ui.ctx().clone();
     // The closing keys work wherever the focus is, also when egui took it away for Escape.
     let leave = take_key(&ctx, Key::Escape) || take_key(&ctx, Key::Tab);
-    let width = menu_width(ui, entries, ticked.is_some()).max(least - frame_width(ui));
+    let width = menu_width(ui, entries, ticks.of(0).is_some()).max(least - frame_width(ui));
     let ids: Vec<Id> = (0..entries.len()).map(|i| id.with(i)).collect();
     let mut chosen = None;
     let mut focused = None;
@@ -229,7 +292,7 @@ fn rows(
             for (i, text) in entries.iter().enumerate() {
                 let (_, rect) = ui.allocate_space(vec2(width, metrics::CONTROL));
                 let response = press_area(ui, rect, ids[i], Sense::click());
-                let tick = ticked.map(|ticked| ticked == i);
+                let tick = ticks.of(i);
                 let role = if tick.is_some() {
                     Role::MenuItemRadio
                 } else {
@@ -283,7 +346,7 @@ fn rows(
 pub(super) fn step(ctx: &egui::Context, at: usize, count: usize) -> Option<usize> {
     let last = count.checked_sub(1)?;
     let mut to = at;
-    for key in keys(ctx) {
+    for key in step_keys(ctx) {
         to = match key {
             Key::ArrowDown => (to + 1).min(last),
             Key::ArrowUp => to.saturating_sub(1),
@@ -295,16 +358,22 @@ pub(super) fn step(ctx: &egui::Context, at: usize, count: usize) -> Option<usize
 }
 
 /// Takes the presses of the keys that move in a list, in their order.
-fn keys(ctx: &egui::Context) -> Vec<Key> {
+fn step_keys(ctx: &egui::Context) -> Vec<Key> {
+    keys(ctx, &[Key::ArrowDown, Key::ArrowUp, Key::Home, Key::End])
+}
+
+/// Takes the presses of `wanted` without Cmd or another such key, in their order. A held key is
+/// there again with each repeat.
+pub(crate) fn keys(ctx: &egui::Context, wanted: &[Key]) -> Vec<Key> {
     let mut keys = Vec::new();
     ctx.input_mut(|input| {
         input.events.retain(|event| match event {
             Event::Key {
-                key: key @ (Key::ArrowDown | Key::ArrowUp | Key::Home | Key::End),
+                key,
                 pressed: true,
                 modifiers,
                 ..
-            } if modifiers.is_none() => {
+            } if modifiers.is_none() && wanted.contains(key) => {
                 keys.push(*key);
                 false
             }

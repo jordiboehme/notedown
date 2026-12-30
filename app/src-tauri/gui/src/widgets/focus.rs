@@ -115,7 +115,7 @@ pub fn name_clashes(ctx: &Context) -> Vec<String> {
 
 /// Draws the mark of the focus around `rect` while `response` has it, and scrolls to it when the
 /// focus is new there. Every control calls this, also when it is not in view.
-pub(super) fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
+pub(crate) fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
     if !response.has_focus() {
         return;
     }
@@ -126,6 +126,11 @@ pub(super) fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
         pointer.any_pressed() || pointer.any_down() || pointer.any_released()
     });
     bring_into_view(ui, response.id, ring, !mouse);
+    paint_ring(ui, rect, radius);
+}
+
+/// The mark alone, for a row of a list that has the focus as a whole and scrolls by itself.
+pub(crate) fn paint_ring(ui: &Ui, rect: Rect, radius: u8) {
     ui.painter().rect_stroke(
         rect.expand(metrics::FOCUS_GAP),
         CornerRadius::same(radius + metrics::FOCUS_GAP as u8),

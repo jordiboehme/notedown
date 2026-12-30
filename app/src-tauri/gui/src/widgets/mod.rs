@@ -34,14 +34,16 @@ use egui::{
 
 pub use button::{Button, Kind, button, icon_button, link};
 pub use code_box::{code_box, notes_box};
+pub(crate) use field::select_all;
 pub use field::{TextField, entered, labelled, text_field};
 pub use focus::name_clashes;
 pub(crate) use focus::{
-    escape, focus_is_lost, forget_focus, install, keep_view, look_again, scrolls_to,
+    escape, focus_is_lost, forget_focus, install, keep_view, look_again, paint_ring, scrolls_to,
 };
 pub use note_rows::{NoteLine, note_rows};
 pub use password::{Secret, password_field};
 pub use picker::{drop_down, icon_menu_button, menu_button, segmented};
+pub(crate) use picker::{keys, quiet_menu, right_click_menu};
 pub use progress::progress;
 pub use row::{
     Line, banner, footer, group_name, live_text, live_text_unseen, nav_row, page_title, rule,
@@ -52,10 +54,10 @@ pub use state_mark::{State, state_line, state_mark};
 pub use switch::{switch, tick_box};
 
 use crate::bidi::{Start, one_line, tooltip};
-use focus::focus_ring;
+pub(crate) use focus::focus_ring;
 
 /// Takes `size` for the control `name` and gives it the id of that name, see [`focus::id_of`].
-fn place(ui: &mut Ui, name: &str, size: Vec2, sense: Sense) -> (Rect, Response) {
+pub(crate) fn place(ui: &mut Ui, name: &str, size: Vec2, sense: Sense) -> (Rect, Response) {
     let id = focus::id_of(ui, name);
     let (_, rect) = ui.allocate_space(size);
     (rect, press_area(ui, rect, id, sense))
@@ -78,7 +80,7 @@ fn press_area(ui: &Ui, rect: Rect, id: Id, sense: Sense) -> Response {
 
 /// Whether `key` went down in this frame, without Cmd, Ctrl or Option. The repeats of a held key do
 /// not count.
-fn key_goes_down(input: &InputState, key: Key) -> bool {
+pub(crate) fn key_goes_down(input: &InputState, key: Key) -> bool {
     input.events.iter().any(|event| {
         matches!(
             event,
@@ -89,14 +91,14 @@ fn key_goes_down(input: &InputState, key: Key) -> bool {
 }
 
 /// The width of `text` in one line.
-fn width_of(ui: &Ui, text: &str, font: FontId) -> f32 {
+pub(crate) fn width_of(ui: &Ui, text: &str, font: FontId) -> f32 {
     // The colour does not change the width, and the galley is kept by egui until the next frame.
     let line = one_line(ui, text, font, Color32::PLACEHOLDER, f32::INFINITY);
     line.size().x.ceil()
 }
 
 /// The whole text as a tooltip, when it was cut.
-fn whole_text(response: Response, line: &Galley, text: &str) -> Response {
+pub(crate) fn whole_text(response: Response, line: &Galley, text: &str) -> Response {
     if line.elided {
         tooltip(response, text, Start::AsWritten)
     } else {

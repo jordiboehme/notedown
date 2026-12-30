@@ -26,8 +26,10 @@ use notedown_app_core::library::{
 use notedown_app_core::notes::{NotesChanged, ReadLists};
 use notedown_app_model::command::Command;
 use notedown_app_model::library::{Library, Memory};
+use notedown_app_model::panel::{Known, NewNotes, view};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::Heights;
+use notedown_gui::library::{Around, Saved, Window};
 use notedown_gui::worker::{Answer, Core, Events, THREADS, Worker};
 
 const GUARD: Duration = Duration::from_secs(60);
@@ -502,6 +504,152 @@ fn a_closed_window_ends_its_threads_and_leaves_the_core() {
         Err(mpsc::RecvTimeoutError::Disconnected)
     ));
     assert!(gone.upgrade().is_none());
+}
+
+/// A core that answers at once and knows who asked.
+#[derive(Default)]
+struct Open {
+    calls: Mutex<Vec<(&'static str, ThreadId)>>,
+}
+
+impl Open {
+    fn call(&self, name: &'static str) {
+        let call = (name, std::thread::current().id());
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+impl Core for Open {
+    fn account(&self) -> Option<String> {
+        self.call("account");
+        Some(ACCOUNT.to_owned())
+    }
+
+    fn state(&self) -> Option<StateView> {
+        self.call("state");
+        Some(StateView::of(LibraryState::Ready))
+    }
+
+    fn shown(&self, _listings: &[ShownListing], _bin: bool) {
+        self.call("shown");
+    }
+
+    fn list(&self, key: &Key, _cursor: Option<&str>) -> Result<Listed, LibraryError> {
+        self.call("list");
+        let files = vec![facts::file(&format!("{}/a.note", key.path))];
+        Ok(facts::listed(&key.path, files, None, 1))
+    }
+
+    fn read_notes(&self) -> Result<ReadLists, String> {
+        self.call("notes");
+        Ok(ReadLists {
+            all: vec![facts::note("Plan", "INBOX/Plan.note", facts::NOW)],
+            new: Ok(["key of Plan".to_owned()].into_iter().collect()),
+            not_read: None,
+        })
+    }
+
+    fn seen(&self, _key: &str) -> Result<(), String> {
+        self.call("seen");
+        Ok(())
+    }
+
+    fn seen_all(&self) -> Result<(), String> {
+        self.call("seen all");
+        Ok(())
+    }
+
+    fn first_lines(&self, _path: &str) -> Option<String> {
+        self.call("lines");
+        Some("Buy soil".to_owned())
+    }
+}
+
+/// The whole window as the app has it: nothing asks the core on the thread that draws.
+#[test]
+fn the_window_never_asks_the_core_on_the_thread_that_draws() {
+    let core = Arc::new(Open::default());
+    let (ctx, frames) = context();
+    let mut window = Window::open(
+        core.clone(),
+        &Events::default(),
+        ctx.clone(),
+        ViewportId::ROOT,
+        Saved::default(),
+        Some(ACCOUNT),
+    )
+    .unwrap();
+    let status = facts::status();
+    let known = Known {
+        status: Some(&status),
+        update: None,
+        notes: &NewNotes::read(&facts::all_read(&[]), |_| None),
+        quit_asked: false,
+        running: &[],
+        failed: None,
+    };
+    let around = Around {
+        now_ms: facts::NOW,
+        local: &facts::Utc,
+        status: &view(&known, facts::NOW, &facts::Utc),
+    };
+    let draw = |window: &mut Window, mut events: Vec<egui::Event>| {
+        loop {
+            let size = egui::vec2(1200.0, 760.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events: std::mem::take(&mut events),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                assert!(window.show(ui, &around).is_empty());
+            });
+            output.textures_delta.clear();
+            let next = &output.viewport_output[&ViewportId::ROOT];
+            if !next.repaint_delay.is_zero() {
+                break;
+            }
+        }
+    };
+    let frame = |window: &mut Window| draw(window, Vec::new());
+    let wait_for = |window: &mut Window, name: &str| {
+        let mut count = 0;
+        while !core.calls.lock().unwrap().iter().any(|call| call.0 == name) {
+            frame(window);
+            count += 1;
+            assert!(count < 200, "{name} {:?}", core.calls.lock().unwrap());
+            // An answer or a frame that is still due.
+            frames.1.recv_timeout(GUARD).expect("a frame");
+        }
+        frame(window);
+    };
+    wait_for(&mut window, "notes");
+    frames.1.recv_timeout(GUARD).expect("the answer");
+    frame(&mut window);
+    // The keys of the window itself: the first row, and Return opens the note.
+    for key in [egui::Key::Home, egui::Key::Enter] {
+        let key = egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut window, vec![key]);
+    }
+    wait_for(&mut window, "lines");
+    window.act(|library| library.show(At::Folder("INBOX".to_owned())));
+    wait_for(&mut window, "list");
+    window.act(Library::mark_all_seen);
+    wait_for(&mut window, "seen all");
+    let me = std::thread::current().id();
+    let calls = core.calls.lock().unwrap();
+    for name in ["state", "shown"] {
+        assert!(calls.iter().any(|call| call.0 == name), "{name}");
+    }
+    for (name, thread) in &*calls {
+        assert_ne!(*thread, me, "{name}");
+    }
 }
 
 /// Run by the next test in a process of its own, to read what it writes.

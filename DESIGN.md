@@ -75,6 +75,9 @@ Letters that IBM Plex does not have, like Japanese or Hebrew, come from the font
 loaded when a text needs them. Emoji come from there too. You only see a box
 when no font on the Mac has the letter.
 
+Words from right to left, like Hebrew and Arabic, stand in the order in which they are read. VoiceOver
+gets the text as it was written. The lines stay at the left edge, so that a list keeps its line.
+
 ## Space
 
 - The steps are 2, 4, 6, 8, 12, 16, 20 and 24 points.
@@ -104,6 +107,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 
 - A button after which something is gone has an edge in `bad` and its text in `ink`. Under the pointer
   it is filled with `bad`. It is never the first one to have the focus.
+- A quiet button stands beside a title or at the foot of a column. It has only its words or its icon in
+  `muted`, and gets the ground `tint` under the pointer.
 - Tab goes to every control, Space and Return press it. In a list and in a choice the arrows move.
   Escape closes what is on top, one thing at a time. The focus goes back to where it was.
 - A page or a sheet scrolls to what gets the focus from the keyboard, with its ring. A click never
@@ -141,6 +146,30 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - The title of a problem is a sentence that says what is wrong. The reason stands below it.
 - A note has its title and time, below them the folder and the first words in `muted`, with a middle
   dot between the lines. The folder Note is left out. The tooltip has the whole path.
+
+## The library
+
+- It has the sidebar, the list and the open note. Without a note the list is a table over the whole
+  width, beside a note it is a list of cards. Both have the same order, the same picked row and the same
+  place.
+- Beside a note the sidebar folds below 1100 points and the list below 900. The button beside the
+  buttons of macOS brings them back.
+- The lines between the columns can be dragged, and moved with the arrows. The sidebar is 180 to 340
+  points wide, the list 260 to 440. An open note keeps at least 320.
+- The list and the tree have the focus as a whole, and the arrows move inside of them. The ring is
+  around the picked row. It shows only after a key, not after a click.
+- What is picked is always in view as a whole, with its ring. Nothing fades at the edge of a list.
+- A new note has a dot of 6 points before its name, in a table and on a card.
+- A card has the name and the time, two lines of the note and the folder. A folder or a file between
+  cards is one line with its icon.
+- A path is cut on the left, because its end says where you are.
+- An empty place says why in one quiet sentence in its middle, a little above the centre. When
+  something helps, its button stands below.
+- What went wrong with a folder stands above its rows with Try Again. What went wrong with something you
+  did stands in a line at the foot until you say OK.
+- The foot of the sidebar says the same as the first line of the small window.
+- VoiceOver reads a row as one sentence: its name, what it is, and its columns. By itself it reads only
+  what went wrong.
 
 ## Motion
 

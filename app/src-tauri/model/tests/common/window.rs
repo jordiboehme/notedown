@@ -34,6 +34,8 @@ pub struct Window {
     pub answers_first: bool,
     /// Why a folder that is not there cannot be listed.
     pub failure: LibraryError,
+    /// The first lines of the notes by their path. The others say which note they are of.
+    pub texts: BTreeMap<String, String>,
 }
 
 impl Window {
@@ -52,6 +54,7 @@ impl Window {
             loaded: BTreeMap::new(),
             answers_first: false,
             failure: LibraryError::NotReady(LibraryState::Unreachable),
+            texts: BTreeMap::new(),
         };
         w.folder(
             "INBOX",
@@ -169,7 +172,8 @@ impl Window {
                 self.library.seen_all(ask, Ok(()))
             }
             Command::FirstLines(ask) => {
-                let text = format!("text of {}", ask.path());
+                let known = self.texts.get(ask.path()).cloned();
+                let text = known.unwrap_or_else(|| format!("text of {}", ask.path()));
                 self.library.first_lines(ask, Some(&text))
             }
         }

@@ -623,7 +623,7 @@ fn everything(ui: &mut Ui, text: &mut String, secret: &mut Secret) {
     inset(ui, |ui| {
         page_title(ui, "OCR");
         group_name(ui, "Your notes");
-        nav_row(ui, Icon::Eye, "OCR", Some(3), true);
+        nav_row(ui, Icon::Eye, "OCR", Some("3"), true);
         banner(ui, State::Problem, "The server does not answer.");
         ui.horizontal(|ui| {
             button(ui, "Try Again", Kind::Main);

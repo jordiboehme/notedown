@@ -279,7 +279,7 @@ pub fn nav_row(
     ui: &mut Ui,
     icon: Icon,
     text: &str,
-    count: Option<usize>,
+    count: Option<&str>,
     selected: bool,
 ) -> Response {
     let size = vec2(ui.available_width(), metrics::ROW);
@@ -323,7 +323,7 @@ pub fn nav_row(
     free.max.x = rect.right() - metrics::FIELD_PAD;
     if let Some(count) = count {
         let font = metrics::small_medium();
-        let count = one_line(ui, &count.to_string(), font, second, free.width());
+        let count = one_line(ui, count, font, second, free.width());
         let at = Align2::RIGHT_CENTER.align_size_within_rect(count.size(), free);
         ui.painter().galley(at.min, count, second);
         free.max.x = at.left() - metrics::SPACE_8;

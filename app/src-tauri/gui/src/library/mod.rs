@@ -1,0 +1,635 @@
+//! The library window: the sidebar, the list and the place of the open note.
+//!
+//! [`show`] draws a [`Library`] and tells it every click and key. It asks the core nothing: what is to
+//! do comes out in [`Commands`]. [`Window`] is all of it together with the worker that runs them.
+//!
+//! The rows of the list and the folders of the tree are not controls of their own. The list has the
+//! focus as a whole and names the picked row to VoiceOver, so a row that scrolls away or goes takes no
+//! focus with it. The tree does the same.
+
+mod cards;
+mod list;
+mod sidebar;
+mod status_line;
+mod table;
+mod toolbar;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use egui::accesskit::{Action as NodeAction, Role};
+use egui::{
+    Align2, Color32, Context, CursorIcon, EventFilter, FontId, Galley, Id, Key, Modifiers, Painter,
+    Popup, Rect, Sense, Stroke, Ui, UiBuilder, ViewportId, WidgetInfo, pos2, vec2,
+};
+use notedown_app_model::SettingsPage;
+use notedown_app_model::command::Command;
+use notedown_app_model::escape::{Ends, On, escape};
+use notedown_app_model::library::{Focus, Instead, Library, Memory};
+use notedown_app_model::panel::PanelView;
+use notedown_app_model::rows::Heights;
+use notedown_app_model::time::LocalTime;
+
+use crate::worker::{Core, Events, Worker};
+use crate::{bidi, metrics, theme, widgets};
+
+/// What the window needs to know besides the library, new in each frame.
+#[derive(Clone, Copy)]
+pub struct Around<'a> {
+    pub now_ms: u64,
+    pub local: &'a dyn LocalTime,
+    /// What the small window says. The foot of the sidebar has its first line.
+    pub status: &'a PanelView,
+}
+
+/// What is to do after a frame. egui can draw a frame twice, and only the first pass sees a click. So
+/// use one value for all passes, or do at once what each pass says.
+#[derive(Debug, Default)]
+pub struct Commands {
+    /// For the core, in this order: see [`Worker::run`].
+    pub core: Vec<Command>,
+    /// For the app.
+    pub app: Vec<Action>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Without a page the settings open where they were.
+    OpenSettings(Option<SettingsPage>),
+}
+
+/// How wide the user made the columns, to be saved with the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Columns {
+    pub sidebar: f32,
+    pub list: f32,
+}
+
+impl Default for Columns {
+    fn default() -> Self {
+        Self {
+            sidebar: metrics::SIDEBAR_W,
+            list: metrics::LIST_W,
+        }
+    }
+}
+
+/// What belongs only to the drawing. Make a new one for each window that opens.
+#[derive(Debug)]
+pub struct LibraryUi {
+    columns: Columns,
+    /// What is typed in the search field.
+    search: String,
+    /// No frame was drawn yet.
+    opening: bool,
+    /// The folded columns were brought back beside the open note.
+    unfolded: bool,
+    /// The last thing used was the keyboard, so the ring of the focus shows in the list and the tree.
+    by_key: bool,
+    /// Whether the window was in front in the last frame.
+    in_front: bool,
+    /// Where the focus goes as soon as that part is drawn.
+    wants: Option<Part>,
+    search_id: Option<Id>,
+    /// A column that is dragged, and how wide it was before.
+    dragged: Option<(Column, f32)>,
+    list: list::ListUi,
+    tree: sidebar::TreeUi,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    List,
+    Note,
+    Search,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Column {
+    Sidebar,
+    List,
+}
+
+impl LibraryUi {
+    pub fn new(columns: Columns) -> Self {
+        Self {
+            columns,
+            search: String::new(),
+            opening: true,
+            unfolded: false,
+            by_key: false,
+            in_front: true,
+            wants: Some(Part::List),
+            search_id: None,
+            dragged: None,
+            list: list::ListUi::default(),
+            tree: sidebar::TreeUi::default(),
+        }
+    }
+
+    pub fn columns(&self) -> Columns {
+        self.columns
+    }
+}
+
+/// Where the parts stand in this frame. A folded one has no place.
+#[derive(Clone, Copy, Debug)]
+struct Places {
+    sidebar: Option<Rect>,
+    list: Option<Rect>,
+    note: Option<Rect>,
+    /// The line at the foot of the list and the note.
+    foot: Option<Rect>,
+}
+
+/// One frame.
+struct Frame<'a> {
+    window: &'a mut LibraryUi,
+    library: &'a mut Library,
+    around: &'a Around<'a>,
+    commands: &'a mut Commands,
+    /// The ids of the parts come from this one, so they stay when the parts move.
+    root: Id,
+    /// Something changed after it was drawn.
+    acted: bool,
+    /// What had the focus was gone at the end of the last frame.
+    lost: bool,
+}
+
+/// Draws the window into all of `ui`, and does with `library` what the user did.
+pub fn show(
+    ui: &mut Ui,
+    window: &mut LibraryUi,
+    library: &mut Library,
+    around: &Around<'_>,
+    commands: &mut Commands,
+) {
+    let root = ui.scope_id().with("library");
+    Frame {
+        window,
+        library,
+        around,
+        commands,
+        root,
+        acted: false,
+        lost: false,
+    }
+    .show(ui);
+}
+
+impl Frame<'_> {
+    fn act(&mut self, act: impl FnOnce(&mut Library) -> Vec<Command>) {
+        self.commands.core.extend(act(self.library));
+        self.acted = true;
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        self.start(ui);
+        self.keys(ui);
+        let all = ui.max_rect();
+        let places = self.places(all);
+        ui.painter()
+            .rect_filled(all, 0.0, theme::palette(ui).background);
+        self.live(ui);
+        if let Some(place) = places.sidebar {
+            self.sidebar(ui, place);
+        }
+        match (places.list, places.note) {
+            (list, Some(note)) => {
+                if let Some(list) = list {
+                    self.narrow_list(ui, list, places.sidebar.is_none());
+                }
+                self.note(ui, note, places);
+            }
+            (Some(list), None) => self.wide_list(ui, list),
+            (None, None) => {}
+        }
+        if let Some(foot) = places.foot {
+            self.notice(ui, foot);
+        }
+        if let Some(sidebar) = places.sidebar {
+            self.divider(ui, Column::Sidebar, sidebar);
+        }
+        if let (Some(list), Some(_)) = (places.list, places.note) {
+            self.divider(ui, Column::List, list);
+        }
+        self.end(ui, places);
+    }
+
+    fn start(&mut self, ui: &Ui) {
+        let ctx = ui.ctx();
+        if std::mem::take(&mut self.window.opening) {
+            widgets::forget_focus(ctx);
+            self.library.set_heights(Heights {
+                row: metrics::TABLE_ROW + metrics::ROW_GAP,
+                card: metrics::CARD + metrics::SPACE_4,
+                line: metrics::TABLE_ROW + metrics::ROW_GAP,
+            });
+        }
+        let commands = self.library.tick(self.around.now_ms);
+        self.commands.core.extend(commands);
+        let in_front = ui.input(|input| input.focused);
+        if in_front && !std::mem::replace(&mut self.window.in_front, in_front) {
+            self.act(Library::window_focused);
+        }
+        self.window.in_front = in_front;
+        ui.input(|input| {
+            if input.pointer.any_pressed() {
+                self.window.by_key = false;
+            } else if input.events.iter().any(is_key) {
+                self.window.by_key = true;
+            }
+        });
+        let is_wide = ui.max_rect().width() >= metrics::SIDEBAR_FOLDS;
+        if is_wide || self.library.place().note().is_none() {
+            self.window.unfolded = false;
+        }
+        self.lost = widgets::focus_is_lost(ctx);
+    }
+
+    /// The keys that work wherever the focus is, and Escape.
+    fn keys(&mut self, ui: &Ui) {
+        let ctx = ui.ctx();
+        if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
+            self.window.wants = Some(Part::Search);
+        }
+        // An open menu takes Escape itself.
+        if Popup::is_any_open(ctx) || !widgets::escape(ctx) {
+            return;
+        }
+        let focused = ctx.memory(|memory| memory.focused());
+        let list_is_there = self.places(ui.max_rect()).list.is_some();
+        let on = On {
+            dragging: self.window.dragged.is_some(),
+            typed: focused.is_some()
+                && focused == self.window.search_id
+                && !self.window.search.is_empty(),
+            in_note: focused == Some(self.note_id()) && list_is_there,
+            note: self.library.place().note().is_some(),
+            ..On::default()
+        };
+        match escape(&on) {
+            Some(Ends::Drag) => {
+                if let Some((column, before)) = self.window.dragged.take() {
+                    *self.width(column) = before;
+                }
+                ctx.stop_dragging();
+            }
+            Some(Ends::SearchText) => self.window.search.clear(),
+            Some(Ends::NoteFocus) => self.window.wants = Some(Part::List),
+            Some(Ends::Note) => self.act(Library::close_note),
+            _ => {}
+        }
+    }
+
+    fn places(&self, all: Rect) -> Places {
+        let note = self.library.place().note().is_some();
+        let folds = |below: f32| note && !self.window.unfolded && all.width() < below;
+        let Columns { sidebar, list } = self.window.columns;
+        let mut left = all;
+        let mut take = |least: f32, wide: f32, others: f32| {
+            let wide = wide.min(left.width() - others).max(least);
+            let (part, rest) = left.split_left_right_at_x(left.left() + wide);
+            left = rest;
+            part
+        };
+        let others = metrics::NOTE_MIN + if note { metrics::LIST_MIN } else { 0.0 };
+        let sidebar =
+            (!folds(metrics::SIDEBAR_FOLDS)).then(|| take(metrics::SIDEBAR_MIN, sidebar, others));
+        // The foot is below the list and the note.
+        let foot_top = all.bottom() - metrics::FOOT_BAR;
+        let list = (note && !folds(metrics::LIST_FOLDS))
+            .then(|| take(metrics::LIST_MIN, list, metrics::NOTE_MIN));
+        let mut foot = None;
+        let mut above = |part: Rect| {
+            if self.library.notice().is_none() {
+                return part;
+            }
+            let bar = part.with_min_y(foot_top);
+            foot = Some(foot.map_or(bar, |foot: Rect| foot.union(bar)));
+            part.with_max_y(foot_top)
+        };
+        let (list, note) = if note {
+            (list.map(&mut above), Some(above(left)))
+        } else {
+            (Some(above(left)), None)
+        };
+        Places {
+            sidebar,
+            list,
+            note,
+            foot,
+        }
+    }
+
+    /// What VoiceOver reads out by itself: only what went wrong, and why there is nothing to see.
+    fn live(&self, ui: &Ui) {
+        let list = self.library.list();
+        let state = self.library.sidebar().state;
+        let text = self.library.notice().map(str::to_owned).or(list.error);
+        let text = text.or(state.map(|state| state.text)).unwrap_or_default();
+        widgets::live_text_unseen(ui, "State of the library", &text);
+    }
+
+    /// The place of the open note. So far it has only its bar.
+    fn note(&mut self, ui: &mut Ui, place: Rect, places: Places) {
+        let bar = place.with_max_y(place.top() + metrics::TOP_BAR);
+        let below = place.with_min_y(bar.bottom());
+        let id = self.note_id();
+        let response = ui.interact(below, id, Sense::click());
+        if response.clicked_by(egui::PointerButton::Primary) {
+            response.request_focus();
+        }
+        response.widget_info(|| WidgetInfo::labeled(Role::Group, true, "Open note"));
+        alone(ui, below, "There is nothing to show here yet.");
+        if response.has_focus() && self.window.by_key {
+            widgets::paint_ring(ui, below.shrink(metrics::SPACE_4), metrics::RADIUS);
+        }
+        self.note_bar(ui, bar, places);
+        self.under(ui, bar);
+    }
+
+    /// The line at the lower edge of a bar.
+    fn under(&self, ui: &Ui, bar: Rect) {
+        let line = Stroke::new(metrics::LINE, theme::palette(ui).rule);
+        let y = bar.bottom() - metrics::LINE * 0.5;
+        ui.painter().hline(bar.x_range(), y, line);
+    }
+
+    // The columns
+
+    fn width(&mut self, column: Column) -> &mut f32 {
+        match column {
+            Column::Sidebar => &mut self.window.columns.sidebar,
+            Column::List => &mut self.window.columns.list,
+        }
+    }
+
+    /// The line right of `place`, which makes it wider and narrower.
+    fn divider(&mut self, ui: &Ui, column: Column, place: Rect) {
+        let (name, least, most) = match column {
+            Column::Sidebar => (
+                "Width of the sidebar",
+                metrics::SIDEBAR_MIN,
+                metrics::SIDEBAR_MAX,
+            ),
+            Column::List => ("Width of the list", metrics::LIST_MIN, metrics::LIST_MAX),
+        };
+        let x = place.right() - metrics::LINE * 0.5;
+        let grab = Rect::from_center_size(
+            pos2(x, place.center().y),
+            vec2(metrics::GRAB, place.height()),
+        );
+        let id = self.root.with(name);
+        let response = ui
+            .interact(grab, id, Sense::drag())
+            .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+        let shown = place.width();
+        let mut wide = None;
+        if response.drag_started() {
+            let before = *self.width(column);
+            self.window.dragged = Some((column, before));
+        }
+        if response.dragged()
+            && self.window.dragged.is_some()
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            wide = Some(at.x - place.left());
+        }
+        if response.drag_stopped() {
+            self.window.dragged = None;
+        }
+        if response.has_focus() {
+            let filter = EventFilter {
+                horizontal_arrows: true,
+                ..Default::default()
+            };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+            for key in widgets::keys(ui.ctx(), &[Key::ArrowLeft, Key::ArrowRight]) {
+                let step = match key {
+                    Key::ArrowLeft => -metrics::SPACE_16,
+                    _ => metrics::SPACE_16,
+                };
+                wide = Some(wide.unwrap_or(shown) + step);
+            }
+        }
+        let asked = |action| ui.input(|input| input.num_accesskit_action_requests(id, action));
+        let steps = asked(NodeAction::Increment) as f32 - asked(NodeAction::Decrement) as f32;
+        if steps != 0.0 {
+            wide = Some(shown + steps * metrics::SPACE_16);
+        }
+        if let Some(wide) = wide {
+            let wide = wide.clamp(least, most);
+            self.acted |= std::mem::replace(self.width(column), wide) != wide;
+        }
+
+        response.widget_info(|| WidgetInfo::labeled(Role::Splitter, true, name));
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_numeric_value(f64::from(shown.round()));
+            node.set_min_numeric_value(f64::from(least));
+            node.set_max_numeric_value(f64::from(most));
+            node.add_action(NodeAction::Increment);
+            node.add_action(NodeAction::Decrement);
+        });
+        let p = theme::palette(ui);
+        let line = if response.has_focus() {
+            Stroke::new(metrics::FOCUS_LINE, p.ink)
+        } else if response.hovered() || response.dragged() {
+            Stroke::new(metrics::LINE, p.edge)
+        } else {
+            Stroke::new(metrics::LINE, p.rule)
+        };
+        ui.painter().vline(x, place.y_range(), line);
+    }
+
+    // The end of the frame
+
+    fn end(&mut self, ui: &Ui, places: Places) {
+        let ctx = ui.ctx();
+        match self.library.take_focus() {
+            Some(Focus::List) => self.window.wants = Some(Part::List),
+            Some(Focus::Note) => self.window.wants = Some(Part::Note),
+            None => {}
+        }
+        // After the last control Tab leaves nothing focused for a frame, and then the first one is.
+        let nothing = ctx.memory(|memory| memory.focused().is_none());
+        if self.lost && nothing && self.window.wants.is_none() {
+            self.window.wants = Some(Part::List);
+        }
+        // What was asked for in this frame can change which parts are there. Then the next one knows.
+        if !self.acted {
+            let to = match self.window.wants.take() {
+                // The list is folded, so the note is the next best place.
+                Some(Part::List) if places.list.is_none() => Some(self.note_id()),
+                Some(Part::List) => Some(self.list_id()),
+                Some(Part::Note) if places.note.is_none() => Some(self.list_id()),
+                Some(Part::Note) => Some(self.note_id()),
+                Some(Part::Search) => {
+                    if let Some(id) = self.window.search_id {
+                        widgets::select_all(ui, id, &self.window.search);
+                        ctx.request_repaint();
+                    }
+                    None
+                }
+                None => None,
+            };
+            if let Some(id) = to {
+                ctx.memory_mut(|memory| memory.request_focus(id));
+                ctx.request_repaint();
+            }
+        }
+        if self.acted {
+            ctx.request_repaint();
+        } else if let Some(due) = self.library.next_change_ms() {
+            let rest = due.saturating_sub(self.around.now_ms);
+            ctx.request_repaint_after(Duration::from_millis(rest));
+        }
+    }
+
+    // The ids
+
+    fn list_id(&self) -> Id {
+        self.root.with("list")
+    }
+
+    fn note_id(&self) -> Id {
+        self.root.with("note")
+    }
+
+    /// A `Ui` for `place` whose controls keep their ids wherever it stands.
+    fn part(&self, ui: &mut Ui, name: &str, place: Rect) -> Ui {
+        let mut part = ui.new_child(
+            UiBuilder::new()
+                .scope_id(self.root.with(("part", name)))
+                .max_rect(place)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        part.shrink_clip_rect(place);
+        part.spacing_mut().item_spacing = vec2(metrics::SPACE_8, 0.0);
+        part
+    }
+
+    /// The button that helps when the library cannot be read.
+    fn settings_button(&mut self, ui: &mut Ui, instead: &Instead) {
+        if let Some(page) = instead.settings
+            && widgets::button(ui, "Settings", widgets::Kind::Plain).clicked()
+        {
+            self.commands.app.push(Action::OpenSettings(Some(page)));
+        }
+    }
+}
+
+fn is_key(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key { pressed: true, modifiers, .. } if !modifiers.command
+    )
+}
+
+/// A quiet sentence in the middle of an empty place. Gives where it ends.
+fn alone(ui: &mut Ui, place: Rect, text: &str) -> f32 {
+    let colour = theme::palette(ui).muted;
+    let width = metrics::EMPTY_W.min(place.width() - metrics::SPACE_24 - metrics::SPACE_24);
+    let lines = bidi::some_lines(
+        ui,
+        text,
+        bidi::Start::Left,
+        metrics::body(),
+        colour,
+        width,
+        usize::MAX,
+    );
+    // A little above the middle looks like the middle.
+    let middle = place.center() - vec2(0.0, metrics::TOP_BAR * 0.5);
+    let at = Rect::from_center_size(middle, lines.size());
+    bidi::label(
+        &mut ui.new_child(UiBuilder::new().max_rect(at)),
+        lines,
+        text,
+    );
+    at.bottom()
+}
+
+/// Puts `text` into the line `place`. Gives where it stands, and the line, which can be cut.
+fn put(
+    ui: &Ui,
+    painter: &Painter,
+    text: &str,
+    font: FontId,
+    colour: Color32,
+    place: Rect,
+    align: Align2,
+) -> (Rect, Arc<Galley>) {
+    let line = bidi::one_line(ui, text, font, colour, place.width());
+    let at = align.align_size_within_rect(line.size(), place);
+    painter.galley(at.min, line.clone(), colour);
+    (at, line)
+}
+
+/// The library window with the worker that asks the core.
+///
+/// Make it when the window opens and [`close`](Self::close) it when the window closes. It holds
+/// nothing that another window needs.
+pub struct Window {
+    ui: LibraryUi,
+    library: Library,
+    worker: Worker,
+}
+
+/// What the next window starts from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Saved {
+    pub memory: Memory,
+    pub columns: Columns,
+}
+
+impl Window {
+    /// `account` is `token_key` of the config of now. The error is for the user: the system gave no
+    /// thread.
+    pub fn open(
+        core: Arc<dyn Core>,
+        events: &Events,
+        ctx: Context,
+        viewport: ViewportId,
+        saved: Saved,
+        account: Option<&str>,
+    ) -> Result<Self, String> {
+        let worker = Worker::start(core, events, ctx, viewport)?;
+        let (library, commands) = Library::new(saved.memory, account, true);
+        worker.run(commands);
+        Ok(Self {
+            ui: LibraryUi::new(saved.columns),
+            library,
+            worker,
+        })
+    }
+
+    /// One pass of a frame: takes the answers, draws, and asks. Do each action that comes back.
+    #[must_use = "what the app has to do"]
+    pub fn show(&mut self, ui: &mut Ui, around: &Around<'_>) -> Vec<Action> {
+        for answer in self.worker.answers() {
+            let next = answer.tell(&mut self.library);
+            self.worker.run(next);
+        }
+        let mut commands = Commands::default();
+        show(ui, &mut self.ui, &mut self.library, around, &mut commands);
+        self.worker.run(commands.core);
+        commands.app
+    }
+
+    /// For what comes from outside of the window: [`Library::open_at`], [`Library::visible`],
+    /// [`Library::words_changed`]. Ask for a frame after it.
+    pub fn act(&mut self, act: impl FnOnce(&mut Library) -> Vec<Command>) {
+        self.worker.run(act(&mut self.library));
+    }
+
+    /// Gives what to save.
+    pub fn close(self) -> Saved {
+        let (memory, commands) = self.library.close();
+        self.worker.run(commands);
+        Saved {
+            memory,
+            columns: self.ui.columns,
+        }
+    }
+}

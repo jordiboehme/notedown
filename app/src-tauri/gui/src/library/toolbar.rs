@@ -1,0 +1,302 @@
+//! The bars on top of the list and of the note: the title or the path, sorting and the search field.
+
+use egui::accesskit::Role;
+use egui::{Align2, CornerRadius, FontId, Id, Rect, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use notedown_app_model::library::Library;
+use notedown_app_model::place::{At, PathView};
+use notedown_app_model::sort::sort_menu;
+
+use super::{Frame, Places, put};
+use crate::bidi::{Start, tooltip};
+use crate::icons::{self, Icon};
+use crate::widgets::{self, Button, Kind, TextField, icon_button};
+use crate::{metrics, theme};
+
+impl Frame<'_> {
+    /// The table over the whole width: its bar, its heads and its rows.
+    pub(super) fn wide_list(&mut self, ui: &mut Ui, place: Rect) {
+        let bar = place.with_max_y(place.top() + metrics::TOP_BAR);
+        let search = self.search_place(bar);
+        let left = bar.left() + metrics::SPACE_20;
+        let mut words =
+            Rect::from_x_y_ranges(left..=search.left() - metrics::SPACE_16, bar.y_range());
+        if let Some(on) = self.library.list().mark_all {
+            let mut part = self.part(
+                ui,
+                "seen",
+                bar.with_max_x(search.left() - metrics::SPACE_12),
+            );
+            words.max.x = self.mark_all(&mut part, on) - metrics::SPACE_12;
+        }
+        if matches!(self.library.place().at(), At::Folder(_)) {
+            let path = self.library.place().path();
+            self.path(ui, words, &path, metrics::title());
+        } else {
+            let title = self.library.list().title;
+            heading(ui, words, &title, metrics::title(), self.root.with("title"));
+        }
+        self.search_field(ui, search);
+        self.under(ui, bar);
+        let mut below = place.with_min_y(bar.bottom());
+        if self.library.list().instead.is_none() {
+            let heads = below.with_max_y(below.top() + metrics::TABLE_HEAD);
+            self.heads(ui, heads);
+            below.min.y = heads.bottom();
+        }
+        below.min.y = self.list_error(ui, below);
+        if self.library.list().instead.is_none() {
+            below.min.y += metrics::SPACE_6;
+        }
+        self.list(ui, below);
+    }
+
+    /// The cards beside the note. Without the sidebar the buttons of macOS stand above them.
+    pub(super) fn narrow_list(&mut self, ui: &mut Ui, place: Rect, is_first: bool) {
+        let mut below = place;
+        if is_first {
+            let bar = place.with_max_y(place.top() + metrics::TOP_BAR);
+            self.fold_button(ui, bar, false);
+            below.min.y = bar.bottom();
+        }
+        let bar = below.with_max_y(below.top() + metrics::TOP_BAR);
+        let view = self.library.list();
+        let mut right = bar.right() - metrics::SPACE_8;
+        let mut part = self.part(ui, "sort", bar.with_max_x(right));
+        right = self.sort_button(&mut part);
+        if let Some(on) = view.mark_all {
+            let mut part = self.part(ui, "seen", bar.with_max_x(right));
+            right = self.mark_all(&mut part, on);
+        }
+        let words = bar
+            .with_min_x(bar.left() + metrics::SPACE_16)
+            .with_max_x(right - metrics::SPACE_8);
+        heading(
+            ui,
+            words,
+            &view.title,
+            metrics::title(),
+            self.root.with("list title"),
+        );
+        let mut below = below.with_min_y(bar.bottom());
+        below.min.y = self.list_error(ui, below);
+        self.list(ui, below);
+    }
+
+    /// The bar of the open note.
+    pub(super) fn note_bar(&mut self, ui: &mut Ui, bar: Rect, places: Places) {
+        let mut left = bar.left() + metrics::SPACE_20;
+        let is_first = places.sidebar.is_none() && places.list.is_none();
+        if is_first || self.window.unfolded {
+            // With the sidebar there the buttons of macOS stand on it.
+            let part = if is_first {
+                bar
+            } else {
+                bar.translate(vec2(metrics::SPACE_12 - metrics::WINDOW_BUTTONS_W, 0.0))
+            };
+            left = self.fold_button(ui, part, self.window.unfolded) + metrics::SPACE_8;
+        }
+        let search = self.search_place(bar);
+        let close = Rect::from_min_max(
+            pos2(
+                search.left() - metrics::SPACE_8 - metrics::CONTROL,
+                search.top(),
+            ),
+            pos2(search.left() - metrics::SPACE_8, search.bottom()),
+        );
+        let words = Rect::from_x_y_ranges(left..=close.left() - metrics::SPACE_12, bar.y_range());
+        let path = self.library.place().path();
+        self.path(ui, words, &path, metrics::body_strong());
+        let mut part = self.part(ui, "close", close);
+        if icon_button(&mut part, Icon::Close, "Close").clicked() {
+            self.act(Library::close_note);
+        }
+        self.search_field(ui, search);
+    }
+
+    fn search_place(&self, bar: Rect) -> Rect {
+        let size = vec2(metrics::search_width(bar.width()), metrics::CONTROL);
+        let right = pos2(bar.right() - metrics::SPACE_16, bar.center().y);
+        Align2::RIGHT_CENTER.anchor_size(right, size)
+    }
+
+    fn search_field(&mut self, ui: &mut Ui, place: Rect) {
+        let mut part = self.part(ui, "search", place);
+        // The ring of the focus is around the field.
+        part.set_clip_rect(place.expand(metrics::SPACE_6));
+        let field = TextField::new("Search", &mut self.window.search)
+            .hint("Search")
+            .icon(Icon::Search)
+            .width(place.width());
+        let response = field.show(&mut part);
+        self.window.search_id = Some(response.id);
+        part.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_role(Role::SearchInput));
+    }
+
+    /// Brings the folded columns back or folds them again. Gives where it ends.
+    fn fold_button(&mut self, ui: &mut Ui, bar: Rect, unfolded: bool) -> f32 {
+        let left = bar.left() + metrics::WINDOW_BUTTONS_W;
+        let size = vec2(metrics::CONTROL, metrics::CONTROL);
+        let place = Align2::LEFT_CENTER.anchor_size(pos2(left, bar.center().y), size);
+        let mut part = self.part(ui, "fold", place);
+        part.set_clip_rect(place.expand(metrics::SPACE_6));
+        let text = if unfolded {
+            "Hide Sidebar"
+        } else {
+            "Show Sidebar"
+        };
+        let button = Button::new(text, Kind::Plain).id("fold");
+        if button.icon(Icon::PanelLeft).show(&mut part).clicked() {
+            self.window.unfolded = !unfolded;
+            self.acted = true;
+        }
+        place.right()
+    }
+
+    /// At the right edge of `ui`. Gives where it begins.
+    fn mark_all(&mut self, ui: &mut Ui, on: bool) -> f32 {
+        let button = at_right(ui, |ui| {
+            let button = Button::new("Mark All as Seen", Kind::Quiet);
+            ui.add_enabled_ui(on, |ui| button.show(ui)).inner
+        });
+        if button.clicked() {
+            self.act(Library::mark_all_seen);
+        }
+        button.rect.left()
+    }
+
+    /// At the right edge of `ui`. Gives where it begins.
+    fn sort_button(&mut self, ui: &mut Ui) -> f32 {
+        let items = sort_menu(self.library.kind(), self.library.sort());
+        let texts: Vec<_> = items.iter().map(|item| item.text).collect();
+        let ticks: Vec<_> = items.iter().map(|item| item.ticked).collect();
+        let (chosen, left) = at_right(ui, |ui| {
+            let chosen = widgets::quiet_menu(ui, "Sort", &texts, &ticks);
+            (chosen, ui.min_rect().left())
+        });
+        if let Some(item) = chosen.and_then(|chosen| items.get(chosen)) {
+            let sort = item.sort;
+            self.act(|library| library.set_sort(sort));
+        }
+        left
+    }
+
+    /// The path in `place`, cut on the left when it is long. The last part is the name.
+    fn path(&mut self, ui: &mut Ui, place: Rect, path: &PathView, last: FontId) {
+        let mut part = self.part(ui, "path", place);
+        part.set_clip_rect(place.expand(metrics::SPACE_6));
+        let Some((name, folders)) = path.parts.split_last() else {
+            return;
+        };
+        let p = theme::palette(ui);
+        let id = self.root.with("path");
+        let whole = part.interact(place, id, Sense::hover());
+        whole.widget_info(|| WidgetInfo::labeled(Role::Group, true, "Path"));
+        part.ctx()
+            .accesskit_node_builder(id, |node| node.set_value(path.full.as_str()));
+
+        let pad = metrics::SPACE_4;
+        let between = pad + metrics::ICON_SMALL + pad;
+        let font = metrics::secondary();
+        let name_width = widgets::width_of(&part, &name.label, last.clone());
+        let widths: Vec<f32> = folders
+            .iter()
+            .map(|folder| widgets::width_of(&part, &folder.label, font.clone()) + between)
+            .collect();
+        // From the right, as many folders as there is room for.
+        let dots = widgets::width_of(&part, DOTS, font.clone()) + between;
+        let mut room = place.width() - name_width;
+        let mut first = folders.len();
+        while first > 0 {
+            let more = if first > 1 { dots } else { 0.0 };
+            if widths[first - 1] + more > room {
+                break;
+            }
+            first -= 1;
+            room -= widths[first];
+        }
+        let is_cut = first > 0 || name_width > place.width();
+
+        let painter = part.painter().clone();
+        let mut x = place.left();
+        let chevron = |ui: &Ui, x: f32| {
+            let at = pos2(x + pad + metrics::ICON_SMALL * 0.5, place.center().y);
+            icons::paint(ui, Icon::ChevronRight, at, metrics::ICON_SMALL, p.muted);
+        };
+        let left = Align2::LEFT_CENTER;
+        if first > 0 {
+            let at = place.with_min_x(x).with_max_x(x + dots);
+            put(&part, &painter, DOTS, font.clone(), p.muted, at, left);
+            chevron(&part, x + dots - between);
+            x += dots;
+        }
+        let mut shown = None;
+        for (folder, width) in folders.iter().zip(&widths).skip(first) {
+            let words = Rect::from_min_size(
+                pos2(x, place.center().y - metrics::SPACE_12),
+                vec2(width - between, metrics::SPACE_24),
+            );
+            let button = words.expand2(vec2(pad, 0.0));
+            let salt = folder.path.as_deref().unwrap_or_default();
+            let builder = UiBuilder::new().id_salt(salt).max_rect(button);
+            let mut one = part.new_child(builder);
+            let (_, response) = widgets::place(&mut one, "folder", button.size(), Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, folder.label.as_str()));
+            let hovered = response.hovered();
+            if hovered {
+                let radius = CornerRadius::same(metrics::RADIUS_INNER);
+                painter.rect_filled(button, radius, p.tint);
+            }
+            let colour = if hovered { p.ink } else { p.muted };
+            put(
+                &part,
+                &painter,
+                &folder.label,
+                font.clone(),
+                colour,
+                words,
+                left,
+            );
+            widgets::focus_ring(&part, &response, button, metrics::RADIUS_INNER);
+            if response.clicked() {
+                shown.clone_from(&folder.path);
+            }
+            chevron(&part, words.right());
+            x += width;
+        }
+        let name_at = place.with_min_x(x);
+        heading(
+            &mut part,
+            name_at,
+            &name.label,
+            last,
+            self.root.with("title"),
+        );
+        if is_cut {
+            tooltip(whole, &path.full, Start::Left);
+        }
+        if let Some(folder) = shown {
+            self.act(|library| library.open_part(&folder));
+        }
+    }
+}
+
+const DOTS: &str = "...";
+
+/// Draws something at the right end of the line `ui`, in the middle of its height.
+fn at_right<R>(ui: &mut Ui, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    let builder = UiBuilder::new().max_rect(ui.max_rect()).layout(layout);
+    draw(&mut ui.new_child(builder))
+}
+
+/// The name of the list or of the note.
+fn heading(ui: &mut Ui, place: Rect, text: &str, font: FontId, id: Id) {
+    let painter = ui.painter_at(place);
+    let colour = theme::palette(ui).ink;
+    let left = Align2::LEFT_CENTER;
+    let (at, line) = put(ui, &painter, text, font, colour, place, left);
+    let response = ui.interact(at, id, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
+    widgets::whole_text(response, &line, text);
+}

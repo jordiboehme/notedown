@@ -624,7 +624,6 @@ impl Frame<'_> {
                     .filter(|key| [Key::Home, Key::End].contains(key))
                 {
                     it.pages.keys(&[*end]);
-                    it.sides.are_at([it.pages.at.y, it.text.at.y]);
                 }
             }
         }

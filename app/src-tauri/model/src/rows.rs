@@ -18,7 +18,7 @@ use crate::place::Block;
 use crate::search::{Found, Line, Step};
 use crate::sort::{Sort, order_bin, order_folder, order_notes};
 use crate::text::{Handwriting, NAME, count, grouped, one_line};
-use crate::time::{LocalTime, ago, day};
+use crate::time::{LocalTime, ago, alone, day};
 
 /// How many rows are built above and below the view.
 const EXTRA: usize = 8;
@@ -969,7 +969,7 @@ impl Rows {
                     (EntryKind::Folder, None) => String::new(),
                 };
                 let said = ago(at(item.deleted_at), now_ms, local);
-                view.when = said.text;
+                view.when = alone(&said.text);
                 said.until_ms
             }
         };

@@ -63,6 +63,13 @@ pub fn ago(at_ms: u64, now_ms: u64, local: &dyn LocalTime) -> Said {
     }
 }
 
+/// What [`ago`] says where it stands alone, and not in a sentence: "Just now".
+pub fn alone(said: &str) -> String {
+    let mut letters = said.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
 /// When a note got its text: "14:02" today, then "Yesterday", then the date. These are days of the
 /// calendar.
 pub fn day(at_ms: u64, now_ms: u64, local: &dyn LocalTime) -> Said {

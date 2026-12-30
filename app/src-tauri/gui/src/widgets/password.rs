@@ -10,6 +10,11 @@
 //! What cannot be reached from here, because macOS, winit and eframe own it: the key events and the
 //! text of an input method before egui gets them, and the clipboard. Those copies are given back to
 //! the system without being overwritten.
+//!
+//! The promise is about the heap: every copy there that the field can reach is overwritten before it
+//! is given back. It is not about traces on the stack and in registers. Copying a letter leaves some,
+//! and they stay until something else is written there. Such a trace can also get into the heap, in
+//! the unused part of a value that is moved there.
 
 use std::fmt;
 use std::ops::Range;

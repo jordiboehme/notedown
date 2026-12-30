@@ -139,6 +139,8 @@ pub struct Note {
     read: Option<Arc<NoteRead>>,
     /// The path that `read` is of.
     read_at: String,
+    /// Where the store had its text at the first read.
+    stored_at: Option<String>,
     /// Another number for each other text.
     revision: u64,
     reading: Option<Reading>,
@@ -168,6 +170,7 @@ impl Note {
             opening,
             read: None,
             read_at: String::new(),
+            stored_at: None,
             revision: 0,
             reading: None,
             again: false,
@@ -247,6 +250,11 @@ impl Note {
 
     // Reading.
 
+    /// Where the store has the text of a note that was renamed before the lists were there.
+    pub(crate) fn stored_at(&self) -> Option<&str> {
+        self.stored_at.as_deref()
+    }
+
     /// Reads the note, now or after the read that runs.
     pub(crate) fn read(&mut self, at: Where<'_>) -> Option<Command> {
         if self.reading.is_some() {
@@ -261,6 +269,9 @@ impl Note {
             since: self.refreshes,
         });
         self.asked_at.insert(at.path.to_owned());
+        if self.stored_at.is_none() {
+            self.stored_at = at.stored.map(str::to_owned);
+        }
         Some(Command::OpenNote(OpenAsk {
             run,
             path: at.path.to_owned(),

@@ -540,7 +540,10 @@ fn a_note_in_the_real_core_that_is_renamed_while_it_is_open() {
         .path()
         .join("data/pipeline/ada/notes/key-ada-4.json");
     let more = std::fs::read_to_string(&stored).unwrap();
-    std::fs::write(&stored, more.replace("Tomatoes", "Beans")).unwrap();
+    // In one step, as the pipeline does it: without its note in the lists the rename would end.
+    let next = real.dir.path().join("next.json");
+    std::fs::write(&next, more.replace("Tomatoes", "Beans")).unwrap();
+    std::fs::rename(&next, &stored).unwrap();
     let changed = NotesChanged {
         paths: vec![NOTE.to_owned()],
     };

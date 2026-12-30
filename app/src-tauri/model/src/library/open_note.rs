@@ -28,9 +28,14 @@ impl Library {
     /// Does something with the open note and where it is now.
     fn with_note<R>(&mut self, act: impl FnOnce(&mut Note, Where<'_>) -> R) -> Option<R> {
         let (note, open) = (self.note.as_mut()?, self.place.note()?);
+        // Only the lists know of a rename where the text is.
+        let early = note.stored_at().map(str::to_owned);
+        let early = early.filter(|_| self.lists.notes().is_none());
         let at = Where {
             path: &open.path,
-            stored: self.lists.stored_path(&open.path),
+            stored: early
+                .as_deref()
+                .or_else(|| self.lists.stored_path(&open.path)),
         };
         Some(act(note, at))
     }

@@ -9,7 +9,7 @@ use notedown_app_core::library::LibraryState;
 use notedown_app_core::notes::{NOTE_GONE, NotesChanged};
 use notedown_app_core::review::{BlockView, NoteView, PageState, REVIEW_CLOSED};
 use notedown_app_model::command::Command;
-use notedown_app_model::library::Memory;
+use notedown_app_model::library::{Library, Memory};
 use notedown_app_model::note::{Note, NoteRead, page_name};
 use notedown_app_model::note_scroll::Step;
 use notedown_app_model::page_images::{Look, Sight, Size};
@@ -680,4 +680,26 @@ fn nothing_of_a_note_is_in_debug() {
     for private in ["Dear", "diary"] {
         assert!(!all.contains(private), "{private}");
     }
+}
+
+/// The lists say where the store has the text, and they come after the rename.
+#[test]
+fn a_note_that_was_renamed_before_the_lists_were_read() {
+    let mut w = Window::new();
+    let (library, first) = Library::new(Memory::default(), Some(ACCOUNT), true);
+    w.library = library;
+    w.holding_note = true;
+    w.act(|l| l.open_note(PLAN, None));
+    rename(&mut w);
+    w.reads(Ok(plan(&["One"])));
+    w.of_note();
+    w.act(|l| l.notes_changed(&changed(PLAN)));
+    let wanted = format!("open {NEXT} stored at {PLAN}");
+    assert_eq!(w.of_note(), [&*wanted]);
+    // The lists know it too.
+    w.run(first);
+    assert_eq!(w.note(), Some(NEXT));
+    w.reads(Ok(plan(&["One"])));
+    w.act(|l| l.notes_changed(&changed(PLAN)));
+    assert_eq!(w.of_note(), [wanted]);
 }

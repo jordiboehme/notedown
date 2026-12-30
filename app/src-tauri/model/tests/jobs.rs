@@ -795,33 +795,6 @@ fn the_question_that_came_first_shows_until_its_answer() {
     assert_eq!(asking(&mut o), None);
 }
 
-/// The row of an item in the bin asks for its name itself.
-#[test]
-fn what_is_asked_elsewhere_is_not_asked_here() {
-    let mut o = one(clash(change(1, JobState::Queued), false));
-    assert!(o.work.jobs.is_open());
-    let elsewhere = |o: &mut Office, jobs: &[u64]| o.work.jobs.asked_elsewhere(jobs);
-    elsewhere(&mut o, &[1]);
-    assert!(o.work.jobs.line().is_none() && o.work.jobs.lines().is_empty());
-    assert!(!o.work.jobs.is_open());
-    assert_eq!(asking(&mut o), None);
-    let version = o.work.jobs.version();
-    elsewhere(&mut o, &[1]);
-    assert_eq!(o.work.jobs.version(), version, "nothing is built anew");
-    // The others are asked.
-    o.hear(clash(upload(2, JobState::Queued), true));
-    assert_eq!(asking(&mut o), Some((Some(2), 1)));
-    assert!(o.work.jobs.is_open());
-    o.press(2, Skip);
-    elsewhere(&mut o, &[]);
-    assert_eq!(asking(&mut o), Some((Some(1), 1)));
-    assert!(o.work.jobs.is_open());
-    // Only while it asks.
-    elsewhere(&mut o, &[1]);
-    o.hear(failed(change(1, JobState::Failed), "no"));
-    assert_eq!(o.work.jobs.line().unwrap().text, "no");
-}
-
 // The library binds again.
 
 #[test]

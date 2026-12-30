@@ -258,6 +258,13 @@ impl Bin {
         found.map(|(key, _)| key.as_str())
     }
 
+    /// Why a restore asks for another name, to be read out. Of several it is one.
+    pub fn why(&self) -> Option<&str> {
+        let mut all = self.restores.values();
+        let asks = all.find(|restoring| restoring.job.is_some())?;
+        Some(&asks.text)
+    }
+
     pub(crate) fn path_of(&self, key: &str) -> Option<&str> {
         let mut items = self.read()?.items().iter();
         let item = items.find(|item| item.key == key)?;

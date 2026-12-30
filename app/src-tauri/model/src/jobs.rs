@@ -329,9 +329,14 @@ impl Kept {
             tone: self.tone(),
             default: is_clash.then_some(JobAction::KeepBoth),
             for_all: is_clash && others,
-            asks_name: self.job.state == JobState::Asking && self.job.kind == JobKind::Change,
+            asks_name: self.asks_name(),
             actions,
         }
+    }
+
+    /// A restore whose place is taken.
+    fn asks_name(&self) -> bool {
+        self.job.state == JobState::Asking && self.job.kind == JobKind::Change
     }
 
     /// The core goes on with it. Until it says so, the row has nothing more to press.
@@ -528,9 +533,16 @@ impl Jobs {
         }
     }
 
+    /// The jobs that ask for another name.
+    pub(crate) fn name_asked(&self) -> impl Iterator<Item = u64> {
+        let all = self.jobs.values();
+        let all = all.filter(|kept| kept.asks_name());
+        all.map(|kept| kept.job.id)
+    }
+
     /// These jobs ask for a name in a place of their own, which the window shows now. Here nothing is said
     /// of them until they are not in `jobs` any more.
-    pub fn asked_elsewhere(&mut self, jobs: &[u64]) {
+    pub(crate) fn asked_elsewhere(&mut self, jobs: &[u64]) {
         if self.elsewhere == jobs {
             return;
         }

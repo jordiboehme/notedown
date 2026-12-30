@@ -241,6 +241,20 @@ impl Work {
         self.jobs.next_change_ms()
     }
 
+    /// Say it in each frame. While the rows of the bin show, they ask for the names of their restores, and
+    /// the jobs say nothing of these.
+    pub fn shows_bin(&mut self, shows: bool) {
+        let mut in_rows = Vec::new();
+        if shows {
+            let bin = &self.bin;
+            // Until the bin knows of the question its row says that it is busy.
+            let has_row = |key| bin.path_of(key).is_some();
+            let asks = |job: &u64| bin.asked_by(*job).is_none_or(has_row);
+            in_rows.extend(self.jobs.name_asked().filter(asks));
+        }
+        self.jobs.asked_elsewhere(&in_rows);
+    }
+
     /// What went wrong and has no row, until a window takes it.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()

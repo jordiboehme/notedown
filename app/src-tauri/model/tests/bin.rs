@@ -401,6 +401,55 @@ fn an_undo_can_ask_for_a_name_too() {
     assert_eq!(b.asked(), ["restore 1/INBOX/1.pdf to INBOX/b.pdf"]);
 }
 
+/// The row of the item asks, so the jobs do not ask once more.
+#[test]
+fn a_restore_asks_in_its_row_or_in_its_job() {
+    let mut b = asking();
+    let asks = |b: &mut Both| {
+        let jobs = &mut b.o.work.jobs;
+        let says = jobs.line().is_some();
+        assert_eq!(jobs.lines().len(), usize::from(says));
+        assert_eq!((jobs.asking().is_some(), jobs.is_open()), (says, says));
+        says
+    };
+    assert!(asks(&mut b));
+    assert_eq!(b.o.work.bin.why(), Some("There is already a.pdf here."));
+    b.o.work.shows_bin(true);
+    assert!(!asks(&mut b));
+    let version = b.o.work.jobs.version();
+    b.o.work.shows_bin(true);
+    assert_eq!(b.o.work.jobs.version(), version, "nothing is built anew");
+    b.o.work.shows_bin(false);
+    assert!(asks(&mut b));
+    // What fails is said, also there.
+    b.o.work.shows_bin(true);
+    b.hear(failed(change(1, JobState::Failed), "no"));
+    assert_eq!(b.o.work.jobs.line().unwrap().text, "no");
+}
+
+/// The event of the job comes before the answer that has the name.
+#[test]
+fn a_restore_asks_nowhere_else_before_its_row_does() {
+    let mut b = Both::with(&items([2, 1]));
+    b.act(|w| w.restore(&key(1)));
+    b.o.work.shows_bin(true);
+    b.hear(taken());
+    b.o.work.shows_bin(true);
+    assert!(b.o.work.jobs.asking().is_none());
+}
+
+/// An item that is not in the list has no row that asks.
+#[test]
+fn a_restore_without_a_row_asks_in_its_job() {
+    let mut b = asking();
+    b.act(|w| w.restore(&key(2)));
+    b.o.work.shows_bin(true);
+    assert!(b.o.work.jobs.asking().is_none());
+    b.relist(false);
+    b.o.work.shows_bin(true);
+    assert!(b.o.work.jobs.asking().is_some());
+}
+
 #[test]
 fn a_restore_outlives_the_bin_but_not_its_account() {
     let mut b = asking();

@@ -56,6 +56,8 @@ pub struct Commands {
 pub enum Action {
     /// Without a page the settings open where they were.
     OpenSettings(Option<SettingsPage>),
+    /// Opens the small window under the menu bar icon, as a click on the icon does.
+    OpenSmallWindow,
 }
 
 /// How wide the user made the columns, to be saved with the window.
@@ -91,6 +93,8 @@ pub struct LibraryUi {
     /// Where the focus goes as soon as that part is drawn.
     wants: Option<Part>,
     search_id: Option<Id>,
+    /// See [`Library::accounts_left`].
+    accounts_left: u64,
     /// A column that is dragged, and how wide it was before.
     dragged: Option<(Column, f32)>,
     list: list::ListUi,
@@ -121,6 +125,7 @@ impl LibraryUi {
             in_front: true,
             wants: Some(Part::List),
             search_id: None,
+            accounts_left: 0,
             dragged: None,
             list: list::ListUi::default(),
             tree: sidebar::TreeUi::default(),
@@ -129,6 +134,16 @@ impl LibraryUi {
 
     pub fn columns(&self) -> Columns {
         self.columns
+    }
+
+    /// Forgets what can have a name of the account of before.
+    fn leave_account(&mut self, ctx: &Context) {
+        self.search.clear();
+        if let Some(id) = self.search_id {
+            widgets::forget_typing(ctx, id);
+        }
+        self.list.leave_account();
+        self.tree.leave_account();
     }
 }
 
@@ -226,6 +241,21 @@ impl Frame<'_> {
                 line: metrics::TABLE_ROW + metrics::ROW_GAP,
             });
         }
+        let left = self.library.accounts_left();
+        if std::mem::replace(&mut self.window.accounts_left, left) != left {
+            self.window.leave_account(ctx);
+        }
+        // The line can go while it is dragged. Then nothing tells its end.
+        if let Some((column, _)) = self.window.dragged {
+            let places = self.places(ui.max_rect());
+            let is_there = match column {
+                Column::Sidebar => places.sidebar.is_some(),
+                Column::List => places.list.is_some() && places.note.is_some(),
+            };
+            if !is_there {
+                self.window.dragged = None;
+            }
+        }
         let commands = self.library.tick(self.around.now_ms);
         self.commands.core.extend(commands);
         let in_front = ui.input(|input| input.focused);
@@ -322,10 +352,12 @@ impl Frame<'_> {
         }
     }
 
-    /// What VoiceOver reads out by itself: only what went wrong, and why there is nothing to see.
+    /// What VoiceOver reads out by itself: only what went wrong, and why there is nothing to see. That
+    /// the window still looks is said at each opening, so it is not read out.
     fn live(&self, ui: &Ui) {
         let list = self.library.list();
         let state = self.library.sidebar().state;
+        let state = state.filter(|_| self.library.knows_state());
         let text = self.library.notice().map(str::to_owned).or(list.error);
         let text = text.or(state.map(|state| state.text)).unwrap_or_default();
         widgets::live_text_unseen(ui, "State of the library", &text);
@@ -631,5 +663,23 @@ impl Window {
             memory,
             columns: self.ui.columns,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_stays_of_the_account_of_before() {
+        let mut ui = LibraryUi::new(Columns::default());
+        let as_new = format!("{:?}", (&ui.search, &ui.list.clicked, &ui.tree.at));
+        ui.search = "Garden".to_owned();
+        let row = notedown_app_model::rows::RowId::Note("Garden".to_owned());
+        ui.list.clicked = Some(row);
+        ui.tree.at = Some("NOTE/Note/Garden".to_owned());
+        ui.leave_account(&Context::default());
+        let now = format!("{:?}", (&ui.search, &ui.list.clicked, &ui.tree.at));
+        assert_eq!(now, as_new);
     }
 }

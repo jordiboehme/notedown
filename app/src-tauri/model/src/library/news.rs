@@ -108,6 +108,7 @@ impl Library {
         self.account = account;
         self.bin = None;
         if leave {
+            self.accounts_left += 1;
             self.lists.forget();
             self.lines.forget();
             self.end_note();

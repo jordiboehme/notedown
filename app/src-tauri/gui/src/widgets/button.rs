@@ -72,7 +72,7 @@ impl<'a> Button<'a> {
     }
 
     /// The width the button takes when it has the room.
-    pub(super) fn width(&self, ui: &Ui) -> f32 {
+    pub(crate) fn width(&self, ui: &Ui) -> f32 {
         let (font, pad) = match self.kind {
             Kind::Quiet => (metrics::small(), metrics::SPACE_6),
             _ => (metrics::button(), metrics::BUTTON_PAD),

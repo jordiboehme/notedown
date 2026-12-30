@@ -602,6 +602,22 @@ impl Rows {
         &self.built
     }
 
+    /// The picked row in words, with its index and where it begins, when it is not one of
+    /// [`Rows::visible`].
+    pub fn picked_out_of_view(
+        &self,
+        now_ms: u64,
+        local: &dyn LocalTime,
+        lines: &dyn Fn(&str) -> Option<Handwriting>,
+    ) -> Option<(usize, f32, RowView)> {
+        let index = self.picked?;
+        if self.view.is_none() || self.visible().rows.contains(&index) {
+            return None;
+        }
+        let (view, _) = self.build(index, now_ms, local, lines)?;
+        Some((index, self.offset(index), view))
+    }
+
     /// When the words of a row in view change.
     pub fn next_change_ms(&self) -> Option<u64> {
         self.built_until.iter().flatten().copied().min()

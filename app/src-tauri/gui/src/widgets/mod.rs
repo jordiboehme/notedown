@@ -34,8 +34,8 @@ use egui::{
 
 pub use button::{Button, Kind, button, icon_button, link};
 pub use code_box::{code_box, notes_box};
-pub(crate) use field::select_all;
 pub use field::{TextField, entered, labelled, text_field};
+pub(crate) use field::{forget_typing, select_all};
 pub use focus::name_clashes;
 pub(crate) use focus::{
     escape, focus_is_lost, forget_focus, install, keep_view, look_again, paint_ring, scrolls_to,

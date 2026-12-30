@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use notedown_app_core::library::{EntryKind, Key};
 
+use crate::command::Run;
 use crate::listings::{FolderRead, Listings};
 use crate::paths::{self, ROOTS, is_in, is_in_tree, is_root, parent_of};
 use crate::sort::{ListKind, order_folder};
@@ -30,12 +31,17 @@ pub struct TreeRow {
     pub writable: bool,
 }
 
+/// Says whether the rows of a [`Tree`] are still the same. No two builds have the same one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Built(Run);
+
 /// Which folders are open, and the rows that follow from it.
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     /// A folder is open only when all folders above it are.
     open: BTreeSet<String>,
     rows: Vec<TreeRow>,
+    built: Option<Built>,
     missing: Vec<Key>,
     more: Vec<Key>,
     scroll_to: Option<String>,
@@ -58,6 +64,11 @@ impl Tree {
         if above && is_in_tree(&path) {
             self.open.insert(path);
         }
+    }
+
+    /// `None` before the first build.
+    pub fn built(&self) -> Option<Built> {
+        self.built
     }
 
     pub fn opened(&self) -> impl Iterator<Item = &str> {
@@ -122,6 +133,7 @@ impl Tree {
 
     /// Makes the rows anew, with the folder `selected` marked.
     pub fn build(&mut self, listings: &Listings, selected: Option<&str>) {
+        self.built = Some(Built(Run::next()));
         self.close_gone(listings);
         self.rows.clear();
         self.missing.clear();

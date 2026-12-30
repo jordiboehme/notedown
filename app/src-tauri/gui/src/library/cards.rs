@@ -39,6 +39,8 @@ pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<St
         new_dot(ui, place, head.center().y, look.first);
     }
     let mut text_is_cut = false;
+    // While the text is still on its way, the folder keeps the place that most cards have.
+    let mut folder_y = metrics::CARD_FOLDER_Y;
     if let Some(text) = &row.text {
         let text = bidi::some_lines(
             ui,
@@ -50,10 +52,11 @@ pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<St
             LINES,
         );
         text_is_cut = text.elided;
+        folder_y = metrics::CARD_TEXT_Y + text.size().y + metrics::SPACE_4;
         let at = pos2(free.left(), place.top() + metrics::CARD_TEXT_Y);
         painter.galley(at, text, look.second);
     }
-    let foot = line(metrics::CARD_FOLDER_Y, metrics::SPACE_16);
+    let foot = line(folder_y, metrics::SPACE_16);
     let font = metrics::small();
     let (_, folder) = put(ui, &painter, &row.folder, font, look.second, foot, left);
     tooltip_of(row, name.elided || folder.elided, text_is_cut)

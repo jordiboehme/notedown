@@ -50,26 +50,36 @@ impl Frame<'_> {
         self.list(ui, below);
     }
 
-    /// The cards beside the note. Without the sidebar the buttons of macOS stand above them.
+    /// The cards beside the note. Without the sidebar the title is right of the buttons of macOS, in one
+    /// line with the path. The buttons go into a line below when the title needs their room.
     pub(super) fn narrow_list(&mut self, ui: &mut Ui, place: Rect, is_first: bool) {
-        let mut below = place;
-        if is_first {
-            let bar = place.with_max_y(place.top() + metrics::TOP_BAR);
-            self.fold_button(ui, bar, false);
-            below.min.y = bar.bottom();
-        }
-        let bar = below.with_max_y(below.top() + metrics::TOP_BAR);
+        let bar = place.with_max_y(place.top() + metrics::TOP_BAR);
         let view = self.library.list();
-        let mut right = bar.right() - metrics::SPACE_8;
-        let mut part = self.part(ui, "sort", bar.with_max_x(right));
+        let end = bar.right() - metrics::SPACE_8;
+        let mut left = bar.left() + metrics::SPACE_16;
+        let mut buttons = bar;
+        if is_first {
+            left = self.fold_button(ui, bar, false) + metrics::SPACE_12;
+            let quiet = |text| Button::new(text, Kind::Quiet).width(ui);
+            let seen = view.mark_all.map_or(0.0, |_| quiet(MARK_ALL));
+            let title = widgets::width_of(ui, &view.title, metrics::title());
+            if left + title + metrics::SPACE_8 + seen + quiet(SORT) > end {
+                buttons = Rect::from_x_y_ranges(
+                    bar.x_range(),
+                    bar.bottom()..=bar.bottom() + metrics::CONTROL + metrics::SPACE_4,
+                );
+            }
+        }
+        let is_below = buttons != bar;
+        let mut right = end;
+        let mut part = self.part(ui, "sort", buttons.with_max_x(right));
         right = self.sort_button(&mut part);
         if let Some(on) = view.mark_all {
-            let mut part = self.part(ui, "seen", bar.with_max_x(right));
+            let mut part = self.part(ui, "seen", buttons.with_max_x(right));
             right = self.mark_all(&mut part, on);
         }
-        let words = bar
-            .with_min_x(bar.left() + metrics::SPACE_16)
-            .with_max_x(right - metrics::SPACE_8);
+        let right = if is_below { end } else { right };
+        let words = bar.with_min_x(left).with_max_x(right - metrics::SPACE_8);
         heading(
             ui,
             words,
@@ -77,7 +87,7 @@ impl Frame<'_> {
             metrics::title(),
             self.root.with("list title"),
         );
-        let mut below = below.with_min_y(bar.bottom());
+        let mut below = place.with_min_y(buttons.bottom());
         below.min.y = self.list_error(ui, below);
         self.list(ui, below);
     }
@@ -156,7 +166,7 @@ impl Frame<'_> {
     /// At the right edge of `ui`. Gives where it begins.
     fn mark_all(&mut self, ui: &mut Ui, on: bool) -> f32 {
         let button = at_right(ui, |ui| {
-            let button = Button::new("Mark All as Seen", Kind::Quiet);
+            let button = Button::new(MARK_ALL, Kind::Quiet);
             ui.add_enabled_ui(on, |ui| button.show(ui)).inner
         });
         if button.clicked() {
@@ -171,7 +181,7 @@ impl Frame<'_> {
         let texts: Vec<_> = items.iter().map(|item| item.text).collect();
         let ticks: Vec<_> = items.iter().map(|item| item.ticked).collect();
         let (chosen, left) = at_right(ui, |ui| {
-            let chosen = widgets::quiet_menu(ui, "Sort", &texts, &ticks);
+            let chosen = widgets::quiet_menu(ui, SORT, &texts, &ticks);
             (chosen, ui.min_rect().left())
         });
         if let Some(item) = chosen.and_then(|chosen| items.get(chosen)) {
@@ -181,7 +191,8 @@ impl Frame<'_> {
         left
     }
 
-    /// The path in `place`, cut on the left when it is long. The last part is the name.
+    /// The path in `place`, cut on the left when it is long. The last part is the name. When not even
+    /// the folder beside it has room, that one is cut.
     fn path(&mut self, ui: &mut Ui, place: Rect, path: &PathView, last: FontId) {
         let mut part = self.part(ui, "path", place);
         part.set_clip_rect(place.expand(metrics::SPACE_6));
@@ -199,7 +210,7 @@ impl Frame<'_> {
         let between = pad + metrics::ICON_SMALL + pad;
         let font = metrics::secondary();
         let name_width = widgets::width_of(&part, &name.label, last.clone());
-        let widths: Vec<f32> = folders
+        let mut widths: Vec<f32> = folders
             .iter()
             .map(|folder| widgets::width_of(&part, &folder.label, font.clone()) + between)
             .collect();
@@ -215,7 +226,17 @@ impl Frame<'_> {
             first -= 1;
             room -= widths[first];
         }
-        let is_cut = first > 0 || name_width > place.width();
+        // The folder beside the name says the most, so it is cut and not left out.
+        let is_last_cut = first > 0 && first == folders.len() && {
+            let room = room - if first > 1 { dots } else { 0.0 };
+            let there = room - between >= metrics::PATH_PART_MIN;
+            if there {
+                first -= 1;
+                widths[first] = room;
+            }
+            there
+        };
+        let is_cut = first > 0 || is_last_cut || name_width > place.width();
 
         let painter = part.painter().clone();
         let mut x = place.left();
@@ -248,19 +269,13 @@ impl Frame<'_> {
                 painter.rect_filled(button, radius, p.tint);
             }
             let colour = if hovered { p.ink } else { p.muted };
-            put(
-                &part,
-                &painter,
-                &folder.label,
-                font.clone(),
-                colour,
-                words,
-                left,
-            );
+            let label = folder.label.as_str();
+            let (_, line) = put(&part, &painter, label, font.clone(), colour, words, left);
             widgets::focus_ring(&part, &response, button, metrics::RADIUS_INNER);
             if response.clicked() {
                 shown.clone_from(&folder.path);
             }
+            widgets::whole_text(response, &line, label);
             chevron(&part, words.right());
             x += width;
         }
@@ -282,6 +297,8 @@ impl Frame<'_> {
 }
 
 const DOTS: &str = "...";
+const MARK_ALL: &str = "Mark All as Seen";
+const SORT: &str = "Sort";
 
 /// Draws something at the right end of the line `ui`, in the middle of its height.
 fn at_right<R>(ui: &mut Ui, draw: impl FnOnce(&mut Ui) -> R) -> R {

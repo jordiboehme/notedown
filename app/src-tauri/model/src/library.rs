@@ -21,7 +21,7 @@ use crate::listings::Listings;
 use crate::notes_lists::{List, NotesLists};
 use crate::paths::{is_in_tree, parent_of};
 use crate::place::{At, Block, Opening, Place};
-use crate::rows::{BinRead, Form, Heights, Move, RowId, RowKind, Rows, Source};
+use crate::rows::{BinRead, Form, Heights, Move, RowId, RowKind, RowView, Rows, Source};
 use crate::seen::SeenTimer;
 use crate::sort::{Column, ListKind, Sort, Sorts};
 use crate::time::LocalTime;
@@ -97,6 +97,8 @@ pub struct Library {
     focus: Option<Focus>,
     notice: Option<String>,
     visible: bool,
+    /// How often another account came.
+    accounts_left: u64,
     dirty: Dirty,
 }
 
@@ -132,6 +134,7 @@ impl Library {
             focus: None,
             notice: None,
             visible,
+            accounts_left: 0,
             dirty: ALL,
         };
         // Nothing counts yet, so the time does not matter.
@@ -185,6 +188,12 @@ impl Library {
         self.binding
     }
 
+    /// How often the account changed since the window opened. When this is another number, the window
+    /// has to forget all that it keeps itself: it belongs to somebody else.
+    pub fn accounts_left(&self) -> u64 {
+        self.accounts_left
+    }
+
     // What the window shows.
 
     pub fn place(&self) -> &Place {
@@ -222,6 +231,17 @@ impl Library {
             above: visible.above,
             below: visible.below,
         }
+    }
+
+    /// The picked row in words, with its index and where it begins, when it is not in
+    /// [`Library::rows_in_view`]. VoiceOver names it also then.
+    pub fn picked_out_of_view(
+        &self,
+        now_ms: u64,
+        local: &dyn LocalTime,
+    ) -> Option<(usize, f32, RowView)> {
+        let text = |path: &str| self.lines.get(self.lists.stored_path(path)?).cloned();
+        self.rows.picked_out_of_view(now_ms, local, &text)
     }
 
     /// Where the list must scroll to, once.

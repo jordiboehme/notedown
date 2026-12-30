@@ -1,13 +1,15 @@
 //! The sidebar: New, All notes, the folders of the Supernote and the state at its foot.
 
+use std::sync::Arc;
+
 use egui::accesskit::Role;
 use egui::{
-    Align2, CornerRadius, EventFilter, Id, Key, PointerButton, Rect, Response, ScrollArea, Sense,
-    Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align2, CornerRadius, EventFilter, Galley, Id, Key, PointerButton, Rect, Response, ScrollArea,
+    Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use notedown_app_model::library::{Library, SidebarRow};
 use notedown_app_model::place::At;
-use notedown_app_model::tree::TreeRow;
+use notedown_app_model::tree::{Built, TreeRow};
 
 use super::{Frame, put};
 use crate::bidi::{self, Start};
@@ -18,12 +20,33 @@ use crate::{metrics, theme};
 #[derive(Debug, Default)]
 pub(super) struct TreeUi {
     /// The folder where the keys are. It is not the shown one until Return.
-    at: Option<String>,
+    pub(super) at: Option<String>,
     /// Where it was scrolled to in the last frame. `None` before the first one: egui can still know
     /// the place of the window of before.
     top: Option<f32>,
     /// The folder of `at` must come into view.
     reveal: bool,
+    /// What the window showed in the last frame.
+    shown: Option<At>,
+    slots: Slots,
+}
+
+impl TreeUi {
+    pub(super) fn leave_account(&mut self) {
+        self.at = None;
+        self.shown = None;
+        self.slots = Slots::default();
+    }
+
+    /// When something else than the tree chose another folder, the keys start from that one.
+    fn follow(&mut self, now: &At) {
+        if self.shown.as_ref() != Some(now) {
+            if matches!(now, At::Folder(_)) {
+                self.at = None;
+            }
+            self.shown = Some(now.clone());
+        }
+    }
 }
 
 const KEYS: [Key; 8] = [
@@ -117,6 +140,7 @@ impl Frame<'_> {
 
     fn tree(&mut self, ui: &mut Ui, place: Rect) {
         let id = self.tree_id();
+        self.window.tree.follow(self.library.place().at());
         let mut dids = self.tree_keys(ui);
         self.do_all(&mut dids);
         let response = ui.interact(place, id, Sense::click());
@@ -132,13 +156,17 @@ impl Frame<'_> {
                 .accessibility_parent(id)
                 .max_rect(place),
         );
-        // Its colour is the one of the list.
-        inner.spacing_mut().scroll.fade.strength = 0.0;
+        theme::fade_nothing(&mut inner);
         let to_folder = self.library.take_tree_scroll();
         let Some(rows) = self.library.sidebar().tree else {
             return;
         };
-        let slots = slots(&inner, rows, place.width());
+        let built = self.library.tree().built();
+        self.window
+            .tree
+            .slots
+            .fit(&inner, built, rows, place.width());
+        let slots = &self.window.tree.slots.all;
         let mut area = ScrollArea::vertical()
             .id_salt("scroll")
             .auto_shrink(false)
@@ -177,7 +205,7 @@ impl Frame<'_> {
                     });
                 }
                 dids.extend(did);
-                if let Some(error) = &slot.error {
+                if let Some(error) = &row.error {
                     error_below(ui, id, line, row, error);
                 }
             }
@@ -219,6 +247,9 @@ impl Frame<'_> {
             widgets::key_goes_down(input, Key::Enter) || widgets::key_goes_down(input, Key::Space)
         });
         let keys = widgets::keys(ui.ctx(), &KEYS);
+        if keys.is_empty() {
+            return dids;
+        }
         let Some(rows) = self.library.sidebar().tree else {
             return dids;
         };
@@ -252,11 +283,9 @@ impl Frame<'_> {
                 _ => {}
             }
         }
-        if !keys.is_empty() {
-            self.window.tree.at = Some(rows[at].path.clone());
-            self.window.tree.reveal = true;
-            self.acted = true;
-        }
+        self.window.tree.at = Some(rows[at].path.clone());
+        self.window.tree.reveal = true;
+        self.acted = true;
         dids
     }
 }
@@ -286,34 +315,50 @@ fn into_view(top: f32, height: f32, slot: &Slot) -> f32 {
 }
 
 /// Where a folder stands in the tree, with the error below it.
+#[derive(Clone, Copy, Debug)]
 struct Slot {
     top: f32,
     bottom: f32,
-    error: Option<std::sync::Arc<egui::Galley>>,
 }
 
-fn slots(ui: &Ui, rows: &[TreeRow], width: f32) -> Vec<Slot> {
-    // The ring of the first row needs a little room.
-    let mut top = metrics::SPACE_6;
+/// The places of all folders of the tree. They are kept, because there can be thousands.
+#[derive(Debug, Default)]
+struct Slots {
+    all: Vec<Slot>,
+    /// What they were made for: the rows, the width and how many pixels a point has.
+    made_for: Option<(Option<Built>, f32, f32)>,
+}
+
+impl Slots {
+    /// Makes them anew when the tree or the room is another one.
+    fn fit(&mut self, ui: &Ui, built: Option<Built>, rows: &[TreeRow], width: f32) {
+        let now = Some((built, width, ui.pixels_per_point()));
+        if std::mem::replace(&mut self.made_for, now) == now {
+            return;
+        }
+        // The ring of the first row needs a little room.
+        let mut top = metrics::SPACE_6;
+        self.all.clear();
+        self.all.extend(rows.iter().map(|row| {
+            let below = row.error.as_ref().map_or(0.0, |error| {
+                error_lines(ui, row, error, width).size().y + metrics::SPACE_6
+            });
+            let slot = Slot {
+                top,
+                bottom: top + SLOT + below,
+            };
+            top = slot.bottom;
+            slot
+        }));
+    }
+}
+
+/// The error of `row` in a tree that is `width` wide.
+fn error_lines(ui: &Ui, row: &TreeRow, error: &str, width: f32) -> Arc<Galley> {
+    let width = width - words_x(row) - metrics::SPACE_16;
     let colour = theme::palette(ui).muted;
-    let slots = rows.iter().map(|row| {
-        let error = row.error.as_ref().map(|text| {
-            let width = width - words_x(row) - metrics::SPACE_16;
-            let font = metrics::small();
-            bidi::some_lines(ui, text, Start::Left, font, colour, width, ERROR_LINES)
-        });
-        let below = error
-            .as_ref()
-            .map_or(0.0, |error| error.size().y + metrics::SPACE_6);
-        let slot = Slot {
-            top,
-            bottom: top + SLOT + below,
-            error,
-        };
-        top = slot.bottom;
-        slot
-    });
-    slots.collect()
+    let font = metrics::small();
+    bidi::some_lines(ui, error, Start::Left, font, colour, width, ERROR_LINES)
 }
 
 /// From the edge of the sidebar to the name of the folder.
@@ -421,18 +466,18 @@ fn folder(ui: &Ui, tree: Id, line: Rect, row: &TreeRow, ring: bool) -> Option<Di
     }
 }
 
-fn error_below(ui: &Ui, tree: Id, line: Rect, row: &TreeRow, error: &std::sync::Arc<egui::Galley>) {
+fn error_below(ui: &Ui, tree: Id, line: Rect, row: &TreeRow, text: &str) {
     let at = pos2(
         line.left() - metrics::SPACE_8 + words_x(row),
         line.bottom() + metrics::ROW_GAP,
     );
+    let error = error_lines(ui, row, text, line.width() + metrics::SPACE_16);
     let place = Rect::from_min_size(at, error.size());
-    ui.painter()
-        .galley(at, error.clone(), theme::palette(ui).muted);
+    let is_cut = error.elided;
+    ui.painter().galley(at, error, theme::palette(ui).muted);
     let response = ui.interact(place, tree.with(&row.path).with("error"), Sense::hover());
-    let text = row.error.as_deref().unwrap_or_default();
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    if error.elided {
+    if is_cut {
         bidi::tooltip(response, text, Start::Left);
     }
 }
@@ -442,4 +487,38 @@ fn place_row(ui: &mut Ui, icon: Icon, row: &SidebarRow, menu: impl FnOnce(&Respo
     let response = nav_row(ui, icon, row.label, row.count.as_deref(), row.selected);
     menu(&response);
     response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use notedown_app_model::library::Memory;
+
+    use super::*;
+
+    /// The places of thousands of folders are made once, and again when they are other ones.
+    #[test]
+    fn the_places_of_the_folders_are_kept() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let library = || Library::new(Memory::default(), None, true).0;
+        let (one, other) = (library(), library());
+        let mut slots = Slots::default();
+        let mut fit = |library: &Library, width: f32| {
+            let tree = library.tree();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                slots.fit(ui, tree.built(), tree.rows(), width);
+            });
+            output.textures_delta.clear();
+            assert_eq!(slots.all.len(), tree.rows().len());
+            // Marks them: what is made anew has no mark.
+            let was_kept = slots.all[0].top < 0.0;
+            slots.all[0].top = -1.0;
+            was_kept
+        };
+        assert!(!fit(&one, 200.0));
+        assert!(fit(&one, 200.0));
+        assert!(!fit(&one, 240.0));
+        assert!(fit(&one, 240.0));
+        assert!(!fit(&other, 240.0));
+    }
 }

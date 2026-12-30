@@ -96,6 +96,18 @@ fn it_starts_with_the_six_folders_closed() {
     assert!(f.missing().is_empty());
 }
 
+/// The window keeps what it measured of the rows until they are other ones.
+#[test]
+fn each_build_can_be_told_from_the_others() {
+    let mut fixture = Fixture::new(&[], &[]);
+    let (first, same) = (fixture.tree.built(), fixture.tree.clone().built());
+    assert!(first.is_some());
+    assert_eq!(first, same);
+    fixture.build(None);
+    assert_ne!(fixture.tree.built(), first);
+    assert_ne!(Fixture::new(&[], &[]).tree.built(), first);
+}
+
 #[test]
 fn a_folder_is_listed_only_when_it_is_open() {
     let f = Fixture::new(&["NOTE/Note"], &[]);

@@ -84,6 +84,11 @@ impl Library {
         }
     }
 
+    /// Whether the core said how the library is. Until then the text in its place is no news.
+    pub fn knows_state(&self) -> bool {
+        self.state.is_some()
+    }
+
     pub fn list(&self) -> ListView {
         let title = match self.place.at() {
             At::New => "New notes".to_owned(),

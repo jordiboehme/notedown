@@ -105,12 +105,15 @@ pub fn search_width(bar: f32) -> f32 {
     (bar / 3.0).clamp(SEARCH_MIN, SEARCH_W)
 }
 const SEARCH_MIN: f32 = 110.0;
+/// The least of a folder of the path that is cut. With less room it is left out.
+pub const PATH_PART_MIN: f32 = 48.0;
 /// The columns of the wide table. The names take what is left.
 pub const TIME_W: f32 = 160.0;
 pub const SIZE_W: f32 = 128.0;
 pub const PAGES_W: f32 = 64.0;
 /// Where the lines of a card start, below its top edge.
 pub const CARD_TEXT_Y: f32 = 30.0;
+/// The folder of a card without a text. With two lines of text it stands at the same height.
 pub const CARD_FOLDER_Y: f32 = 68.0;
 /// The mark of a new note, which stands before its name.
 pub const NEW_DOT: f32 = SPACE_6;

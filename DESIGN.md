@@ -153,21 +153,26 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   width, beside a note it is a list of cards. Both have the same order, the same picked row and the same
   place.
 - Beside a note the sidebar folds below 1100 points and the list below 900. The button beside the
-  buttons of macOS brings them back.
+  buttons of macOS brings them back. Without the sidebar the title of the list stands right of that
+  button, in one line with the path. Its buttons go into a line below when they have no room beside it.
 - The lines between the columns can be dragged, and moved with the arrows. The sidebar is 180 to 340
   points wide, the list 260 to 440. An open note keeps at least 320.
 - The list and the tree have the focus as a whole, and the arrows move inside of them. The ring is
   around the picked row. It shows only after a key, not after a click.
-- What is picked is always in view as a whole, with its ring. Nothing fades at the edge of a list.
+- What is picked is in view as a whole, with its ring, until you scroll. Nothing fades at the edge of a
+  list, of a menu or of the small window: it would lie over the row in focus.
 - A new note has a dot of 6 points before its name, in a table and on a card.
-- A card has the name and the time, two lines of the note and the folder. A folder or a file between
+- A card has the name and the time, up to two lines of the note and the folder directly below them. All
+  cards have one height, and what is free is at the foot. A folder or a file between
   cards is one line with its icon.
-- A path is cut on the left, because its end says where you are.
+- A path is cut on the left, because its end says where you are. When not even the folder beside the
+  name has room, the name of that folder is cut.
 - An empty place says why in one quiet sentence in its middle, a little above the centre. When
   something helps, its button stands below.
 - What went wrong with a folder stands above its rows with Try Again. What went wrong with something you
   did stands in a line at the foot until you say OK.
-- The foot of the sidebar says the same as the first line of the small window.
+- The foot of the sidebar says the same as the first line of the small window. A click on it opens that
+  window.
 - VoiceOver reads a row as one sentence: its name, what it is, and its columns. By itself it reads only
   what went wrong.
 

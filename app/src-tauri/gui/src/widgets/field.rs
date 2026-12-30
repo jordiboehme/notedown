@@ -1,7 +1,7 @@
 use egui::text::{CCursor, CCursorRange};
 use egui::{
     Align2, CornerRadius, Frame, Id, Key, Margin, Response, Sense, Stroke, TextBuffer, TextEdit,
-    Ui, UiBuilder, pos2, text_edit::TextEditOutput, vec2,
+    Ui, UiBuilder, pos2, text_edit::TextEditOutput, text_edit::TextEditState, vec2,
 };
 
 use super::focus::id_of;
@@ -206,6 +206,11 @@ pub(super) fn select(ui: &Ui, id: Id, range: CCursorRange) {
     let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     state.cursor.set_char_range(Some(range));
     state.store(ui.ctx(), id);
+}
+
+/// Forgets the cursor of the field `id` and what an undo would bring back.
+pub(crate) fn forget_typing(ctx: &egui::Context, id: Id) {
+    TextEditState::default().store(ctx, id);
 }
 
 /// Gives the field `id` the focus with all its `text` selected.

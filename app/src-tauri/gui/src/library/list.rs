@@ -18,7 +18,7 @@ pub(super) struct ListUi {
     jump: Option<f32>,
     /// The row of the last click. The second click of two counts only for the same row: after the
     /// first one another row can be under the pointer.
-    clicked: Option<RowId>,
+    pub(super) clicked: Option<RowId>,
 }
 
 impl Default for ListUi {
@@ -28,6 +28,12 @@ impl Default for ListUi {
             jump: Some(0.0),
             clicked: None,
         }
+    }
+}
+
+impl ListUi {
+    pub(super) fn leave_account(&mut self) {
+        self.clicked = None;
     }
 }
 
@@ -114,6 +120,13 @@ impl Frame<'_> {
             };
             WidgetInfo::labeled(Role::ListBox, true, name)
         });
+        // macOS does not get the place of a row from it: accesskit_macos has no words for that. In the
+        // name of each row it would be heard with every key, so it is left out there.
+        if view.instead.is_none() {
+            let count = self.library.rows().len();
+            ui.ctx()
+                .accesskit_node_builder(id, |node| node.set_size_of_set(count));
+        }
         let ring = response.has_focus() && self.window.by_key;
 
         if let Some(instead) = &view.instead {
@@ -135,8 +148,7 @@ impl Frame<'_> {
                 .accessibility_parent(id)
                 .max_rect(place),
         );
-        // It would lie over the picked row at the edge.
-        inner.spacing_mut().scroll.fade.strength = 0.0;
+        theme::fade_nothing(&mut inner);
         let mut area = ScrollArea::vertical()
             .id_salt("scroll")
             .auto_shrink(false)
@@ -207,19 +219,8 @@ impl Frame<'_> {
             );
             top = slot.bottom();
             let is_picked = picked == Some(index);
-            let response = row_response(ui, list, slot, row, (index, count), is_picked, kind);
-            if is_picked {
-                ui.ctx().accesskit_node_builder(list, |node| {
-                    node.set_active_descendant(response.id.accesskit_id());
-                });
-            }
-            if response.double_clicked() {
-                did = Some((row.id.clone(), Did::DoubleClick));
-            } else if response.clicked() {
-                did = Some((row.id.clone(), Did::Click));
-            } else if response.secondary_clicked() {
-                did = Some((row.id.clone(), Did::RightClick));
-            }
+            let response = row_response(ui, list, slot, row, index, is_picked, kind);
+            did = did_with(&response, &row.id).or(did);
             if !ui.is_rect_visible(slot) {
                 continue;
             }
@@ -247,6 +248,16 @@ impl Frame<'_> {
                 bidi::tooltip(response, &text, bidi::Start::AsWritten);
             }
         }
+        // The keys start from the picked row also when it scrolled away, so VoiceOver has to know it.
+        let away = self
+            .library
+            .picked_out_of_view(self.around.now_ms, self.around.local);
+        if let Some((index, from, row)) = away {
+            let at = pos2(whole.left(), whole.top() + from);
+            let slot = Rect::from_min_size(at, vec2(whole.width(), row.height));
+            let response = row_response(ui, list, slot, &row, index, true, kind);
+            did = did_with(&response, &row.id).or(did);
+        }
         if ring && picked.is_none() {
             let place = ui.clip_rect().shrink(metrics::SPACE_4);
             widgets::paint_ring(ui, place, metrics::RADIUS);
@@ -273,13 +284,26 @@ impl Frame<'_> {
     }
 }
 
-/// The part of the list that belongs to a row, and its node.
+fn did_with(response: &Response, row: &RowId) -> Option<(RowId, Did)> {
+    let did = if response.double_clicked() {
+        Did::DoubleClick
+    } else if response.clicked() {
+        Did::Click
+    } else if response.secondary_clicked() {
+        Did::RightClick
+    } else {
+        return None;
+    };
+    Some((row.clone(), did))
+}
+
+/// The part of the list that belongs to a row, and its node. The list names the picked one.
 fn row_response(
     ui: &Ui,
     list: Id,
     slot: Rect,
     row: &RowView,
-    (index, count): (usize, usize),
+    index: usize,
     picked: bool,
     kind: ListKind,
 ) -> Response {
@@ -291,11 +315,15 @@ fn row_response(
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_selected(picked);
         node.set_position_in_set(index);
-        node.set_size_of_set(count);
         if let Some(text) = &row.text {
             node.set_description(text.as_str());
         }
     });
+    if picked {
+        let row = response.id.accesskit_id();
+        ui.ctx()
+            .accesskit_node_builder(list, |node| node.set_active_descendant(row));
+    }
     response
 }
 

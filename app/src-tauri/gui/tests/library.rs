@@ -287,6 +287,42 @@ impl App {
         press(&mut self.window, key);
     }
 
+    /// Turns the wheel over the list.
+    fn scroll(&mut self, by: f32) {
+        self.window
+            .event(Event::PointerMoved(Pos2::new(700.0, 400.0)));
+        self.window.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, by),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        self.window.run_steps(20);
+    }
+
+    /// The core bound the library for somebody else.
+    fn leave_account(&mut self) {
+        let state = &mut *self.state.borrow_mut();
+        let relist = News::Relist {
+            leave: true,
+            account: Some("somebody else".to_owned()),
+        };
+        state.model.act(|library| library.news(relist));
+    }
+
+    /// Where a text is painted.
+    fn painted(&self, text: &str) -> Vec<Rect> {
+        let shapes = &self.window.output().shapes;
+        let places = shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(it) if it.galley.job.text == text => {
+                Some(it.galley.rect.translate(it.pos.to_vec2()))
+            }
+            _ => None,
+        });
+        places.collect()
+    }
+
     /// What the window tells macOS of each node.
     fn nodes(&self) -> impl Iterator<Item = (NodeId, &NodeData)> {
         self.window.query_all(by()).map(|node| {
@@ -739,7 +775,10 @@ fn only_the_rows_near_the_view_are_there() {
         let row = node.role() == Role::ListBoxOption;
         row.then(|| (node.position_in_set(), node.size_of_set()))
     });
-    assert_eq!(row, Some((Some(0), Some(10_000))));
+    // How many there are belongs to the list.
+    assert_eq!(row, Some((Some(0), None)));
+    let list = app.node(Role::ListBox, "All notes");
+    assert_eq!(list.size_of_set(), Some(10_000));
 }
 
 // The mouse
@@ -1040,6 +1079,30 @@ fn a_column_is_dragged_and_escape_takes_it_back() {
     assert_eq!(width(&app), metrics::SIDEBAR_MAX - metrics::SPACE_16);
 }
 
+/// The line goes with the note while the button of the mouse is still down.
+#[test]
+fn a_drag_ends_with_its_line() {
+    let mut app = App::light(with_note());
+    let width = |app: &App| app.state.borrow().ui.columns().list;
+    let line = Pos2::new(metrics::SIDEBAR_W + metrics::LIST_W - 0.5, 300.0);
+    app.window.drag_at(line);
+    app.window.run();
+    let to = line + vec2(60.0, 0.0);
+    app.window.hover_at(to);
+    app.window.run();
+    let wide = width(&app);
+    assert!(wide > metrics::LIST_W, "{wide}");
+    app.change(|state| state.model.act(|library| library.close_note()));
+    app.key(Key::Escape);
+    assert_eq!(width(&app), wide);
+    app.window.drop_at(to);
+    app.window.run();
+    app.click("Garden plan");
+    app.key(Key::Escape);
+    assert_eq!(app.note(), None);
+    assert_eq!(width(&app), wide);
+}
+
 // The sidebar
 
 #[test]
@@ -1075,6 +1138,25 @@ fn the_tree_goes_by_its_own_keys() {
     app.key(Key::End);
     assert_eq!(on(&app), "MyStyle");
     assert_eq!(app.focused(), "Folders");
+}
+
+/// The keys start from the folder that is shown, also when something else than the tree chose it.
+#[test]
+fn the_keys_of_the_tree_follow_the_shown_folder() {
+    let mut app = App::light(garden());
+    app.window
+        .get_by_role_and_label(Role::Tree, "Folders")
+        .focus();
+    app.window.run();
+    app.key(Key::End);
+    assert_eq!(app.focus().1.as_deref(), Some("MyStyle"));
+    app.change(|state| state.model.show("DOCUMENT/Document"));
+    assert_eq!(app.focus().1.as_deref(), Some("Document"));
+    app.key(Key::ArrowDown);
+    assert_eq!(app.focus().1.as_deref(), Some("Inbox"));
+    // They stay where they are when no folder is shown.
+    app.change(|state| state.model.act(|library| library.show(At::All)));
+    assert_eq!(app.focus().1.as_deref(), Some("Inbox"));
 }
 
 #[test]
@@ -1144,6 +1226,59 @@ fn the_foot_says_how_it_is_and_opens_the_settings() {
     app.window.get_by_label_contains("Claude: 3");
 }
 
+#[test]
+fn the_state_at_the_foot_opens_the_small_window() {
+    let opens = [Action::OpenSmallWindow];
+    let mut app = App::light(garden());
+    let state = |app: &App| {
+        let is_it = |node: &NodeData| {
+            let name = node.label().unwrap_or_default();
+            node.role() == Role::Button && name.starts_with("All in sync")
+        };
+        let node = app
+            .nodes()
+            .find(|(_, node)| is_it(node))
+            .expect("the state");
+        node.1.label().unwrap().to_owned()
+    };
+    let name = state(&app);
+    app.press(&name);
+    assert_eq!(app.state.borrow_mut().asked.split_off(0), opens);
+    let node = app.window.get_by_role_and_label(Role::Button, &name);
+    let says = node.accesskit_node().description();
+    assert_eq!(says.as_deref(), Some("Opens the small window."));
+    // The keyboard comes to it, too.
+    let place = node.rect();
+    node.focus();
+    app.window.run();
+    let ring = app.window.output().shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Rect(ring)
+            if ring.stroke.width == metrics::FOCUS_LINE && ring.rect.contains_rect(place))
+    });
+    assert!(ring);
+    app.key(Key::Enter);
+    assert_eq!(app.state.borrow_mut().asked.split_off(0), opens);
+    // It gets a ground under the pointer.
+    app.window.event(Event::PointerMoved(place.center()));
+    app.window.run();
+    let grounds = app.window.output().shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Rect(ground) if ground.rect == place && ground.fill.a() > 0)
+    });
+    assert!(grounds);
+
+    // The second line of a problem has no room here, so VoiceOver and the tooltip have it.
+    app.change(|state| state.status = status(facts::ocr_error));
+    let entry = app.state.borrow().status.entries[0].clone();
+    let (title, more) = (entry.title, entry.text.unwrap());
+    let node = app
+        .window
+        .get_by(|node| node.role() == Role::Button && starts(node.label(), &title));
+    let says = node.accesskit_node().description().unwrap();
+    assert_eq!(says, format!("{more} Opens the small window."));
+    let texts = app.texts_after_a_rest_at(node.rect().center());
+    assert!(texts.iter().any(|text| text.contains(&more)), "{texts:?}");
+}
+
 // What is not there
 
 #[test]
@@ -1206,6 +1341,15 @@ fn only_what_went_wrong_is_read_out() {
     assert_eq!(said(&app), [""]);
     fails(&mut app);
     assert_eq!(said(&app), ["The server does not answer."]);
+
+    // A window that opens does not know the state yet. That is nothing to say.
+    let mut model = Model::with(Memory::default());
+    fill(&mut model);
+    let mut app = App::light(model);
+    app.window.get_by_label("Looking at the library...");
+    assert_eq!(said(&app), [""]);
+    app.change(|state| state.model.state(LibraryState::LoggedOut));
+    assert_eq!(said(&app), ["Log in to see your library."]);
 }
 
 // Folding
@@ -1242,6 +1386,43 @@ fn beside_a_note_the_sidebar_folds_first_and_then_the_list() {
         assert_eq!(parts(&app), (true, true, false), "{width}");
         assert_eq!(app.focused(), "New notes");
     }
+}
+
+/// The title is in one line with the path, right of the buttons of macOS. What has no room beside it
+/// stands in a line below.
+#[test]
+fn beside_a_folded_sidebar_the_title_is_on_top() {
+    let size = vec2(1000.0, 620.0);
+    let mut app = App::new(Theme::Light, size, with_note());
+    let middle = metrics::TOP_BAR * 0.5;
+    let heading = |app: &App, name| {
+        let title = by().role(Role::Heading).label(name);
+        app.window.get(title).rect()
+    };
+    let button = |app: &App, name| app.window.get_by_role_and_label(Role::Button, name).rect();
+    let show = "Show Sidebar";
+    let title = heading(&app, "New notes");
+    let path = heading(&app, "Garden plan");
+    assert!((title.center().y - middle).abs() <= 1.0, "{title}");
+    assert!((path.center().y - middle).abs() <= 1.0, "{path}");
+    assert!(title.left() > button(&app, show).right(), "{title}");
+    // The buttons are below, so the title has all of the line.
+    let whole = heading(&App::light(with_note()), "New notes").width();
+    assert_eq!(title.width(), whole);
+    for name in ["Mark All as Seen", "Sort"] {
+        let button = button(&app, name);
+        assert!(button.top() >= metrics::TOP_BAR, "{name}: {button}");
+        assert!(button.bottom() <= app.rect("Garden plan").top(), "{name}");
+    }
+
+    app.change(|state| state.model.act(|library| library.show(At::All)));
+    let title = heading(&app, "All notes");
+    let sort = button(&app, "Sort");
+    assert!((title.center().y - middle).abs() <= 1.0, "{title}");
+    assert!((sort.center().y - middle).abs() <= 1.0, "{sort}");
+    assert!(title.right() < sort.left());
+    let first = app.rect("Garden plan").top();
+    assert!(first < metrics::TOP_BAR + metrics::SPACE_12, "{first}");
 }
 
 #[test]
@@ -1315,6 +1496,74 @@ fn a_long_path_is_cut_on_the_left() {
     let whole = "Note / One long folder name / Two long folder names / Three long folder names";
     let node = app.window.get_by_role_and_label(Role::Group, "Path");
     assert_eq!(node.accesskit_node().value().as_deref(), Some(whole));
+}
+
+/// The folder beside the name is cut before it is left out.
+#[test]
+fn the_last_folder_of_a_path_is_cut_to_the_room_that_is_left() {
+    let long = "Plans for the garden behind the house and for the yard in front of it";
+    let folder = format!("NOTE/Note/{long}");
+    let path = format!("{folder}/Ideas.note");
+    let mut model = garden();
+    model.folder("NOTE/Note", vec![dir(&folder)]);
+    model.folder(&folder, vec![file(&path)]);
+    let mut app = App::new(Theme::Light, vec2(1000.0, 620.0), model);
+    app.change(|state| state.model.act(|library| library.open_note(&path, None)));
+    let name = by().role(Role::Heading).label("Ideas");
+    let name = app.window.get(name).rect();
+    let cut = app.window.get_by_role_and_label(Role::Button, long).rect();
+    assert!(cut.width() >= metrics::PATH_PART_MIN, "{cut}");
+    assert!(cut.right() < name.left(), "{cut} {name}");
+    let end = app.window.get_by_label("Close").rect().left();
+    assert!(name.right() <= end - metrics::SPACE_12, "{name}");
+    assert!(name.right() >= end - metrics::SPACE_24, "{name}");
+    assert_eq!(app.painted(long).len(), 1);
+    app.texts_after_a_rest_at(cut.center());
+    assert_eq!(app.painted(long).len(), 2, "the path and the tooltip");
+    app.press(long);
+    assert_eq!(app.at(), At::Folder(folder.clone()));
+
+    // A longer name takes its room, until nothing that can be read is left of it.
+    let mut is_there = true;
+    for more in 1..40 {
+        let path = format!("{folder}/{}.note", "Ideas ".repeat(more).trim());
+        app.change(|state| state.model.act(|library| library.open_note(&path, None)));
+        let cut = app.window.query_by_role_and_label(Role::Button, long);
+        is_there = cut.is_some();
+        let Some(cut) = cut else { break };
+        let width = cut.rect().width();
+        assert!(width >= metrics::PATH_PART_MIN, "{width}");
+    }
+    assert!(!is_there);
+}
+
+// The cards
+
+/// The folder is directly below the text, and what is free is at the foot of the card.
+#[test]
+fn a_card_has_no_hole_below_a_short_text() {
+    let mut app = App::light(with_note());
+    app.change(|state| {
+        let path = TEXTS[2].0.to_owned();
+        state.model.texts.insert(path, "One line".to_owned());
+        state.model.bind(false);
+    });
+    let below = |text: &str, card: &str, folder: &str| {
+        let card = app.rect(card);
+        let inside = |place: &&Rect| card.contains_rect(**place);
+        let text = app.painted(text);
+        let text = text.iter().find(inside).expect("the text").bottom();
+        let folder = app.painted(folder);
+        let folder = folder.iter().find(inside).expect("the folder");
+        (folder.top() - text, card.bottom() - folder.bottom())
+    };
+    let (gap, foot) = below("One line", "Reading list", "Home");
+    let (same, less) = below(TEXTS[0].1, "Garden plan", "Home");
+    assert!((gap - same).abs() < 1.0, "{gap} {same}");
+    assert!((0.0..=metrics::SPACE_8).contains(&gap), "{gap}");
+    assert!(foot > less + metrics::SPACE_12, "{foot} {less}");
+    let heights = ["Reading list", "Garden plan"].map(|card| app.rect(card).height());
+    assert_eq!(heights[0], heights[1]);
 }
 
 // VoiceOver and the focus
@@ -1395,13 +1644,32 @@ fn a_row_says_all_that_can_be_seen() {
     assert_eq!(card.is_selected(), Some(true));
     let last = app.row("Reading list").accesskit_node();
     let places = [card.position_in_set(), last.position_in_set()];
-    assert_eq!((places, last.size_of_set()), ([Some(0), Some(2)], Some(3)));
+    assert_eq!(places, [Some(0), Some(2)]);
+    assert_eq!(app.node(Role::ListBox, "New notes").size_of_set(), Some(3));
     let text = "Two raised beds by the fence.\nTomatoes need the sunny side.";
     assert_eq!(card.description().as_deref(), Some(text));
     assert_eq!(
         app.row("Reading list").accesskit_node().is_selected(),
         Some(false)
     );
+}
+
+/// A picked row that scrolled away is still the one that the keys start from.
+#[test]
+fn the_picked_row_has_its_name_also_out_of_view() {
+    let mut app = App::light(many(400));
+    app.key(Key::ArrowDown);
+    let (list, row) = app.focus();
+    assert_eq!(list, "All notes");
+    assert!(row.as_deref().unwrap().starts_with("Note 0, "), "{row:?}");
+    app.scroll(-4_000.0);
+    assert!(!starts(app.rows().first().cloned(), "Note 0"));
+    assert_eq!(app.focus(), (list, row));
+    // It is not painted, and VoiceOver can press it.
+    assert!(app.painted("Note 0").is_empty());
+    app.row("Note 0").click_accesskit();
+    app.window.run();
+    assert_eq!(app.note().as_deref(), Some("NOTE/Note/Home/Note 0.note"));
 }
 
 #[test]
@@ -1426,7 +1694,7 @@ fn a_press_of_voiceover_on_a_row_opens_the_note() {
 fn tab_goes_through_the_window_and_comes_back() {
     let mut app = App::light(with_note());
     let mut seen = Vec::new();
-    for _ in 0..20 {
+    for _ in 0..25 {
         app.key(Key::Tab);
         let now = app.focused();
         if seen.contains(&now) {
@@ -1438,6 +1706,7 @@ fn tab_goes_through_the_window_and_comes_back() {
         "New, 3",
         "All notes, 3",
         "Folders",
+        "All in sync, 4\u{a0}min ago",
         "Settings",
         "Sort",
         "Mark All as Seen",
@@ -1453,7 +1722,7 @@ fn tab_goes_through_the_window_and_comes_back() {
         assert!(seen.iter().any(|seen| seen == name), "{name}: {seen:?}");
     }
     // Rows and folders are no stops.
-    assert_eq!(seen.len(), 14, "{seen:?}");
+    assert_eq!(seen.len(), 15, "{seen:?}");
     assert!(name_clashes(&app.window.ctx).is_empty());
 }
 
@@ -1486,16 +1755,7 @@ fn a_window_that_opens_again_starts_at_the_top_with_the_focus_in_the_list() {
     let mut app = App::light(many_new());
     app.press("Settings");
     app.window.get_by_role_and_label(Role::ListBox, "New notes");
-    app.window
-        .event(Event::PointerMoved(Pos2::new(700.0, 400.0)));
-    app.window.event(Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: vec2(0.0, -4_000.0),
-        phase: egui::TouchPhase::Move,
-        source: egui::MouseWheelSource::Unknown,
-        modifiers: Modifiers::NONE,
-    });
-    app.window.run_steps(20);
+    app.scroll(-4_000.0);
     assert!(!starts(app.rows().first().cloned(), "Note 0"));
     app.change(|state| {
         state.model = many_new();
@@ -1512,16 +1772,15 @@ fn a_window_that_opens_again_starts_at_the_top_with_the_focus_in_the_list() {
 #[test]
 fn another_account_takes_all_of_the_old_one_with_it() {
     let mut app = App::light(with_note());
-    app.change(|_| {});
-    {
-        let state = &mut *app.state.borrow_mut();
-        state.model.holding = true;
-        let relist = News::Relist {
-            leave: true,
-            account: Some("somebody else".to_owned()),
-        };
-        state.model.act(|library| library.news(relist));
+    // What was typed, twice so that there is something to undo.
+    cmd(&mut app.window, Key::F);
+    for text in ["Garden", " secret"] {
+        app.window.event(Event::Text(text.to_owned()));
+        app.window.run_steps(8);
     }
+    assert_eq!(search(&app).as_deref(), Some("Garden secret"));
+    app.state.borrow_mut().model.holding = true;
+    app.leave_account();
     // One frame, and no answer of the core yet.
     app.window.step();
     assert_eq!(app.note(), None);
@@ -1541,6 +1800,20 @@ fn another_account_takes_all_of_the_old_one_with_it() {
             assert!(!text.galley.text().contains("Garden"));
         }
     }
+    cmd(&mut app.window, Key::F);
+    cmd(&mut app.window, Key::Z);
+    assert_eq!(search(&app).as_deref(), Some(""));
+}
+
+/// The library binds again also for the same person, for example after a new address.
+#[test]
+fn the_same_account_keeps_what_was_typed() {
+    let mut app = App::light(garden());
+    cmd(&mut app.window, Key::F);
+    app.window.event(Event::Text("beds".to_owned()));
+    app.window.run();
+    app.change(|state| state.model.bind(false));
+    assert_eq!(search(&app).as_deref(), Some("beds"));
 }
 
 #[test]

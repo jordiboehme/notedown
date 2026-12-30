@@ -1,7 +1,10 @@
 //! What stands at the edges: how Notedown is, what went wrong, and the errors of the list.
 
 use egui::accesskit::Role;
-use egui::{Align, Align2, Layout, Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{
+    Align, Align2, CornerRadius, Layout, Rect, Response, Sense, Stroke, Ui, UiBuilder, WidgetInfo,
+    pos2, vec2,
+};
 use notedown_app_model::library::Library;
 use notedown_app_model::panel::Mark;
 
@@ -33,7 +36,8 @@ impl Frame<'_> {
         metrics::FOOT_BAR + more as f32 * metrics::SPACE_20
     }
 
-    /// The first line of the small window, the agents that are behind, and the way to the settings.
+    /// The first line of the small window and the way to it, the agents that are behind, and the way to
+    /// the settings.
     pub(super) fn status(&mut self, ui: &mut Ui, place: Rect) {
         let p = theme::palette(ui);
         let status = self.around.status;
@@ -66,21 +70,30 @@ impl Frame<'_> {
         let gear = Align2::RIGHT_CENTER
             .anchor_size(pos2(bar.right() - metrics::SPACE_8, bar.center().y), size);
         if let Some(entry) = status.entries.first() {
-            let mark = Rect::from_min_size(pos2(left, bar.top()), vec2(metrics::DOT, bar.height()));
-            let layout = Layout::left_to_right(Align::Center);
-            let builder = UiBuilder::new().max_rect(mark).layout(layout);
-            state_mark(&mut ui.new_child(builder), state_of(entry.mark));
             let text = match &entry.when {
                 Some(when) => format!("{}, {when}", entry.title),
                 None => entry.title.clone(),
             };
-            let line =
-                Rect::from_x_y_ranges(text_x..=gear.left() - metrics::SPACE_4, bar.y_range());
-            let (response, is_cut) = quiet(ui, &text, line, 0);
+            let button = Rect::from_min_max(
+                pos2(place.left() + metrics::SPACE_8, gear.top()),
+                pos2(gear.left() - metrics::SPACE_4, gear.bottom()),
+            );
+            let response = self.small_window_button(ui, button, &text, entry.text.as_deref());
+            let mark = Rect::from_min_size(pos2(left, bar.top()), vec2(metrics::DOT, bar.height()));
+            let layout = Layout::left_to_right(Align::Center);
+            let builder = UiBuilder::new().max_rect(mark).layout(layout);
+            state_mark(&mut ui.new_child(builder), state_of(entry.mark));
+            let words = button
+                .with_min_x(text_x)
+                .with_max_x(button.right() - metrics::SPACE_4);
+            let is_used = response.hovered() || response.is_pointer_button_down_on();
+            let colour = if is_used { p.ink } else { p.muted };
+            let left = Align2::LEFT_CENTER;
+            let (_, line) = put(ui, &painter, &text, metrics::small(), colour, words, left);
             // A problem has a second line with the reason. The buttons for it are in the small window.
             let whole = match &entry.text {
                 Some(more) => Some(format!("{text}\n{more}")),
-                None => is_cut.then_some(text),
+                None => line.elided.then_some(text),
             };
             if let Some(whole) = whole {
                 bidi::tooltip(response, &whole, Start::Left);
@@ -92,6 +105,41 @@ impl Frame<'_> {
         if button.show(&mut part).clicked() {
             self.commands.app.push(Action::OpenSettings(None));
         }
+    }
+
+    /// The ground of the state at the foot, which opens the small window. That one has all of the text
+    /// and what helps.
+    fn small_window_button(
+        &mut self,
+        ui: &mut Ui,
+        place: Rect,
+        text: &str,
+        more: Option<&str>,
+    ) -> Response {
+        let mut part = self.part(ui, "state", place);
+        part.set_clip_rect(place.expand(metrics::SPACE_6));
+        let (rect, response) =
+            widgets::place(&mut part, "small window", place.size(), Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+        let opens = "Opens the small window.";
+        let says = more.map_or_else(|| opens.to_owned(), |more| format!("{more} {opens}"));
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(says));
+        let p = theme::palette(ui);
+        let ground = if response.is_pointer_button_down_on() {
+            Some(p.tint_pressed())
+        } else {
+            response.hovered().then_some(p.tint)
+        };
+        if let Some(ground) = ground {
+            let radius = CornerRadius::same(metrics::RADIUS);
+            part.painter().rect_filled(rect, radius, ground);
+        }
+        widgets::focus_ring(&part, &response, rect, metrics::RADIUS);
+        if response.clicked() {
+            self.commands.app.push(Action::OpenSmallWindow);
+        }
+        response
     }
 
     /// What went wrong, in one line below the list and the note. It stays until somebody says OK.

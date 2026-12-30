@@ -210,13 +210,16 @@ enum Told {
     End,
 }
 
-/// The way of the events from the core to the window that is open. Make one for the app, before the
-/// core starts, and give a clone to its sink.
+/// The way of the events from the core to the window that is open, and to the jobs of the app. Make
+/// one for the app, before the core starts, and give a clone to its sink.
 ///
-/// It never waits for a window. Without one the events are dropped: a window that opens reads all it
-/// shows.
+/// It never waits for a window. Without one the events for it are dropped: a window that opens reads
+/// all it shows. The [`FileWorker`](crate::files::FileWorker) hears the library all the time.
 #[derive(Clone, Default)]
-pub struct Events(Arc<Mutex<Option<Ear>>>);
+pub struct Events {
+    window: Arc<Mutex<Option<Ear>>>,
+    files: Arc<Mutex<Option<Sender<LibraryEvent>>>>,
+}
 
 /// Where the events of one worker go in. The number tells the workers apart.
 #[derive(Clone)]
@@ -224,6 +227,9 @@ struct Ear(u64, Sender<Told>);
 
 impl Events {
     pub fn library(&self, event: LibraryEvent) {
+        if let Some(files) = &*self.files.lock().unwrap_or_else(PoisonError::into_inner) {
+            let _ = files.send(event.clone());
+        }
         self.send(Told::Library(event));
     }
 
@@ -238,8 +244,13 @@ impl Events {
         }
     }
 
+    /// From now on `files` gets all events of the library.
+    pub(crate) fn listen(&self, files: Sender<LibraryEvent>) {
+        *self.files.lock().unwrap_or_else(PoisonError::into_inner) = Some(files);
+    }
+
     fn lock(&self) -> MutexGuard<'_, Option<Ear>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.window.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -793,7 +804,7 @@ thread_local! {
     static IS_WORKER: Cell<bool> = const { Cell::new(false) };
 }
 
-fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), String> {
+pub(crate) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), String> {
     std::thread::Builder::new()
         .name(format!("library {name}"))
         .spawn(move || {
@@ -805,14 +816,14 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), String>
 }
 
 /// `None` after a panic.
-fn attempt<T>(call: impl FnOnce() -> T) -> Option<T> {
+pub(crate) fn attempt<T>(call: impl FnOnce() -> T) -> Option<T> {
     // What the call held is dropped, and the core heals its locks itself.
     catch_unwind(AssertUnwindSafe(call)).ok()
 }
 
 /// Rust writes the text of each panic to the log. For the threads of a worker only the place in our
 /// code is written; all other threads keep what was there before.
-fn quiet_panics() {
+pub(crate) fn quiet_panics() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let before = std::panic::take_hook();

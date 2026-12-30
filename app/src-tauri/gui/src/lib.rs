@@ -3,6 +3,7 @@
 //! `notedown-app-model`.
 
 mod bidi;
+pub mod files;
 pub mod fonts;
 pub mod icons;
 pub mod library;

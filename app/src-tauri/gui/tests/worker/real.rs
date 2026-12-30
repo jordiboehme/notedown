@@ -17,10 +17,13 @@ use notedown_app_core::notify::deliver::FakeDeliver;
 use notedown_app_core::supervisor::system_clock;
 use notedown_app_core::test_procs::{kill_in, tagged_sleep};
 use notedown_app_core::token::{MemoryStore, Token, TokenStore, token_key};
+use notedown_app_model::jobs::{JobLine, Tone};
 use notedown_app_model::library::{Library, Memory};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::Heights;
 use notedown_app_model::search::WAIT_MS;
+use notedown_app_model::work::Work;
+use notedown_gui::files::FileWorker;
 use notedown_gui::worker::{Events, Worker};
 
 use super::{Frames, GUARD, context};
@@ -134,6 +137,7 @@ struct Real {
     library: Library,
     worker: Worker,
     core: Arc<AppCore>,
+    events: Events,
     server: Server,
     tokens: Arc<MemoryStore>,
     frames: Frames,
@@ -214,11 +218,30 @@ impl Real {
             library,
             worker,
             core,
+            events,
             server,
             tokens,
             frames,
             dir,
         }
+    }
+
+    /// Another account. Gives its key.
+    fn log_in_bob(&self) -> String {
+        let bob = |config: &mut AppConfig| {
+            config.account = Some("bob".to_owned());
+            Ok::<_, ()>(())
+        };
+        let mut other = self.core.config.current();
+        bob(&mut other).unwrap();
+        let key = token_key(&other).unwrap();
+        self.tokens.set(&key, &Token::new("t2")).unwrap();
+        assert!(self.core.config.try_update(bob).is_ok());
+        let core = self.core.clone();
+        std::thread::spawn(move || core.library.refresh())
+            .join()
+            .unwrap();
+        key
     }
 
     fn act(&mut self, act: impl FnOnce(&mut Library) -> Vec<notedown_app_model::command::Command>) {
@@ -344,22 +367,41 @@ fn another_account_in_the_real_core_takes_everything_with_it() {
     real.act(|library| library.click(&id));
     assert!(real.library.place().note().is_some());
 
-    let bob = |config: &mut AppConfig| {
-        config.account = Some("bob".to_owned());
-        Ok::<_, ()>(())
-    };
-    let mut other = real.core.config.current();
-    bob(&mut other).unwrap();
-    let key = token_key(&other).unwrap();
-    real.tokens.set(&key, &Token::new("t2")).unwrap();
-    assert!(real.core.config.try_update(bob).is_ok());
-    let core = real.core.clone();
-    std::thread::spawn(move || core.library.refresh())
-        .join()
-        .unwrap();
+    let key = real.log_in_bob();
     real.until(|library| library.place().note().is_none());
     real.act(|library| library.show(At::All));
     real.until(|library| library.rows().len() == 1);
     assert_eq!(real.names(), ["Garden plan of bob.note"]);
     assert_eq!(real.library.memory().account, Some(key));
+}
+
+/// The jobs hear the same core as the window, and each of them all of it.
+#[test]
+fn the_jobs_of_the_real_core_go_with_its_account() {
+    let mut real = Real::start();
+    real.until(|library| library.sidebar().tree.is_some());
+    let ctx = real.frames.0.clone();
+    let files = FileWorker::start(real.core.clone(), &real.events, ctx, ViewportId::ROOT).unwrap();
+    let mut work = Work::new(real.library.memory().account.as_deref());
+    files.run(work.new_folder("INBOX", "Manuals"));
+    let mut until_rows = |real: &Real, wanted: usize| loop {
+        for answer in files.answers() {
+            files.run(answer.tell(&mut work, 0));
+        }
+        let lines = work.jobs.lines().iter();
+        let failed =
+            |line: &&JobLine| matches!(line, JobLine::Job(row) if row.tone == Tone::Failed);
+        if lines.filter(failed).count() == wanted {
+            break;
+        }
+        real.frames.next();
+    };
+    // This server makes no folders.
+    until_rows(&real, 1);
+    real.log_in_bob();
+    until_rows(&real, 0);
+    // The window heard it too.
+    real.act(|library| library.show(At::All));
+    real.until(|library| library.rows().len() == 1);
+    assert_eq!(real.names(), ["Garden plan of bob.note"]);
 }

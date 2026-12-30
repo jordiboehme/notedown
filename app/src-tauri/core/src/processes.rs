@@ -85,6 +85,8 @@ pub struct Processes {
     listening: ServeListeners,
     /// Serializes start, probe and stop, so a probe never undoes a stop.
     ops: Mutex<()>,
+    /// Whether anybody started or stopped the children yet. Changed only under `ops`.
+    touched: AtomicBool,
     /// What the pipeline was last told to do; `None` before the first start and after a stop.
     pipeline_launch: Mutex<Option<Launch>>,
     quitting: AtomicBool,
@@ -159,6 +161,7 @@ impl Processes {
             serve_listeners,
             listening,
             ops: Mutex::new(()),
+            touched: AtomicBool::new(false),
             pipeline_launch: Mutex::new(None),
             quitting: AtomicBool::new(false),
             clock: options.clock,
@@ -250,9 +253,24 @@ impl Processes {
     /// a newer start or a stop. The app passes the live config.
     pub(crate) fn start_with(&self, read: impl FnOnce() -> AppConfig) {
         let _ops = lock(&self.ops);
+        self.start_locked(read);
+    }
+
+    /// [`start_with`](Self::start_with) for the start of the app. It does nothing after another
+    /// start or a stop: that one was asked for later.
+    pub(crate) fn first_start_with(&self, read: impl FnOnce() -> AppConfig) {
+        let _ops = lock(&self.ops);
+        if !self.touched.load(Ordering::SeqCst) {
+            self.start_locked(read);
+        }
+    }
+
+    /// Call it with `ops` locked.
+    fn start_locked(&self, read: impl FnOnce() -> AppConfig) {
         if self.quitting.load(Ordering::SeqCst) {
             return;
         }
+        self.touched.store(true, Ordering::SeqCst);
         let config = &read();
         self.stop_both();
         if config.mode == Mode::Local {
@@ -274,6 +292,12 @@ impl Processes {
         *lock(&self.pipeline_launch) = Some(plan.pipeline.clone());
         self.launch(&self.server, &plan.server, config);
         self.launch(&self.pipeline, &plan.pipeline, config);
+    }
+
+    /// A start, a probe or a stop is in work.
+    #[cfg(test)]
+    pub(crate) fn starts(&self) -> bool {
+        self.ops.try_lock().is_err()
     }
 
     /// [`start_with`](Self::start_with) with a fixed config.
@@ -386,6 +410,7 @@ impl Processes {
     /// Stops both children at once. They stay stopped until the next start.
     pub(crate) fn stop_all(&self) {
         let _ops = lock(&self.ops);
+        self.touched.store(true, Ordering::SeqCst);
         *lock(&self.pipeline_launch) = None;
         self.stop_both();
     }

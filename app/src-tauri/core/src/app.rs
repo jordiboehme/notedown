@@ -646,11 +646,21 @@ fn supervise(with: Supervised) {
             eprintln!("notedown: the Markdown folder was not kept: {why}");
         }
         let _ = with.tell.send(Event::PauseChanged);
-        processes.start_with(|| config.current());
+        first_start(config, processes, &with.server);
         look_outside(&with.ending, processes, REPROBE_EVERY, || {
             processes.reprobe_with(|| config.current());
         });
     });
+}
+
+/// Starts the children for the first time, unless somebody did it or stopped them already: this
+/// runs on a thread of its own, and a new place or an import can be quicker.
+///
+/// An import works alone with the data folder, so the start waits for its end. Most imports start
+/// the children themselves then. One that could not begin does not, and nobody else would.
+fn first_start(config: &ConfigState, processes: &Processes, server: &ServerUse) {
+    let _server = server.use_when_free();
+    processes.first_start_with(|| config.current());
 }
 
 /// Calls `probe` after each `every` while something runs outside the app, else it sleeps until

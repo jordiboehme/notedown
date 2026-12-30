@@ -15,6 +15,7 @@ use crate::notify::deliver::FakeDeliver;
 use crate::notify::store::{KeyRecord, SyncCount};
 use crate::pause::{OcrPause, PauseChoice};
 use crate::probe::test_server::{TestServer, free_port, notedown_401};
+use crate::processes;
 use crate::processes::tests::{running_pid, wait_until};
 use crate::rest::test_http::{Act, Routed, answer};
 use crate::supervisor::{ChildState, system_clock};
@@ -1090,4 +1091,118 @@ fn a_notedown_outside_the_app_is_still_noticed_when_it_ends() {
         assert!(sleeps, "it still looks");
         assert_eq!(before, after);
     });
+}
+
+// The first start of the children runs on a thread of its own, so everything else can come first.
+
+/// A Local setup whose children have not started yet.
+fn not_started(rig: &processes::tests::Rig) -> (ConfigState, Arc<Processes>) {
+    rig.listen_on(free_port());
+    let dir = rig.dir.path().join("config");
+    crate::config::save(&dir, &rig.config()).unwrap();
+    (ConfigState::load(dir), Arc::new(rig.paused_processes()))
+}
+
+fn pids(p: &Processes) -> (u32, u32) {
+    (running_pid(p.server()), running_pid(p.pipeline()))
+}
+
+#[test]
+fn a_late_first_start_comes_after_a_start_and_starts_nothing_again() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    // A new place, a new login and so on.
+    p.start_with(|| config.current());
+    let before = pids(&p);
+    first_start(&config, &p, &ServerUse::default());
+    assert_eq!(pids(&p), before);
+}
+
+#[test]
+fn a_late_first_start_does_not_undo_a_stop() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    p.stop_all();
+    first_start(&config, &p, &ServerUse::default());
+    let states = p.states();
+    assert_eq!(states.server, ChildState::Stopped);
+    assert_eq!(states.pipeline, ChildState::Stopped);
+}
+
+/// An import stops the children, works in the data folder and starts them again.
+#[test]
+fn a_late_first_start_leaves_an_import_alone() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    let server = ServerUse::default();
+    let held = server.hold_for_test().unwrap();
+    p.stop_all();
+    let before = std::thread::scope(|s| {
+        let first = s.spawn(|| first_start(&config, &p, &server));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(p.states().server, ChildState::Stopped);
+        assert_eq!(p.states().pipeline, ChildState::Stopped);
+        p.start_with(|| config.current());
+        let before = pids(&p);
+        drop(held);
+        first.join().unwrap();
+        before
+    });
+    assert_eq!(pids(&p), before);
+}
+
+/// An import that cannot begin lets the server go and never stopped or started anything.
+#[test]
+fn the_first_start_comes_after_an_import_that_did_not_begin() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    let server = ServerUse::default();
+    let held = server.hold_for_test().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| first_start(&config, &p, &server));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(p.states().server, ChildState::Stopped);
+        drop(held);
+        pids(&p);
+    });
+    // It let the server go, too.
+    assert!(server.hold_for_test().is_some());
+    p.stop_all();
+}
+
+/// No import begins while the children start.
+#[test]
+fn the_first_start_uses_the_server_until_it_is_through() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    let server = ServerUse::default();
+    let (go, wait) = mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        // A start in work, which the first start has to wait for.
+        let (processes, read) = (&p, &config);
+        s.spawn(move || {
+            processes.start_with(|| {
+                wait.recv().unwrap();
+                read.current()
+            });
+        });
+        assert!(wait_until(|| p.starts()));
+        let first = s.spawn(|| first_start(&config, &p, &server));
+        assert!(wait_until(|| server.hold_for_test().is_none()));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(server.hold_for_test().is_none());
+        go.send(()).unwrap();
+        first.join().unwrap();
+        assert!(server.hold_for_test().is_some());
+    });
+}
+
+/// Quit waits for nobody: what comes after it starts nothing.
+#[test]
+fn a_late_first_start_after_quit_starts_nothing() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    p.quit();
+    first_start(&config, &p, &ServerUse::default());
+    assert_eq!(p.states().server, ChildState::Stopped);
 }

@@ -42,7 +42,9 @@ pub(crate) use focus::{
 };
 pub use note_rows::{NoteLine, note_rows};
 pub use password::{Secret, password_field};
-pub use picker::{drop_down, icon_menu_button, menu_button, segmented, segmented_without};
+pub use picker::{
+    drop_down, icon_menu_button, menu_button, segmented, segmented_width, segmented_without,
+};
 pub(crate) use picker::{keys, quiet_menu, right_click_menu};
 pub use progress::progress;
 pub use row::{

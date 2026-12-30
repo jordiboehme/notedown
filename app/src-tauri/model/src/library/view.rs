@@ -8,6 +8,7 @@ use crate::SettingsPage;
 use crate::notes_lists::List;
 use crate::paths::parts;
 use crate::place::{At, LIBRARY};
+use crate::search::{Scope, Where};
 use crate::text::{ERROR, grouped, one_line};
 use crate::tree::TreeRow;
 
@@ -21,8 +22,8 @@ pub struct Instead {
     pub settings: Option<SettingsPage>,
 }
 
-/// The list without its rows. While a search is on it is about the results, and only the title is
-/// still the one of the list.
+/// The list without its rows. While a search is on it is about the results. Then the title is still the
+/// one of the list when the search looks only there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListView {
     pub title: String,
@@ -55,6 +56,9 @@ pub struct Sidebar<'a> {
     /// Why they are not.
     pub state: Option<Instead>,
 }
+
+/// The title of the results from everywhere.
+const RESULTS: &str = "Search Results";
 
 impl Library {
     pub fn sidebar(&self) -> Sidebar<'_> {
@@ -92,10 +96,15 @@ impl Library {
                 .map_or_else(String::new, |part| part.label),
         };
         if self.search.is_on() {
+            let title = match self.search.scope_in(Where::of(&self.place)) {
+                Scope::Here => title,
+                Scope::Everywhere => RESULTS.to_owned(),
+            };
             return ListView {
                 title,
                 mark_all: None,
-                error: self.search.error().map(str::to_owned),
+                // It stands below the heading of its part, see `Rows::lines`.
+                error: None,
                 instead: None,
                 below: None,
             };
@@ -154,7 +163,7 @@ impl Library {
         }
     }
 
-    fn not_ready(&self) -> Option<Instead> {
+    pub(super) fn not_ready(&self) -> Option<Instead> {
         let Some(view) = &self.state else {
             return Some(Instead {
                 text: "Looking at the library...".to_owned(),

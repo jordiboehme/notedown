@@ -90,6 +90,7 @@ impl Library {
                 if !was_ready && self.is_ready() {
                     return self.search_again(false, None);
                 }
+                self.end_names();
                 self.settle(None)
             }
             News::Folder { folders_only, read } => {
@@ -242,13 +243,19 @@ impl Library {
             self.opened_place();
         }
         self.dirty = ALL;
+        self.search.follow_change(change);
+        self.search_changed(read)
+    }
+
+    /// Runs the search again after a change here: a new name can match, or the old one did.
+    fn search_changed(&mut self, first: Option<Command>) -> Vec<Command> {
         let mut commands = Vec::new();
         if self.search.is_on() {
-            // What was found can have another name now.
             let shown = Shown::new(&self.place, &self.lists);
             commands = self.search.again(&shown);
+            self.dirty.found = true;
         }
-        commands.extend(self.settle(read));
+        commands.extend(self.settle(first));
         commands
     }
 
@@ -256,6 +263,6 @@ impl Library {
     /// it at its old path all the time, so they cannot say that it is back.
     pub fn restored(&mut self, from: &str, to: &str) -> Vec<Command> {
         let read = self.lists.restored(from, to);
-        self.settle(read)
+        self.search_changed(read)
     }
 }

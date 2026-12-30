@@ -4,7 +4,7 @@ use egui::accesskit::Role;
 use egui::{Align2, CornerRadius, FontId, Id, Rect, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use notedown_app_model::library::Library;
 use notedown_app_model::place::{At, PathView};
-use notedown_app_model::search::LONGEST;
+use notedown_app_model::search::{LONGEST, Scope};
 use notedown_app_model::sort::sort_menu;
 
 use super::{Frame, Places, put};
@@ -17,26 +17,25 @@ impl Frame<'_> {
     /// The table over the whole width: its bar, its heads and its rows.
     pub(super) fn wide_list(&mut self, ui: &mut Ui, place: Rect) {
         let bar = place.with_max_y(place.top() + metrics::TOP_BAR);
-        let search = self.search_place(bar);
+        let field = self.search_place(bar);
         let left = bar.left() + metrics::SPACE_20;
         let mut words =
-            Rect::from_x_y_ranges(left..=search.left() - metrics::SPACE_16, bar.y_range());
+            Rect::from_x_y_ranges(left..=field.left() - metrics::SPACE_16, bar.y_range());
         if let Some(on) = self.library.list().mark_all {
-            let mut part = self.part(
-                ui,
-                "seen",
-                bar.with_max_x(search.left() - metrics::SPACE_12),
-            );
+            let mut part = self.part(ui, "seen", bar.with_max_x(field.left() - metrics::SPACE_12));
             words.max.x = self.mark_all(&mut part, on) - metrics::SPACE_12;
         }
-        if matches!(self.library.place().at(), At::Folder(_)) {
+        // The results from everywhere are not of the folder.
+        let search = self.library.search();
+        let is_everywhere = search.is_on && search.scope == Scope::Everywhere;
+        if matches!(self.library.place().at(), At::Folder(_)) && !is_everywhere {
             let path = self.library.place().path();
             self.path(ui, words, &path, metrics::title());
         } else {
             let title = self.library.list().title;
             heading(ui, words, &title, metrics::title(), self.root.with("title"));
         }
-        self.search_field(ui, search);
+        self.search_field(ui, field);
         self.under(ui, bar);
         let mut below = place.with_min_y(bar.bottom());
         if self.is_searching() {
@@ -79,7 +78,14 @@ impl Frame<'_> {
         let is_below = buttons != bar;
         // The results have their own order.
         let mut right = if self.is_searching() {
-            self.busy(ui, bar.with_max_x(end - metrics::SPACE_8))
+            let mut busy = bar.with_max_x(end - metrics::SPACE_8);
+            let is_beside_scope = self.has_room_for_busy(ui, bar.width());
+            if is_beside_scope {
+                busy = busy.with_min_y(bar.bottom());
+                busy.max.y = bar.bottom() + metrics::SCOPE_BAR;
+            }
+            let left = self.busy(ui, busy);
+            if is_beside_scope { end } else { left }
         } else {
             let mut part = self.part(ui, "sort", buttons.with_max_x(end));
             self.sort_button(&mut part)

@@ -10,6 +10,7 @@
 //! What was laid out is only for the eye. VoiceOver gets the text as it is: give that to
 //! `widget_info`, or draw with [`label`].
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ pub(crate) enum Start {
 }
 
 /// Words of a text that have a line below them and a colour of their own.
+#[derive(Clone)]
 pub(crate) struct Marks {
     /// In their order and whole signs: no letter is without its accent.
     places: Vec<Range<usize>>,
@@ -101,6 +103,73 @@ impl Marks {
 
 const CUT: char = '\u{2026}';
 
+/// What is laid out: a text, or the rest of one with "..." in front.
+struct Piece<'a> {
+    text: Cow<'a, str>,
+    marks: Cow<'a, Marks>,
+    goes_left: bool,
+    /// The direction of the whole text, when this is the rest of it.
+    base: Option<Level>,
+}
+
+impl<'a> Piece<'a> {
+    fn whole(text: &'a str, marks: &'a Marks) -> Self {
+        Self {
+            text: text.into(),
+            marks: Cow::Borrowed(marks),
+            goes_left: goes_left(text),
+            base: None,
+        }
+    }
+
+    fn rest(text: &str, marks: &Marks, at: usize) -> Self {
+        let moved = |place: &Range<usize>| {
+            let to = |edge: usize| edge - at + CUT.len_utf8();
+            (place.start >= at).then(|| to(place.start)..to(place.end))
+        };
+        Self {
+            text: format!("{CUT}{}", &text[at..]).into(),
+            marks: Cow::Owned(Marks {
+                places: marks.places.iter().filter_map(moved).collect(),
+                colour: marks.colour,
+            }),
+            goes_left: goes_left(text),
+            base: Some(ParagraphBidiInfo::new(text, None).paragraph_level),
+        }
+    }
+
+    /// In at most `most` lines of `width`. Gives also how many bytes of the text are in view.
+    fn lay_out(
+        &self,
+        ui: &Ui,
+        start: Start,
+        font: FontId,
+        colour: Color32,
+        wrap: TextWrapping,
+    ) -> (Arc<Galley>, usize) {
+        if self.goes_left {
+            let lines = Lines {
+                ui,
+                format: TextFormat::simple(font, colour),
+                marks: &self.marks,
+                width: wrap.max_width,
+                base: self.base,
+            };
+            return lines.lay_out(&self.text, start, wrap.max_rows);
+        }
+        let mut job = LayoutJob::simple(self.text.clone().into_owned(), font, colour, 0.0);
+        job.break_on_newline = !wrap.break_anywhere;
+        job.wrap = wrap;
+        self.marks.split(&mut job);
+        let lines = lay_out(ui, job);
+        // One glyph for each character. The last one is "..." when the text was cut.
+        let seen: usize = lines.rows.iter().map(|row| row.glyphs.len()).sum();
+        let seen = seen - usize::from(lines.elided);
+        let end = self.text.char_indices().nth(seen).map(|(at, _)| at);
+        (lines, end.unwrap_or(self.text.len()))
+    }
+}
+
 /// Lays out `text` in one line, with "..." where it ends when it is wider than `width`.
 pub(crate) fn one_line(
     ui: &Ui,
@@ -121,21 +190,12 @@ pub(crate) fn one_line_with(
     colour: Color32,
     width: f32,
 ) -> Arc<Galley> {
-    let width = width.max(0.0);
-    if !goes_left(text) {
-        let mut job = LayoutJob::simple_singleline(text.to_owned(), font, colour);
-        marks.split(&mut job);
-        job.wrap = TextWrapping::truncate_at_width(width);
-        return lay_out(ui, job);
+    let mut piece = Piece::whole(text, marks);
+    if piece.goes_left {
+        piece.text = text.replace('\n', " ").into();
     }
-    let text = text.replace('\n', " ");
-    let lines = Lines {
-        ui,
-        format: TextFormat::simple(font, colour),
-        marks,
-        width,
-    };
-    lines.lay_out(&text, Start::AsWritten, 1)
+    let wrap = TextWrapping::truncate_at_width(width.max(0.0));
+    piece.lay_out(ui, Start::AsWritten, font, colour, wrap).0
 }
 
 /// Lays out `text` in at most `most` lines of `width`.
@@ -148,35 +208,69 @@ pub(crate) fn some_lines(
     width: f32,
     most: usize,
 ) -> Arc<Galley> {
-    let marks = &Marks::NONE;
-    some_lines_with(ui, text, marks, start, font, colour, width, most)
+    let wrap = TextWrapping {
+        max_rows: most,
+        ..TextWrapping::wrap_at_width(width)
+    };
+    let none = Marks::NONE;
+    let piece = Piece::whole(text, &none);
+    piece.lay_out(ui, start, font, colour, wrap).0
 }
 
-/// The same with some words marked.
-#[expect(clippy::too_many_arguments, reason = "all of them say how it looks")]
-pub(crate) fn some_lines_with(
+/// How many words stand before the first found one, when the start of its line is left out.
+const WORDS_BEFORE: usize = 3;
+
+/// Lays out a line that was found in at most `most` lines of `width`. When its first found word would
+/// be cut away, it begins a few words before that one, with "..." in front.
+pub(crate) fn found_lines(
     ui: &Ui,
     text: &str,
     marks: &Marks,
-    start: Start,
     font: FontId,
     colour: Color32,
     width: f32,
     most: usize,
 ) -> Arc<Galley> {
-    if !goes_left(text) {
-        let mut job = LayoutJob::simple(text.to_owned(), font, colour, width);
-        marks.split(&mut job);
-        job.wrap.max_rows = most;
-        return lay_out(ui, job);
-    }
-    let lines = Lines {
-        ui,
-        format: TextFormat::simple(font, colour),
-        marks,
-        width,
+    let wrap = if most == 1 {
+        TextWrapping::truncate_at_width(width.max(0.0))
+    } else {
+        TextWrapping {
+            max_rows: most,
+            ..TextWrapping::wrap_at_width(width)
+        }
     };
-    lines.lay_out(text, start, most)
+    let lay_out = |piece: &Piece<'_>| {
+        let start = Start::AsWritten;
+        piece.lay_out(ui, start, font.clone(), colour, wrap)
+    };
+    let (whole, end) = lay_out(&Piece::whole(text, marks));
+    let first = marks.places.first().filter(|first| first.end > end);
+    let Some(first) = first.filter(|first| first.start > 0) else {
+        return whole;
+    };
+    let before = &text[..first.start];
+    let spaces = before.char_indices().filter(|(_, c)| c.is_whitespace());
+    let words = spaces.map(|(at, c)| at + c.len_utf8());
+    let words =
+        words.filter(|at| *at < first.start && !text[*at..].starts_with(char::is_whitespace));
+    let words: Vec<_> = words.collect();
+    let near = &words[words.len().saturating_sub(WORDS_BEFORE)..];
+    let mut lines = whole;
+    for at in near.iter().copied().chain([first.start]) {
+        let piece = Piece::rest(text, marks, at);
+        let (rest, end) = lay_out(&piece);
+        lines = rest;
+        if piece
+            .marks
+            .places
+            .first()
+            .is_some_and(|first| first.end <= end)
+        {
+            break;
+        }
+    }
+    Arc::make_mut(&mut lines).elided = true;
+    lines
 }
 
 /// Draws a text that was laid out here. `text` is the whole text as it is, for VoiceOver.
@@ -350,16 +444,23 @@ struct Lines<'a> {
     format: TextFormat,
     marks: &'a Marks,
     width: f32,
+    /// The direction, when it does not come from the text.
+    base: Option<Level>,
 }
 
 impl Lines<'_> {
-    fn lay_out(&self, text: &str, start: Start, most: usize) -> Arc<Galley> {
+    /// Gives also how many bytes of `text` are in view.
+    fn lay_out(&self, text: &str, start: Start, most: usize) -> (Arc<Galley>, usize) {
         let mut job = LayoutJob::default();
+        let mut seen = text.len();
         let mut count = 0;
         let mut cut = false;
         'all: for (i, part) in text.split('\n').enumerate() {
             let base = match start {
-                Start::AsWritten => ParagraphBidiInfo::new(part, None).paragraph_level,
+                Start::AsWritten => {
+                    let own = || ParagraphBidiInfo::new(part, None).paragraph_level;
+                    self.base.unwrap_or_else(own)
+                }
                 Start::Left => Level::ltr(),
             };
             let mut rest = part;
@@ -367,6 +468,7 @@ impl Lines<'_> {
                 // A part of the text knows where it stands in it.
                 let at = rest.as_ptr() as usize - text.as_ptr() as usize;
                 if count == most {
+                    seen = at;
                     cut = true;
                     break 'all;
                 }
@@ -374,6 +476,7 @@ impl Lines<'_> {
                 let fits = self.fits(rest, at, base, None);
                 if count + 1 == most && (more || fits < rest.len()) {
                     let end = self.fits(rest, at, base, Some(CUT));
+                    seen = at + end;
                     let line = format!("{}{CUT}", rest[..end].trim_end());
                     self.append(&mut job, &line, at, base, count > 0);
                     cut = true;
@@ -392,7 +495,7 @@ impl Lines<'_> {
         if cut {
             Arc::make_mut(&mut lines).elided = true;
         }
-        lines
+        (lines, seen)
     }
 
     fn append(&self, job: &mut LayoutJob, line: &str, at: usize, base: Level, below: bool) {
@@ -557,8 +660,7 @@ mod tests {
                 let marks = Marks::new(text, &places, Color32::RED);
                 let (font, colour) = (metrics::body(), Color32::PLACEHOLDER);
                 let one = one_line_with(ui, text, &marks, font.clone(), colour, f32::INFINITY);
-                let start = Start::AsWritten;
-                let some = some_lines_with(ui, text, &marks, start, font, colour, 900.0, 2);
+                let some = found_lines(ui, text, &marks, font, colour, 900.0, 2);
                 [one, some]
             });
             for lines in lines {
@@ -574,11 +676,99 @@ mod tests {
             let found = at..at + "חלב".len();
             let marks = Marks::new(text, std::slice::from_ref(&found), Color32::RED);
             let (font, colour) = (metrics::body(), Color32::PLACEHOLDER);
-            let start = Start::AsWritten;
-            some_lines_with(ui, text, &marks, start, font, colour, 70.0, 9)
+            found_lines(ui, text, &marks, font, colour, 70.0, 9)
         });
         assert!(lines.rows.len() > 1);
         assert_eq!(marked(&lines), ["חלב"]);
+    }
+
+    /// A found word that would be cut away brings the words before it along.
+    #[test]
+    fn the_first_found_word_is_in_view() {
+        let long = "one two three four more six seven eight nine ten plan eleven twelve thirteen";
+        let hebrew = "אחת שתיים שלוש ארבע חמש שש שבע שמונה תשע עשר plan אחת עשרה שתים עשרה";
+        for (text, begins) in [
+            (long, "eight nine ten plan"),
+            (hebrew, "שמונה תשע עשר plan"),
+        ] {
+            let at = text.find("plan").unwrap();
+            let found = at..at + "plan".len();
+            for most in [1, 2] {
+                let width = 260.0 / most as f32;
+                let lines = drawn(|ui| {
+                    let marks = Marks::new(text, std::slice::from_ref(&found), Color32::RED);
+                    let (font, colour) = (metrics::body(), Color32::PLACEHOLDER);
+                    found_lines(ui, text, &marks, font, colour, width, most)
+                });
+                assert_eq!(marked(&lines), ["plan"], "{text}");
+                assert!(lines.elided && lines.rows.len() <= most);
+                assert!(lines.rows.iter().all(|row| row.size.x <= width + 1.0));
+                let line = seen(&lines).concat();
+                assert!(line.contains("plan"), "{line}");
+                if most == 1 {
+                    // From right to left it begins at the right end.
+                    let wanted = by_the_rules(&format!("{CUT}{begins}"));
+                    let is_there = if goes_left(text) {
+                        line.ends_with(&wanted.replace("plan ", ""))
+                    } else {
+                        line.starts_with(&wanted)
+                    };
+                    assert!(is_there, "{line} has no {wanted}");
+                }
+            }
+            // With enough room nothing is left out, and neither with the word in view.
+            for (width, found) in [(2_000.0, found), (150.0, 0..text.find(' ').unwrap())] {
+                let [with, without] = drawn(|ui| {
+                    let marks = Marks::new(text, std::slice::from_ref(&found), Color32::RED);
+                    let (font, colour) = (metrics::body(), Color32::PLACEHOLDER);
+                    let with = found_lines(ui, text, &marks, font.clone(), colour, width, 1);
+                    [with, one_line(ui, text, font, colour, width)]
+                });
+                assert_eq!(seen(&with), seen(&without));
+                assert_eq!(with.elided, without.elided);
+            }
+        }
+    }
+
+    /// The rest of a line keeps the direction of the line, whatever its first word is.
+    #[test]
+    fn the_rest_of_a_line_keeps_its_direction() {
+        let text = format!(
+            "{} one two three plan לשבת",
+            "קניות לשבת וגם חלב ".repeat(4)
+        );
+        let at = text.find("plan").unwrap();
+        let line = drawn(|ui| {
+            let found = at..at + "plan".len();
+            let marks = Marks::new(&text, std::slice::from_ref(&found), Color32::RED);
+            let (font, colour) = (metrics::body(), Color32::PLACEHOLDER);
+            found_lines(ui, &text, &marks, font, colour, 260.0, 1)
+        });
+        assert_eq!(seen(&line), ["תבשל one two three plan\u{2026}"]);
+    }
+
+    /// A text that is narrower than its words still shows the found one, from its start.
+    #[test]
+    fn a_found_word_that_is_too_long_begins_the_line() {
+        let text = "antidisestablishmentarianism honorificabilitudinitatibus";
+        let found = text.find(' ').unwrap() + 1..text.len();
+        let line = drawn(|ui| {
+            let marks = Marks::new(text, std::slice::from_ref(&found), Color32::RED);
+            found_lines(
+                ui,
+                text,
+                &marks,
+                metrics::body(),
+                Color32::PLACEHOLDER,
+                60.0,
+                1,
+            )
+        });
+        assert!(
+            seen(&line)[0].starts_with("\u{2026}hono"),
+            "{:?}",
+            seen(&line)
+        );
     }
 
     #[test]

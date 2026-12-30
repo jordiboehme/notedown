@@ -32,6 +32,11 @@ pub const TABLE_HEAD: f32 = 36.0;
 pub const SCOPE_BAR: f32 = 44.0;
 /// A row with two lines: a new note in the small window, a result of a search.
 pub const DOUBLE_ROW: f32 = 42.0;
+/// The same for a note found by its text in the wide table. The room around its two lines says which
+/// ones belong together.
+pub const HIT_ROW: f32 = 60.0;
+/// Why a part of a search failed, in the narrow list: up to three lines beside a button.
+pub const PROBLEM_ROW: f32 = 72.0;
 /// The card of a note in the narrow list.
 pub const CARD: f32 = 96.0;
 /// The row of a setting.

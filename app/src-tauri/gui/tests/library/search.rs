@@ -1,7 +1,7 @@
 //! The search in the window: its field, the scope, the results in both forms and their pictures.
 
 use egui::Rangef;
-use notedown_app_core::library::LibraryError;
+use notedown_app_core::library::{LibraryError, LibraryState};
 use notedown_app_core::search::{ContentHit, NOT_SEARCHED};
 use notedown_app_model::rows::Move;
 use notedown_app_model::search::{NamesRead, Scope, WAIT_MS};
@@ -155,10 +155,13 @@ fn the_scope_is_there_while_a_search_is_on() {
     app.window
         .get_by_role_and_label(Role::RadioGroup, "Search in");
     let group = app.scope();
+    // The title says where the results are from.
+    assert!(app.has("Search Results"));
     let below_the_bar = Rangef::new(metrics::TOP_BAR, metrics::TOP_BAR + metrics::SCOPE_BAR);
     assert!(below_the_bar.contains(group.center().y));
     app.choose("This folder");
     assert_eq!(app.model(|model| model.library.search().scope), Scope::Here);
+    assert!(!app.has("Search Results") && app.has("Home"));
     app.wait();
     assert_eq!(app.rows()[0], "Garden plan.note, note, Note / Home");
 
@@ -193,6 +196,19 @@ fn it_says_that_it_searches_until_all_answers_are_there() {
         app.change(|state| state.model.release());
         assert!(!app.has("Searching..."));
     }
+}
+
+/// Right of the buttons of macOS there is no room for the title and for this.
+#[test]
+fn the_title_stays_whole_while_it_searches() {
+    let mut app = App::new(Theme::Light, vec2(1000.0, 620.0), planned_with_note());
+    app.state.borrow_mut().model.holding = true;
+    app.search("plan");
+    let title = app.painted("Search Results")[0];
+    let busy = app.painted("Searching...")[0];
+    assert!(busy.top() > metrics::TOP_BAR && busy.left() > app.scope().right());
+    app.change(|state| state.model.release());
+    assert_eq!(app.painted("Search Results")[0], title);
 }
 
 #[test]
@@ -254,7 +270,7 @@ fn the_list_comes_back_where_it_was() {
     let before = app.rows();
     assert!(!starts(before.first().cloned(), "Note 0"));
     app.search("Note 1");
-    app.choose("This folder");
+    app.choose("This list");
     assert!(
         starts(app.rows().first().cloned(), "Note 1.note"),
         "{:?}",
@@ -352,17 +368,89 @@ fn the_results_are_there_beside_a_note_in_the_smallest_window() {
 fn the_found_words_have_a_line_below_them() {
     let mut app = App::light(planned());
     app.search("plan");
-    assert_eq!(app.marked(), ["plan", "Plan|plan", "plan"]);
+    // The found part of the names, too.
+    let found = ["Plan", "Plan", "plan", "plan", "Plan|plan", "plan"];
+    assert_eq!(app.marked(), found);
     app.click("Workshop ideas");
-    assert_eq!(app.marked(), ["plan", "Plan|plan", "plan"]);
+    assert_eq!(app.marked(), found);
+}
+
+/// A long line begins before its first found word, and VoiceOver gets all of it.
+#[test]
+fn a_word_at_the_end_of_a_long_line_is_in_view() {
+    let long = format!(
+        "{}and then a plan",
+        "All that we want in the garden. ".repeat(6)
+    );
+    for beside_a_note in [false, true] {
+        let mut model = planned();
+        model.hits.truncate(1);
+        model.hits[0].context.clone_from(&long);
+        if beside_a_note {
+            model.click("Garden plan.note");
+        }
+        let mut app = App::light(model);
+        app.search("plan");
+        assert!(app.has("\u{2026}and then a plan"));
+        let row = app.row("Garden plan, note").accesskit_node();
+        assert_eq!(row.data().description(), Some(long.as_str()));
+    }
 }
 
 #[test]
-fn an_error_has_a_way_out() {
-    let mut app = App::light(planned());
+fn an_error_stands_in_its_part_and_has_a_way_out() {
+    for beside_a_note in [false, true] {
+        error_in(if beside_a_note {
+            planned_with_note()
+        } else {
+            planned()
+        });
+    }
+}
+
+/// With so many names the error is far below. The keys bring it into view, and then Tab goes to it.
+#[test]
+fn the_keyboard_comes_to_an_error_below_many_names() {
+    for beside_a_note in [false, true] {
+        let mut model = if beside_a_note {
+            planned_with_note()
+        } else {
+            planned()
+        };
+        let names = (0..60).map(|n| file(&format!("INBOX/Plan {n}.pdf")));
+        model.folder("INBOX", names.collect());
+        let mut app = App::light(model);
+        fails(&mut app);
+        assert!(!app.has("Try Again"));
+        while app.focused() != "Search results" {
+            app.key(Key::Tab);
+        }
+        app.key(Key::End);
+        app.key(Key::Tab);
+        assert_eq!(app.focused(), "Try Again");
+    }
+}
+
+fn error_in(model: Model) {
+    let mut app = App::light(model);
     fails(&mut app);
-    assert!(app.has(NOT_SEARCHED));
     assert!(app.has("Planets.epub") && !app.has("No text matches."));
+    let top = |text: &str| app.painted(text)[0].top();
+    let button = app.window.get_by_role_and_label(Role::Button, "Try Again");
+    let button = button.rect();
+    let error = app.painted(NOT_SEARCHED)[0];
+    assert!(top("In the Text") > top("Garden plan.note"));
+    assert!(error.top() > top("In the Text") && error.right() < button.left());
+    assert!(
+        button.y_range().contains(error.center().y),
+        "{button} {error}"
+    );
+    let list = app.window.get_by_role(Role::ListBox).rect();
+    assert!(list.contains_rect(error) && list.contains_rect(button));
+    // VoiceOver reads it out by itself.
+    let is_read =
+        |node: &egui::accesskit::Node| node.live().is_some() && node.value() == Some(NOT_SEARCHED);
+    assert!(app.nodes().any(|(_, node)| is_read(node)));
     app.state.borrow_mut().model.holding = false;
     app.press("Try Again");
     app.wait();
@@ -566,6 +654,52 @@ fn picture_of_a_search_with_little_to_show() {
         },
     );
     picture(&mut results, "library-search-error", WIDE, planned, fails);
+    let name = "library-search-error-note";
+    picture(&mut results, name, WIDE, planned_with_note, |app| {
+        app.state.borrow_mut().model.holding = true;
+        app.search("plan");
+        app.change(|state| {
+            let model = &mut state.model;
+            for command in std::mem::take(&mut model.held) {
+                match command {
+                    Command::FindNames(ask) => {
+                        let why = LibraryError::NotReady(LibraryState::Unreachable);
+                        model.act(|library| library.found_names(ask, Err(why)));
+                    }
+                    Command::FindText(ask) => {
+                        model.act(|library| library.found_text(ask, Err("x".to_owned())));
+                    }
+                    _ => {}
+                }
+            }
+        });
+    });
+}
+
+/// Lines whose found word is far from their start, in both directions.
+fn far() -> Model {
+    let mut model = planned();
+    let garden = "All that we want in the garden this year, and more. ".repeat(3);
+    model.hits[0].context = format!("{garden}Then we need a good plan for the water.");
+    model.hits[1].context = format!(
+        "{}plan לשבוע הבא",
+        "קניות לשבת וגם חלב ולחם וביצים ועוד דברים. ".repeat(4)
+    );
+    model
+}
+
+#[test]
+fn picture_of_words_at_the_end_of_a_line() {
+    let mut results = SnapshotResults::new();
+    let search = |app: &mut App| {
+        notedown_gui::fonts::ensure(&app.window.ctx, "ש");
+        app.search("plan");
+    };
+    picture(&mut results, "library-search-far", SMALL, far, search);
+    picture(&mut results, "library-search-far-note", WIDE, far, |app| {
+        search(app);
+        app.click("Reading list");
+    });
 }
 
 #[test]

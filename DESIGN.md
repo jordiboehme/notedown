@@ -181,15 +181,23 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 
 - As soon as the field holds a word the results stand in the place of the list, as a table or as cards.
   An open note stays open beside them. Escape brings the list back with its picked row and its place.
-- "This folder" and "Everywhere" stand in a bar of 44 points above the results, and only then. The heads
-  and Sort are gone, because the results have their own order: first the names, then the notes with the
-  text, each with a small heading in `muted`.
+- The switch stands in a bar of 44 points above the results, and only then: "This list" in New and All
+  notes or "This folder" in a folder and in the bin, and "Everywhere". With "Everywhere" the title is
+  "Search Results". Else it stays the name of the place.
+- The heads and Sort are gone, because the results have their own order: first the names, then the notes
+  with the text, each with a small heading in `muted`.
 - A found name is one line in the table with its folder on the right. A note that was found by its text
-  has two lines: its title, its folder and the page, and below them the line with the words. Beside a
-  note it is a card with the page in the place of the time.
-- The found words are in ink with a line of 1 point below them, so they are not known by colour alone.
-- "Searching..." stands at the right in the bar, beside a note in the line of the title. The rows of
-  before stay until the new ones are there. What is not found says so below its heading.
+  has two lines: its title, its folder and the page, and below them the line with the words. The room
+  between two notes is larger than the room between the lines of one. Beside a note it is a card with the
+  page in the place of the time.
+- What was found is in ink with a line of 1 point below it, in the names and in the text, so it is not
+  known by colour alone. When the first found word of a line would not be in view, the line begins up to
+  three words before it with "..." in front. The tooltip and VoiceOver have the whole line.
+- "Searching..." stands at the right in the bar of the switch. In a list that is too narrow for that it
+  stands in the line of the title. The rows of before stay until the new ones are there. What is not
+  found says so below its heading.
+- What could not be searched says so below its heading, with Try Again beside it. The other part keeps its
+  results.
 - Beside a note the list shows also below 900 points while a search is on.
 
 ## Motion

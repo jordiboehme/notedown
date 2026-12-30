@@ -2,20 +2,22 @@
 //! the rows themselves.
 
 use egui::accesskit::Role;
-use egui::{Align2, Id, Rect, Sense, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align2, FontId, Id, Painter, Rect, Sense, Ui, WidgetInfo, pos2, vec2};
+use notedown_app_model::library::Library;
 use notedown_app_model::rows::{Form, RowKind, RowView};
 use notedown_app_model::search::{Line, NOT_HERE, Scope};
 
 use super::list::{Look, tooltip_of};
+use super::status_line::LINES;
 use super::{Frame, cards, put, table};
-use crate::bidi::{Marks, one_line_with};
+use crate::bidi::{Marks, found_lines, one_line_with};
 use crate::{icons, metrics, theme, widgets};
 
 const BUSY: &str = "Searching...";
 
 impl Frame<'_> {
     pub(super) fn is_searching(&self) -> bool {
-        self.library.search().is_on
+        self.library.is_searching()
     }
 
     /// The bar above the results: "This folder" or "Everywhere". Gives where it ends.
@@ -32,13 +34,21 @@ impl Frame<'_> {
         let mut part = self.part(ui, "scope", place);
         part.set_clip_rect(place.expand(metrics::SPACE_4));
         let mut chosen = before;
-        let labels = Scope::ALL.map(Scope::label);
+        let labels = search.labels;
         widgets::segmented_without(&mut part, "Search in", &mut chosen, &labels, off);
         if chosen != before {
             self.act(|library| library.set_scope(Scope::ALL[chosen]));
         }
         self.under(ui, bar);
         bar.bottom()
+    }
+
+    /// In a wide list "Searching..." has room beside the switch. Else it stands beside the title.
+    pub(super) fn has_room_for_busy(&self, ui: &Ui, width: f32) -> bool {
+        let switch = widgets::segmented_width(ui, &self.library.search().labels);
+        let busy = widgets::width_of(ui, BUSY, metrics::small());
+        let between = metrics::SPACE_16 + metrics::SPACE_8;
+        between + switch + busy + metrics::SPACE_16 <= width
     }
 
     /// Says at the right end of `place` that it searches. Gives where that begins.
@@ -55,24 +65,47 @@ impl Frame<'_> {
     }
 
     /// The headings and the sentences between the rows. `whole` is the place of all rows.
-    pub(super) fn lines(&self, ui: &Ui, whole: Rect) {
-        for (index, (top, line)) in self.library.rows().lines().iter().enumerate() {
+    pub(super) fn lines(&mut self, ui: &mut Ui, whole: Rect) {
+        let lines = self.library.rows().lines();
+        let place = |top: f32, height: f32| {
+            let size = vec2(whole.width(), height);
+            let slot = Rect::from_min_size(pos2(whole.left(), whole.top() + top), size);
+            let words = slot.shrink2(vec2(metrics::SPACE_20, 0.0));
+            ui.is_rect_visible(slot).then_some(words)
+        };
+        let mut problems = Vec::new();
+        for (index, (top, line)) in lines.iter().enumerate() {
             let (role, text, font) = match line {
                 Line::Heading(text) => (Role::Heading, *text, metrics::small_medium()),
                 Line::Text(text) => (Role::Label, *text, metrics::secondary()),
+                Line::Error(text) => {
+                    let (height, most) = match self.library.rows().form() {
+                        Form::Table => (metrics::TABLE_ROW, 1),
+                        Form::Cards => (metrics::PROBLEM_ROW, LINES),
+                    };
+                    let words = place(*top, height);
+                    problems.extend(words.map(|words| (index, words, text.clone(), most)));
+                    continue;
+                }
             };
-            let size = vec2(whole.width(), metrics::TABLE_ROW);
-            let slot = Rect::from_min_size(pos2(whole.left(), whole.top() + top), size);
-            if !ui.is_rect_visible(slot) {
+            let Some(words) = place(*top, metrics::TABLE_ROW) else {
                 continue;
-            }
-            let words = slot.shrink2(vec2(metrics::SPACE_20, 0.0));
+            };
             let colour = theme::palette(ui).muted;
             let painter = ui.painter().clone();
             let left = Align2::LEFT_CENTER;
             let (at, line) = put(ui, &painter, text, font, colour, words, left);
             let id = self.list_id().with(("line", index));
             widgets::whole_text(label(ui, at, id, role, text), &line, text);
+        }
+        for (index, words, text, most) in problems {
+            let mut part = self.part(ui, "problem", words);
+            part.push_id(index, |ui| {
+                ui.set_clip_rect(words.expand(metrics::SPACE_6).intersect(ui.clip_rect()));
+                if self.problem(ui, &text, "Try Again", most) {
+                    self.act(Library::try_again);
+                }
+            });
         }
     }
 }
@@ -117,8 +150,7 @@ fn wide(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<String> {
     } else {
         metrics::body()
     };
-    let (_, shown) = put(ui, &painter, &row.name, font, look.first, name, left);
-    let mut is_cut = shown.elided;
+    let mut is_cut = marked_name(ui, &painter, row, font, look, name);
     let (font, colour) = (metrics::secondary(), look.second);
     let (_, shown) = put(ui, &painter, &row.folder, font, colour, folder, left);
     is_cut |= shown.elided;
@@ -128,7 +160,7 @@ fn wide(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<String> {
         let second = second.with_min_x(name.left());
         let marks = Marks::new(text.as_str(), places, look.first);
         let (font, colour) = (metrics::secondary(), look.second);
-        let line = one_line_with(ui, text.as_str(), &marks, font, colour, second.width());
+        let line = found_lines(ui, text.as_str(), &marks, font, colour, second.width(), 1);
         text_is_cut = line.elided;
         let at = left.align_size_within_rect(line.size(), second);
         painter.galley(at.min, line, colour);
@@ -143,17 +175,36 @@ fn two_lines(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<String> 
     let (first, second) = halves(place.shrink2(vec2(metrics::SPACE_12, 0.0)));
     let first = icon(ui, first, row.kind, look);
     let font = metrics::body_medium();
-    let (_, name) = put(ui, &painter, &row.name, font, look.first, first, left);
+    let name_is_cut = marked_name(ui, &painter, row, font, look, first);
     let second = second.with_min_x(first.left());
     let (font, colour) = (metrics::small(), look.second);
     let (_, folder) = put(ui, &painter, &row.folder, font, colour, second, left);
-    tooltip_of(row, name.elided || folder.elided, false)
+    tooltip_of(row, name_is_cut || folder.elided, false)
 }
 
-/// The two lines of a row of [`metrics::DOUBLE_ROW`].
+/// Draws the name with what was found in it. True when a part of it was cut.
+fn marked_name(
+    ui: &Ui,
+    painter: &Painter,
+    row: &RowView,
+    font: FontId,
+    look: Look,
+    place: Rect,
+) -> bool {
+    let marks = Marks::new(&row.name, &row.name_marks, look.first);
+    let line = one_line_with(ui, &row.name, &marks, font, look.first, place.width());
+    let is_cut = line.elided;
+    let at = Align2::LEFT_CENTER.align_size_within_rect(line.size(), place);
+    painter.galley(at.min, line, look.first);
+    is_cut
+}
+
+/// The two lines in the middle of a row. What is higher than [`metrics::DOUBLE_ROW`] is room around
+/// them.
 fn halves(place: Rect) -> (Rect, Rect) {
-    let place = place.shrink2(vec2(0.0, metrics::SPACE_2));
     let middle = place.center().y;
+    let size = vec2(place.width(), metrics::DOUBLE_ROW);
+    let place = Rect::from_center_size(place.center(), size);
     (place.with_max_y(middle), place.with_min_y(middle))
 }
 

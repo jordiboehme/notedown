@@ -29,6 +29,7 @@ use notedown_app_model::escape::{Ends, On, escape};
 use notedown_app_model::library::{Focus, Instead, Library, Memory};
 use notedown_app_model::panel::PanelView;
 use notedown_app_model::rows::Heights;
+use notedown_app_model::search::Line;
 use notedown_app_model::time::LocalTime;
 
 use crate::worker::{Core, Events, Worker};
@@ -240,6 +241,8 @@ impl Frame<'_> {
                 card: metrics::CARD + metrics::SPACE_4,
                 line: metrics::TABLE_ROW + metrics::ROW_GAP,
                 double: metrics::DOUBLE_ROW + metrics::SPACE_4 + metrics::ROW_GAP,
+                hit: metrics::HIT_ROW + metrics::ROW_GAP,
+                problem: metrics::PROBLEM_ROW,
             });
         }
         let left = self.library.accounts_left();
@@ -361,7 +364,15 @@ impl Frame<'_> {
         let list = self.library.list();
         let state = self.library.sidebar().state;
         let state = state.filter(|_| self.library.knows_state());
-        let text = self.library.notice().map(str::to_owned).or(list.error);
+        // While a search is on, the errors stand between its results.
+        let lines = self.library.rows().lines().iter();
+        let failed = lines.filter_map(|(_, line)| match line {
+            Line::Error(text) => Some(text.as_str()),
+            Line::Heading(_) | Line::Text(_) => None,
+        });
+        let failed = failed.collect::<Vec<_>>().join(" ");
+        let error = list.error.or((!failed.is_empty()).then_some(failed));
+        let text = self.library.notice().map(str::to_owned).or(error);
         let text = text.or(state.map(|state| state.text)).unwrap_or_default();
         widgets::live_text_unseen(ui, "State of the library", &text);
     }

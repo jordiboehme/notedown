@@ -3139,6 +3139,8 @@ name = "notedown-app-model"
 version = "0.3.1"
 dependencies = [
  "notedown-app-core",
+ "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]

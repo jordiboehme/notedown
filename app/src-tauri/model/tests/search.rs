@@ -2,111 +2,17 @@
 
 mod common;
 
+use common::search::*;
 use common::window::*;
 use common::{MINUTE, NOW, Utc, file, note};
-use notedown_app_core::library::{Found, LibraryError, LibraryState};
+use notedown_app_core::library::{LibraryError, LibraryState};
 use notedown_app_core::notes::NotesChanged;
-use notedown_app_core::search::{ContentHit, NOT_SEARCHED};
-use notedown_app_model::command::{Command, FindAsk, TextAsk};
+use notedown_app_core::search::NOT_SEARCHED;
+use notedown_app_model::command::Command;
 use notedown_app_model::library::{Focus, OPEN_AFTER_MS};
 use notedown_app_model::place::{At, Block, Change};
-use notedown_app_model::rows::{Form, Move, RowId, RowKind};
-use notedown_app_model::search::{Line, NamesRead, Scope, TextRead, WAIT_MS};
-
-fn hit(title: &str, path: &str, line: &str) -> ContentHit {
-    ContentHit {
-        key: format!("key of {title}"),
-        path: path.to_owned(),
-        title: title.to_owned(),
-        page: 2,
-        page_id: "P2".to_owned(),
-        block_id: "B7".to_owned(),
-        context: line.to_owned(),
-    }
-}
-
-/// In the folder NOTE/Note/Work, with one name and two notes to find.
-fn window() -> Window {
-    let mut w = Window::ready();
-    w.hits = vec![
-        hit("b", "INBOX/b.note", "the plan for today"),
-        hit("List", "NOTE/Note/List.note", "a plan"),
-    ];
-    w.show("NOTE/Note/Work");
-    w.asked();
-    w
-}
-
-fn type_text(w: &mut Window, text: &str) {
-    w.act(|l| l.search_for(text));
-}
-
-/// Two frames: the first one starts the wait and the second one ends it.
-fn wait(w: &mut Window) {
-    w.act(|l| l.tick(NOW));
-    w.act(|l| l.tick(NOW + WAIT_MS));
-}
-
-fn search(w: &mut Window, text: &str) {
-    type_text(w, text);
-    wait(w);
-}
-
-/// The rows and the lines between them, from top to bottom.
-fn shown(w: &Window) -> Vec<String> {
-    let rows = w.library.rows();
-    let mut all: Vec<(f32, String)> = (0..rows.len())
-        .map(|row| {
-            let kind = match rows.id(row).unwrap() {
-                RowId::Name(_) => "name",
-                RowId::Text(_) => "text",
-                other => panic!("{other:?}"),
-            };
-            (
-                rows.offset(row),
-                format!("{kind} {}", rows.path(row).unwrap()),
-            )
-        })
-        .collect();
-    all.extend(rows.lines().iter().map(|(top, line)| {
-        let (Line::Heading(text) | Line::Text(text)) = line;
-        (*top, (*text).to_owned())
-    }));
-    all.sort_by(|a, b| a.0.total_cmp(&b.0));
-    all.into_iter().map(|(_, text)| text).collect()
-}
-
-fn error(w: &Window) -> Option<String> {
-    w.library.list().error
-}
-
-fn is_busy(w: &Window) -> bool {
-    w.library.search().is_busy
-}
-
-/// The asks of the run that was started last.
-fn held(w: &mut Window) -> (Option<FindAsk>, Option<TextAsk>) {
-    let (mut names, mut text) = (None, None);
-    for command in std::mem::take(&mut w.held) {
-        match command {
-            Command::FindNames(ask) => names = Some(ask),
-            Command::FindText(ask) => text = Some(ask),
-            _ => {}
-        }
-    }
-    (names, text)
-}
-
-fn names(paths: &[&str]) -> Result<NamesRead, LibraryError> {
-    Ok(NamesRead::new(Found {
-        entries: paths.iter().map(|path| file(path)).collect(),
-        more: false,
-    }))
-}
-
-fn texts(hits: &[ContentHit]) -> Result<TextRead, String> {
-    Ok(TextRead::new(hits.to_vec(), "plan"))
-}
+use notedown_app_model::rows::{Form, Move, RowKind};
+use notedown_app_model::search::{Line, Scope, WAIT_MS};
 
 const EMPTY: [&str; 4] = [
     "Names",
@@ -209,7 +115,17 @@ fn l50_the_scope() {
         let search = w.library.search();
         (search.scope, search.can_be_here)
     };
-    assert_eq!(Scope::ALL.map(Scope::label), ["This folder", "Everywhere"]);
+    for (at, here) in [
+        (At::New, "This list"),
+        (At::All, "This list"),
+        (folder("INBOX"), "This folder"),
+        (At::Bin, "This folder"),
+    ] {
+        w.act(|l| l.show(at));
+        assert_eq!(w.library.search().labels, [here, "Everywhere"]);
+    }
+    w.show("NOTE/Note/Work");
+    w.asked();
     assert_eq!(scope(&w), (Scope::Everywhere, true));
     search(&mut w, "plan");
     assert_eq!(w.asked(), ["names plan", "text plan"]);
@@ -421,10 +337,19 @@ fn l51_a_failed_part_leaves_the_other_one() {
             Err(format!("{NOT_SEARCHED} /Users/me")),
         )
     });
-    assert_eq!(error(&w).as_deref(), Some(NOT_SEARCHED));
-    assert_eq!(shown(&w), ["Names", "name INBOX/plan.note", "In the Text"]);
+    // It stands below the heading of its part.
+    let not_searched = format!("! {NOT_SEARCHED}");
+    assert_eq!(
+        shown(&w),
+        [
+            "Names",
+            "name INBOX/plan.note",
+            "In the Text",
+            &not_searched
+        ]
+    );
 
-    // The later error shows. "Try Again" asks again.
+    // Both can fail. "Try Again" asks again.
     search(&mut w, "plans");
     assert_eq!(error(&w), None);
     let (asked_names, asked_text) = held(&mut w);
@@ -432,8 +357,9 @@ fn l51_a_failed_part_leaves_the_other_one() {
     w.act(|l| l.found_text(asked_text.unwrap(), Err(failed)));
     let silent = LibraryError::NotReady(LibraryState::Unreachable);
     w.act(|l| l.found_names(asked_names.unwrap(), Err(silent.clone())));
-    assert_eq!((error(&w), is_busy(&w)), (Some(silent.to_string()), false));
-    assert_eq!(shown(&w), ["Names", "In the Text"]);
+    assert!(!is_busy(&w));
+    let silent = format!("! {silent}");
+    assert_eq!(shown(&w), ["Names", &silent, "In the Text", &not_searched]);
     w.holding = false;
     w.asked();
     w.act(|l| l.try_again());
@@ -658,7 +584,8 @@ fn another_question_starts_at_the_top_and_the_same_one_stays() {
     let id = w.library.rows().id(40).unwrap();
     w.act(|l| l.right_click(&id));
     w.library.take_jump();
-    // It fails and runs again by itself.
+    // It runs again by itself, because a file is gone.
+    w.asked();
     w.act(|l| {
         l.follow(&Change {
             from: "INBOX/none".to_owned(),
@@ -666,6 +593,7 @@ fn another_question_starts_at_the_top_and_the_same_one_stays() {
         })
     });
     wait(&mut w);
+    assert_eq!(w.asked(), ["names plan", "text plan"]);
     assert_eq!(
         (w.library.take_jump(), w.library.rows().picked()),
         (None, Some(40))
@@ -794,7 +722,7 @@ fn a_found_note_has_the_path_of_the_lists() {
     search(&mut w, "plan");
     assert_eq!(shown(&w)[3], "text NOTE/Note/new.note");
     let rows = w.library.rows_in_view(NOW, &Utc);
-    assert_eq!(rows[1].name, "new");
+    assert_eq!((&*rows[1].name, &*rows[1].folder), ("new", "Note"));
 }
 
 #[test]
@@ -848,4 +776,63 @@ fn a_large_result() {
     let per_frame = start.elapsed() / 200;
     println!("a frame with other rows takes {per_frame:?}");
     assert!(per_frame.as_millis() < if cfg!(debug_assertions) { 20 } else { 1 });
+}
+
+#[test]
+fn the_title_says_where_the_results_are_from() {
+    let title = |w: &Window| w.library.list().title;
+    let mut w = window();
+    assert_eq!(title(&w), "Work");
+    search(&mut w, "plan");
+    assert_eq!(title(&w), "Search Results");
+    w.act(|l| l.set_scope(Scope::Here));
+    assert_eq!(title(&w), "Work");
+    w.act(|l| l.show(At::Bin));
+    assert_eq!(title(&w), "Recycle bin");
+    // The bin cannot be searched, whatever was chosen before.
+    search(&mut w, "plan");
+    assert_eq!(title(&w), "Search Results");
+}
+
+#[test]
+fn the_found_part_of_a_name_is_marked() {
+    let mut w = window();
+    w.folder("INBOX", vec![file("INBOX/A plan, Plan B.pdf")]);
+    let marked = |w: &mut Window| -> Vec<Vec<String>> {
+        let rows = w.library.rows_in_view(NOW, &Utc).iter();
+        rows.map(|row| {
+            let places = row.name_marks.iter();
+            places.map(|at| row.name[at.clone()].to_owned()).collect()
+        })
+        .collect()
+    };
+    search(&mut w, " PLAN ");
+    let found = [vec!["plan", "Plan"], vec!["Plan"], vec![], vec![]];
+    assert_eq!(marked(&mut w), found);
+    // The marks are of the question that the rows are for.
+    w.holding = true;
+    type_text(&mut w, "a pl");
+    assert_eq!(marked(&mut w), found);
+    w.act(|l| l.show(At::All));
+    w.act(|l| l.set_scope(Scope::Here));
+    type_text(&mut w, "pla");
+    assert_eq!(marked(&mut w), [["Pla"]]);
+}
+
+/// Both forms of an umlaut are marked in a line, as the pipeline finds them.
+#[test]
+fn an_umlaut_is_marked_in_both_its_forms() {
+    let (one, two) = ("Gem\u{fc}se", "Gemu\u{308}se");
+    for query in [one, two] {
+        let mut w = window();
+        w.hits = vec![hit("b", "INBOX/b.note", &format!("{one} und {two}"))];
+        search(&mut w, query);
+        let rows = w.library.rows_in_view(NOW, &Utc);
+        let (text, marks) = (
+            rows[0].text.as_ref().unwrap(),
+            rows[0].marks.as_ref().unwrap(),
+        );
+        let marked: Vec<_> = marks.iter().map(|at| &text.as_str()[at.clone()]).collect();
+        assert_eq!(marked, [one, two]);
+    }
 }

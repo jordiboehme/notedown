@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use notedown_app_core::library::Plain;
 use notedown_app_core::notes::{NoteSummary, ReadLists};
 
 use crate::NameOrder;
@@ -29,6 +30,8 @@ pub struct NotesRead {
 pub struct NoteRow {
     summary: NoteSummary,
     folder: String,
+    /// The name of its file, for the search.
+    plain: Plain,
     pub(crate) title_place: u32,
     pub(crate) folder_place: u32,
 }
@@ -43,10 +46,15 @@ impl NoteRow {
         &self.folder
     }
 
+    pub(crate) fn plain(&self) -> &Plain {
+        &self.plain
+    }
+
     /// The note is at another path. Without `places` it keeps those of before until the next read.
     fn move_to(&mut self, path: String, places: Option<(u32, u32)>) {
         if name_of(&path) != name_of(&self.summary.path) {
             self.summary.title = note_title(&path);
+            self.plain = Plain::new(name_of(&path));
         }
         self.folder = folder_label(&path);
         self.summary.path = path;
@@ -79,6 +87,7 @@ impl NotesRead {
             places,
             notes: notes
                 .map(|(index, (summary, folder))| NoteRow {
+                    plain: Plain::new(name_of(&summary.path)),
                     summary,
                     folder,
                     title_place: place(&title_places, index),
@@ -163,6 +172,8 @@ pub struct NotesLists {
     waiting: Vec<String>,
     here: Here,
     early: Vec<Early>,
+    /// Counts what can give a note another path or take it away.
+    changes: u64,
 }
 
 impl NotesLists {
@@ -198,6 +209,7 @@ impl NotesLists {
         let Some(reading) = self.reading.take_if(|reading| reading.run == ask.run) else {
             return (false, None);
         };
+        self.changes += 1;
         match answer {
             Ok(mut read) => {
                 self.put_here(&mut read);
@@ -264,6 +276,7 @@ impl NotesLists {
     /// A file or a folder was renamed, moved or deleted here. The rows follow at once. A read puts
     /// the new names in their order.
     pub fn follow(&mut self, change: &Change) -> Option<Command> {
+        self.changes += 1;
         if self.read.is_none() {
             self.early.push(Early::Change(change.clone()));
             return None;
@@ -278,6 +291,7 @@ impl NotesLists {
     /// The reader found the note with this key at `path`. It looks at the server, so it knows more
     /// than the lists. A note that was deleted here has its row again.
     pub fn found(&mut self, key: &str, path: &str) -> Option<Command> {
+        self.changes += 1;
         let (key, path) = (key.to_owned(), path.to_owned());
         if self.read.is_none() {
             self.early.push(Early::Found { key, path });
@@ -292,6 +306,7 @@ impl NotesLists {
 
     /// Something from the recycle bin that was deleted at `from` is at `to` now.
     pub fn restored(&mut self, from: &str, to: &str) -> Option<Command> {
+        self.changes += 1;
         if self.here.restore(from, to) {
             self.read()
         } else {
@@ -302,6 +317,7 @@ impl NotesLists {
     /// The server has no note at `path`. When the path is from here, the row goes back to what the
     /// lists give.
     pub fn gone(&mut self, path: &str) -> Option<Command> {
+        self.changes += 1;
         if self.here.gone(path) {
             self.read()
         } else {
@@ -373,10 +389,33 @@ impl NotesLists {
         self.here.shown(stored)
     }
 
+    /// Where the note with this key is that the store has at `stored`. `None` when it was deleted here.
+    pub(crate) fn path_now(&self, key: &str, stored: &str) -> Option<String> {
+        let mut path = match self.here.now(key, stored) {
+            Now::AsGiven => Some(stored.to_owned()),
+            Now::At(path) => Some(path),
+            Now::Deleted => None,
+        };
+        for early in &self.early {
+            path = match early {
+                Early::Change(change) => path.and_then(|path| change.after(path)),
+                Early::Found { key: of, path } if of == key => Some(path.clone()),
+                Early::Found { .. } => path,
+            };
+        }
+        path
+    }
+
+    /// While it is the same, [`NotesLists::path_now`] gives the same.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
+    }
+
     /// Another account: nothing of the old one stays, and what runs for it does not count.
     pub fn forget(&mut self) {
         *self = Self {
             in_new: self.in_new,
+            changes: self.changes + 1,
             ..Self::default()
         };
     }

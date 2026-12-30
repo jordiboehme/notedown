@@ -17,6 +17,8 @@ const HEIGHTS: Heights = Heights {
     card: 96.0,
     line: 36.0,
     double: 44.0,
+    hit: 56.0,
+    problem: 76.0,
 };
 
 fn by_name() -> Sort {

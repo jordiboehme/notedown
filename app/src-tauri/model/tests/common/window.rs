@@ -84,6 +84,8 @@ impl Window {
             card: 96.0,
             line: 36.0,
             double: 44.0,
+            hit: 56.0,
+            problem: 76.0,
         });
         w.run(first);
         w.act(|l| l.scrolled(0.0, 480.0));

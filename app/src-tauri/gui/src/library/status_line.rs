@@ -15,7 +15,7 @@ use crate::widgets::{self, Button, Kind, State, state_mark};
 use crate::{metrics, theme};
 
 /// The most lines of an error. The tooltip has all of it.
-const LINES: usize = 3;
+pub(super) const LINES: usize = 3;
 /// The same in the line at the foot.
 const NOTICE_LINES: usize = 2;
 
@@ -175,7 +175,7 @@ impl Frame<'_> {
     }
 
     /// A problem with its button in a bar of one line. Gives whether the button was pressed.
-    fn problem(&self, ui: &mut Ui, text: &str, button: &str, most: usize) -> bool {
+    pub(super) fn problem(&self, ui: &mut Ui, text: &str, button: &str, most: usize) -> bool {
         let bar = ui.max_rect();
         let layout = Layout::right_to_left(Align::Center);
         let mut right = ui.new_child(UiBuilder::new().max_rect(bar).layout(layout));

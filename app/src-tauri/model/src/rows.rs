@@ -151,8 +151,12 @@ pub struct Heights {
     pub card: f32,
     /// A folder or another file between the cards.
     pub line: f32,
-    /// A row with two lines: a note found by its text in the table, a name among the cards.
+    /// A name with its folder below, among the cards.
     pub double: f32,
+    /// A note found by its text in the table.
+    pub hit: f32,
+    /// Among the cards: why a search failed, with its button.
+    pub problem: f32,
 }
 
 /// The rows to build in this frame, with the space above and below them. All three together are as
@@ -201,6 +205,8 @@ pub struct RowView {
     pub new: bool,
     /// The found words in `text`, for a note that was found by its text. Its page is in `pages`.
     pub marks: Option<Vec<Range<usize>>>,
+    /// The found part of `name`, for a result by its name.
+    pub name_marks: Vec<Range<usize>>,
     /// Where the row begins in the list.
     pub top: f32,
     pub height: f32,
@@ -258,21 +264,27 @@ struct Stand {
 impl Stand {
     fn new(found: &Found, form: Form, heights: &Heights) -> Self {
         let (name, note) = match form {
-            Form::Table => (heights.row, heights.double),
+            Form::Table => (heights.row, heights.hit),
             Form::Cards => (heights.double, heights.card),
         };
         let mut stand = Self::default();
         for step in found.steps() {
             let from = stand.height;
+            let is_row = matches!(step, Step::Name | Step::Note);
             stand.height += match step {
                 Step::Line(line) => {
+                    let is_problem = matches!(line, Line::Error(_)) && form == Form::Cards;
                     stand.lines.push((from, line));
-                    heights.line
+                    if is_problem {
+                        heights.problem
+                    } else {
+                        heights.line
+                    }
                 }
                 Step::Name => name,
                 Step::Note => note,
             };
-            if matches!(step, Step::Name | Step::Note) {
+            if is_row {
                 stand.rows.push((from, stand.height));
             }
         }
@@ -306,6 +318,8 @@ impl Default for Rows {
                 card: 96.0,
                 line: 36.0,
                 double: 44.0,
+                hit: 56.0,
+                problem: 76.0,
             },
             cards: Vec::new(),
             stand: Stand::default(),
@@ -340,7 +354,7 @@ impl Rows {
     }
 
     pub fn index_of(&self, id: &RowId) -> Option<usize> {
-        let at = |index: &u32| id_in(&self.source, *index).as_ref() == Some(id);
+        let at = |index: &u32| is_id(&self.source, *index, id);
         self.order.iter().position(at)
     }
 
@@ -407,6 +421,8 @@ impl Rows {
             card: real(heights.card),
             line: real(heights.line),
             double: real(heights.double),
+            hit: real(heights.hit),
+            problem: real(heights.problem),
         };
         if heights != self.heights {
             let place = self.place();
@@ -454,7 +470,10 @@ impl Rows {
         if self.sort.is_some_and(|before| before != sort) && !place.is_picked {
             self.scroll_to(0.0);
         }
-        let picked = self.picked.and_then(|index| self.id(index));
+        let picked = self.picked.and_then(|index| {
+            let path = self.path(index).map(str::to_owned);
+            Some((self.id(index)?, path))
+        });
         self.order = match &source {
             Source::Nothing => Vec::new(),
             Source::Folder(read) => order_folder(read, sort),
@@ -468,7 +487,13 @@ impl Rows {
         };
         self.source = source;
         self.sort = Some(sort);
-        self.picked = picked.and_then(|id| self.index_of(&id));
+        self.picked = picked.and_then(|(id, path)| {
+            // A file that was renamed is found anew under its new path.
+            let renamed = || self.index_of(&RowId::Name(path?));
+            let is_name = matches!(id, RowId::Name(_));
+            let same = self.index_of(&id);
+            same.or_else(|| is_name.then(renamed).flatten())
+        });
         self.count_cards();
         self.back_to(place);
     }
@@ -633,7 +658,13 @@ impl Rows {
         // The first result comes with its heading.
         let from = self.stand.from(index);
         let from = from.unwrap_or_else(|| self.offset(index));
-        let to = self.end(index);
+        // The last one comes with what stands below it.
+        let is_last = index + 1 == self.len();
+        let to = if is_last {
+            self.height()
+        } else {
+            self.end(index)
+        };
         let top = self.top();
         // The top of a row that is higher than the view.
         if from < top || to - from > view {
@@ -852,6 +883,7 @@ impl Rows {
             text_is_known: false,
             new: false,
             marks: None,
+            name_marks: Vec::new(),
             top: self.offset(row),
             height: self.end(row) - self.offset(row),
         };
@@ -887,8 +919,9 @@ impl Rows {
             Source::Found(found) => {
                 let index = index as usize;
                 if let Some(name) = found.name(index) {
-                    view.name = one_line(name_of(&name.path), NAME);
-                    view.folder.clone_from(&name.folder);
+                    view.name = one_line(name_of(name.path), NAME);
+                    view.name_marks = found.marks_in(&view.name);
+                    name.folder.clone_into(&mut view.folder);
                 } else {
                     let note = found.note(index)?;
                     view.name.clone_from(&note.title);
@@ -949,10 +982,25 @@ fn id_in(source: &Source, index: u32) -> Option<RowId> {
         Source::Notes { read, .. } => RowId::Note(note_in(read, index)?.summary().key.clone()),
         Source::Bin(read) => RowId::Bin(read.items.get(index as usize)?.key.clone()),
         Source::Found(found) => match found.name(index as usize) {
-            Some(name) => RowId::Name(name.id.clone()),
+            Some(name) => RowId::Name(name.id.to_owned()),
             None => RowId::Text(found.note(index as usize)?.key.clone()),
         },
     })
+}
+
+/// As [`id_in`], for many rows: it copies nothing.
+fn is_id(source: &Source, index: u32, id: &RowId) -> bool {
+    match (source, id) {
+        (Source::Found(found), RowId::Name(id)) => {
+            found.name(index as usize).is_some_and(|name| name.id == id)
+        }
+        (Source::Found(found), RowId::Text(id)) => {
+            let note = found.note(index as usize);
+            note.is_some_and(|note| note.key == *id)
+        }
+        (Source::Found(_), _) => false,
+        _ => id_in(source, index).as_ref() == Some(id),
+    }
 }
 
 fn path_in(source: &Source, index: u32) -> Option<&str> {
@@ -962,7 +1010,7 @@ fn path_in(source: &Source, index: u32) -> Option<&str> {
         Source::Notes { read, .. } => &note_in(read, index)?.summary().path,
         Source::Bin(read) => &read.items.get(index as usize)?.path,
         Source::Found(found) => match found.name(index as usize) {
-            Some(name) => &name.path,
+            Some(name) => name.path,
             None => &found.note(index as usize)?.path,
         },
     })
@@ -986,7 +1034,7 @@ fn kind_in(source: &Source, index: u32) -> Option<RowKind> {
             kind(item.kind, &item.name)
         }
         Source::Found(found) => match found.name(index as usize) {
-            Some(name) => kind(EntryKind::File, &name.path),
+            Some(name) => kind(EntryKind::File, name.path),
             None => RowKind::Note,
         },
     })

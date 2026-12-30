@@ -53,11 +53,10 @@ pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<St
     if let Some(text) = &row.text {
         let places = row.marks.as_deref().unwrap_or_default();
         let marks = bidi::Marks::new(text.as_str(), places, look.first);
-        let text = bidi::some_lines_with(
+        let text = bidi::found_lines(
             ui,
             text.as_str(),
             &marks,
-            bidi::Start::AsWritten,
             metrics::secondary(),
             look.second,
             free.width(),

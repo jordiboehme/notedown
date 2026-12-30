@@ -206,6 +206,8 @@ impl Real {
             card: 100.0,
             line: 32.0,
             double: 44.0,
+            hit: 56.0,
+            problem: 76.0,
         });
         worker.run(commands);
         Self {

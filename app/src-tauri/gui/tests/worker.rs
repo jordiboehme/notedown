@@ -30,7 +30,7 @@ use notedown_app_model::library::{Library, Memory};
 use notedown_app_model::panel::{Known, NewNotes, view};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::Heights;
-use notedown_app_model::search::WAIT_MS;
+use notedown_app_model::search::{Line, WAIT_MS};
 use notedown_gui::library::{Around, Saved, Window};
 use notedown_gui::worker::{Answer, Core, Events, LISTS, SEARCHES, THREADS, Worker};
 
@@ -215,6 +215,8 @@ impl Rig {
             card: 100.0,
             line: 32.0,
             double: 44.0,
+            hit: 56.0,
+            problem: 76.0,
         });
         worker.run(first);
         Self {
@@ -671,7 +673,10 @@ fn a_search_has_its_answers_after_a_panic() {
     for _ in 0..=SEARCHES {
         rig.searching("plan").into_iter().for_each(Call::panic);
         rig.until(|library| !library.search().is_busy);
-        let words = rig.library.list().error.unwrap();
+        // The names and the text each say so.
+        let words = search_errors(&rig.library);
+        assert_eq!(words.len(), 2);
+        let words = words.concat();
         assert!(
             !words.contains(SECRET) && !words.contains("plan"),
             "{words}"
@@ -680,7 +685,16 @@ fn a_search_has_its_answers_after_a_panic() {
     }
     rig.searching("plan").into_iter().for_each(Call::go);
     rig.until(|library| !library.search().is_busy);
-    assert_eq!(rig.library.list().error, None);
+    assert!(search_errors(&rig.library).is_empty());
+}
+
+fn search_errors(library: &Library) -> Vec<String> {
+    let lines = library.rows().lines().iter();
+    let errors = lines.filter_map(|(_, line)| match line {
+        Line::Error(text) => Some(text.clone()),
+        _ => None,
+    });
+    errors.collect()
 }
 
 #[test]

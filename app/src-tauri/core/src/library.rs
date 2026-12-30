@@ -583,7 +583,7 @@ mod listing;
 mod uploads;
 
 pub use cache::{Key, Listed};
-pub use find::{Found, name_matches};
+pub use find::{Found, Plain, name_matches};
 pub use listing::{FOLLOW_EVERY, RecycleItem, RecyclePage};
 pub(crate) use uploads::is_md5;
 pub use uploads::{Ask, Choice, UploadAsk};

@@ -22,7 +22,7 @@ use crate::notes_lists::{List, NotesLists};
 use crate::paths::{is_in_tree, parent_of};
 use crate::place::{At, Block, Opening, Place};
 use crate::rows::{BinRead, Form, Heights, Move, RowId, RowKind, RowView, Rows, Source};
-use crate::search::{NamesRead, Scope, Search, SearchView, Shown, TextRead};
+use crate::search::{NamesRead, Scope, Search, SearchView, Shown, TextRead, Where};
 use crate::seen::SeenTimer;
 use crate::sort::{Column, ListKind, Sort, Sorts};
 use crate::text::Handwriting;
@@ -241,7 +241,12 @@ impl Library {
     }
 
     pub fn search(&self) -> SearchView<'_> {
-        self.search.view(&Shown::new(&self.place, &self.lists))
+        self.search.view(Where::of(&self.place))
+    }
+
+    /// Whether the results of a search stand in the place of the list.
+    pub fn is_searching(&self) -> bool {
+        self.search.is_on()
     }
 
     pub fn sort(&self) -> Sort {
@@ -737,15 +742,25 @@ impl Library {
         ask: FindAsk,
         answer: Result<NamesRead, LibraryError>,
     ) -> Vec<Command> {
+        let is_ended = matches!(answer, Err(LibraryError::Changed));
         self.dirty.found |= self.search.found_names(&ask, answer);
+        if is_ended {
+            self.end_names();
+        }
         self.settle(None)
+    }
+
+    /// A library that is not ready answers for no names, and it can stay so without a new binding.
+    fn end_names(&mut self) {
+        let why = self.state.as_ref().and_then(|_| self.not_ready());
+        if let Some(why) = why {
+            self.dirty.found |= self.search.not_ready(&why.text);
+        }
     }
 
     /// The notes with the text.
     pub fn found_text(&mut self, ask: TextAsk, answer: Result<TextRead, String>) -> Vec<Command> {
-        let shown = Shown::new(&self.place, &self.lists);
-        let changed = self.search.found_text(&ask, answer, &shown, &self.lists);
-        self.dirty.found |= changed;
+        self.dirty.found |= self.search.found_text(&ask, answer);
         self.settle(None)
     }
 
@@ -981,6 +996,11 @@ impl Library {
         if self.dirty.rows || self.dirty.tree {
             let shown = Shown::new(&self.place, &self.lists);
             commands.extend(self.search.follow(&shown));
+            self.dirty.found = true;
+        }
+        if !self.search.is_placed(&self.lists) {
+            let shown = Shown::new(&self.place, &self.lists);
+            self.search.place_notes(&shown, &self.lists);
             self.dirty.found = true;
         }
         if self.search.take_restart() {

@@ -5,6 +5,7 @@
     reason = "each test file is its own program and uses a part of this"
 )]
 
+pub mod search;
 pub mod window;
 
 use notedown_app_core::config::{ExistingSetup, Mode};

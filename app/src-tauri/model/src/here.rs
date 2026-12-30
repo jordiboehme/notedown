@@ -85,6 +85,16 @@ impl Here {
         note.path.clone().map_or(Now::Deleted, Now::At)
     }
 
+    /// What counts for the note that the store has at `stored`, as the lists gave it last. In doubt the
+    /// store knows more.
+    pub fn now(&self, key: &str, stored: &str) -> Now {
+        let known = |note: &&Moved| note.given == stored || note.left.iter().any(|p| p == stored);
+        match self.0.get(key).filter(known) {
+            None => Now::AsGiven,
+            Some(note) => note.path.clone().map_or(Now::Deleted, Now::At),
+        }
+    }
+
     /// The lists have only the notes with these keys, so the others are gone for both sides.
     pub fn retain(&mut self, keys: &HashSet<String>) {
         self.0.retain(|key, _| keys.contains(key));

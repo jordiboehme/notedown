@@ -46,6 +46,16 @@ pub struct Change {
     pub to: Option<String>,
 }
 
+impl Change {
+    /// Where something is after it that was at `path`. `None` when it is gone.
+    pub(crate) fn after(&self, path: String) -> Option<String> {
+        if !is_in(&path, &self.from) {
+            return Some(path);
+        }
+        moved(&path, &self.from, self.to.as_deref()?)
+    }
+}
+
 /// The path above the list or the note.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathView {

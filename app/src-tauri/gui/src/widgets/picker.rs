@@ -452,6 +452,15 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
     segmented_without(ui, name, chosen, options, None)
 }
 
+/// How wide it is when there is room.
+pub fn segmented_width(ui: &Ui, options: &[&str]) -> f32 {
+    let widest = options
+        .iter()
+        .map(|option| width_of(ui, option, metrics::button()))
+        .fold(0.0, f32::max);
+    (widest + metrics::SPACE_12 + metrics::SPACE_12) * options.len().max(1) as f32
+}
+
 /// The same, where one option can be off: `off` has its index and says why.
 pub fn segmented_without(
     ui: &mut Ui,
@@ -461,13 +470,8 @@ pub fn segmented_without(
     off: Option<(usize, &str)>,
 ) -> Response {
     let why_off = |i: usize| off.filter(|(at, _)| *at == i).map(|(_, why)| why);
-    let widest = options
-        .iter()
-        .map(|option| width_of(ui, option, metrics::button()))
-        .fold(0.0, f32::max);
     let count = options.len().max(1) as f32;
-    let part = widest + metrics::SPACE_12 + metrics::SPACE_12;
-    let width = (part * count).min(room(ui));
+    let width = segmented_width(ui, options).min(room(ui));
     let id = id_of(ui, name);
     let (_, rect) = ui.allocate_space(vec2(width, metrics::CONTROL));
     // The parts are children of the group for VoiceOver.

@@ -62,7 +62,7 @@ pub struct AppConfig {
     pub last_update_shown: Option<String>,
     /// Which desktop notifications to show; off by default.
     pub notifications: NotificationChoices,
-    /// The folder of the last Save Markdown; the next save starts there.
+    /// The folder of the last Save Markdown or Save as PDF; the next save starts there.
     pub last_markdown_save_dir: Option<PathBuf>,
     /// The folder of the last Save Image (a page of the review); the next one starts there.
     pub last_image_save_dir: Option<PathBuf>,

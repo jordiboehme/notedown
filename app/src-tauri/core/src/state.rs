@@ -135,7 +135,7 @@ impl ConfigState {
         }
     }
 
-    /// Keeps `dir` as the folder of the last Save Markdown.
+    /// Keeps `dir` as the folder of the last Save Markdown or Save as PDF.
     pub fn set_last_markdown_save_dir(&self, dir: PathBuf) -> Result<(), String> {
         self.update(|c| c.last_markdown_save_dir = Some(dir))
             .map(|_| ())

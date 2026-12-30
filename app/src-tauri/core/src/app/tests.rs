@@ -819,7 +819,8 @@ fn a_pause_set_later_wakes_the_watch() {
     running_pid(core.processes.pipeline());
     watch_sleeps(core, None);
     assert_eq!(core.config.current().ocr_pause, None);
-    assert_eq!(rig.called("pipeline --data").len(), 2);
+    // The child notes its call only after it runs.
+    assert!(wait_until(|| rig.called("pipeline --data").len() == 2));
     // The start, the pause and its end.
     assert_eq!(pauses_told(started), 3);
     assert_eq!(rig.called("pipeline --data").len(), 2);

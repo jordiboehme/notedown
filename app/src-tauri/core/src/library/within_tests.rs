@@ -10,7 +10,7 @@ use super::listing_tests::{
     MD5_A, NOTE, Setup, entry, file, folder, not_found, setup, setup_hooked, setup_watched, tree,
 };
 use super::uploads::NOTHING;
-use super::within::{before_within, found_in_bin};
+use super::within::{LOOK_LIMIT, before_within, found_in_bin};
 use super::*;
 use crate::rest::test_http::answer;
 
@@ -266,6 +266,7 @@ fn no_look_into_the_bin_holds_a_delete_back() {
 
 #[test]
 fn the_look_before_a_delete_does_not_wait_long() {
+    assert_eq!(LOOK_LIMIT, Duration::from_secs(2));
     let (go, wait) = channel::<()>();
     let s = setup_hooked(vec![bin(&[])], move |_, _, _| {
         let _ = wait.recv_timeout(Duration::from_secs(20));

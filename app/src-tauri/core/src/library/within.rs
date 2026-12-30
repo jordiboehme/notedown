@@ -20,7 +20,7 @@ use crate::rest::RestError;
 /// The answer to a call for a binding that is over.
 pub const CHANGED: &str = "The library changed. Try again.";
 /// How long a delete waits for the bin before it goes on without it.
-const LOOK_LIMIT: Duration = Duration::from_secs(2);
+pub(super) const LOOK_LIMIT: Duration = Duration::from_secs(2);
 
 /// A file or a folder that something is done with.
 #[derive(Clone, PartialEq, Eq)]

@@ -21,7 +21,7 @@ use notedown_app_core::test_procs::{kill_in, tagged_sleep};
 use notedown_app_core::token::{MemoryStore, Token, TokenStore, token_key};
 use notedown_app_model::file_command::CHANGED;
 use notedown_app_model::jobs::{JobLine, Tone};
-use notedown_app_model::library::{Library, Memory};
+use notedown_app_model::library::{Library, Memory, News};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::Heights;
 use notedown_app_model::search::WAIT_MS;
@@ -302,16 +302,32 @@ impl Real {
         self.worker.run(commands);
     }
 
+    /// Types a text and waits until it is searched for.
+    fn search(&mut self, text: &str) {
+        self.act(|library| library.search_for(text));
+        self.wait();
+    }
+
+    /// The time goes on until a search that waits begins.
+    fn wait(&mut self) {
+        self.act(|library| library.tick(super::facts::NOW));
+        self.act(|library| library.tick(super::facts::NOW + WAIT_MS));
+    }
+
     fn until(&mut self, done: impl Fn(&Library) -> bool) {
         while !done(&self.library) {
             self.step();
         }
     }
 
-    /// The next frame with answers.
+    /// The next frame with answers. One of them can be a binding that ends the search, and then the
+    /// search waits for its time again. The window draws until then, so it is so here too.
     fn step(&mut self) {
         for answer in self.frames.answers(&self.worker) {
             self.act(|library| answer.tell(library));
+        }
+        if self.library.search().is_busy {
+            self.wait();
         }
     }
 
@@ -391,14 +407,9 @@ fn a_search_in_the_real_core() {
     real.until(|library| library.sidebar().tree.is_some());
     // What the server says of the whole library.
     real.server.folder("", &["Raised beds.pdf", "Other.pdf"]);
-    let search = |real: &mut Real, text: &str| {
-        real.act(|library| library.search_for(text));
-        real.act(|library| library.tick(super::facts::NOW));
-        real.act(|library| library.tick(super::facts::NOW + WAIT_MS));
-    };
     // Nobody waits for the first one.
-    search(&mut real, "other");
-    search(&mut real, "raised");
+    real.search("other");
+    real.search("raised");
     real.until(|library| !library.search().is_busy);
     assert_eq!(real.library.list().error, None);
     assert_eq!(real.names(), ["Raised beds.pdf", "Garden plan of ada.note"]);
@@ -409,6 +420,24 @@ fn a_search_in_the_real_core() {
     assert_eq!(real.names().len(), 2);
     real.act(Library::end_search);
     assert!(!real.library.search().is_on);
+}
+
+/// The first binding of the library can come after the tree is there. It ends the search that runs,
+/// and the window starts it again.
+#[test]
+fn a_late_binding_in_the_real_core_ends_no_search() {
+    let mut real = Real::start();
+    real.until(|library| library.sidebar().tree.is_some());
+    real.server.folder("", &["Raised beds.pdf", "Other.pdf"]);
+    real.search("raised");
+    let binding = real.core.library.binding();
+    let late = News::Relist {
+        leave: false,
+        binding,
+    };
+    real.act(|library| library.news(late));
+    real.until(|library| !library.search().is_busy);
+    assert_eq!(real.names(), ["Raised beds.pdf", "Garden plan of ada.note"]);
 }
 
 #[test]

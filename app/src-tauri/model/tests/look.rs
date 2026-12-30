@@ -314,6 +314,49 @@ fn a_look_follows_a_change_of_its_path() {
     assert!(is_found(&name(&mut b), 5, moved));
 }
 
+/// "Not there" was said of the old path or in the old binding. It can be there now.
+#[test]
+fn what_was_not_found_is_looked_for_again() {
+    let look = |path: &str| format!("look up {path}");
+    let not_found = || {
+        let mut b = field();
+        let ask = held(&mut b.o);
+        b.act(|w| w.looked_up(ask, Ok(None)));
+        b.asked();
+        b
+    };
+    let found = |b: &mut Both, at: &str| {
+        assert!(b.asked().contains(&look(at)), "{at}");
+        let ask = held(&mut b.o);
+        b.act(|w| w.looked_up(ask, Ok(Some(5))));
+        assert!(is_found(&name(b), 5, at));
+    };
+    let mut b = not_found();
+    b.relist(false);
+    found(&mut b, B);
+
+    let mut b = not_found();
+    let inbox = Item {
+        id: Some(3),
+        ..item("INBOX")
+    };
+    b.act(|w| w.rename(&inbox, "2"));
+    b.ends(done(1, Some("INBOX/2")), None);
+    found(&mut b, "INBOX/2/b.note");
+}
+
+#[test]
+fn a_change_of_another_file_leaves_a_look_alone() {
+    let mut b = field();
+    let ask = held(&mut b.o);
+    b.act(|w| w.rename(&item("EXPORT/z.pdf"), "y.pdf"));
+    b.asked();
+    b.ends(done(1, Some("EXPORT/y.pdf")), None);
+    assert_eq!(b.asked(), NONE);
+    b.act(|w| w.looked_up(ask, Ok(Some(5))));
+    assert!(is_found(&name(&mut b), 5, B));
+}
+
 /// The name is on its way to the jobs, in the same frame.
 #[test]
 fn a_name_that_ended_goes_on_as_its_field_would() {

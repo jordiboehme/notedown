@@ -574,6 +574,26 @@ fn an_entry_that_is_off_says_why() {
 }
 
 #[test]
+fn more_says_why_the_text_of_a_note_that_opens_cannot_be_saved() {
+    let mut model = garden_with(Err(CUT));
+    model.holding_note = true;
+    model.click("Garden plan.note");
+    let mut app = App::noted(WIDE, model);
+    let why = |app: &mut App| {
+        app.press("More");
+        let node = app.node(Role::MenuItem, "Save Markdown...");
+        let why = node.description().map(str::to_owned);
+        assert!(node.is_disabled());
+        app.key(Key::Escape);
+        why
+    };
+    assert_eq!(why(&mut app).as_deref(), Some("The note is not open yet."));
+    app.change(|state| state.model.reads(Err(CUT)));
+    let failed = "This note could not be opened.";
+    assert_eq!(why(&mut app).as_deref(), Some(failed));
+}
+
+#[test]
 fn more_saves_a_note_as_a_pdf() {
     // It needs no text.
     let mut app = App::noted(WIDE, noted(pending(pages(2))));

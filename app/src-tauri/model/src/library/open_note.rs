@@ -17,6 +17,10 @@ use crate::paths;
 use crate::pdfs::{NOT_READY, SAVES};
 use crate::rows::RowKind;
 
+/// Why the text of the open note cannot be saved: it is not there yet, or it never came.
+const NOT_OPEN: &str = "The note is not open yet.";
+const NOT_OPENED: &str = "This note could not be opened.";
+
 impl Library {
     /// The open note as far as it is read.
     pub fn note(&self) -> Option<&Note> {
@@ -190,13 +194,14 @@ impl Library {
         self.open_item().filter(|_| self.why_no_pdf().is_none())
     }
 
-    /// Why "Save Markdown..." is off for the open note. Until the note is read nobody knows.
+    /// Why "Save Markdown..." is off for the open note.
     pub fn why_not_saved(&self) -> Option<&'static str> {
-        let read = self.note.as_ref()?.text()?;
-        if read.has_text() {
-            self.why_no_save()
-        } else {
-            Some(NO_TEXT)
+        let note = self.note.as_ref()?;
+        match note.text() {
+            Some(read) if read.has_text() => self.why_no_save(),
+            Some(_) => Some(NO_TEXT),
+            None if note.is_opening() => Some(NOT_OPEN),
+            None => Some(NOT_OPENED),
         }
     }
 

@@ -92,7 +92,8 @@ fn it_does_not_wait_for_the_text() {
     both.w.click("Plan.note");
     assert!(both.w.library.note_for_pdf().is_some());
     // Nobody knows yet whether it has a text.
-    assert_eq!(both.w.library.why_not_saved(), None);
+    let why = both.w.library.why_not_saved();
+    assert_eq!(why, Some("The note is not open yet."));
 }
 
 #[test]

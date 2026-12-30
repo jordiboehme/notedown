@@ -5,8 +5,11 @@ mod common;
 
 use common::window::{ACCOUNT, SILENT, Window, folder};
 use common::{NOW, Utc, dir, file, note, notes_read, places};
-use notedown_app_core::notes::{NoteSummary, NotesChanged, ReadLists, SOME_NOT_READ};
+use notedown_app_core::notes::{
+    NOTES_NOT_READ, NoteSummary, NotesChanged, ReadLists, SOME_NOT_READ,
+};
 use notedown_app_core::notify::LibraryAt;
+use notedown_app_model::actions::Action;
 use notedown_app_model::command::Command;
 use notedown_app_model::library::{Library, Memory};
 use notedown_app_model::notes_lists::NotesRead;
@@ -658,7 +661,7 @@ fn what_comes_back_from_the_bin_has_its_row_again() {
     assert_eq!(row_of_b(&w), Some("INBOX/n.note"));
 }
 
-/// A file of the store that cannot be read, or no file at all, says nothing about the notes.
+/// A folder of the store that cannot be read says nothing about the notes.
 #[test]
 fn a_read_that_failed_forgets_no_change() {
     let mut w = Window::ready();
@@ -681,12 +684,227 @@ fn a_read_that_failed_forgets_no_change() {
     };
     w.act(|l| l.show(At::All));
     let all = w.notes.clone();
-    read(&mut w, &all[..1], Some(SOME_NOT_READ));
+    read(&mut w, &[], Some(NOTES_NOT_READ));
     read(&mut w, &all, None);
     assert_eq!(row_of_b(&w), None);
-    read(&mut w, &all[..1], None);
+    // The core keeps each note that it knew. One that is missing is gone, also when another file
+    // can never be read, and then it is back.
+    for not_read in [None, Some(SOME_NOT_READ)] {
+        w.act(|l| l.follow(&change("INBOX/b.note", None)));
+        read(&mut w, &all, not_read);
+        assert_eq!(row_of_b(&w), None);
+        read(&mut w, &all[..1], not_read);
+        read(&mut w, &all, not_read);
+        assert_eq!(row_of_b(&w), Some("INBOX/b.note"));
+    }
+    // It was the last note.
+    w.act(|l| l.follow(&change("INBOX/b.note", None)));
+    read(&mut w, &[], None);
     read(&mut w, &all, None);
     assert_eq!(row_of_b(&w), Some("INBOX/b.note"));
+}
+
+/// Restored on another device, or written anew, and no read of the lists was between.
+#[test]
+fn a_note_that_was_deleted_here_can_live_again() {
+    for at in [At::New, At::All] {
+        let mut w = Window::ready();
+        w.act(|l| l.show(at.clone()));
+        w.act(|l| l.follow(&change("INBOX/b.note", None)));
+        // The older file says nothing new.
+        for _ in 0..3 {
+            w.act(|l| l.notes_changed(&NotesChanged::default()));
+            assert_eq!(row_of_b(&w), None);
+        }
+        w.notes[1].changed_ms += 1;
+        w.act(|l| l.notes_changed(&NotesChanged::default()));
+        assert_eq!(row_of_b(&w), Some("INBOX/b.note"));
+        // The rule is over, not only for this read.
+        w.notes[1].changed_ms -= 1;
+        w.act(|l| l.notes_changed(&NotesChanged::default()));
+        assert_eq!(row_of_b(&w), Some("INBOX/b.note"));
+    }
+    // A new text does not end a rename.
+    let mut w = Window::ready();
+    w.act(|l| l.follow(&change("INBOX/b.note", Some("INBOX/n.note"))));
+    w.notes[1].changed_ms += 1;
+    w.act(|l| l.notes_changed(&NotesChanged::default()));
+    assert_eq!(row_of_b(&w), Some("INBOX/n.note"));
+    // The time at the delete counts, not the one at the rename.
+    w.act(|l| l.follow(&change("INBOX/n.note", None)));
+    w.act(|l| l.notes_changed(&NotesChanged::default()));
+    assert_eq!(row_of_b(&w), None);
+}
+
+/// The reader knows it before the next read of the lists.
+#[test]
+fn the_row_of_a_renamed_note_goes_at_once_to_where_the_reader_found_it() {
+    let mut w = Window::ready();
+    w.act(|l| l.follow(&change("INBOX/b.note", Some("INBOX/n.note"))));
+    w.folder("INBOX", vec![file("INBOX/c.note")]);
+    w.show("INBOX");
+    w.click("c.note");
+    let opening = w.library.place().note().unwrap().opening;
+    w.holding = true;
+    w.act(|l| l.note_text_shown(opening, "key of b", 1, NOW));
+    w.act(|l| l.show(At::All));
+    assert_eq!(row_of_b(&w), Some("INBOX/c.note"));
+}
+
+/// A read that began before the delete answers after it.
+#[test]
+fn an_older_read_does_not_bring_a_deleted_note_back() {
+    let mut w = Window::ready();
+    w.holding = true;
+    w.act(|l| l.notes_changed(&NotesChanged::default()));
+    w.act(|l| l.follow(&change("INBOX/b.note", None)));
+    w.release();
+    assert_eq!(row_of_b(&w), None);
+}
+
+/// The folder shows it, and the reader found its text.
+#[test]
+fn a_deleted_note_that_is_opened_has_its_row_again() {
+    for name in ["b", "c"] {
+        let mut w = Window::ready();
+        w.act(|l| l.follow(&change("INBOX/b.note", None)));
+        w.folder("INBOX", vec![file(&path_of(name))]);
+        w.show("INBOX");
+        w.click(&format!("{name}.note"));
+        let opening = w.library.place().note().unwrap().opening;
+        w.act(|l| l.note_text_shown(opening, "key of b", 1, NOW));
+        w.act(|l| l.show(At::All));
+        assert_eq!(row_of_b(&w), Some(path_of(name).as_str()));
+        assert_eq!(w.note(), Some(path_of(name).as_str()));
+        w.act(|l| l.notes_changed(&NotesChanged::default()));
+        assert_eq!(row_of_b(&w), Some(path_of(name).as_str()));
+    }
+}
+
+/// The store has another note under this path, which was renamed or deleted here.
+#[test]
+fn a_new_note_with_an_old_name_does_not_get_the_text_of_the_other() {
+    for to in [Some("INBOX/n.note"), None] {
+        let mut w = Window::ready();
+        w.act(|l| l.follow(&change("INBOX/b.note", to)));
+        let mut files = vec![file("INBOX/b.note")];
+        files.extend(to.map(file));
+        w.folder("INBOX", files);
+        w.show("INBOX");
+        w.asked();
+        w.click("b.note");
+        let rows = w.library.rows_in_view(NOW, &Utc).rows;
+        let texts = rows.iter().map(|row| row.text.is_some());
+        assert_eq!(
+            texts.collect::<Vec<_>>(),
+            if to.is_some() {
+                vec![false, true]
+            } else {
+                vec![false]
+            }
+        );
+        assert_eq!(w.library.stored_path("INBOX/b.note"), None);
+        assert_eq!(w.library.stored_path("INBOX/a.note"), Some("INBOX/a.note"));
+        if let Some(to) = to {
+            assert_eq!(w.library.stored_path(to), Some("INBOX/b.note"));
+        }
+    }
+}
+
+/// The small window and the notifications have the path of the store.
+#[test]
+fn a_note_that_was_renamed_here_opens_from_elsewhere() {
+    let mut w = Window::ready();
+    w.act(|l| l.follow(&change("INBOX/b.note", Some("INBOX/n.note"))));
+    let path = "INBOX/b.note".to_owned();
+    w.act(|l| l.open_at(Some(LibraryAt::Note { path })));
+    assert_eq!(
+        (w.note(), w.picked()),
+        (Some("INBOX/n.note"), Some("n.note"))
+    );
+    let note = w.library.place().note().unwrap();
+    assert_eq!(note.key.as_deref(), Some("key of b"));
+}
+
+/// Renamed here, and then on the Supernote back to the old name before the pipeline wrote it.
+#[test]
+fn a_note_that_the_server_does_not_have_goes_back_to_the_lists() {
+    let mut w = Window::ready();
+    w.act(|l| l.follow(&change("INBOX/b.note", Some("INBOX/n.note"))));
+    w.click("n.note");
+    let opening = w.library.place().note().unwrap().opening;
+    w.act(|l| l.note_is_gone(opening));
+    assert_eq!(
+        (row_of_b(&w), w.note()),
+        (Some("INBOX/b.note"), Some("INBOX/b.note"))
+    );
+    assert_eq!(w.library.place().note().unwrap().opening, opening);
+    // Without a rule there is nothing to look for.
+    w.asked();
+    w.act(|l| l.note_is_gone(opening));
+    assert_eq!(w.asked(), [""; 0]);
+    assert_eq!(w.note(), Some("INBOX/b.note"));
+    // It is only for this note, and only while it is open.
+    w.act(|l| l.show(At::All));
+    w.act(|l| l.follow(&change("INBOX/b.note", Some("INBOX/n.note"))));
+    w.act(|l| {
+        l.follow(&change(
+            "NOTE/Note/Work/Plan.note",
+            Some("NOTE/Note/Work/p.note"),
+        ))
+    });
+    w.click("p.note");
+    w.asked();
+    w.act(|l| l.note_is_gone(opening));
+    assert_eq!(w.asked(), [""; 0]);
+    assert_eq!(w.names(), ["p.note", "n.note", "List.note"]);
+    let opening = w.library.place().note().unwrap().opening;
+    w.act(|l| l.note_is_gone(opening));
+    assert_eq!(w.names(), ["Plan.note", "n.note", "List.note"]);
+}
+
+/// An action by path would take the wrong note.
+#[test]
+fn two_rows_with_the_same_path_can_only_be_opened() {
+    let mut w = Window::ready();
+    w.notes.push(note("a", "INBOX/a.note", NOW));
+    w.act(|l| l.notes_changed(&NotesChanged::default()));
+    w.act(|l| l.show(At::All));
+    w.click("b.note");
+    let all = [
+        Action::Open,
+        Action::Rename,
+        Action::Delete,
+        Action::Download,
+    ];
+    assert_eq!(w.library.can(), all);
+    let opening = w.library.place().note().unwrap().opening;
+    w.act(|l| l.note_text_shown(opening, "key of a", 1, NOW));
+    let key = |title: &str| RowId::Note(format!("key of {title}"));
+    for title in ["a", "b"] {
+        w.act(|l| l.right_click(&key(title)));
+        assert_eq!(w.library.can(), [Action::Open]);
+        let menu = w.library.row_menu();
+        let on: Vec<_> = menu
+            .iter()
+            .filter(|item| item.enabled)
+            .map(|item| item.action)
+            .collect();
+        assert_eq!(on, [Action::Open]);
+        w.act(Library::begin_rename);
+        assert_eq!(w.library.place().renaming(), None);
+    }
+    // New does not have the other row, but it is the same path.
+    w.act(|l| l.show(At::New));
+    w.act(|l| l.right_click(&key("b")));
+    assert_eq!(w.library.can(), [Action::Open]);
+    w.act(|l| l.right_click(&key("Plan")));
+    assert_eq!(w.library.can(), all);
+    // The folder has the one file of the server.
+    w.show("INBOX");
+    let id = w.id("b.note");
+    w.act(|l| l.right_click(&id));
+    assert!(w.library.can().contains(&Action::Rename));
 }
 
 /// The read that runs does not know the new name, so one more puts it in its order.

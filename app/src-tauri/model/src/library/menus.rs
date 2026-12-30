@@ -41,6 +41,10 @@ impl Library {
         if matches!(kind, Some(RowKind::Note | RowKind::Folder)) {
             can.push(Action::Open);
         }
+        // The other actions go by the path and could take the wrong one of two notes.
+        if self.is_shared(row) {
+            return can;
+        }
         if ready && is_writable {
             can.extend([Action::Rename, Action::Delete]);
         }
@@ -48,6 +52,14 @@ impl Library {
             can.push(Action::Download);
         }
         can
+    }
+
+    fn is_shared(&self, row: usize) -> bool {
+        let path = self
+            .rows
+            .path(row)
+            .filter(|_| self.kind() == ListKind::Notes);
+        path.is_some_and(|path| self.lists.is_shared(path))
     }
 
     /// The menu of the picked row. A right click picks it first.
@@ -65,7 +77,7 @@ impl Library {
         menu(of_row(kind), |action| match action {
             // This is for the folder of the row, not for the shown one.
             Action::NewFolder | Action::AddFiles => self.is_ready() && takes_files(path),
-            Action::SaveMarkdown => self.has_text(path),
+            Action::SaveMarkdown => self.has_text(path) && !self.is_shared(row),
             action => can.contains(&action),
         })
     }

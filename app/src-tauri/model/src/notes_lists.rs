@@ -237,14 +237,18 @@ impl NotesLists {
         let keys: HashSet<_> = read.notes.iter().map(|n| n.summary.key.clone()).collect();
         let places = &read.places;
         read.notes.retain_mut(|note| {
-            let given = self.here.given(&note.summary.key, &note.summary.path);
+            let summary = &note.summary;
+            let given = self
+                .here
+                .given(&summary.key, &summary.path, summary.changed_ms);
             if let Now::At(path) = &given {
                 note.move_to(path.clone(), places.get(path).copied());
             }
             given != Now::Deleted
         });
-        // A file that could not be read is not a note that is gone.
-        if read.not_read.is_none() {
+        // The core keeps the notes that it knew when some files cannot be read. When it could read
+        // none, it says nothing about them.
+        if read.not_read.is_none() || !keys.is_empty() {
             self.here.retain(&keys);
         }
     }
@@ -272,14 +276,14 @@ impl NotesLists {
     }
 
     /// The reader found the note with this key at `path`. It looks at the server, so it knows more
-    /// than the lists.
+    /// than the lists. A note that was deleted here has its row again.
     pub fn found(&mut self, key: &str, path: &str) -> Option<Command> {
         let (key, path) = (key.to_owned(), path.to_owned());
         if self.read.is_none() {
             self.early.push(Early::Found { key, path });
             return None;
         }
-        if self.move_row(&key, path) {
+        if self.here.found(&key, &path) || self.move_row(&key, path) {
             self.read()
         } else {
             None
@@ -293,6 +297,26 @@ impl NotesLists {
         } else {
             None
         }
+    }
+
+    /// The server has no note at `path`. When the path is from here, the row goes back to what the
+    /// lists give.
+    pub fn gone(&mut self, path: &str) -> Option<Command> {
+        if self.here.gone(path) {
+            self.read()
+        } else {
+            None
+        }
+    }
+
+    /// Whether more than one note has this path. One of them is elsewhere, and the lists do not know
+    /// it yet.
+    pub fn is_shared(&self, path: &str) -> bool {
+        let notes = self.read.iter().flat_map(|read| read.notes());
+        notes
+            .filter(|note| note.summary.path == path)
+            .nth(1)
+            .is_some()
     }
 
     /// True when a row has another name or folder now.
@@ -325,7 +349,9 @@ impl NotesLists {
             else {
                 return true;
             };
-            self.here.put(&summary.key, &summary.path, to.clone());
+            let changed_ms = summary.changed_ms;
+            self.here
+                .put(&summary.key, &summary.path, changed_ms, to.clone());
             if let Some(to) = to {
                 note.move_to(to.clone(), None);
                 has_moved = true;
@@ -336,8 +362,9 @@ impl NotesLists {
         has_moved
     }
 
-    /// The path under which the store has the note that is at `path`.
-    pub fn stored_path<'a>(&'a self, path: &'a str) -> &'a str {
+    /// The path under which the store has the note that is at `path`. `None` when it has another
+    /// note there.
+    pub fn stored_path<'a>(&'a self, path: &'a str) -> Option<&'a str> {
         self.here.stored(path)
     }
 

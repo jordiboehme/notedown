@@ -103,7 +103,8 @@ pub struct Library {
 impl Library {
     /// A window that opens. Its first commands read the notes; the folders wait for the state.
     /// `account` says whose library it is: `notedown_app_core::token::token_key` of the config. It is
-    /// the same text only for the same server and login, and nothing shows it. A window that opens behind others is not `visible`.
+    /// the same text only for the same server and login, and nothing shows it. A window that opens
+    /// behind others is not `visible`.
     pub fn new(memory: Memory, account: Option<&str>, visible: bool) -> (Self, Vec<Command>) {
         let memory = if account.is_some() && memory.account.as_deref() == account {
             memory
@@ -173,8 +174,9 @@ impl Library {
     }
 
     /// The path under which the store has the text of the note that is at `path`. It is another one
-    /// after a rename or a move here, until the pipeline wrote it.
-    pub fn stored_path<'a>(&'a self, path: &'a str) -> &'a str {
+    /// after a rename or a move here, until the pipeline wrote it. `None` when the store has another
+    /// note there, which was renamed, moved or deleted here: this one is not in the store yet.
+    pub fn stored_path<'a>(&'a self, path: &'a str) -> Option<&'a str> {
         self.lists.stored_path(path)
     }
 
@@ -214,7 +216,7 @@ impl Library {
     pub fn rows_in_view(&mut self, now_ms: u64, local: &dyn LocalTime) -> RowsInView<'_> {
         let visible = self.rows.visible();
         let (lines, lists) = (&self.lines, &self.lists);
-        let text = |path: &str| lines.get(lists.stored_path(path)).cloned();
+        let text = |path: &str| lines.get(lists.stored_path(path)?).cloned();
         RowsInView {
             rows: self.rows.views(now_ms, local, &text),
             above: visible.above,
@@ -371,6 +373,17 @@ impl Library {
         self.settle(read)
     }
 
+    /// The reader says that the note of this opening is not on the server. When its path is from a
+    /// rename or a move here, the row and the note go back to what the lists give. The note can have
+    /// another path after the next read, and then the reader looks again.
+    pub fn note_is_gone(&mut self, opening: Opening) -> Vec<Command> {
+        let note = self.place.note().filter(|note| note.opening == opening);
+        match note.and_then(|note| self.lists.gone(&note.path)) {
+            Some(read) => self.settle(Some(read)),
+            None => Vec::new(),
+        }
+    }
+
     // The sidebar and the path.
 
     /// A click in the sidebar. The note stays open, but the bin needs the whole width.
@@ -416,14 +429,14 @@ impl Library {
     }
 
     /// Another part of the app opens the window. Without a place it stays as it is. A note shows
-    /// beside the list it is in, else beside New.
+    /// beside the list it is in, else beside New. Its path is the one of the store.
     pub fn open_at(&mut self, at: Option<LibraryAt>) -> Vec<Command> {
         let path = match at {
             None => return Vec::new(),
             Some(LibraryAt::New) => return self.show(At::New),
             Some(LibraryAt::All) => return self.show(At::All),
             Some(LibraryAt::Bin) => return self.show(At::Bin),
-            Some(LibraryAt::Note { path }) => path,
+            Some(LibraryAt::Note { path }) => self.lists.shown_path(&path).to_owned(),
         };
         if path.is_empty() {
             return Vec::new();
@@ -742,7 +755,8 @@ impl Library {
             }
         }
         let cards = self.rows.cards_in_view();
-        let cards = cards.map(|(path, changed)| (self.lists.stored_path(path), changed));
+        let cards =
+            cards.filter_map(|(path, changed)| Some((self.lists.stored_path(path)?, changed)));
         commands.extend(self.lines.want(cards));
         commands
     }

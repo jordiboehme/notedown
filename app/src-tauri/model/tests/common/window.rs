@@ -1,6 +1,7 @@
 //! The library window with a small core that answers at once, unless a test holds an answer back.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use notedown_app_core::library::{
     Binding, Entry, EntryKind, Found, Key, LibraryError, LibraryState, StateView, name_matches,
@@ -13,7 +14,7 @@ use notedown_app_model::library::{Library, Memory, NameAt, Named, News};
 use notedown_app_model::listings::FolderRead;
 use notedown_app_model::names::End;
 use notedown_app_model::note::NoteRead;
-use notedown_app_model::page_images::{Picture, Png, fitted};
+use notedown_app_model::page_images::{Picture, Pixels, Png, fitted};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::{Heights, RowId};
 use notedown_app_model::search::{NamesRead, TextRead};
@@ -60,8 +61,8 @@ pub struct Window {
     pub page_size: fn(usize) -> [u32; 2],
     /// What the core says when it is asked for a page. `None` is no answer.
     pub page: fn(usize) -> Option<Result<(), &'static str>>,
-    /// The pixels of a page at a size.
-    pub draws: fn(usize, [u32; 2]) -> Vec<u8>,
+    /// The pixels of a page at a size, as the window needs them.
+    pub draws: fn(usize, [u32; 2]) -> Pixels,
 }
 
 impl Window {
@@ -90,7 +91,7 @@ impl Window {
             holding_note: false,
             page_size: |_| [1404, 1872],
             page: |_| Some(Ok(())),
-            draws: |_, [width, height]| vec![255; (width * height * 4) as usize],
+            draws: |_, _| Arc::new(()),
         };
         w.folder(
             "INBOX",
@@ -250,7 +251,9 @@ impl Window {
                 let text = known.unwrap_or_else(|| format!("text of {}", ask.path()));
                 self.library.first_lines(ask, Some(&text))
             }
-            Command::CloseNote { .. } | Command::DropPage { .. } => Vec::new(),
+            Command::CloseNote { .. } | Command::NoteRenamed { .. } | Command::DropPage { .. } => {
+                Vec::new()
+            }
             Command::OpenNote(ask) => {
                 let known = self.views.get(ask.path()).cloned();
                 let view = known.unwrap_or_else(|| Ok(self.view_of(&ask)));
@@ -271,7 +274,7 @@ impl Window {
                 let picture = Picture {
                     original,
                     size,
-                    rgba: (self.draws)(page, size),
+                    pixels: (self.draws)(page, size),
                 };
                 self.library.page_drawn(ask, Ok(picture))
             }
@@ -534,6 +537,7 @@ pub fn said(command: &Command) -> String {
             format!("open {}{stored}", ask.path())
         }
         Command::CloseNote { path } => format!("close {path}"),
+        Command::NoteRenamed { from, to } => format!("renamed {from} to {to}"),
         Command::PageFile(ask) => format!("page {} of {}", ask.index(), ask.path()),
         Command::DropPage { path, index } => format!("drop {index} of {path}"),
         Command::DrawPage(_) => "draw".to_owned(),
@@ -546,6 +550,7 @@ pub fn is_of_note(command: &Command) -> bool {
         command,
         Command::OpenNote(_)
             | Command::CloseNote { .. }
+            | Command::NoteRenamed { .. }
             | Command::PageFile(_)
             | Command::DropPage { .. }
             | Command::DrawPage(_)

@@ -21,6 +21,10 @@ fn png(index: usize) -> Png {
     Png::new(Arc::from([index as u8].as_slice()))
 }
 
+/// What the window would make for the graphics card.
+#[derive(Debug)]
+struct Pixel(#[expect(dead_code, reason = "Debug must not show it")] u8);
+
 /// The pictures of one note with what they asked for.
 struct Pages {
     images: PageImages,
@@ -66,7 +70,7 @@ impl Pages {
 
     fn frame(&mut self) {
         while let Some((index, _, picture)) = self.images.take_picture() {
-            assert!(!picture.rgba.is_empty());
+            assert!(picture.pixels.is::<Pixel>());
             self.textures.retain(|page| *page != index);
             self.textures.push(index);
         }
@@ -149,7 +153,7 @@ impl Pages {
     }
 
     fn is_empty(&self, index: usize) -> bool {
-        matches!(self.images.look(index), Look::Waits)
+        matches!(self.images.look(index), Look::Empty | Look::Waits)
     }
 }
 
@@ -157,7 +161,7 @@ fn picture(original: [u32; 2], size: [u32; 2]) -> Picture {
     Picture {
         original,
         size,
-        rgba: vec![255; 4],
+        pixels: Arc::new(Pixel(255)),
     }
 }
 
@@ -478,6 +482,41 @@ fn a_file_that_is_no_picture_is_a_page_that_failed() {
     assert_eq!(pages.draw_all(), [0]);
 }
 
+/// The picture of before is of a file that is there no more.
+#[test]
+fn a_picture_that_cannot_be_made_takes_the_old_one_away() {
+    let mut pages = Pages::new(1);
+    pages.see(0..=0);
+    pages.settle();
+    pages.size = Size::Wide(900);
+    pages.frame();
+    pages.now += SHARP_AFTER_MS;
+    pages.frame();
+    let ask = pages.draws.pop().unwrap();
+    let why = ask.failed();
+    pages.images.drawn(ask, Err(why));
+    assert!(matches!(pages.images.look(0), Look::Failed(NO_IMAGE)));
+}
+
+/// The note has another version while the picture of a page is made.
+#[test]
+fn a_picture_of_an_older_file_is_not_taken() {
+    let mut pages = Pages::new(1);
+    pages.see(0..=0);
+    pages.arrive(0);
+    let old = pages.draws.pop().unwrap();
+    pages.images.all_changed();
+    pages.frame();
+    pages.answer(0, Ok(png(7)));
+    let size = fitted(PAGE, old.size(), old.limit());
+    pages.images.drawn(old, Ok(picture(PAGE, size)));
+    assert!(matches!(pages.images.look(0), Look::Waits));
+    assert!(pages.images.take_picture().is_none());
+    pages.frame();
+    assert_eq!(pages.draw_all(), [7]);
+    assert!(matches!(pages.images.look(0), Look::Shown(_)));
+}
+
 #[test]
 fn a_picture_that_comes_late_is_not_shown() {
     let mut pages = Pages::new(12);
@@ -587,7 +626,7 @@ fn nothing_of_a_page_is_in_debug() {
     let picture = Picture {
         original: PAGE,
         size: [1, 1],
-        rgba: vec![77, 78, 79, 80],
+        pixels: Arc::new(Pixel(77)),
     };
     let png = Png::new(Arc::from([77, 78, 79].as_slice()));
     let all = format!(

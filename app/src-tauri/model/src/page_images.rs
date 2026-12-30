@@ -8,6 +8,7 @@
 //! One picture is made at a time, and the window gives it to the graphics card before the next one is
 //! asked for. So a frame has one upload at most.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -48,9 +49,12 @@ pub struct Picture {
     /// The size of the page in its file.
     pub original: [u32; 2],
     pub size: [u32; 2],
-    /// Four bytes for each pixel, line by line. All of them are opaque.
-    pub rgba: Vec<u8>,
+    pub pixels: Pixels,
 }
+
+/// The pixels as the window gives them to the graphics card. Its worker makes them, and here they only
+/// wait for their frame, so nothing copies them on the thread that draws.
+pub type Pixels = Arc<dyn Any + Send + Sync>;
 
 /// How large a page is shown, in pixels of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +90,9 @@ pub struct PictureId(Run);
 /// What stands in the place of a page.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Look<'a> {
-    /// Nothing yet.
+    /// Nothing, and nothing is on its way.
+    Empty,
+    /// Its file or its picture is on its way.
     Waits,
     Shown(Shown),
     /// Why there is no picture.
@@ -165,6 +171,7 @@ silent!(Png, Picture, PageImages);
 impl std::fmt::Debug for Look<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Empty => "Empty",
             Self::Waits => "Waits",
             Self::Shown(_) => "Shown",
             Self::Failed(_) => "Failed",
@@ -347,7 +354,11 @@ impl PageImages {
                 file: File::Failed(why),
                 ..
             }) => Look::Failed(why),
-            _ => Look::Waits,
+            Some(Page {
+                file: File::Asked { .. } | File::There(_),
+                ..
+            }) => Look::Waits,
+            _ => Look::Empty,
         }
     }
 

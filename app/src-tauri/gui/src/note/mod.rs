@@ -231,9 +231,9 @@ impl NoteUi {
             return;
         };
         let width = text::width(text_view.x);
-        let of = (note.revision(), width, ui.pixels_per_point());
+        let of = (note.layout(), width, ui.pixels_per_point());
         self.heights.are_of(of, read);
-        self.text.view = text_view;
+        let is_other_view = std::mem::replace(&mut self.text.view, text_view) != text_view;
         self.lay_out_text();
         if shows_text {
             // What is in view has to be known, and then something else can be in view.
@@ -253,7 +253,12 @@ impl NoteUi {
             }
         }
         self.text.to_end = false;
-        if is_other {
+        if is_other_view {
+            // A higher view can end behind the text. Else the scroll area moves it, and that looks as if
+            // the user had scrolled.
+            self.text.go_down_to(self.text.at.y);
+        }
+        if is_other || is_other_view {
             self.sides.are_at([self.pages.at.y, self.text.at.y]);
         }
     }
@@ -295,6 +300,15 @@ impl NoteUi {
         self.pages.go_down_to(pages);
         self.sides.are_at([self.pages.at.y, self.text.at.y]);
         self.marked = Some(page);
+    }
+
+    /// What the text left of the wheel over it scrolls the pages: all of it when the text is in view as
+    /// a whole.
+    fn scroll_past_text(&mut self, ui: &Ui, place: Rect) {
+        let by = ui.input(|input| input.smooth_scroll_delta().y);
+        if by != 0.0 && ui.rect_contains_pointer(place) {
+            self.pages.go_down_to(self.pages.at.y - by);
+        }
     }
 
     /// The other side follows the one that was scrolled.
@@ -378,7 +392,9 @@ impl Frame<'_> {
         let (shows_pages, shows_text) = (shows(Side::Pages), shows(Side::Text));
 
         if shows_pages {
-            self.zoom_keys(ui.ctx());
+            for by in zoom_keys(ui.ctx()) {
+                self.zoom_note(by);
+            }
         }
         let bar = place.with_max_y(place.top() + metrics::TOP_BAR);
         self.note_bar(ui, bar, places);
@@ -396,10 +412,29 @@ impl Frame<'_> {
             sight = self.sides(ui, sides, shows_pages, shows_text);
             self.note_foot(ui, foot);
         }
+        // That there are no pages is all that such a note says.
+        let is_empty = count == 0
+            && self
+                .library
+                .note()
+                .is_some_and(|note| note.text().is_some());
+        self.on_screen(ui, sight, shows_text || is_empty);
+    }
+
+    /// Says which pages can be seen, and whether something of the note can be read: `text`, or a page
+    /// that is drawn.
+    fn on_screen(&mut self, ui: &Ui, sight: Option<Sight>, text: bool) {
+        let textures = &self.window.note.textures;
+        let pages = sight.as_ref().map(|sight| sight.pages.clone());
+        let is_there = text || pages.is_some_and(|pages| textures.has_one_of(pages));
         let now = self.around.now_ms;
         let asked = self.library.pages_in_view(sight, now);
+        if !asked.is_empty() {
+            // The places of these pages say so.
+            ui.ctx().request_repaint();
+        }
         self.commands.core.extend(asked);
-        let seen = self.library.note_text_on_screen(shows_text, now);
+        let seen = self.library.note_on_screen(is_there, now);
         self.commands.core.extend(seen);
     }
 
@@ -517,6 +552,7 @@ impl Frame<'_> {
         }
         // After both sides, because it lies over the edges of them.
         if is_split {
+            self.window.note.scroll_past_text(ui, right);
             let line = Divider {
                 name: DIVIDER,
                 least: note_scroll::share(0.0),
@@ -580,7 +616,17 @@ impl Frame<'_> {
         let before = [it.pages.at.y, it.text.at.y];
         match side {
             Side::Pages => it.pages.keys(&keys),
-            Side::Text => it.text.keys(&keys),
+            Side::Text => {
+                it.text.keys(&keys);
+                // A short text is at both of its ends, so it cannot take the pages with it.
+                if let Some(end) = keys
+                    .last()
+                    .filter(|key| [Key::Home, Key::End].contains(key))
+                {
+                    it.pages.keys(&[*end]);
+                    it.sides.are_at([it.pages.at.y, it.text.at.y]);
+                }
+            }
         }
         if !keys.is_empty() {
             it.follow(ctx, before);
@@ -595,24 +641,6 @@ impl Frame<'_> {
         ctx.input(|input| {
             widgets::key_goes_down(input, Key::Enter) || widgets::key_goes_down(input, Key::Space)
         })
-    }
-
-    /// Cmd with +, - and 0. They are not for the pages while somebody types.
-    fn zoom_keys(&mut self, ctx: &Context) {
-        if ctx.text_edit_focused() || Popup::is_any_open(ctx) {
-            return;
-        }
-        let all = [
-            (Key::Plus, Zoom::In),
-            (Key::Equals, Zoom::In),
-            (Key::Minus, Zoom::Out),
-            (Key::Num0, Zoom::Actual),
-        ];
-        for (key, by) in all {
-            if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, key)) {
-                self.zoom_note(by);
-            }
-        }
     }
 
     fn zoom_note(&mut self, by: Zoom) {
@@ -661,6 +689,22 @@ impl Frame<'_> {
             self.window.wants = Some(Part::Note);
         }
     }
+}
+
+/// Cmd with +, - and 0. They are not for the pages while somebody types.
+fn zoom_keys(ctx: &Context) -> Vec<Zoom> {
+    if ctx.text_edit_focused() || Popup::is_any_open(ctx) {
+        return Vec::new();
+    }
+    let all = [
+        (Key::Plus, Zoom::In),
+        (Key::Equals, Zoom::In),
+        (Key::Minus, Zoom::Out),
+        (Key::Num0, Zoom::Actual),
+    ];
+    let pressed = |key| ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, key));
+    let all = all.into_iter().filter(|(key, _)| pressed(*key));
+    all.map(|(_, by)| by).collect()
 }
 
 /// Puts what scrolls in `ui` at `at`. egui knows only the size that it had in the frame before, and it

@@ -12,7 +12,7 @@ use notedown_app_core::review::{NOT_READ, NoteView, PageState, REVIEW_CLOSED};
 
 use crate::command::{Command, OpenAsk, Run};
 use crate::note_scroll::{self, Step};
-use crate::page_images::PageImages;
+use crate::page_images::{Of, PageImages, Sight};
 use crate::place::{Block, Opening};
 use crate::text::{ERROR, NAME, one_line, silent};
 
@@ -91,7 +91,11 @@ impl NoteRead {
         self.key.as_deref()
     }
 
-    /// For `fonts::ensure` on the worker.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The text of all pages.
     pub fn texts(&self) -> impl Iterator<Item = &str> {
         let pages = self.pages.iter();
         pages.flat_map(|page| page.blocks().map(|(_, text)| text))
@@ -105,6 +109,11 @@ impl NoteRead {
         let of = |read: &Self| read.pages.len();
         let mut pages = self.pages.iter().zip(&other.pages);
         of(self) == of(other) && pages.all(|(a, b)| a.id == b.id && a.blocks == b.blocks)
+    }
+
+    fn has_same_lines(&self, other: &Self) -> bool {
+        let lines = |read: &'_ Self| read.pages.iter().map(PageText::line).collect::<Vec<_>>();
+        lines(self) == lines(other)
     }
 }
 
@@ -143,6 +152,8 @@ pub struct Note {
     stored_at: Option<String>,
     /// Another number for each other text.
     revision: u64,
+    /// The same, also for each other line below a text.
+    layout: u64,
     reading: Option<Reading>,
     /// Something changed while a read ran.
     again: bool,
@@ -172,6 +183,7 @@ impl Note {
             read_at: String::new(),
             stored_at: None,
             revision: 0,
+            layout: 0,
             reading: None,
             again: false,
             ended: false,
@@ -201,6 +213,12 @@ impl Note {
     /// It is another number when the text is another one.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// It is another number when a text of a page or the line below it is another one, so that they
+    /// need another room.
+    pub fn layout(&self) -> u64 {
+        self.layout
     }
 
     /// Neither a text nor an error is there.
@@ -295,8 +313,16 @@ impl Note {
         self.error.is_some() || self.stale.is_some() || self.ended
     }
 
-    /// The window is back, or in front, or the library is there again: what failed or was ended is tried
-    /// again.
+    /// The window is back or in front. The read that runs is the next try already. When the core ended
+    /// it, its answer says so.
+    pub(crate) fn window_is_back(&mut self, at: Where<'_>) -> Option<Command> {
+        let again = self.again;
+        let next = self.refresh(at);
+        self.again = again;
+        next
+    }
+
+    /// The library is there again: what failed or was ended is tried again.
     pub(crate) fn refresh(&mut self, at: Where<'_>) -> Option<Command> {
         self.refreshes += 1;
         self.images.refresh();
@@ -363,13 +389,11 @@ impl Note {
                 self.images.all_changed();
             }
         }
-        if !self
-            .read
-            .as_ref()
-            .is_some_and(|old| old.is_same_text(&read))
-        {
-            self.revision += 1;
-        }
+        let old = self.read.as_deref();
+        let is_same_text = old.is_some_and(|old| old.is_same_text(&read));
+        let is_same_layout = is_same_text && old.is_some_and(|old| old.has_same_lines(&read));
+        self.revision += u64::from(!is_same_text);
+        self.layout += u64::from(!is_same_layout);
         if let Some(hit) = self.hit.take() {
             self.target = find(&read, &hit);
         }
@@ -389,9 +413,30 @@ impl Note {
         &mut self.images
     }
 
-    /// Whether the text is of the file that the server has, as far as it is known.
-    pub(crate) fn is_current(&self) -> bool {
-        self.read.is_some() && self.stale.is_none()
+    /// What of the pages can be seen now. Gives what the core must do.
+    pub(crate) fn pages_in_view(
+        &mut self,
+        path: &str,
+        sight: Option<Sight>,
+        now_ms: u64,
+    ) -> Vec<Command> {
+        let of = Of {
+            path,
+            count: self.count(),
+            // Whether the text is of the file that the server has, as far as it is known.
+            is_current: self.read.is_some() && self.stale.is_none(),
+        };
+        let mut commands = self.images.visible(of, sight, now_ms);
+        let asks = |command: &Command| matches!(command, Command::PageFile(_));
+        // Its text is not read again for a rename.
+        if commands.iter().any(asks) && self.asked_at.insert(path.to_owned()) {
+            let renamed = Command::NoteRenamed {
+                from: self.read_at.clone(),
+                to: path.to_owned(),
+            };
+            commands.insert(0, renamed);
+        }
+        commands
     }
 
     pub(crate) fn show_alone(&mut self, page: Option<usize>) {

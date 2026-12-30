@@ -6,11 +6,11 @@ use egui::{
     Vec2, WidgetInfo, vec2,
 };
 use notedown_app_model::note::{Note, page_name};
-use notedown_app_model::note_scroll::{self, Step};
+use notedown_app_model::note_scroll::{self, Step, Zoom};
 use notedown_app_model::page_images::Size;
 
 use super::pages::{draw, menu_at, tell_page};
-use super::{head, pinched, scrolled_to, sight_of};
+use super::{head, pinched, scrolled_to, sight_of, zoom_keys};
 use crate::icons::Icon;
 use crate::library::{Frame, put};
 use crate::widgets::{Button, Kind, OpenedBy, keys};
@@ -69,10 +69,6 @@ impl Frame<'_> {
         self.under(ui, bar);
         self.large_page(ui, body, page);
         self.notice(ui, foot);
-
-        let now = self.around.now_ms;
-        let seen = self.library.note_text_on_screen(false, now);
-        self.commands.core.extend(seen);
         // The arrows are for the pages, whatever has the focus.
         let close = self.window.note.alone.as_ref().map(|alone| alone.close);
         ctx.memory_mut(|memory| {
@@ -92,7 +88,7 @@ impl Frame<'_> {
         });
     }
 
-    /// Goes to other pages with the keys. Gives the page that is shown now.
+    /// Goes to other pages and zooms with the keys. Gives the page that is shown now.
     fn step_keys(&mut self, ctx: &egui::Context, page: usize) -> usize {
         if Popup::is_any_open(ctx) {
             return page;
@@ -102,11 +98,21 @@ impl Frame<'_> {
                 self.library.step_alone(*step);
             }
         }
+        for by in zoom_keys(ctx) {
+            self.zoom_alone(by);
+        }
         if crate::library::menu_key(ctx) {
             let at = ctx.content_rect().center();
             self.open_page_menu(page, at, OpenedBy::Keys);
         }
         self.page_alone().unwrap_or(page)
+    }
+
+    fn zoom_alone(&mut self, by: Zoom) {
+        if let Some(alone) = &mut self.window.note.alone {
+            alone.zoom = note_scroll::zoomed(alone.zoom, by);
+            self.acted = true;
+        }
     }
 
     fn large_head(&mut self, ui: &mut Ui, bar: Rect, page: usize) {
@@ -155,16 +161,15 @@ impl Frame<'_> {
                 step = Some(by);
             }
         }
-        let by = head::zoom_buttons(&mut row, zoom, true);
+        let by = head::zoom_buttons(&mut row, zoom, true, "Whole Page");
         let close = Button::new("Close", Kind::Plain)
             .icon(Icon::Close)
             .show(&mut row);
         if let Some(alone) = &mut self.window.note.alone {
             alone.close = close.id;
-            if let Some(by) = by {
-                alone.zoom = note_scroll::zoomed(alone.zoom, by);
-                self.acted = true;
-            }
+        }
+        if let Some(by) = by {
+            self.zoom_alone(by);
         }
         if let Some(step) = step {
             self.library.step_alone(step);
@@ -237,8 +242,7 @@ impl Frame<'_> {
             Size::Within([wide, high])
         };
         let sight = sight_of(ui, page..=page, size);
-        let asked = self.library.pages_in_view(Some(sight), self.around.now_ms);
-        self.commands.core.extend(asked);
+        self.on_screen(ui, Some(sight), false);
         if again {
             self.library.try_page_again(page);
             self.acted = true;

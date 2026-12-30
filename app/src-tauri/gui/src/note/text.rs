@@ -63,7 +63,7 @@ pub(super) fn blocks<'a>(
 /// in each frame until all are known.
 #[derive(Default)]
 pub(super) struct Heights {
-    /// The reading, the width and the pixels of a point that they are for.
+    /// The layout of the note, the width and the pixels of a point that they are for.
     of: Option<(u64, f32, f32)>,
     /// With whether it is known.
     all: Vec<(f32, bool)>,

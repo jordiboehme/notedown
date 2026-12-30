@@ -1,14 +1,14 @@
 //! The open note in the library: its reading, its pages and what can be done with it.
 //!
 //! In a frame the window takes [`Library::take_picture`] for the graphics card, says
-//! [`Library::pages_in_view`] and [`Library::note_text_on_screen`], and draws [`Library::note`].
+//! [`Library::pages_in_view`] and [`Library::note_on_screen`], and draws [`Library::note`].
 
 use super::Library;
 use crate::actions::{IdLook, Item};
 use crate::command::{Command, DrawAsk, OpenAsk, PageAsk};
 use crate::note::{Note, NoteRead, Target, Where};
 use crate::note_scroll::Step;
-use crate::page_images::{Of, Picture, PictureId, Png, Sight};
+use crate::page_images::{Picture, PictureId, Png, Sight};
 use crate::paths;
 use crate::rows::RowKind;
 
@@ -61,6 +61,11 @@ impl Library {
         self.note.take().into_iter().flat_map(Note::close).collect()
     }
 
+    /// The window can be seen or is in front, and what failed is tried again.
+    pub(super) fn window_is_back(&mut self) -> Option<Command> {
+        self.with_note(Note::window_is_back).flatten()
+    }
+
     /// The core ended its calls, or what failed can work now.
     pub(super) fn refresh_note(&mut self) -> Option<Command> {
         self.with_note(Note::refresh).flatten()
@@ -103,14 +108,7 @@ impl Library {
 
     /// What of the pages can be seen, in each frame. `None` when that is nothing.
     pub fn pages_in_view(&mut self, sight: Option<Sight>, now_ms: u64) -> Vec<Command> {
-        let commands = self.with_note(|note, at| {
-            let of = Of {
-                path: at.path,
-                count: note.count(),
-                is_current: note.is_current(),
-            };
-            note.images_mut().visible(of, sight, now_ms)
-        });
+        let commands = self.with_note(|note, at| note.pages_in_view(at.path, sight, now_ms));
         commands.unwrap_or_default()
     }
 
@@ -154,9 +152,10 @@ impl Library {
         self.with_note(|note, _| note.show_alone(None));
     }
 
-    /// Whether the text of the note can be seen, in each frame. After a second it counts as seen.
-    pub fn note_text_on_screen(&mut self, is_there: bool, now_ms: u64) -> Vec<Command> {
-        self.text_is_hidden = !is_there;
+    /// Whether something of the note can be seen, in each frame: its text or the picture of a page.
+    /// After a second the note counts as seen.
+    pub fn note_on_screen(&mut self, is_there: bool, now_ms: u64) -> Vec<Command> {
+        self.note_is_hidden = !is_there;
         self.seen.visible(self.visible && is_there, now_ms);
         let Some(note) = self.note.as_ref().filter(|_| is_there) else {
             return Vec::new();

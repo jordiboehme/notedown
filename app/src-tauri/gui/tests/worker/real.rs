@@ -49,6 +49,10 @@ if [ "$1" = render ]; then
     esac
     shift
   done
+  if [ -e "${0%/*}/slow" ]; then
+    echo "$$ ." > "${0%/*}/drawing"
+    exec "${0%/*}/sleep" 333
+  fi
   cp "${0%/*}/page.png" "$out/x-page-00$page.png" && echo "$out/x-page-00$page.png"
   exit
 fi
@@ -550,6 +554,46 @@ fn a_note_in_the_real_core_that_is_renamed_while_it_is_open() {
     real.act(|library| library.notes_changed(&changed));
     real.until(|library| texts(library)[0] == ["# Two raised beds\nBeans"]);
     assert_eq!(real.library.note_title().as_deref(), Some("Seeds"));
+}
+
+/// It is closed directly after its pages were asked for at the new path, and never read there.
+#[test]
+fn the_pages_of_a_renamed_note_end_in_the_real_core() {
+    let mut real = Real::start();
+    real.until(|library| library.sidebar().tree.is_some());
+    real.act(|library| library.open_note(NOTE, None));
+    real.until(|library| texts(library).len() == 2);
+    std::fs::write(real.dir.path().join("slow"), "").unwrap();
+    *real.server.note.lock().unwrap() = "Seeds.note";
+    let change = Change {
+        from: NOTE.to_owned(),
+        to: Some(RENAMED.to_owned()),
+    };
+    real.act(|library| library.follow(&change));
+    real.act(|library| library.pages_in_view(super::pages::sight(0..=0), super::facts::NOW));
+    let start = std::time::Instant::now();
+    let until = |done: &dyn Fn() -> bool| {
+        while !done() {
+            assert!(start.elapsed() < GUARD, "it does not come");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let drawing = || {
+        let said = std::fs::read_to_string(real.dir.path().join("drawing")).ok()?;
+        Some(said.strip_suffix(" .\n")?.to_owned())
+    };
+    until(&|| drawing().is_some());
+    let process = drawing().unwrap();
+    let runs = || {
+        let mut asks = std::process::Command::new("ps");
+        asks.args(["-o", "stat=", "-p", &process]);
+        let said = asks.output().unwrap().stdout;
+        !said.is_empty() && !said.starts_with(b"Z")
+    };
+    assert!(runs());
+    let commands = real.library.close_note();
+    real.worker.run(commands);
+    until(&|| !runs());
 }
 
 #[test]

@@ -241,18 +241,22 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 
 ### The open note
 
-- The pages stand on the left and their text on the right, and both scroll together. The divider between
-  them stays between 20 and 80 percent, and two clicks on it bring back the half. Below 1000 points one of
+- The pages stand on the left and their text on the right, and both scroll together. A text that is in view
+  as a whole gives the wheel to the pages, and Home and End go to the start and the end of both. The divider
+  between them stays between 20 and 80 percent, and two clicks on it bring back the half. The scroll bar of
+  the pages stands 4 points beside it. Below 1000 points one of
   the two shows, with a switch at the foot. What a search found shows the text.
 - The head has the path, the zoom, Save Markdown... and the button that closes the note. When the title
   would get less than 120 points, the zoom goes into a menu, and then the other button too.
 - A page is as wide as its side, with its number below it. Until its picture is there its place has the
-  right shape and says so. A page that failed says why in its place, with Try Again.
+  right shape and says so. A page that failed says why in its place, with Try Again. When no picture is on
+  its way, because the note is not up to date, its place stays empty.
 - In the dark look the paper has the darker `sheet`, only on the screen. What is copied, saved or shared
   is the file as the device made it.
 - The zoom goes from 100 to 300 percent, with the buttons, with Cmd and +, - and 0, with two fingers or with
   Cmd and the wheel. What is below the pointer stays there. While it moves the old picture is stretched, and
-  0.15 seconds after it the page is sharp.
+  0.15 seconds after it the page is sharp. 100 percent is the width of the side, so its tooltip says "Fit
+  Width". In the large view it is "Whole Page".
 - Two clicks on a page, Return or Space show it alone over the whole window. The arrows go to the other
   pages. Escape closes it, and the note goes to the page that was shown last.
 - The menu of a page has Copy Image, Save Image... and Share... It opens only where the picture of the page
@@ -260,6 +264,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - What the note waits for, or that it is not up to date, stands in one line below the head. What went wrong
   before there was anything to show stands in the middle, with Try Again.
 - The foot says which page it is.
+- A note counts as seen when its text or the picture of a page was on the screen for one second, also in the
+  large view.
 
 ## Motion
 

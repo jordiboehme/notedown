@@ -464,6 +464,10 @@ fn garden() -> Model {
         ..Memory::default()
     };
     let mut model = Model::with(memory);
+    model.draws = |_, size| {
+        let size = size.map(|side| side as usize);
+        std::sync::Arc::new(egui::ColorImage::filled(size, egui::Color32::WHITE))
+    };
     fill(&mut model);
     model.bind(false);
     model.act(|library| library.notes_changed(&Default::default()));

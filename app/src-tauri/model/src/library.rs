@@ -127,8 +127,8 @@ pub struct Library {
     /// The open note as it is read. It follows [`Place::note`].
     note: Option<Note>,
     seen: SeenTimer,
-    /// The window shows no text of the note, so nothing counts.
-    text_is_hidden: bool,
+    /// The window shows neither a text nor a page of the note, so nothing counts.
+    note_is_hidden: bool,
     is_saving: bool,
     sorts: Sorts,
     /// All pages of the list are loaded: a head was clicked since it opened, or a file is looked for.
@@ -178,7 +178,7 @@ impl Library {
             lines: FirstLines::default(),
             note: None,
             seen: SeenTimer::default(),
-            text_is_hidden: false,
+            note_is_hidden: false,
             is_saving: false,
             sorts: memory.sorts,
             loads_all: false,
@@ -416,8 +416,8 @@ impl Library {
     /// The window can be seen or not. Hidden, nothing counts and nothing has to be drawn.
     pub fn visible(&mut self, visible: bool, now_ms: u64) -> Vec<Command> {
         self.visible = visible;
-        self.seen.visible(visible && !self.text_is_hidden, now_ms);
-        let refresh = visible.then(|| self.refresh_note());
+        self.seen.visible(visible && !self.note_is_hidden, now_ms);
+        let refresh = visible.then(|| self.window_is_back());
         refresh.flatten().into_iter().collect()
     }
 
@@ -431,7 +431,7 @@ impl Library {
             .any(|list| self.lists.error(*list).is_some());
         let read = if failed { self.lists.read() } else { None };
         let mut commands = self.search_again(false, read);
-        commands.extend(self.refresh_note());
+        commands.extend(self.window_is_back());
         commands
     }
 

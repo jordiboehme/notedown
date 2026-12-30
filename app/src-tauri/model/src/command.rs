@@ -65,6 +65,9 @@ pub enum Command {
     /// `Review::close`, without an answer. The same note can be opened after it, and the core ends what
     /// was opened before. So run it in its turn, before the next command starts. It does not block.
     CloseNote { path: String },
+    /// `Review::renamed`, without an answer: the open note is at another path, and its pages are asked
+    /// for there. Run it in its turn, as [`Command::CloseNote`].
+    NoteRenamed { from: String, to: String },
     /// `Review::page_png`. The answer goes to `Library::page_file`.
     PageFile(PageAsk),
     /// `Review::drop_page`, without an answer: nobody waits for this page any more. Run it in its turn,

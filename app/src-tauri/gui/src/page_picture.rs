@@ -5,21 +5,29 @@
 //! it is huge is no picture, before anything is taken for it.
 
 use std::io::Cursor;
+use std::sync::Arc;
 
+use egui::{Color32, ColorImage};
 use notedown_app_model::page_images::{Picture, Size, fitted};
 use png::{ColorType, Decoder, Transformations};
 
 /// A page with more pixels is not drawn. The largest Supernote has 1920 x 2560.
 pub const MOST_PIXELS: u32 = 40_000_000;
+/// A page with a longer side is not drawn. One line of it would take more memory than a whole page, or
+/// it would be so high that nothing else of the note is ever in view.
+pub const LONGEST_SIDE: u32 = 16_384;
 
-/// The picture at the size that is asked for, on white paper. `None` when the file is no page.
+/// The picture at the size that is asked for, on white paper, with a [`ColorImage`] as its pixels.
+/// `None` when the file is no page.
 ///
 /// A pixel of it has the mean of all pixels of the page that lie under it, so that thin strokes stay.
 pub fn make(png: &[u8], size: Size, limit: u32) -> Option<Picture> {
     let mut decoder = Decoder::new(Cursor::new(png));
     let head = decoder.read_header_info().ok()?;
     let original = [head.width, head.height];
-    if original[0].checked_mul(original[1])? > MOST_PIXELS || head.interlaced {
+    let is_huge = original[0].max(original[1]) > LONGEST_SIDE
+        || original[0].checked_mul(original[1])? > MOST_PIXELS;
+    if is_huge || head.interlaced {
         return None;
     }
     decoder.set_transformations(Transformations::normalize_to_color8());
@@ -42,7 +50,7 @@ pub fn make(png: &[u8], size: Size, limit: u32) -> Option<Picture> {
     Some(Picture {
         original,
         size,
-        rgba: rows.end(),
+        pixels: Arc::new(rows.end()),
     })
 }
 
@@ -117,17 +125,19 @@ fn on_white(colour: u8, alpha: u8) -> u8 {
 
 /// The lines of the picture. Two of them are not done: a line of the page can lie on both.
 struct Rows {
-    rgba: Vec<u8>,
+    size: [usize; 2],
+    pixels: Vec<Color32>,
     at: usize,
     now: Vec<f32>,
     next: Vec<f32>,
 }
 
 impl Rows {
-    fn new([width, height]: [u32; 2]) -> Self {
-        let (width, height) = (width as usize, height as usize);
+    fn new(size: [u32; 2]) -> Self {
+        let size @ [width, height] = size.map(|side| side as usize);
         Self {
-            rgba: Vec::with_capacity(width * height * 4),
+            size,
+            pixels: Vec::with_capacity(width * height),
             at: 0,
             now: vec![0.0; width * 3],
             next: vec![0.0; width * 3],
@@ -152,14 +162,14 @@ impl Rows {
         for rgb in self.now.as_chunks::<3>().0 {
             // A cast stays between 0 and 255.
             let [r, g, b] = rgb.map(|sum| sum.round() as u8);
-            self.rgba.extend([r, g, b, 255]);
+            self.pixels.push(Color32::from_rgb(r, g, b));
         }
         std::mem::swap(&mut self.now, &mut self.next);
         self.next.fill(0.0);
     }
 
-    fn end(mut self) -> Vec<u8> {
+    fn end(mut self) -> ColorImage {
         self.write();
-        self.rgba
+        ColorImage::new(self.size, self.pixels)
     }
 }

@@ -262,6 +262,37 @@ fn a_read_that_fails_later_keeps_the_text_and_says_so() {
     assert_eq!(w.of_note().len(), 4);
 }
 
+/// The window is back and in front at once.
+#[test]
+fn a_window_that_comes_back_tries_once() {
+    let mut w = opening();
+    w.reads(Err(CUT));
+    let comes_back = |w: &mut Window| {
+        w.act(|l| l.visible(false, NOW));
+        w.act(|l| l.visible(true, NOW));
+        w.act(|l| l.window_focused());
+    };
+    comes_back(&mut w);
+    assert_eq!(w.of_note(), [format!("open {PLAN}")]);
+    w.reads(Err(CUT));
+    assert_eq!(w.of_note(), [""; 0]);
+    comes_back(&mut w);
+    w.of_note();
+    // Another reason to read is one more read.
+    w.act(|l| l.notes_changed(&changed(PLAN)));
+    w.act(|l| l.window_focused());
+    w.reads(Ok(many(1)));
+    assert_eq!(w.of_note(), [format!("open {PLAN}")]);
+    w.reads(Err(CUT));
+    // The library can come back while it is read.
+    w.act(|l| l.window_focused());
+    w.of_note();
+    w.state(LibraryState::Unreachable);
+    w.state(LibraryState::Ready);
+    w.reads(Err(CUT));
+    assert_eq!(w.of_note(), [format!("open {PLAN}")]);
+}
+
 /// The core ends all calls when the window is hidden.
 #[test]
 fn a_call_that_the_window_ended_is_no_failure() {
@@ -308,7 +339,7 @@ fn the_pictures_of_the_same_file_stay() {
     next.pages[2].page_id = "PX".to_owned();
     w.reads(Ok(next));
     let looks = |w: &Window| [0, 1, 2].map(|page| format!("{:?}", shown(w).images().look(page)));
-    assert_eq!(looks(&w), ["Shown", "Shown", "Waits"]);
+    assert_eq!(looks(&w), ["Shown", "Shown", "Empty"]);
     see(&mut w, 0..=0, NOW);
     assert_eq!(w.of_note(), [format!("page 2 of {PLAN}")]);
     // Another version of the file: there can be more strokes on each page.
@@ -318,7 +349,66 @@ fn the_pictures_of_the_same_file_stay() {
         ..many(4)
     };
     w.reads(Ok(next));
-    assert_eq!(looks(&w), ["Waits"; 3]);
+    assert_eq!(looks(&w), ["Empty"; 3]);
+}
+
+/// What is not up to date asks for no page, so nothing is on its way.
+#[test]
+fn a_page_that_is_not_asked_for_says_nothing() {
+    let mut w = open(many(12));
+    settle(&mut w, 0);
+    let look = |w: &Window, page: usize| format!("{:?}", shown(w).images().look(page));
+    assert_eq!(look(&w, 9), "Empty");
+    see(&mut w, 9..=9, NOW);
+    assert_eq!(look(&w, 9), "Waits");
+    see(&mut w, 0..=0, NOW);
+    w.of_note();
+    reload(&mut w);
+    w.reads(Err(NOTE_GONE));
+    see(&mut w, 9..=9, NOW);
+    assert_eq!(look(&w, 9), "Empty");
+}
+
+/// The lines of the pages stand below their text and need room too.
+#[test]
+fn another_line_below_a_text_is_another_layout() {
+    let mut w = open(many(3));
+    let of = |w: &Window| (shown(w).revision(), shown(w).layout());
+    let before = of(&w);
+    reload(&mut w);
+    w.reads(Ok(many(3)));
+    assert_eq!(of(&w), before);
+    let mut cut = many(3);
+    cut.pages[0].state = PageState::Truncated;
+    reload(&mut w);
+    w.reads(Ok(cut));
+    // It is seen already.
+    assert_eq!(shown(&w).revision(), before.0);
+    assert_ne!(shown(&w).layout(), before.1);
+    let line = of(&w);
+    reload(&mut w);
+    w.reads(Ok(plan(&["text", "more", "text"])));
+    assert!(of(&w).0 != line.0 && of(&w).1 != line.1);
+}
+
+/// Nothing else wakes the window when the zoom rests.
+#[test]
+fn the_library_wakes_up_for_the_sharp_picture() {
+    let mut w = open(many(1));
+    settle(&mut w, 0);
+    assert_eq!(w.library.next_change_ms(), None);
+    w.holding_note = false;
+    let mut see = |now: u64| {
+        let sight = Sight {
+            pages: 0..=0,
+            size: Size::Wide(140),
+            limit: 16_384,
+        };
+        w.act(|l| l.pages_in_view(Some(sight), now));
+        w.library.next_change_ms()
+    };
+    assert_eq!(see(NOW), Some(NOW + 150));
+    assert_eq!(see(NOW + 150), None);
 }
 
 #[test]
@@ -366,7 +456,7 @@ fn marked(w: &mut Window) -> Vec<String> {
 #[test]
 fn its_text_counts_as_seen_after_a_second_on_the_screen() {
     let mut w = open(plan(&["One"]));
-    w.act(|l| l.note_text_on_screen(true, NOW));
+    w.act(|l| l.note_on_screen(true, NOW));
     w.act(|l| l.tick(NOW + 999));
     assert_eq!(marked(&mut w), [""; 0]);
     assert_eq!(w.library.next_change_ms(), Some(NOW + 1_000));
@@ -377,27 +467,32 @@ fn its_text_counts_as_seen_after_a_second_on_the_screen() {
     for (texts, seen) in [(["One"].as_slice(), 0), (&["One", "Two"], 1)] {
         reload(&mut w);
         w.reads(Ok(plan(texts)));
-        w.act(|l| l.note_text_on_screen(true, later));
+        w.act(|l| l.note_on_screen(true, later));
         w.act(|l| l.tick(later + 1_000));
         assert_eq!(marked(&mut w).len(), seen, "{texts:?}");
     }
 }
 
-/// The pages alone stand where the text was, or there is only room for one side.
+/// Its pages are still drawn, and there is no room for the text.
 #[test]
-fn the_second_waits_while_the_text_is_not_on_the_screen() {
+fn the_second_waits_while_nothing_of_the_note_is_on_the_screen() {
     let mut w = open(plan(&["One"]));
-    w.act(|l| l.note_text_on_screen(false, NOW));
+    w.act(|l| l.note_on_screen(false, NOW));
     assert_eq!(w.library.next_change_ms(), None);
-    w.act(|l| l.note_text_on_screen(true, NOW));
-    w.act(|l| l.note_text_on_screen(false, NOW + 600));
+    w.act(|l| l.note_on_screen(true, NOW));
+    w.act(|l| l.note_on_screen(false, NOW + 600));
     assert_eq!(w.library.next_change_ms(), None);
     w.act(|l| l.tick(NOW + 5_000));
     assert_eq!(marked(&mut w), [""; 0]);
-    w.act(|l| l.note_text_on_screen(true, NOW + 5_000));
+    w.act(|l| l.note_on_screen(true, NOW + 5_000));
     assert_eq!(w.library.next_change_ms(), Some(NOW + 5_400));
-    // A window that comes back does not start it while the text is hidden.
-    w.act(|l| l.note_text_on_screen(false, NOW + 5_100));
+    // A frame can be drawn while the window is hidden.
+    w.act(|l| l.visible(false, NOW + 5_000));
+    w.act(|l| l.note_on_screen(true, NOW + 5_050));
+    w.act(|l| l.visible(true, NOW + 5_100));
+    assert_eq!(w.library.next_change_ms(), Some(NOW + 5_500));
+    // A window that comes back does not start it while the note is hidden.
+    w.act(|l| l.note_on_screen(false, NOW + 5_100));
     w.act(|l| l.visible(false, NOW + 5_100));
     w.act(|l| l.visible(true, NOW + 5_200));
     assert_eq!(w.library.next_change_ms(), None);
@@ -408,13 +503,13 @@ fn a_note_that_the_store_does_not_know_is_not_seen() {
     let mut view = pending(many(1));
     view.key = None;
     let mut w = open(view);
-    w.act(|l| l.note_text_on_screen(true, NOW));
+    w.act(|l| l.note_on_screen(true, NOW));
     w.act(|l| l.tick(NOW + MINUTE));
     assert_eq!(marked(&mut w), [""; 0]);
     // It has the same text, but the store knows it now.
     reload(&mut w);
     w.reads(Ok(pending(many(1))));
-    w.act(|l| l.note_text_on_screen(true, NOW + MINUTE));
+    w.act(|l| l.note_on_screen(true, NOW + MINUTE));
     w.act(|l| l.tick(NOW + MINUTE + 1_000));
     assert!(marked(&mut w) == ["seen k1"]);
 }
@@ -544,7 +639,7 @@ fn a_renamed_note_stays_as_it_is() {
     assert!(matches!(shown(&w).images().look(0), Look::Shown(_)));
     // The server has its pages at the new path.
     see(&mut w, 9..=9, NOW);
-    assert_eq!(w.of_note()[0], format!("page 9 of {NEXT}"));
+    assert_eq!(w.of_note()[1], format!("page 9 of {NEXT}"));
     // The text is still where it was, until the store has it at the new path.
     w.act(|l| l.notes_changed(&changed(PLAN)));
     assert_eq!(w.of_note(), [format!("open {NEXT} stored at {PLAN}")]);
@@ -552,11 +647,41 @@ fn a_renamed_note_stays_as_it_is() {
     w.notes[0] = note("Plan", NEXT, NOW - MINUTE);
     w.act(|l| l.notes_changed(&changed(NEXT)));
     assert_eq!(w.of_note(), [format!("open {NEXT} stored at {PLAN}")]);
-    // The core has a review for each path that it was asked for.
+    assert_eq!(closing(&mut w), both());
+}
+
+/// What the core is told when the note closes.
+fn closing(w: &mut Window) -> Vec<String> {
+    w.of_note();
     w.act(|l| l.close_note());
     let mut closed = w.of_note();
     closed.sort();
-    assert_eq!(closed, [format!("close {NEXT}"), format!("close {PLAN}")]);
+    closed
+}
+
+/// The core has a review for each path that it was asked for.
+fn both() -> [String; 2] {
+    [format!("close {NEXT}"), format!("close {PLAN}")]
+}
+
+/// It is not read at its new path before it closes, but its pages are asked for there.
+#[test]
+fn the_pages_of_a_renamed_note_end_with_it() {
+    let mut w = open(many(12));
+    settle(&mut w, 0);
+    rename(&mut w);
+    // All that is near is there already.
+    see(&mut w, 0..=0, NOW);
+    assert_eq!(w.of_note(), [""; 0]);
+    see(&mut w, 9..=9, NOW);
+    let asked = w.of_note();
+    // The core hears first that it is the same note.
+    assert_eq!(asked[0], format!("renamed {PLAN} to {NEXT}"));
+    assert_eq!(asked[1], format!("page 9 of {NEXT}"));
+    see(&mut w, 2..=2, NOW);
+    let asked = w.of_note();
+    assert!(asked.iter().all(|line| !line.starts_with("renamed")));
+    assert_eq!(closing(&mut w), both());
 }
 
 #[test]

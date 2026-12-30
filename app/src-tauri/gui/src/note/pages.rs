@@ -1,6 +1,7 @@
 //! The side with the pages, and how a page looks. The large view draws its page here too.
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
 use egui::accesskit::{Action as NodeAction, Role};
 use egui::epaint::RectShape;
@@ -34,10 +35,8 @@ impl Textures {
         images: Option<&PageImages>,
     ) {
         if let Some((page, id, picture)) = fresh {
-            let size = picture.size.map(|side| side as usize);
-            // It is white below, so nothing in it can be seen through.
-            if size[0] * size[1] * 4 == picture.rgba.len() {
-                let image = ColorImage::from_rgba_premultiplied(size, &picture.rgba);
+            // The worker made it for here, so nothing is copied.
+            if let Ok(image) = picture.pixels.downcast::<ColorImage>() {
                 let texture = ctx.load_texture("page", image, TextureOptions::LINEAR);
                 self.0.insert(page, (id, texture));
             }
@@ -46,6 +45,11 @@ impl Textures {
             let look = images.map(|images| images.look(*page));
             matches!(look, Some(Look::Shown(shown)) if shown.id == *id)
         });
+    }
+
+    /// Whether the picture of one of these pages can be drawn.
+    pub(super) fn has_one_of(&self, mut pages: RangeInclusive<usize>) -> bool {
+        pages.any(|page| self.0.contains_key(&page))
     }
 }
 
@@ -77,6 +81,8 @@ impl Frame<'_> {
         let mut inner = ui.new_child(builder);
         inner.shrink_clip_rect(place);
         theme::fade_nothing(&mut inner);
+        // Beside the divider and not on it.
+        inner.spacing_mut().scroll.bar_outer_margin = metrics::SPACE_4;
         let mut area = ScrollArea::both()
             .id_salt("scroll")
             .auto_shrink(false)
@@ -187,6 +193,7 @@ pub(super) fn tell_page(
 ) {
     response.widget_info(|| WidgetInfo::labeled(role, true, page_name(page, count)));
     let (text, is_shown) = match look {
+        Look::Empty => ("", false),
         Look::Waits => (WAITS, false),
         Look::Shown(_) => (if can_be_alone { HINT } else { "" }, true),
         Look::Failed(reason) => (reason, false),
@@ -248,6 +255,7 @@ pub(super) fn draw(
     ui.painter()
         .rect(at, radius, p.field, edge, StrokeKind::Outside);
     let (text, is_failed) = match look {
+        Look::Empty => return false,
         Look::Failed(reason) => (reason, true),
         Look::Waits | Look::Shown(_) => (WAITS, false),
     };

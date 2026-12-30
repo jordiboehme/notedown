@@ -1,12 +1,14 @@
 //! The open note: its two sides, the zoom, the large view and the menu of a page.
 
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
-use egui::MouseWheelUnit;
+use egui::{ColorImage, MouseWheelUnit};
 use facts::window::{note_view, pending};
 use notedown_app_core::notes::NotesChanged;
 use notedown_app_core::page_image::PageAction;
 use notedown_app_core::review::{BlockView, NoteView, PageState};
+use notedown_app_model::page_images::Pixels;
 use notedown_app_model::place::{Block, Change};
 use notedown_gui::library::PageDo;
 
@@ -61,8 +63,8 @@ fn noted(view: NoteView) -> Model {
 }
 
 /// White paper with a few lines like handwriting. They are drawn, nobody wrote them.
-fn strokes(page: usize, [width, height]: [u32; 2]) -> Vec<u8> {
-    let mut rgba = vec![255; (width * height * 4) as usize];
+fn strokes(page: usize, [width, height]: [u32; 2]) -> Pixels {
+    let mut grey = vec![255_u8; (width * height) as usize];
     let (wide, high) = (width as f32, height as f32);
     let mut dot = |x: f32, y: f32, radius: f32| {
         let range = |at: f32, most: u32| {
@@ -72,11 +74,9 @@ fn strokes(page: usize, [width, height]: [u32; 2]) -> Vec<u8> {
         for row in range(y, height) {
             for column in range(x, width) {
                 let far = (column as f32 - x).hypot(row as f32 - y) - radius;
-                let grey = ((far + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
-                let at = ((row * width + column) * 4) as usize;
-                for part in &mut rgba[at..at + 3] {
-                    *part = (*part).min(grey);
-                }
+                let ink = ((far + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
+                let pixel = &mut grey[(row * width + column) as usize];
+                *pixel = (*pixel).min(ink);
             }
         }
     };
@@ -101,7 +101,8 @@ fn strokes(page: usize, [width, height]: [u32; 2]) -> Vec<u8> {
             );
         }
     }
-    rgba
+    let size = [width, height].map(|side| side as usize);
+    Arc::new(ColorImage::from_gray(size, &grey))
 }
 
 impl App {
@@ -295,9 +296,77 @@ fn a_line_above_the_pages_says_what_is_not_there_yet() {
     app.changed(Err(CUT));
     let stale = format!("This view is not up to date. {CUT}");
     assert!(app.has(&stale));
+    // VoiceOver reads it out by itself.
+    let is_told = |app: &App| {
+        let mut nodes = app.nodes().map(|(_, node)| node);
+        nodes.any(|node| node.live().is_some() && node.value() == Some(&*stale))
+    };
+    assert!(is_told(&app));
     assert_eq!(app.page_at("Page 1 of 2"), page);
     app.changed(Ok(pages(2)));
-    assert!(!app.has(&stale) && !is_paused(&app));
+    assert!(!app.has(&stale) && !is_paused(&app) && !is_told(&app));
+}
+
+/// No page is asked for beside a text that can be of another file, so nothing is drawn.
+#[test]
+fn a_page_that_is_not_on_its_way_says_nothing() {
+    let mut app = App::noted(WIDE, noted(pages(20)));
+    app.changed(Err("This note is not there anymore."));
+    app.focus_pages();
+    app.key(Key::End);
+    let last = app.node(Role::ListBoxOption, "Page 20 of 20");
+    assert_eq!(last.description(), None);
+    assert!(!app.has("Drawing the page..."));
+    app.key(Key::Enter);
+    assert!(in_large(&app));
+    assert!(!app.has("Drawing the page..."));
+    // It is there again.
+    app.key(Key::Escape);
+    app.state.borrow_mut().model.page = |_| None;
+    app.changed(Ok(pages(20)));
+    assert!(app.has("Drawing the page..."));
+}
+
+/// Another version of the file, with the same text: nothing else asks for a frame.
+#[test]
+fn a_page_says_by_itself_that_it_is_drawn() {
+    let mut app = App::noted(WIDE, noted(pages(20)));
+    app.window.run_steps(40);
+    {
+        let state = &mut *app.state.borrow_mut();
+        state.is_slow = true;
+        let model = &mut state.model;
+        let view = NoteView {
+            md5: Some("m2".to_owned()),
+            ..pages(20)
+        };
+        model.views.insert(PLAN.to_owned(), Ok(view));
+        let paths = vec![PLAN.to_owned()];
+        model.act(|library| library.notes_changed(&NotesChanged { paths }));
+    }
+    app.window.step();
+    let output = &app.window.output().viewport_output[&egui::ViewportId::ROOT];
+    assert!(output.repaint_delay.is_zero());
+    app.window.step();
+    assert!(app.has("Drawing the page..."));
+}
+
+/// The text of the page is the same, but the line below it is new.
+#[test]
+fn a_line_below_a_text_has_its_room() {
+    let mut app = App::noted(WIDE, noted(pages(3)));
+    let next = |app: &App| {
+        let names = app.painted("Page 2").into_iter();
+        let mut names = names.filter(|at| at.left() >= app.side(TEXT).left());
+        names.next().unwrap().top()
+    };
+    let before = next(&app);
+    let mut view = pages(3);
+    view.pages[0].state = PageState::Truncated;
+    app.changed(Ok(view));
+    app.window.run();
+    let line = app.painted("The text of this page was cut short.")[0];
+    assert!(line.bottom() < next(&app) && next(&app) > before);
 }
 
 #[test]
@@ -653,6 +722,113 @@ fn the_keys_scroll_the_side_with_the_focus() {
     assert!(app.note().is_some());
 }
 
+/// A text that is in view as a whole has nothing to scroll itself.
+#[test]
+fn a_short_text_moves_the_pages() {
+    let mut app = App::noted(WIDE, noted(pages(5)));
+    let start = app.page_at("Page 1 of 5");
+    let text = app.side(TEXT).center();
+    let words = app.painted(WORDS[1]);
+    app.wheel(text, vec2(0.0, -300.0), Modifiers::NONE);
+    assert!(close_to(
+        app.page_at("Page 1 of 5").top(),
+        start.top() - 300.0
+    ));
+    assert_eq!(app.painted(WORDS[1]), words);
+    app.wheel(text, vec2(0.0, 9_000.0), Modifiers::NONE);
+    assert_eq!(app.page_at("Page 1 of 5"), start);
+    // An open menu holds the wheel.
+    let edge = app.side(PAGES).right_center() - vec2(20.0, 0.0);
+    app.click_at(edge, PointerButton::Secondary);
+    let menu = app.window.get_by_role(Role::Menu).rect().right_center() - vec2(8.0, 0.0);
+    assert!(app.side(TEXT).contains(menu));
+    app.wheel(menu, vec2(0.0, -300.0), Modifiers::NONE);
+    assert_eq!(app.page_at("Page 1 of 5"), start);
+    app.key(Key::Escape);
+
+    app.click_at(text, PointerButton::Primary);
+    assert_eq!(app.focused(), TEXT);
+    app.key(Key::End);
+    let last = app.page_at("Page 5 of 5");
+    app.window.run_steps(5);
+    assert_eq!(app.page_at("Page 5 of 5"), last);
+    app.focus_pages();
+    app.key(Key::End);
+    assert_eq!(app.page_at("Page 5 of 5"), last, "it is the end");
+    app.click_at(text, PointerButton::Primary);
+    app.key(Key::Home);
+    assert_eq!(app.page_at("Page 1 of 5"), start);
+}
+
+#[test]
+fn the_ends_of_a_long_text_are_the_ends_of_the_pages() {
+    let mut app = App::noted(WIDE, noted(long(12)));
+    let start = app.page_at("Page 1 of 12");
+    app.focus_pages();
+    app.key(Key::End);
+    let last = app.page_at("Page 12 of 12");
+    app.key(Key::Home);
+    let text = app.side(TEXT).center();
+    app.click_at(text, PointerButton::Primary);
+    app.key(Key::End);
+    assert_eq!(app.page_at("Page 12 of 12"), last);
+    app.key(Key::Home);
+    assert_eq!(app.page_at("Page 1 of 12"), start);
+    // Over a text that scrolls the wheel is for the text.
+    app.wheel(text, vec2(0.0, -40.0), Modifiers::NONE);
+    let moved = start.top() - app.page_at("Page 1 of 12").top();
+    assert!(moved > 0.0 && !close_to(moved, 80.0), "{moved}");
+}
+
+/// The ring shows which page Return is for.
+#[test]
+fn the_page_that_is_meant_has_the_ring() {
+    let mut app = App::noted(WIDE, noted(pages(5)));
+    let has_ring = |app: &App, page: &str| {
+        let page = app.page_at(page);
+        let mut shapes = app.window.output().shapes.iter();
+        shapes.any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(ring)
+            if ring.stroke.width == metrics::FOCUS_LINE
+                && ring.rect == page.expand(metrics::FOCUS_GAP))
+        })
+    };
+    app.click_at(
+        app.page_at("Page 1 of 5").center_top() + vec2(0.0, 40.0),
+        PointerButton::Primary,
+    );
+    assert_eq!(app.focused(), PAGES);
+    assert!(!has_ring(&app, "Page 1 of 5"), "only after a key");
+    app.key(Key::ArrowDown);
+    assert!(has_ring(&app, "Page 1 of 5"));
+    app.key(Key::PageDown);
+    let (_, meant) = app.focus();
+    let meant = meant.unwrap();
+    assert_ne!(meant, "Page 1 of 5");
+    assert!(has_ring(&app, &meant));
+}
+
+/// The room for the pages grows and shrinks, with the window and with the line above them.
+#[test]
+fn the_ends_stay_when_there_is_another_room() {
+    let mut app = App::noted(WIDE, noted(pages(20)));
+    app.changed(Err(CUT));
+    app.focus_pages();
+    app.key(Key::End);
+    let is_at_end = |app: &App| {
+        let last = app.page("Page 20 of 20").map(|page| page.rect());
+        last.is_some_and(|last| last.bottom() < app.side(PAGES).bottom())
+    };
+    assert!(is_at_end(&app));
+    app.changed(Ok(pages(20)));
+    assert!(is_at_end(&app));
+    for size in [vec2(1200.0, 1000.0), WIDE] {
+        app.window.set_size(size);
+        app.window.run();
+        assert!(app.page("Page 20 of 20").is_some(), "{size}");
+    }
+}
+
 /// A clicked page is the one that the foot, VoiceOver and Return mean, until the pages are scrolled.
 #[test]
 fn a_clicked_page_is_meant_until_the_pages_scroll() {
@@ -942,6 +1118,75 @@ fn the_divider_gives_each_side_its_share() {
     assert_eq!(share(&app), 0.5);
 }
 
+fn choose_side(app: &mut App, side: &str) {
+    let part = app.window.get_by_role_and_label(Role::RadioButton, side);
+    part.click();
+    app.window.run();
+}
+
+#[test]
+fn a_narrow_window_shows_the_chosen_side_of_the_next_note() {
+    let mut app = App::noted(vec2(960.0, 700.0), noted(pages(6)));
+    let other = "NOTE/Note/Home/Reading list.note";
+    let open = |app: &mut App, path: &str, block: Option<Block>| {
+        app.change(|state| state.model.act(|library| library.open_note(path, block)));
+    };
+    let shows_text = |app: &App| app.page("Page 1 of 2").is_none();
+    choose_side(&mut app, "Text");
+    open(&mut app, other, None);
+    assert!(shows_text(&app) && app.has("Page 1 of 2"));
+    choose_side(&mut app, "Pages");
+    // What a search found shows the text, but nobody chose it.
+    let hit = Block {
+        page: "P1".to_owned(),
+        block: "b1".to_owned(),
+    };
+    open(&mut app, other, Some(hit));
+    assert!(shows_text(&app));
+    open(&mut app, other, None);
+    assert!(!shows_text(&app));
+}
+
+/// The bar of the pages and the divider are taken with the same pointer.
+#[test]
+fn the_scroll_bar_of_the_pages_is_not_on_the_divider() {
+    let app = App::noted(WIDE, noted(long(12)));
+    let side = app.side(PAGES);
+    let bars = app.window.query_all(by().role(Role::ScrollBar));
+    let bars = bars.map(|bar| bar.rect());
+    let bar = bars.filter(|bar| bar.height() > bar.width() && side.contains_rect(*bar));
+    let bar = bar.max_by(|a, b| a.right().total_cmp(&b.right()));
+    let bar = bar.expect("the bar of the pages");
+    let gap = side.right() - bar.right();
+    assert!((3.0..=6.0).contains(&gap), "{gap}");
+}
+
+/// The lines of a text are other ones then.
+#[test]
+fn the_texts_have_room_after_the_divider_moved() {
+    let mut app = App::noted(WIDE, noted(pages(4)));
+    let line = app.window.get_by_role_and_label(Role::Splitter, DIVIDER);
+    line.focus();
+    app.window.run();
+    let look = |app: &App| {
+        let text = app.painted(WORDS[0])[0];
+        let next = app.painted("Page 2").into_iter();
+        let next = next.filter(|at| at.left() >= app.side(TEXT).left()).last();
+        (text, next.expect("the next page").top())
+    };
+    let (wide, before) = look(&app);
+    for _ in 0..5 {
+        app.key(Key::ArrowRight);
+    }
+    let (narrow, next) = look(&app);
+    assert!(narrow.height() > wide.height());
+    let gap = before - wide.bottom();
+    assert!(
+        close_to(next - narrow.bottom(), gap),
+        "{gap} {next} {narrow}"
+    );
+}
+
 #[test]
 fn a_narrow_window_shows_one_side() {
     let size = vec2(960.0, 700.0);
@@ -963,17 +1208,12 @@ fn a_narrow_window_shows_one_side() {
     let foot = |app: &App| (1..=6).find(|page| app.has(&format!("Page {page} of 6")));
     let page = foot(&app);
     assert!(page > Some(1));
-    let choose = |app: &mut App, side: &str| {
-        let part = app.window.get_by_role_and_label(Role::RadioButton, side);
-        part.click();
-        app.window.run();
-    };
-    choose(&mut app, "Text");
+    choose_side(&mut app, "Text");
     assert_eq!(sides(&app), [false, true]);
     // At the same page.
     assert_eq!(foot(&app), page);
     assert!(!app.is_on("Zoom In"), "no page is there to zoom");
-    choose(&mut app, "Pages");
+    choose_side(&mut app, "Pages");
     assert_eq!((sides(&app), foot(&app)), ([true, false], page));
     // What a search found is in the text.
     let hit = Block {
@@ -1102,33 +1342,55 @@ fn nothing_of_a_closed_note_stays() {
     }
 }
 
+/// Whether the note counts as seen after so many frames.
+fn seen_after(app: &mut App, frames: usize) -> bool {
+    app.window.run_steps(frames);
+    let log = &app.state.borrow().log;
+    log.iter().any(|line| line.starts_with("seen "))
+}
+
+/// The text, or the page itself: both can be read.
 #[test]
-fn a_note_is_seen_when_its_text_was_on_the_screen() {
-    let seen = |app: &App| {
-        let log = &app.state.borrow().log;
-        log.iter().any(|line| line.starts_with("seen "))
+fn a_note_is_seen_when_it_was_on_the_screen() {
+    let narrow = vec2(960.0, 700.0);
+    for size in [WIDE, narrow] {
+        let mut app = App::noted(size, noted(pages(2)));
+        assert!(!seen_after(&mut app, 10));
+        assert!(seen_after(&mut app, 20));
+    }
+    let large = |model: Model| {
+        let mut app = App::noted(WIDE, model);
+        app.change(|state| {
+            state.model.click("Garden plan.note");
+            state.model.library.show_alone(0);
+        });
+        app
     };
-    let mut app = App::noted(WIDE, noted(pages(2)));
-    app.window.run_steps(10);
-    assert!(!seen(&app));
-    app.window.run_steps(20);
-    assert!(seen(&app));
-    // A page that is shown alone has no text.
-    let mut app = App::noted(WIDE, garden_with(Ok(pages(2))));
-    app.change(|state| {
-        state.model.click("Garden plan.note");
-        state.model.library.show_alone(0);
-    });
-    app.window.run_steps(40);
-    assert!(in_large(&app) && !seen(&app));
-    // Only the pages.
-    let mut app = App::noted(vec2(960.0, 700.0), noted(pages(2)));
-    app.window.run_steps(40);
-    assert!(!seen(&app));
-    let text = app.window.get_by_role_and_label(Role::RadioButton, "Text");
-    text.click();
-    app.window.run_steps(40);
-    assert!(seen(&app));
+    let mut app = large(garden_with(Ok(pages(2))));
+    assert!(seen_after(&mut app, 40) && in_large(&app));
+    // A page that is still drawn is nothing to read.
+    let slow = || {
+        let mut model = garden_with(Ok(pages(2)));
+        model.page = |_| None;
+        model
+    };
+    let mut app = large(slow());
+    assert!(app.has("Drawing the page..."));
+    assert!(!seen_after(&mut app, 40));
+    let mut model = slow();
+    model.click("Garden plan.note");
+    let mut app = App::noted(narrow, model);
+    assert!(app.has("Drawing the page..."));
+    assert!(!seen_after(&mut app, 40));
+    choose_side(&mut app, "Text");
+    assert!(seen_after(&mut app, 40));
+    // That it has no pages is all there is.
+    let mut app = App::noted(WIDE, noted(pages(0)));
+    assert!(seen_after(&mut app, 40));
+    let mut model = garden_with(Err(CUT));
+    model.click("Garden plan.note");
+    let mut app = App::noted(WIDE, model);
+    assert!(!seen_after(&mut app, 40));
 }
 
 /// A note that is open and rests asks for no frame.
@@ -1362,6 +1624,83 @@ fn the_large_view_has_a_zoom_of_its_own() {
         app.press("Zoom In");
     }
     assert!(close_to(page(&app, 3).center().x, whole.center().x));
+}
+
+fn large_page(app: &App, page: usize) -> Rect {
+    let name = format!("Page {page} of 5");
+    app.window.get_by_role_and_label(Role::Image, &name).rect()
+}
+
+#[test]
+fn the_keys_zoom_in_the_large_view() {
+    let mut app = App::noted(WIDE, noted(pages(5)));
+    let small = app.page_at("Page 1 of 5").width();
+    app.focus_pages();
+    app.key(Key::Enter);
+    let whole = large_page(&app, 1).width();
+    for (key, step) in [
+        (Key::Plus, 1.25),
+        (Key::Equals, 1.5),
+        (Key::Minus, 1.25),
+        (Key::Num0, 1.0),
+        (Key::Minus, 1.0),
+    ] {
+        cmd(&mut app.window, key);
+        assert!(
+            close_to(large_page(&app, 1).width(), whole * step),
+            "{key:?}"
+        );
+    }
+    // They are for the menu while it is open, and never for the note below.
+    app.keys(Modifiers::SHIFT, Key::F10);
+    cmd(&mut app.window, Key::Plus);
+    assert!(close_to(large_page(&app, 1).width(), whole));
+    app.key(Key::Escape);
+    cmd(&mut app.window, Key::Plus);
+    app.key(Key::Escape);
+    assert_eq!(app.page_at("Page 1 of 5").width(), small);
+}
+
+#[test]
+fn a_large_page_is_sharp_after_its_zoom() {
+    let mut app = App::noted(WIDE, noted(pages(5)));
+    app.focus_pages();
+    app.key(Key::Enter);
+    let is_sharp = |app: &mut App| {
+        // The zoom rests first.
+        app.window.run_steps(8);
+        let wide = (large_page(app, 1).width() * 2.0).round() as usize;
+        assert!(wide < 1404, "it has more pixels than that");
+        let mut sizes = app.textures().into_iter();
+        sizes.any(|size| size[0].abs_diff(wide) <= 1)
+    };
+    assert!(is_sharp(&mut app), "{:?}", app.textures());
+    app.press("Zoom In");
+    assert!(is_sharp(&mut app), "{:?}", app.textures());
+    // Two clicks do nothing here, so nothing says that they do.
+    let page = app.node(Role::Image, "Page 1 of 5");
+    assert_eq!(page.description(), None);
+}
+
+/// 100 percent is not the size of the paper.
+#[test]
+fn the_tooltip_of_the_zoom_says_what_100_percent_is() {
+    let mut app = App::noted(WIDE, noted(pages(5)));
+    let hint = |app: &mut App| {
+        app.press("Zoom In");
+        let zoom = app.node(Role::Button, "Actual Size");
+        assert_eq!(zoom.value(), Some("125%"));
+        let button = app
+            .window
+            .get_by_role_and_label(Role::Button, "Actual Size");
+        let at = button.rect().center();
+        let texts = app.texts_after_a_rest_at(at);
+        ["Fit Width", "Whole Page", "Actual Size"].map(|text| texts.iter().any(|one| one == text))
+    };
+    assert_eq!(hint(&mut app), [true, false, false]);
+    app.focus_pages();
+    app.key(Key::Enter);
+    assert_eq!(hint(&mut app), [false, true, false]);
 }
 
 #[test]

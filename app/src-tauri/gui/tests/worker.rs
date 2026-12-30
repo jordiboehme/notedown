@@ -181,6 +181,10 @@ impl Core for Held {
         self.call(format!("close {path}"));
     }
 
+    fn note_renamed(&self, from: &str, to: &str) {
+        self.call(format!("renamed {from} to {to}"));
+    }
+
     fn page_png(&self, path: &str, index: usize) -> Result<Arc<[u8]>, String> {
         self.call(format!("page {index} of {path}"));
         Ok(self.png.lock().unwrap().clone())
@@ -864,12 +868,21 @@ fn the_first_lines_come_and_a_panic_gives_their_place_back() {
     rig.act(|library| library.scrolled(0.0, 700.0));
     let id = rig.library.rows().id(0).unwrap();
     rig.act(|library| library.click(&id));
+    // The note opens on another thread, so its call can come first.
+    let mut call = rig.call();
+    while call.name != "lines INBOX/Plan.note" {
+        assert_eq!(call.name, "open INBOX/Plan.note stored INBOX/Plan.note");
+        call.go();
+        call = rig.call();
+    }
     // A panic is an answer without a text, so the card is asked again only when the note changed.
-    let call = rig.call();
-    assert_eq!(call.name, "lines INBOX/Plan.note");
     call.panic();
-    let answers = rig.frames.answers(&rig.worker);
-    assert_eq!(format!("{answers:?}"), "[Answer(Lines)]");
+    loop {
+        let answers = rig.frames.answers(&rig.worker);
+        if format!("{answers:?}").contains("Answer(Lines)") {
+            break;
+        }
+    }
 }
 
 #[test]
@@ -1092,6 +1105,10 @@ impl Core for Open {
 
     fn close_note(&self, _path: &str) {
         self.call("close");
+    }
+
+    fn note_renamed(&self, _from: &str, _to: &str) {
+        self.call("renamed");
     }
 
     fn page_png(&self, _path: &str, _index: usize) -> Result<Arc<[u8]>, String> {

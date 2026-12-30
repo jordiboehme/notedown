@@ -1,7 +1,8 @@
 //! The picture of a page from its file: its size, its colours, and files that are none.
 
+use egui::ColorImage;
 use notedown_app_model::page_images::{Picture, Size};
-use notedown_gui::page_picture::{MOST_PIXELS, make};
+use notedown_gui::page_picture::{LONGEST_SIDE, MOST_PIXELS, make};
 use png::{BitDepth, ColorType, Encoder};
 
 const LIMIT: u32 = 16_384;
@@ -30,15 +31,15 @@ fn wide(png: &[u8], width: u32) -> Picture {
     make(png, Size::Wide(width), LIMIT).expect("a picture")
 }
 
-/// The first three bytes of each pixel, and that the last one says opaque.
+/// The colour of each pixel. All of them are opaque.
 fn colours(picture: &Picture) -> Vec<[u8; 3]> {
-    let [width, height] = picture.size;
-    assert_eq!(picture.rgba.len(), (width * height * 4) as usize);
-    let pixels = picture.rgba.as_chunks::<4>().0.iter();
+    let image: &ColorImage = picture.pixels.downcast_ref().expect("for the window");
+    assert_eq!(image.resolution(), picture.size.map(|side| side as usize));
+    let pixels = image.pixels().iter().map(|pixel| pixel.to_array());
     pixels
         .map(|[r, g, b, a]| {
-            assert_eq!(*a, 255);
-            [*r, *g, *b]
+            assert_eq!(a, 255);
+            [r, g, b]
         })
         .collect()
 }
@@ -163,17 +164,33 @@ fn what_is_no_picture_is_an_error() {
     }
 }
 
-/// Before the pixels are read nothing of the size of the page is taken.
 #[test]
 fn a_page_may_have_so_many_pixels() {
-    let height = MOST_PIXELS / 8_192;
-    let most = says([8_192, height]);
-    assert!(
-        make(&most, Size::Wide(1), LIMIT).is_none(),
-        "it ends too early"
-    );
     const { assert!(MOST_PIXELS >= 4 * 1920 * 2560) };
     const { assert!(MOST_PIXELS as u64 * 4 <= 1 << 28) };
+    const { assert!(LONGEST_SIDE >= 4 * 2560) };
+}
+
+/// Whole files, of white lines with one bit for each pixel. The files are small.
+#[test]
+fn a_page_with_a_side_that_is_too_long_is_none() {
+    let white = |[wide, high]: [u32; 2]| {
+        let line = wide.div_ceil(8) as usize;
+        let data = vec![255; line * high as usize];
+        file([wide, high], ColorType::Grayscale, BitDepth::One, &data)
+    };
+    let both = |[wide, high]: [u32; 2]| [[wide, high], [high, wide]];
+    for size in both([LONGEST_SIDE, 2]) {
+        let picture = make(&white(size), Size::Wide(8), LIMIT);
+        assert_eq!(picture.expect("a page").original, size);
+    }
+    let long = both([LONGEST_SIDE + 1, 1]);
+    // Each side is short enough, but not both of them.
+    let large = both([LONGEST_SIDE, MOST_PIXELS / LONGEST_SIDE + 1]);
+    for size in long.into_iter().chain(large) {
+        let picture = make(&white(size), Size::Wide(8), LIMIT);
+        assert!(picture.is_none(), "{size:?}");
+    }
 }
 
 /// As it stands at the end of each part of a PNG.

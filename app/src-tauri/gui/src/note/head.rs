@@ -70,8 +70,9 @@ pub(super) fn zoom_width(ui: &Ui, zoom: f32) -> f32 {
     icon + Button::new(&percent(zoom), Kind::Quiet).width(ui) + icon
 }
 
-/// The three buttons of the zoom in the row `ui`. They stand close together.
-pub(super) fn zoom_buttons(ui: &mut Ui, zoom: f32, is_there: bool) -> Option<Zoom> {
+/// The three buttons of the zoom in the row `ui`. They stand close together. `whole` says what 100
+/// percent is there.
+pub(super) fn zoom_buttons(ui: &mut Ui, zoom: f32, is_there: bool, whole: &str) -> Option<Zoom> {
     let (out, further) = ways(zoom);
     let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, metrics::SPACE_4);
     let mut pressed = None;
@@ -91,7 +92,7 @@ pub(super) fn zoom_buttons(ui: &mut Ui, zoom: f32, is_there: bool) -> Option<Zoo
         node.set_label(ACTUAL);
         node.set_value(text.as_str());
     });
-    actual.on_hover_text(ACTUAL);
+    actual.on_hover_text(whole);
     ui.spacing_mut().item_spacing.x = gap;
     one(ui, icon(IN, Icon::ZoomIn), further, Zoom::In);
     pressed
@@ -126,7 +127,7 @@ impl Frame<'_> {
             self.window.note.more = None;
         }
         if head.zoom {
-            if let Some(by) = zoom_buttons(&mut row, zoom, self.shows_pages()) {
+            if let Some(by) = zoom_buttons(&mut row, zoom, self.shows_pages(), "Fit Width") {
                 self.zoom_note(by);
             }
         } else if head.more {

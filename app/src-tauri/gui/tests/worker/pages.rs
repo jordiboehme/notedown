@@ -6,6 +6,7 @@ use std::sync::Arc;
 use notedown_app_model::command::Command;
 use notedown_app_model::library::Library;
 use notedown_app_model::page_images::{Look, Sight, Size};
+use notedown_app_model::place::Change;
 use notedown_gui::worker::{OPENS, PAGES};
 
 use super::{Call, Rig, SECRET, facts};
@@ -102,7 +103,8 @@ fn a_note_opens_with_its_pages() {
     for (page, _, picture) in &taken {
         assert!(*page < 2);
         assert_eq!((picture.original, picture.size), ([6, 8], [3, 4]));
-        assert_eq!(picture.rgba.len(), 3 * 4 * 4);
+        // Ready for the graphics card, so the thread that draws copies nothing.
+        assert!(picture.pixels.is::<egui::ColorImage>());
     }
     let note = rig.library.note().unwrap();
     assert!(matches!(note.images().look(0), Look::Shown(_)));
@@ -173,6 +175,56 @@ fn a_page_that_waits_for_a_thread_can_be_dropped() {
     let next = rig.call();
     assert_ne!(next.name, page(last));
     assert_eq!(next.name, page(30));
+}
+
+/// The next note must not wait for the pages of the one before.
+#[test]
+fn the_pages_that_wait_go_with_their_note() {
+    let mut rig = Rig::with_note();
+    rig.see(0..=1);
+    let mut held = rig.all(PAGES);
+    // One more page, and no thread is free for it.
+    rig.see(2..=2);
+    rig.act(|library| library.close_note());
+    rig.asks(&format!("close {PLAN}")).go();
+    // Only the page that did not run yet has its answer now.
+    let answers = rig.frames.answers(&rig.worker);
+    assert_eq!(format!("{answers:?}"), "[Answer(Page)]");
+    held.pop().unwrap().go();
+    rig.open(LIST);
+    rig.asks(&format!("open {LIST} stored {LIST}")).go();
+    assert!(rig.calls.try_recv().is_err());
+    rig.keep.extend(held);
+}
+
+/// The core counts a review for each path, so the pages at the new one need their end too.
+#[test]
+fn a_renamed_note_ends_its_pages_at_both_paths() {
+    let mut rig = Rig::with_note();
+    rig.act(|library| {
+        library.follow(&Change {
+            from: PLAN.to_owned(),
+            to: Some(LIST.to_owned()),
+        })
+    });
+    let notes = rig.asks("notes");
+    rig.keep.push(notes);
+    rig.see(0..=0);
+    // It is said before a thread asks for a page.
+    let renamed = rig.asks(&format!("renamed {PLAN} to {LIST}"));
+    assert!(rig.calls.try_recv().is_err());
+    renamed.go();
+    let pages = rig.all(3);
+    assert_eq!(names(&pages)[0], format!("page 0 of {LIST}"));
+    rig.act(|library| library.close_note());
+    let mut closed = [0, 1].map(|_| {
+        let call = rig.call();
+        let name = call.name.clone();
+        call.go();
+        name
+    });
+    closed.sort();
+    assert_eq!(closed, [LIST, PLAN].map(|path| format!("close {path}")));
 }
 
 #[test]

@@ -104,6 +104,8 @@ pub trait Core: Send + Sync + 'static {
     fn open_note(&self, path: &str, stored: Option<&str>) -> Result<NoteView, String>;
     /// Ends the calls for the note at `path`. This and [`drop_page`](Self::drop_page) wait for nothing.
     fn close_note(&self, path: &str);
+    /// The open note at `from` is at `to` now. It waits for nothing.
+    fn note_renamed(&self, from: &str, to: &str);
     /// The file of a page, from 0.
     fn page_png(&self, path: &str, index: usize) -> Result<Arc<[u8]>, String>;
     /// Ends the call for a page.
@@ -177,6 +179,10 @@ impl Core for AppCore {
 
     fn close_note(&self, path: &str) {
         self.review.close(path);
+    }
+
+    fn note_renamed(&self, from: &str, to: &str) {
+        self.review.renamed(from, to);
     }
 
     fn page_png(&self, path: &str, index: usize) -> Result<Arc<[u8]>, String> {
@@ -793,6 +799,7 @@ impl Desk {
                     }
                     self.run(command);
                 }
+                Command::NoteRenamed { .. } => self.run(command),
                 Command::DropPage { ref path, index } => {
                     let is_it = |ask: &PageAsk| ask.path() == path && ask.index() == index;
                     self.drop_pages(note.pages.take(is_it), PAGE_DROPPED);
@@ -927,7 +934,7 @@ impl Desk {
             Command::OpenNote(ask) => {
                 let answer = attempt(|| {
                     let read = NoteRead::new(core.open_note(ask.path(), ask.stored())?);
-                    self.fonts(read.texts());
+                    self.fonts(std::iter::once(read.title()).chain(read.texts()));
                     Ok(read)
                 });
                 let answer = answer.unwrap_or_else(|| Err(ask.failed()));
@@ -946,6 +953,9 @@ impl Desk {
             }
             Command::CloseNote { path } => {
                 attempt(|| core.close_note(&path));
+            }
+            Command::NoteRenamed { from, to } => {
+                attempt(|| core.note_renamed(&from, &to));
             }
             Command::DropPage { path, index } => {
                 attempt(|| core.drop_page(&path, index));
@@ -1066,11 +1076,15 @@ pub(crate) fn quiet_panics() {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use notedown_app_core::library::{Entry, EntryKind, FolderState};
+    use notedown_app_core::review::{BlockView, PageState, PageView};
+    use notedown_app_model::library::Memory;
 
     use super::*;
 
-    /// A core that nobody asks.
+    /// A core that nobody asks for anything but a note.
     struct Silent;
 
     impl Core for Silent {
@@ -1132,11 +1146,33 @@ mod tests {
             unreachable!()
         }
 
-        fn open_note(&self, _path: &str, _stored: Option<&str>) -> Result<NoteView, String> {
-            unreachable!()
+        fn open_note(&self, path: &str, _stored: Option<&str>) -> Result<NoteView, String> {
+            let page = PageView {
+                index: 0,
+                page_id: "P1".to_owned(),
+                state: PageState::Done,
+                markdown: String::new(),
+                blocks: vec![BlockView {
+                    id: "b1".to_owned(),
+                    text: "会議".to_owned(),
+                }],
+                landscape: false,
+            };
+            Ok(NoteView {
+                key: None,
+                md5: None,
+                path: path.to_owned(),
+                title: "日記".to_owned(),
+                catching_up: false,
+                pages: vec![page],
+            })
         }
 
         fn close_note(&self, _path: &str) {
+            unreachable!()
+        }
+
+        fn note_renamed(&self, _from: &str, _to: &str) {
             unreachable!()
         }
 
@@ -1149,16 +1185,44 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_folder_comes_also_when_its_fonts_fail() {
+    fn desk(look_up: fn(&Context, &str)) -> (Desk, Receiver<Answer>) {
         let (answer, answers) = mpsc::channel();
         let desk = Desk {
             core: Arc::new(Silent),
             answer,
             ctx: Context::default(),
             viewport: ViewportId::ROOT,
-            look_up: |_, _| panic!("no fonts"),
+            look_up,
         };
+        (desk, answers)
+    }
+
+    /// Else the thread that draws would look for them.
+    #[test]
+    fn a_note_comes_with_the_fonts_of_its_title_and_its_text() {
+        thread_local! {
+            static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        let (desk, answers) = desk(|_, text| ASKED.with_borrow_mut(|all| all.push(text.into())));
+        let memory = Memory {
+            account: Some("me".to_owned()),
+            note: Some("INBOX/a.note".to_owned()),
+            ..Memory::default()
+        };
+        let (_, commands) = Library::new(memory, Some("me"), true);
+        for command in commands {
+            if matches!(command, Command::OpenNote(_)) {
+                desk.run(command);
+            }
+        }
+        let note = answers.try_iter().next().map(|answer| answer.0);
+        assert!(matches!(note, Some(Finding::Note(_, Ok(_)))));
+        assert_eq!(ASKED.take(), ["日記", "会議"]);
+    }
+
+    #[test]
+    fn a_folder_comes_also_when_its_fonts_fail() {
+        let (desk, answers) = desk(|_, _| panic!("no fonts"));
         let entry = Entry {
             id: 1,
             path: "INBOX/会議.pdf".to_owned(),

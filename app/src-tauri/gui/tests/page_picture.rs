@@ -175,3 +175,36 @@ fn a_page_may_have_so_many_pixels() {
     const { assert!(MOST_PIXELS >= 4 * 1920 * 2560) };
     const { assert!(MOST_PIXELS as u64 * 4 <= 1 << 28) };
 }
+
+/// As it stands at the end of each part of a PNG.
+fn check_of(part: &[u8]) -> [u8; 4] {
+    let mut sum = u32::MAX;
+    for byte in part {
+        sum ^= u32::from(*byte);
+        for _ in 0..8 {
+            sum = (sum >> 1) ^ (0xedb8_8320 * (sum & 1));
+        }
+    }
+    (!sum).to_be_bytes()
+}
+
+/// The core writes the lines of a page one after the other. In other files they come in another order.
+#[test]
+fn a_file_with_other_lines_is_no_page() {
+    let mut bytes = grey([8, 8], &[255; 64]);
+    assert!(make(&bytes, Size::Wide(8), LIMIT).is_some());
+    // The head is after the first 12 bytes, and its last byte says how the lines are ordered.
+    bytes[28] = 1;
+    let check = check_of(&bytes[12..29]);
+    bytes[29..33].copy_from_slice(&check);
+    assert!(make(&bytes, Size::Wide(8), LIMIT).is_none());
+
+    let mut bytes = Vec::new();
+    let mut encoder = Encoder::new(&mut bytes, 8, 8);
+    encoder.set_color(ColorType::Grayscale);
+    encoder.set_animated(1, 0).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[255; 64]).unwrap();
+    writer.finish().unwrap();
+    assert!(make(&bytes, Size::Wide(8), LIMIT).is_none());
+}

@@ -23,7 +23,7 @@ use egui_kittest::{Harness, Node, SnapshotResults};
 use facts::office::Office;
 use facts::window::Window as Model;
 use facts::{DAY, HOUR, MINUTE, NOW, Utc, agent, all_read, dir, file, note};
-use notedown_app_core::library::{Entry, LibraryState};
+use notedown_app_core::library::{Entry, JobState, LibraryState};
 use notedown_app_core::status::Status;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::command::Command;
@@ -1931,8 +1931,9 @@ fn what_a_frame_costs() {
     };
     let results = || searching::large(false);
     let results_beside = || searching::large(true);
-    let kinds: [(&str, &dyn Fn() -> Model); 5] = [
+    let kinds: [(&str, &dyn Fn() -> Model); 6] = [
         ("5,000 files, table", &files),
+        (WITH_JOBS, &files),
         ("10,000 notes, table", &notes),
         ("10,000 notes, cards", &cards),
         ("200 names and 1,000 texts, table", &results),
@@ -1942,9 +1943,9 @@ fn what_a_frame_costs() {
         for scrolls in [false, true] {
             // Each run draws the same frames. The fastest of each leaves out what other programs of
             // this Mac took, and a frame that is slow by itself stays slow.
-            let mut times = frames(model(), scrolls);
+            let mut times = frames(model(), scrolls, name == WITH_JOBS);
             for _ in 1..7 {
-                let again = frames(model(), scrolls);
+                let again = frames(model(), scrolls, name == WITH_JOBS);
                 for (best, time) in times.iter_mut().zip(again) {
                     *best = time.min(*best);
                 }
@@ -1962,17 +1963,43 @@ fn what_a_frame_costs() {
     }
 }
 
+const WITH_JOBS: &str = "5,000 files, table, 3,000 jobs and a menu";
+
 /// How long 600 frames take, each with its own time. Answers of the core are not in it.
-fn frames(mut model: Model, scrolls: bool) -> Vec<std::time::Duration> {
+fn frames(mut model: Model, scrolls: bool, with_jobs: bool) -> Vec<std::time::Duration> {
     let ctx = egui::Context::default();
     notedown_gui::theme::install(&ctx);
     ctx.enable_accesskit();
     let mut ui = LibraryUi::new(Columns::default());
     let mut office = Office::new();
+    if with_jobs {
+        for id in 0..3_000 {
+            let job = facts::office::upload(id, JobState::Failed);
+            office.hear(facts::office::failed(job, "The server does not answer."));
+        }
+        if !office.work.jobs.is_open() {
+            office.work.jobs.toggle();
+        }
+    }
     let status = status(|_| {});
     let mut times = Vec::new();
     for frame in 0..660 {
-        let mut events = vec![Event::PointerMoved(Pos2::new(400.0, 400.0))];
+        // The menu does not open where the wheel turns.
+        let opens = with_jobs && (10..12).contains(&frame);
+        let pos = if opens {
+            Pos2::new(900.0, 200.0)
+        } else {
+            Pos2::new(400.0, 400.0)
+        };
+        let mut events = vec![Event::PointerMoved(pos)];
+        if opens {
+            events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed: frame == 10,
+                modifiers: Modifiers::NONE,
+            });
+        }
         if scrolls {
             events.push(Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
@@ -2023,5 +2050,6 @@ fn frames(mut model: Model, scrolls: bool) -> Vec<std::time::Duration> {
     if scrolls {
         assert!(model.library.rows().visible().rows.start > 100);
     }
+    assert_eq!(egui::Popup::is_any_open(&ctx), with_jobs);
     times
 }

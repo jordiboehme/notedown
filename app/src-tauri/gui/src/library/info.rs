@@ -6,8 +6,8 @@
 
 use egui::accesskit::{HasPopup, Role};
 use egui::{
-    Id, Key, Margin, Popup, PopupCloseBehavior, PopupKind, Pos2, Rect, RectAlign, Response, Sense,
-    Ui, WidgetInfo, vec2,
+    Context, Id, Key, Margin, Popup, PopupCloseBehavior, PopupKind, Pos2, Rect, RectAlign,
+    Response, Sense, Ui, WidgetInfo, vec2,
 };
 use notedown_app_model::actions::Item;
 use notedown_app_model::info::Info;
@@ -23,6 +23,8 @@ use crate::{metrics, theme};
 pub(crate) const INFO: &str = "Info";
 /// All words that can stand on the left. The values begin right of the widest one.
 const WORDS: [&str; 6] = ["Created", "Changed", "Size", "Pages", "Contents", "Folder"];
+/// The part of the panel that has the focus.
+const ITSELF: &str = "itself";
 /// So many lines a long name or a long path gets.
 const LINES: usize = 4;
 
@@ -166,7 +168,13 @@ impl Frame<'_> {
             if now != Some(*opening) {
                 // The keys are for the other note, not for its button.
                 *by_key = false;
-                return self.end_info(ui);
+                let itself = self.info_id().with(ITSELF);
+                let is_taken = is_elsewhere(ui.ctx(), itself);
+                self.end_info(ui);
+                if is_taken {
+                    self.window.wants = None;
+                }
+                return;
             }
         }
         let (at, is_placed) = (open.at, open.is_placed);
@@ -182,7 +190,7 @@ impl Frame<'_> {
         if is_new {
             Popup::open_id(ctx, id);
         }
-        let itself = id.with("itself");
+        let itself = id.with(ITSELF);
         let local = self.around.local;
         let mut popup = Popup::new(id, ctx.clone(), at, ui.layer_id()).align(align);
         if is_placed {
@@ -228,8 +236,7 @@ impl Frame<'_> {
             return;
         }
         // A click beside it can have given the focus to something else.
-        let focused = ctx.memory(|memory| memory.focused());
-        let is_taken = !by_key && focused.is_some_and(|focused| focused != itself);
+        let is_taken = !by_key && is_elsewhere(ctx, itself);
         self.end_info(ui);
         if wants_search {
             self.window.wants = Some(Part::Search);
@@ -237,6 +244,12 @@ impl Frame<'_> {
             self.window.wants = None;
         }
     }
+}
+
+/// Something that is not the panel `itself` has the focus.
+fn is_elsewhere(ctx: &Context, itself: Id) -> bool {
+    let focused = ctx.memory(|memory| memory.focused());
+    focused.is_some_and(|focused| focused != itself)
 }
 
 /// The upper right corner of a panel below its button.

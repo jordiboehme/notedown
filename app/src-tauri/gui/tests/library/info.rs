@@ -224,6 +224,19 @@ fn a_click_beside_it_closes_it_and_counts() {
     assert_eq!((app.focused().as_str(), app.panel()), ("Search", None));
 }
 
+/// The note changes in the frame of the click, and the panel is about the note before.
+#[test]
+fn a_click_on_another_note_leaves_the_keys_in_the_list() {
+    let mut app = App::light(open());
+    app.press("Info");
+    app.click("Reading list");
+    assert!(app.panel().is_none());
+    assert_eq!(app.picked().as_deref(), Some("Reading list.note"));
+    assert_eq!(app.focused(), LIST);
+    app.key(Key::ArrowDown);
+    assert_eq!(app.picked().as_deref(), Some("Seeds.pdf"));
+}
+
 /// At the right edge it goes to the left as far as it has to, and what is below the pointer is still in
 /// it.
 #[test]

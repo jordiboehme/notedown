@@ -1535,6 +1535,35 @@ fn a_renamed_note_has_its_text_from_where_the_store_has_it() {
     assert_eq!(s.downloads(), 0);
 }
 
+/// It is renamed while its review is open, and not read again.
+#[test]
+fn a_renamed_review_keeps_its_page_count() {
+    let s = setup(vec![
+        (look(NOTE), entry()),
+        (look(NEW), entry()),
+        (FILE.to_owned(), bytes_of(BYTES)),
+    ]);
+    s.info(&[("P1", false)]);
+    let one = page("P1", 0, "done", vec![]);
+    s.store(&stored(&md5_hex(BYTES), vec![one]));
+    s.review.open(NOTE).unwrap();
+    s.review.renamed(NOTE, NEW);
+    assert_eq!(s.review.page_image(NEW, 1).unwrap_err(), NO_SUCH_PAGE);
+    assert_eq!(
+        s.review.page_image(NEW, 0).unwrap(),
+        data_url(&png_of(1, BYTES))
+    );
+    assert!(s.info_calls().is_empty(), "its pages are counted already");
+    // Each path is closed for itself.
+    s.review.close(NOTE);
+    assert_eq!(s.review.page_image(NEW, 1).unwrap_err(), NO_SUCH_PAGE);
+    s.review.close(NEW);
+    assert!(lock(&s.review.inner.opened).is_empty());
+    // One that is not open has nothing to keep.
+    s.review.renamed(NOTE, NEW);
+    assert!(lock(&s.review.inner.opened).is_empty());
+}
+
 /// Another note was at this path when the pipeline read it.
 #[test]
 fn the_text_of_another_note_at_the_same_path_is_not_taken() {

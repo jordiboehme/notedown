@@ -876,6 +876,15 @@ impl Review {
         }
     }
 
+    /// The note that is open at `from` is at `to` now, and it is not read again for that: its pages are
+    /// asked for there. Both paths are closed for themselves.
+    pub fn renamed(&self, from: &str, to: &str) {
+        let mut opened = lock(&self.inner.opened);
+        if let Some(count) = opened.get(from).copied() {
+            opened.insert(to.to_owned(), count);
+        }
+    }
+
     /// The review of `path` closed: its calls that wait end, and a render no other review
     /// waits for is killed. It never blocks for long (short locks and signals).
     pub fn close(&self, path: &str) {

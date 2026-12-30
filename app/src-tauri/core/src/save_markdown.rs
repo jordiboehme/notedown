@@ -2,7 +2,8 @@
 //! one the library serves to agents, made by the bundled sidecar (`notedown pipeline note`).
 //! The review's button, the File menu item and a note's context menu all run [`save_with`].
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -161,10 +162,19 @@ pub fn write_private_atomically(path: &Path, bytes: impl AsRef<[u8]>) -> Result<
     write_with_mode(path, bytes.as_ref(), 0o600)
 }
 
-/// `mode` is the mode of a new file before the umask.
 fn write_with_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    fill_atomically(path, mode, |file| file.write_all(bytes))
+        .map_err(|e| format!("The file {} was not saved: {e}", path.display()))
+}
+
+/// Puts what `fill` writes at `path`, whole or not at all: see [`write_atomically`]. `mode` is the
+/// mode of a new file before the umask.
+pub(crate) fn fill_atomically(
+    path: &Path,
+    mode: u32,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let not_saved = |e: std::io::Error| format!("The file {} was not saved: {e}", path.display());
     let dir = path.parent().unwrap_or(Path::new("."));
     // A fixed temp name: the user's name may be near the 255 bytes a name can have, and the
     // temp file must fit as well.
@@ -174,22 +184,22 @@ fn write_with_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let written = (|| {
-        let mut file = std::fs::OpenOptions::new()
+        let mut file = File::options()
             .write(true)
             .create_new(true)
             .mode(mode)
             .open(&temp)?;
-        file.write_all(bytes)?;
+        fill(&mut file)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temp, path)
     })();
-    written.map_err(|e| {
+    if written.is_err() {
         let _ = std::fs::remove_file(&temp);
-        not_saved(e)
-    })?;
+        return written;
+    }
     // The file is saved; a folder that cannot be synced does not undo that.
-    if let Ok(folder) = std::fs::File::open(dir) {
+    if let Ok(folder) = File::open(dir) {
         let _ = folder.sync_all();
     }
     Ok(())

@@ -388,3 +388,36 @@ fn the_cache_is_trimmed_after_a_save_but_not_below_it() {
         "{cached:?}"
     );
 }
+
+/// With the real program and a real note:
+/// `NOTEDOWN=<program> cargo test -p notedown-app-core --lib real_program -- --ignored --nocapture`.
+/// `NOTE` names another note.
+#[test]
+#[ignore = "needs the notedown program, by hand"]
+fn the_real_program_makes_a_pdf_of_a_real_note() {
+    let program = std::env::var_os("NOTEDOWN").expect("NOTEDOWN");
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/notes/test2.note"
+    );
+    let note = std::env::var_os("NOTE").unwrap_or_else(|| fixture.into());
+    let bytes = fs::read(note).unwrap();
+    let entry = json!({"id": 41, "path": NOTE, "name": "Plan.note", "kind": "file",
+                       "size": bytes.len(), "md5": md5_hex(&bytes), "mtimeMs": 1, "writable": true});
+    let entry = Act::Answer(answer("200 OK", &entry.to_string()));
+    let s = setup(vec![
+        (look(NOTE), entry),
+        (FILE.to_owned(), bytes_of(&bytes)),
+    ]);
+    fs::remove_file(s.bin.path().join("notedown")).unwrap();
+    std::os::unix::fs::symlink(program, s.bin.path().join("notedown")).unwrap();
+    let target = Target::new();
+    let start = Instant::now();
+    s.save(&target).unwrap();
+    let pdf = fs::read(target.path()).unwrap();
+    let pages = s.review.inner.infos.lock().unwrap()[&md5_hex(&bytes)].len();
+    println!("{pages} pages, {} bytes, {:?}", pdf.len(), start.elapsed());
+    let count = format!("/Count {pages}");
+    assert!(pages > 0 && String::from_utf8_lossy(&pdf).contains(&count));
+    assert!(pdf.trim_ascii_end().ends_with(b"%%EOF") && !s.has_temp());
+}

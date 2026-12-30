@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "page_picture.rs",
-        "Color32::from_rgb(r, g, b)",
+        "self.pixels.push(Color32::from_rgb(r, g, b));",
         "a pixel of the page",
     ),
     (

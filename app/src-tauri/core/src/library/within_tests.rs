@@ -334,6 +334,24 @@ fn a_binding_says_its_number_and_its_account() {
     assert_eq!(folders, [1, 1]);
 }
 
+/// The bin is not looked through for a window that shows another binding by then.
+#[test]
+fn a_look_ends_with_its_binding() {
+    let answers = vec![
+        entry(&file(5, PATH, MD5_A)),
+        bin(&[]),
+        deleted(PATH),
+        bin(&[item(PATH, 9)]),
+    ];
+    let s = setup(answers);
+    let (job, look) = s.library.within(1).delete(&Which::Id(5));
+    assert_eq!(job.state, JobState::Done);
+    assert_eq!(requests(&s).len(), 3);
+    s.library.relogin();
+    assert_eq!(look.unwrap().key(), None);
+    assert_eq!(requests(&s), [""; 0]);
+}
+
 /// Items of the bin with a path and the time of the delete.
 fn items(of: &[(&str, i64)]) -> Vec<RecycleItem> {
     let item = |(path, at): &(&str, i64)| serde_json::from_value(item(path, *at)).unwrap();

@@ -205,6 +205,7 @@ pub struct Jobs {
     open: Open,
     now_ms: u64,
     built: Option<Built>,
+    version: u64,
     /// When the next row goes. The outer `None` when that must be looked up again.
     due_ms: Option<Option<u64>>,
 }
@@ -368,6 +369,7 @@ impl Jobs {
 
     /// What shows is another now.
     fn changed(&mut self) {
+        self.version += 1;
         self.built = None;
         self.due_ms = None;
     }
@@ -519,6 +521,7 @@ impl Jobs {
         let Some(kept) = kept.filter(|kept| kept.actions().contains(&action)) else {
             return Vec::new();
         };
+        self.version += 1;
         self.built = None;
         self.due_ms = None;
         let choice = match action {
@@ -661,6 +664,11 @@ impl Jobs {
     /// one is. The question of [`Jobs::question`] stands above it.
     pub fn lines(&mut self) -> &[JobLine] {
         &self.built().lines
+    }
+
+    /// Another number when [`Jobs::lines`] can be other ones, for what is worked out from all of them.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// The closed line. `None` when there is nothing to say.

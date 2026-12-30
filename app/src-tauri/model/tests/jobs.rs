@@ -846,6 +846,31 @@ fn a_frame_without_a_change_builds_nothing() {
     assert!(start.elapsed().as_millis() < most, "{:?}", start.elapsed());
 }
 
+/// The window works out where each line stands only once for a number.
+#[test]
+fn another_number_comes_with_other_lines() {
+    let mut o = Office::new();
+    let mut last = o.work.jobs.version();
+    let mut is_new = |o: &Office, what: &str, expected: bool| {
+        let now = o.work.jobs.version();
+        assert_eq!(now != last, expected, "{what}");
+        last = now;
+    };
+    o.hear(clash(upload(1, JobState::Asking), true));
+    is_new(&o, "a new job", true);
+    o.hear(upload(2, JobState::Done));
+    is_new(&o, "a second one", true);
+    o.work.jobs.lines();
+    o.work.jobs.toggle();
+    o.work.tick(o.now);
+    is_new(&o, "a frame", false);
+    o.act(|work| work.press(1, KeepBoth, false));
+    is_new(&o, "an answer", true);
+    o.after(CLEAR_AFTER_MS);
+    assert_eq!(o.ids(), [1]);
+    is_new(&o, "a row that went", true);
+}
+
 #[test]
 fn no_log_has_a_name() {
     let mut o = one(failed(upload(1, JobState::Failed), "file 1.pdf"));

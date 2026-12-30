@@ -9,12 +9,12 @@ use crate::{metrics, theme, widgets};
 
 /// Where the parts stand in this frame. A folded one has no place.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Places {
-    pub(super) sidebar: Option<Rect>,
-    pub(super) list: Option<Rect>,
-    pub(super) note: Option<Rect>,
+pub(crate) struct Places {
+    pub(crate) sidebar: Option<Rect>,
+    pub(crate) list: Option<Rect>,
+    pub(crate) note: Option<Rect>,
     /// The line at the foot of the list and the note.
-    pub(super) foot: Option<Rect>,
+    pub(crate) foot: Option<Rect>,
 }
 
 impl Frame<'_> {
@@ -27,7 +27,7 @@ impl Frame<'_> {
             None => (false, false),
         };
         let folds = |below: f32| note && !self.window.unfolded && all.width() < below;
-        let Columns { sidebar, list } = self.window.columns;
+        let Columns { sidebar, list, .. } = self.window.columns;
         let mut left = all;
         let mut take = |least: f32, wide: f32, others: f32| {
             let wide = wide.min(left.width() - others).max(least);
@@ -71,29 +71,52 @@ impl Frame<'_> {
         match column {
             Column::Sidebar => &mut self.window.columns.sidebar,
             Column::List => &mut self.window.columns.list,
+            Column::Pages => &mut self.window.columns.pages,
         }
     }
 
     /// The line right of `place`, which makes it wider and narrower.
     pub(super) fn divider(&mut self, ui: &Ui, column: Column, place: Rect) {
         let (name, least, most) = match column {
-            Column::Sidebar => (
+            Column::List => ("Width of the list", metrics::LIST_MIN, metrics::LIST_MAX),
+            _ => (
                 "Width of the sidebar",
                 metrics::SIDEBAR_MIN,
                 metrics::SIDEBAR_MAX,
             ),
-            Column::List => ("Width of the list", metrics::LIST_MIN, metrics::LIST_MAX),
         };
+        let line = Divider {
+            name,
+            least,
+            most,
+            step: metrics::SPACE_16,
+            shown: place.width(),
+            one: metrics::LINE,
+            spoken: metrics::LINE,
+            usual: None,
+        };
+        self.divide(ui, column, place, &line);
+    }
+
+    /// The line between two parts, right of `place`.
+    pub(crate) fn divide(&mut self, ui: &Ui, column: Column, place: Rect, line: &Divider) {
+        let Divider {
+            name, least, most, ..
+        } = *line;
         let x = place.right() - metrics::LINE * 0.5;
         let grab = Rect::from_center_size(
             pos2(x, place.center().y),
             vec2(metrics::GRAB, place.height()),
         );
         let id = self.root.with(name);
+        let sense = match line.usual {
+            Some(_) => Sense::click_and_drag(),
+            None => Sense::drag(),
+        };
         let response = ui
-            .interact(grab, id, Sense::drag())
+            .interact(grab, id, sense)
             .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
-        let shown = place.width();
+        let shown = line.shown;
         let mut wide = None;
         if response.drag_started() {
             let before = *self.width(column);
@@ -103,10 +126,13 @@ impl Frame<'_> {
             && self.window.dragged.is_some()
             && let Some(at) = response.interact_pointer_pos()
         {
-            wide = Some(at.x - place.left());
+            wide = Some((at.x - place.left()) / line.one);
         }
         if response.drag_stopped() {
             self.window.dragged = None;
+        }
+        if response.double_clicked() {
+            wide = line.usual.or(wide);
         }
         if response.has_focus() {
             let filter = EventFilter {
@@ -116,8 +142,8 @@ impl Frame<'_> {
             ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
             for key in widgets::keys(ui.ctx(), &[Key::ArrowLeft, Key::ArrowRight]) {
                 let step = match key {
-                    Key::ArrowLeft => -metrics::SPACE_16,
-                    _ => metrics::SPACE_16,
+                    Key::ArrowLeft => -line.step,
+                    _ => line.step,
                 };
                 wide = Some(wide.unwrap_or(shown) + step);
             }
@@ -125,7 +151,7 @@ impl Frame<'_> {
         let asked = |action| ui.input(|input| input.num_accesskit_action_requests(id, action));
         let steps = asked(NodeAction::Increment) as f32 - asked(NodeAction::Decrement) as f32;
         if steps != 0.0 {
-            wide = Some(shown + steps * metrics::SPACE_16);
+            wide = Some(shown + steps * line.step);
         }
         if let Some(wide) = wide {
             let wide = wide.clamp(least, most);
@@ -134,9 +160,10 @@ impl Frame<'_> {
 
         response.widget_info(|| WidgetInfo::labeled(Role::Splitter, true, name));
         ui.ctx().accesskit_node_builder(id, |node| {
-            node.set_numeric_value(f64::from(shown.round()));
-            node.set_min_numeric_value(f64::from(least));
-            node.set_max_numeric_value(f64::from(most));
+            let spoken = |value: f32| f64::from((value * line.spoken).round());
+            node.set_numeric_value(spoken(shown));
+            node.set_min_numeric_value(spoken(least));
+            node.set_max_numeric_value(spoken(most));
             node.add_action(NodeAction::Increment);
             node.add_action(NodeAction::Decrement);
         });
@@ -150,4 +177,22 @@ impl Frame<'_> {
         };
         ui.painter().vline(x, place.y_range(), line);
     }
+}
+
+/// What a line between two parts changes: a width, or a share of one.
+pub(crate) struct Divider {
+    /// For VoiceOver.
+    pub name: &'static str,
+    pub least: f32,
+    pub most: f32,
+    /// What an arrow adds.
+    pub step: f32,
+    /// The value that is drawn now.
+    pub shown: f32,
+    /// How many points a value of one has.
+    pub one: f32,
+    /// VoiceOver says the value times this.
+    pub spoken: f32,
+    /// What two clicks bring back.
+    pub usual: Option<f32>,
 }

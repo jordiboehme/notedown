@@ -133,7 +133,7 @@ fn a_page_has_the_shape_of_its_picture_or_the_one_of_a_supernote() {
         [0, 1, 2].map(|page| shown(&w).shape(page)),
         [portrait, portrait, 1.0 / portrait]
     );
-    w.page_size = [1920, 1000];
+    w.page_size = |_| [1920, 1000];
     settle(&mut w, 0);
     assert_eq!(shown(&w).shape(0), 1.92);
 }

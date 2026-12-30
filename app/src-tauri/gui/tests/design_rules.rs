@@ -48,6 +48,21 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "the corner of a texture, not a place in a window",
     ),
     ("icons.rs", ".max(1.0)", "a picture has at least one pixel"),
+    (
+        "note/mod.rs",
+        "const SHARE_STEP: f32 = 0.05",
+        "a share of the width of the note",
+    ),
+    (
+        "note/mod.rs",
+        "const PERCENT: f32 = 100.0",
+        "a share, not a size",
+    ),
+    (
+        "note/mod.rs",
+        "const WHOLE: f32 = 1.0",
+        "a share, not a size",
+    ),
 ];
 
 /// Functions that take sizes in points. A number with a point is found everywhere, these are for

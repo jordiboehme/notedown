@@ -113,6 +113,22 @@ pub const NOTE_MIN: f32 = 320.0;
 /// that is narrower than the second.
 pub const SIDEBAR_FOLDS: f32 = 1100.0;
 pub const LIST_FOLDS: f32 = 900.0;
+/// In a window that is at least this wide the open note shows its pages beside their text, else one of
+/// them.
+pub const NOTE_SPLITS: f32 = 1000.0;
+/// The title of the open note keeps this much, as long as a button can go into a menu for it.
+pub const NOTE_TITLE_MIN: f32 = 120.0;
+/// The line at the foot of the open note.
+pub const NOTE_FOOT: f32 = 36.0;
+/// The room around the pages, and the one below each of them for its number.
+pub const PAGE_PAD: f32 = SPACE_16;
+pub const PAGE_BELOW: f32 = 36.0;
+/// The lines of the text of a note are not longer than this.
+pub const READING_W: f32 = 640.0;
+/// About the size of a letter and of a line of it, for a text that was not laid out yet.
+pub const READING_LETTER: Vec2 = vec2(7.0, 19.0);
+/// How far an arrow scrolls the open note.
+pub const SCROLL_STEP: f32 = 48.0;
 /// The part of the line between two columns that can be dragged.
 pub const GRAB: f32 = SPACE_8;
 /// The buttons of macOS stand in the left top corner of the library. This is the first place right

@@ -1277,6 +1277,8 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
         draw(&mut window, vec![key]);
     }
     wait_for(&mut window, "lines");
+    wait_for(&mut window, "open");
+    wait_for(&mut window, "page");
     window.act(|library| library.show(At::Folder("INBOX".to_owned())));
     wait_for(&mut window, "list");
     window.act(Library::mark_all_seen);
@@ -1286,6 +1288,12 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
     frame(&mut window);
     draw(&mut window, vec![egui::Event::Text("Seeds".to_owned())]);
     window.close(&mut work.borrow_mut(), &files);
+    let has = |name| core.calls.lock().unwrap().iter().any(|call| call.0 == name);
+    let until = std::time::Instant::now() + GUARD;
+    while !has("close") {
+        assert!(std::time::Instant::now() < until, "the note is still open");
+        std::thread::yield_now();
+    }
     assert_eq!(folders.recv_timeout(GUARD).unwrap(), "INBOX/Seeds");
     let me = std::thread::current().id();
     let calls = core.calls.lock().unwrap();

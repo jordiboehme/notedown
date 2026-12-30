@@ -27,10 +27,8 @@ mod window;
 
 use std::sync::Arc;
 
-use egui::accesskit::Role;
 use egui::{
-    Align2, Color32, Context, FontId, Galley, Id, Painter, Pos2, Rect, Sense, Stroke, Ui,
-    UiBuilder, WidgetInfo, vec2,
+    Align2, Color32, Context, FontId, Galley, Id, Painter, Pos2, Rect, Stroke, Ui, UiBuilder, vec2,
 };
 use notedown_app_model::SettingsPage;
 use notedown_app_model::actions::{FolderAt, Item};
@@ -43,13 +41,15 @@ use notedown_app_model::search::Line;
 use notedown_app_model::time::LocalTime;
 use notedown_app_model::work::Work;
 
+pub use crate::note::PageDo;
 pub use drop::pointer_in_window;
 pub use state::{Columns, LibraryUi};
 pub use window::{Saved, Window};
 
 use crate::{bidi, metrics, theme, widgets};
-use columns::Places;
-use state::{Column, Part};
+pub(crate) use columns::{Divider, Places};
+pub(crate) use file_menu::menu_key;
+pub(crate) use state::{Column, Part};
 
 /// What the window needs to know besides the library, new in each frame.
 #[derive(Clone, Copy)]
@@ -74,7 +74,7 @@ pub struct Commands {
     pub app: Vec<Action>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// Without a page the settings open where they were.
     OpenSettings(Option<SettingsPage>),
@@ -84,21 +84,23 @@ pub enum Action {
     AddFiles(FolderAt),
     /// Asks where the text of this note goes. Say [`Work::look_up`] was done for it already.
     SaveMarkdown(Item),
+    /// Something from the menu of a page.
+    Page(PageDo),
 }
 
 /// One frame.
-struct Frame<'a> {
-    window: &'a mut LibraryUi,
-    library: &'a mut Library,
-    work: &'a mut Work,
-    around: &'a Around<'a>,
-    commands: &'a mut Commands,
+pub(crate) struct Frame<'a> {
+    pub(crate) window: &'a mut LibraryUi,
+    pub(crate) library: &'a mut Library,
+    pub(crate) work: &'a mut Work,
+    pub(crate) around: &'a Around<'a>,
+    pub(crate) commands: &'a mut Commands,
     /// The ids of the parts come from this one, so they stay when the parts move.
-    root: Id,
+    pub(crate) root: Id,
     /// Something changed after it was drawn.
-    acted: bool,
+    pub(crate) acted: bool,
     /// What had the focus was gone at the end of the last frame.
-    lost: bool,
+    pub(crate) lost: bool,
     /// What a drag has below it.
     pointed: drop::Pointed,
     /// How high the jobs are at the foot.
@@ -134,7 +136,7 @@ pub fn show(
 }
 
 impl Frame<'_> {
-    fn act(&mut self, act: impl FnOnce(&mut Library) -> Vec<Command>) {
+    pub(crate) fn act(&mut self, act: impl FnOnce(&mut Library) -> Vec<Command>) {
         self.commands.core.extend(act(self.library));
         self.acted = true;
     }
@@ -147,6 +149,14 @@ impl Frame<'_> {
         ui.painter()
             .rect_filled(all, 0.0, theme::palette(ui).background);
         self.live(ui);
+        self.start_note(ui);
+        if let Some(page) = self.page_alone() {
+            self.window.drop.drag.stop();
+            self.large_view(ui, all, page);
+            self.page_menu(ui);
+            self.end(ui, places);
+            return;
+        }
         if let Some(place) = places.sidebar {
             self.sidebar(ui, place);
         }
@@ -178,6 +188,7 @@ impl Frame<'_> {
             self.did_row();
         }
         self.menu(ui);
+        self.page_menu(ui);
         self.end(ui, places);
     }
 
@@ -204,6 +215,7 @@ impl Frame<'_> {
             let is_there = match column {
                 Column::Sidebar => places.sidebar.is_some(),
                 Column::List => places.list.is_some() && places.note.is_some(),
+                Column::Pages => self.window.note.is_split() && self.page_alone().is_none(),
             };
             if !is_there {
                 self.window.dragged = None;
@@ -262,33 +274,18 @@ impl Frame<'_> {
         });
         let failed = failed.collect::<Vec<_>>().join(" ");
         let error = list.error.or((!failed.is_empty()).then_some(failed));
-        let text = self.library.notice().map(str::to_owned).or(error);
+        let text = self.library.notice().map(str::to_owned);
+        let note = self.library.note();
+        let of_note = note.and_then(|note| note.error().or(note.stale()));
+        let text = text.or(of_note.map(str::to_owned)).or(error);
         let text = text.or(state.map(|state| state.text)).unwrap_or_default();
         widgets::live_text_unseen(ui, "State of the library", &text);
         let jobs = self.jobs_spoken();
         widgets::live_text_unseen(ui, "State of the files", &jobs);
     }
 
-    /// The place of the open note. So far it has only its bar.
-    fn note(&mut self, ui: &mut Ui, place: Rect, places: Places) {
-        let bar = place.with_max_y(place.top() + metrics::TOP_BAR);
-        let below = place.with_min_y(bar.bottom());
-        let id = self.note_id();
-        let response = ui.interact(below, id, Sense::click());
-        if response.clicked_by(egui::PointerButton::Primary) {
-            response.request_focus();
-        }
-        response.widget_info(|| WidgetInfo::labeled(Role::Group, true, "Open note"));
-        alone(ui, below, "There is nothing to show here yet.");
-        if response.has_focus() && self.window.by_key {
-            widgets::paint_ring(ui, below.shrink(metrics::SPACE_4), metrics::RADIUS);
-        }
-        self.note_bar(ui, bar, places);
-        self.under(ui, bar);
-    }
-
     /// The line at the lower edge of a bar.
-    fn under(&self, ui: &Ui, bar: Rect) {
+    pub(crate) fn under(&self, ui: &Ui, bar: Rect) {
         let line = Stroke::new(metrics::LINE, theme::palette(ui).rule);
         let y = bar.bottom() - metrics::LINE * 0.5;
         ui.painter().hline(bar.x_range(), y, line);
@@ -300,12 +297,12 @@ impl Frame<'_> {
         self.root.with("list")
     }
 
-    fn note_id(&self) -> Id {
+    pub(crate) fn note_id(&self) -> Id {
         self.root.with("note")
     }
 
     /// A `Ui` for `place` whose controls keep their ids wherever it stands.
-    fn part(&self, ui: &mut Ui, name: &str, place: Rect) -> Ui {
+    pub(crate) fn part(&self, ui: &mut Ui, name: &str, place: Rect) -> Ui {
         let mut part = ui.new_child(
             UiBuilder::new()
                 .scope_id(self.root.with(("part", name)))
@@ -328,7 +325,7 @@ impl Frame<'_> {
 }
 
 /// A quiet sentence in the middle of an empty place. Gives where it ends.
-fn alone(ui: &mut Ui, place: Rect, text: &str) -> f32 {
+pub(crate) fn alone(ui: &mut Ui, place: Rect, text: &str) -> f32 {
     let colour = theme::palette(ui).muted;
     let width = metrics::EMPTY_W.min(place.width() - metrics::SPACE_24 - metrics::SPACE_24);
     let lines = bidi::some_lines(
@@ -352,7 +349,7 @@ fn alone(ui: &mut Ui, place: Rect, text: &str) -> f32 {
 }
 
 /// Puts `text` into the line `place`. Gives where it stands, and the line, which can be cut.
-fn put(
+pub(crate) fn put(
     ui: &Ui,
     painter: &Painter,
     text: &str,

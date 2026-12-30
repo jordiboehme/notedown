@@ -38,8 +38,8 @@ pub use field::{TextField, entered, labelled, text_field};
 pub(crate) use field::{forget_typing, select, select_all};
 pub use focus::name_clashes;
 pub(crate) use focus::{
-    escape, focus_is_in, focus_is_lost, forget_focus, install, keep_view, look_again, paint_ring,
-    scrolls_to,
+    escape, focus_is_in, focus_is_lost, focus_place, forget_focus, install, keep_view, look_again,
+    paint_ring, scrolls_to,
 };
 pub use note_rows::{NoteLine, note_rows};
 pub use password::{Secret, password_field};

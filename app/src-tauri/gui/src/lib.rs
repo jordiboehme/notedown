@@ -10,6 +10,7 @@ pub mod library;
 pub mod local_time;
 pub mod metrics;
 mod motion;
+mod note;
 pub mod page_picture;
 pub mod panel;
 pub mod theme;

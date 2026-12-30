@@ -56,8 +56,12 @@ pub struct Window {
     pub note_log: Vec<String>,
     pub held_note: Vec<Command>,
     pub holding_note: bool,
-    /// The size of the pages in their files.
-    pub page_size: [u32; 2],
+    /// The size of a page in its file.
+    pub page_size: fn(usize) -> [u32; 2],
+    /// What the core says when it is asked for a page. `None` is no answer.
+    pub page: fn(usize) -> Option<Result<(), &'static str>>,
+    /// The pixels of a page at a size.
+    pub draws: fn(usize, [u32; 2]) -> Vec<u8>,
 }
 
 impl Window {
@@ -84,7 +88,9 @@ impl Window {
             note_log: Vec::new(),
             held_note: Vec::new(),
             holding_note: false,
-            page_size: [1404, 1872],
+            page_size: |_| [1404, 1872],
+            page: |_| Some(Ok(())),
+            draws: |_, [width, height]| vec![255; (width * height * 4) as usize],
         };
         w.folder(
             "INBOX",
@@ -250,16 +256,22 @@ impl Window {
                 let view = known.unwrap_or_else(|| Ok(self.view_of(&ask)));
                 self.library.note_read(ask, view.map(NoteRead::new))
             }
-            Command::PageFile(ask) => {
-                let png = Png::new([ask.index() as u8].as_slice().into());
-                self.library.page_file(ask, Ok(png))
-            }
+            Command::PageFile(ask) => match (self.page)(ask.index()) {
+                Some(answer) => {
+                    let png = Png::new([ask.index() as u8].as_slice().into());
+                    let answer = answer.map(|()| png).map_err(str::to_owned);
+                    self.library.page_file(ask, answer)
+                }
+                None => Vec::new(),
+            },
             Command::DrawPage(ask) => {
-                let size = fitted(self.page_size, ask.size(), ask.limit());
+                let page = usize::from(ask.png().bytes()[0]);
+                let original = (self.page_size)(page);
+                let size = fitted(original, ask.size(), ask.limit());
                 let picture = Picture {
-                    original: self.page_size,
+                    original,
                     size,
-                    rgba: vec![255; (size[0] * size[1] * 4) as usize],
+                    rgba: (self.draws)(page, size),
                 };
                 self.library.page_drawn(ask, Ok(picture))
             }

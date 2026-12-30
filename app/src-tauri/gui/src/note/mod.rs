@@ -1,0 +1,691 @@
+//! The open note beside the list: its head, the line above its pages, and its two sides, which scroll
+//! together. Both sides are drawn from the places that [`NoteUi`] keeps, and what the user scrolled in
+//! one frame moves the other side in the next one, before anything of it is drawn.
+
+mod head;
+mod large_view;
+mod page_menu;
+mod pages;
+mod text;
+
+use egui::accesskit::Role;
+use egui::{Align2, Context, EventFilter, Id, Key, Modifiers, Popup, Rect, Sense, Ui, WidgetInfo};
+use egui::{ScrollArea, Vec2, vec2};
+use notedown_app_model::library::Library;
+use notedown_app_model::note::{Note, page_name};
+use notedown_app_model::note_scroll::{self, Goes, HALF, Sheets, TwoSides, Zoom};
+use notedown_app_model::page_images::{Sight, Size};
+use notedown_app_model::place::Opening;
+
+pub use page_menu::PageDo;
+
+use crate::bidi::{self, Start};
+use crate::library::{Column, Divider, Frame, Part, Places, alone, put};
+use crate::widgets::{self, Kind};
+use crate::{metrics, theme};
+
+/// The names of the two sides in the choice of a narrow window.
+const SIDES: [&str; 2] = ["Pages", "Text"];
+const DIVIDER: &str = "Divider between pages and text";
+/// What an arrow does to the share of the pages, and how VoiceOver says a share.
+const SHARE_STEP: f32 = 0.05;
+const PERCENT: f32 = 100.0;
+const WHOLE: f32 = 1.0;
+
+/// The keys that scroll a side.
+const SCROLL_KEYS: [Key; 8] = [
+    Key::ArrowUp,
+    Key::ArrowDown,
+    Key::PageUp,
+    Key::PageDown,
+    Key::Home,
+    Key::End,
+    Key::ArrowLeft,
+    Key::ArrowRight,
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Side {
+    #[default]
+    Pages,
+    Text,
+}
+
+/// Where a side is scrolled to.
+#[derive(Clone, Debug, Default)]
+struct Scroll {
+    at: Vec2,
+    /// The size of the side, and of all that is in it.
+    view: Vec2,
+    content: Vec2,
+    sheets: Sheets,
+    /// The place was set here, so the scroll area takes it.
+    is_set: bool,
+    /// To the end, however long the text turns out to be.
+    to_end: bool,
+}
+
+impl Scroll {
+    fn most(&self) -> Vec2 {
+        (self.content - self.view).max(Vec2::ZERO)
+    }
+
+    fn go_to(&mut self, at: Vec2) {
+        self.at = at.clamp(Vec2::ZERO, self.most());
+        self.is_set = true;
+    }
+
+    fn go_down_to(&mut self, top: f32) {
+        self.go_to(vec2(self.at.x, top));
+    }
+
+    fn keys(&mut self, keys: &[Key]) {
+        let page = (self.view.y - metrics::SPACE_24).max(metrics::SCROLL_STEP);
+        for key in keys {
+            let step = match key {
+                Key::ArrowUp => vec2(0.0, -metrics::SCROLL_STEP),
+                Key::ArrowDown => vec2(0.0, metrics::SCROLL_STEP),
+                Key::ArrowLeft => vec2(-metrics::SCROLL_STEP, 0.0),
+                Key::ArrowRight => vec2(metrics::SCROLL_STEP, 0.0),
+                Key::PageUp => vec2(0.0, -page),
+                Key::PageDown => vec2(0.0, page),
+                Key::Home => vec2(0.0, -self.content.y),
+                _ => vec2(0.0, self.content.y),
+            };
+            self.to_end = *key == Key::End;
+            self.go_to(self.at + step);
+        }
+    }
+}
+
+/// What belongs only to the drawing of the open note. It begins anew with each opening.
+#[derive(Default)]
+pub(crate) struct NoteUi {
+    opening: Option<Opening>,
+    textures: pages::Textures,
+    zoom: Option<f32>,
+    pages: Scroll,
+    text: Scroll,
+    sides: TwoSides,
+    heights: text::Heights,
+    /// The page that the user clicked or that the window went to, until they scroll.
+    marked: Option<usize>,
+    /// What a narrow window shows, and what the user chose there last.
+    shows: Side,
+    chosen: Side,
+    alone: Option<large_view::Alone>,
+    menu: Option<page_menu::Open>,
+    more: Option<head::More>,
+    is_split: bool,
+    /// Where the note stands, and its part below the head and the line.
+    place: Option<Rect>,
+    body: Option<Rect>,
+    /// Whether the focus was in them when something had it last.
+    has_focus: bool,
+    in_body: bool,
+}
+
+/// Without what the note says.
+impl std::fmt::Debug for NoteUi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NoteUi")
+            .field("is_split", &self.is_split)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NoteUi {
+    /// The next frame begins with the note that is open then.
+    pub(crate) fn leave_account(&mut self) {
+        self.begin(None, false);
+    }
+
+    fn begin(&mut self, opening: Option<Opening>, at_hit: bool) {
+        *self = Self {
+            opening,
+            shows: if at_hit { Side::Text } else { self.chosen },
+            chosen: self.chosen,
+            has_focus: self.has_focus,
+            in_body: self.in_body,
+            ..Self::default()
+        };
+        // The scroll areas still know where the note before was.
+        self.pages.is_set = true;
+        self.text.is_set = true;
+    }
+
+    /// Whether the pages stand beside the text.
+    pub(crate) fn is_split(&self) -> bool {
+        self.is_split
+    }
+
+    pub(crate) fn in_body(&self) -> bool {
+        self.in_body
+    }
+
+    pub(crate) fn has_focus(&self) -> bool {
+        self.has_focus
+    }
+
+    /// Remembers whether the focus is in the note. What has the focus can be gone in the next frame.
+    pub(crate) fn look_for_focus(&mut self, ctx: &Context) {
+        if let Some(at) = widgets::focus_place(ctx) {
+            let is_in =
+                |place: Option<Rect>| place.is_some_and(|place| place.contains(at.center()));
+            self.has_focus = is_in(self.place);
+            self.in_body = is_in(self.body);
+        }
+        (self.place, self.body) = (None, None);
+    }
+
+    /// Where the pages stand, when they are drawn.
+    fn body_of_pages(&self, share: f32) -> Option<Rect> {
+        let body = self.body?;
+        let body = body.with_max_y(body.bottom() - metrics::NOTE_FOOT);
+        let (left, _) = body.split_left_right_at_fraction(note_scroll::share(share));
+        Some(if self.is_split { left } else { body })
+    }
+
+    fn zoom(&self) -> f32 {
+        self.zoom.unwrap_or(WHOLE)
+    }
+
+    /// The page that the foot names, that VoiceOver reads and that Return shows alone.
+    fn page(&self) -> usize {
+        let (at, view) = (self.pages.at.y, self.pages.view.y);
+        let sheets = &self.pages.sheets;
+        let in_view = sheets.in_view(at, view);
+        let marked = self.marked.filter(|page| {
+            let is_in = |pages: &std::ops::RangeInclusive<usize>| pages.contains(page);
+            in_view.as_ref().is_some_and(is_in)
+        });
+        let page = marked.or_else(|| sheets.most_in_view(at, view));
+        page.unwrap_or(0).min(sheets.len().saturating_sub(1))
+    }
+
+    /// Says how large the two sides are, and keeps in place what the user sees. `anchor` is a place in
+    /// the side of the pages that stays where it is.
+    fn lay_out(&mut self, ui: &Ui, note: &Note, views: [Vec2; 2], shows_text: bool, anchor: Vec2) {
+        let [view, text_view] = views;
+        let old_wide = page_width(self.pages.view.x, self.pages.content.x);
+        let wide =
+            (view.x - metrics::PAGE_PAD - metrics::PAGE_PAD).max(metrics::CONTROL) * self.zoom();
+        let heights = (0..note.count()).map(|page| wide / note.shape(page));
+        let sheets = Sheets::new(metrics::PAGE_PAD, heights, metrics::PAGE_BELOW);
+        let content = vec2(wide + metrics::PAGE_PAD + metrics::PAGE_PAD, sheets.end());
+        let old = &self.pages;
+        let is_other = old.sheets != sheets || old.view != view;
+        let y = old.sheets.same_point(old.at.y + anchor.y, &sheets) - anchor.y;
+        let x = match old_wide {
+            Some(old_wide) => {
+                let share = (old.at.x + anchor.x - metrics::PAGE_PAD) / old_wide;
+                metrics::PAGE_PAD + share * wide - anchor.x
+            }
+            None => 0.0,
+        };
+        self.pages.view = view;
+        self.pages.content = content;
+        self.pages.sheets = sheets;
+        if is_other {
+            self.pages.go_to(vec2(x, y));
+        }
+
+        let Some(read) = note.text() else {
+            return;
+        };
+        let width = text::width(text_view.x);
+        let of = (note.revision(), width, ui.pixels_per_point());
+        self.heights.are_of(of, read);
+        self.text.view = text_view;
+        self.lay_out_text();
+        if shows_text {
+            // What is in view has to be known, and then something else can be in view.
+            for _ in read.pages() {
+                let seen = self.text.sheets.in_view(self.text.at.y, text_view.y);
+                let seen = seen.into_iter().flatten();
+                if !self.heights.measure(ui, read, seen) {
+                    break;
+                }
+                self.lay_out_text();
+            }
+            if self.heights.measure_some(ui, read) {
+                self.lay_out_text();
+            }
+            if !self.heights.are_known() {
+                ui.ctx().request_repaint();
+            }
+        }
+        self.text.to_end = false;
+        if is_other {
+            self.sides.are_at([self.pages.at.y, self.text.at.y]);
+        }
+    }
+
+    fn lay_out_text(&mut self) {
+        let sheets = self.heights.sheets();
+        let text = &mut self.text;
+        let is_other = text.sheets != sheets;
+        let at = text.sheets.same_point(text.at.y, &sheets);
+        text.content = vec2(text.view.x, sheets.end());
+        text.sheets = sheets;
+        if text.to_end {
+            text.go_down_to(text.content.y);
+        } else if is_other {
+            text.go_down_to(at);
+        }
+        if is_other || text.to_end {
+            self.sides.are_at([self.pages.at.y, self.text.at.y]);
+        }
+    }
+
+    /// Goes to a page, and the text with it.
+    fn go_to_page(&mut self, page: usize) {
+        let top = self.pages.sheets.top(page) - metrics::SPACE_12;
+        self.pages.go_down_to(top);
+        let text = self.pages.sheets.same_share(top, &self.text.sheets);
+        self.text.go_down_to(text);
+        self.sides.are_at([self.pages.at.y, self.text.at.y]);
+        self.marked = Some(page);
+    }
+
+    /// Goes to a place in the text, and the pages with it. `inside` is where it is in the text of
+    /// `page`.
+    fn go_to_text(&mut self, page: usize, inside: f32) {
+        let top = self.text.sheets.top(page) + inside - metrics::SPACE_12;
+        self.text.go_down_to(top);
+        // Not from where the text is: a short one is in view as a whole, and does not scroll.
+        let pages = self.text.sheets.same_share(top, &self.pages.sheets);
+        self.pages.go_down_to(pages);
+        self.sides.are_at([self.pages.at.y, self.text.at.y]);
+        self.marked = Some(page);
+    }
+
+    /// The other side follows the one that was scrolled.
+    fn follow(&mut self, ctx: &Context, drawn: [f32; 2]) {
+        let at = [self.pages.at.y, self.text.at.y];
+        if at != drawn {
+            self.marked = None;
+            ctx.request_repaint();
+        }
+        let most = [self.pages.most().y, self.text.most().y];
+        let sheets = [&self.pages.sheets, &self.text.sheets];
+        match self.sides.follow(at, most, sheets) {
+            Some(Goes::Pages(to)) => self.pages.go_down_to(to),
+            Some(Goes::Text(to)) => self.text.go_down_to(to),
+            None => return,
+        }
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+impl NoteUi {
+    /// As if the user had zoomed in and clicked a page.
+    pub(crate) fn show_as_open(&mut self) {
+        self.marked = Some(3);
+        self.zoom = Some(2.0);
+    }
+
+    pub(crate) fn knows_a_note(&self) -> bool {
+        self.marked.is_some() || self.zoom.is_some()
+    }
+}
+
+/// The width of a page in what was laid out before, when there was something.
+fn page_width(view: f32, content: f32) -> Option<f32> {
+    (view > 0.0).then_some(content - metrics::PAGE_PAD - metrics::PAGE_PAD)
+}
+
+impl Frame<'_> {
+    /// The page that covers the window.
+    pub(crate) fn page_alone(&self) -> Option<usize> {
+        self.library.note().and_then(Note::alone)
+    }
+
+    /// The side that has the focus as a whole when the note gets it.
+    pub(crate) fn side_id(&self) -> Id {
+        let note = &self.window.note;
+        let is_text = !note.is_split && note.shows == Side::Text;
+        if is_text && self.library.note().is_some_and(|note| note.count() > 0) {
+            self.text_id()
+        } else {
+            self.note_id()
+        }
+    }
+
+    fn text_id(&self) -> Id {
+        self.root.with("note text")
+    }
+
+    /// Before anything of the note is drawn, also when it is in the large view: what belongs to
+    /// another opening goes, and the next picture goes to the graphics card.
+    pub(crate) fn start_note(&mut self, ui: &Ui) {
+        let open = self.library.place().note();
+        let opening = open.map(|note| note.opening);
+        if opening != self.window.note.opening {
+            let at_hit = open.is_some_and(|note| note.block.is_some());
+            self.window.note.begin(opening, at_hit);
+        }
+        let fresh = self.library.take_picture();
+        let images = self.library.note().map(Note::images);
+        self.window.note.textures.take(ui.ctx(), fresh, images);
+    }
+
+    /// The open note in `place`.
+    pub(crate) fn note(&mut self, ui: &mut Ui, place: Rect, places: Places) {
+        let count = self.library.note().map_or(0, Note::count);
+        let is_split = ui.max_rect().width() >= metrics::NOTE_SPLITS;
+        let note = &mut self.window.note;
+        note.is_split = is_split && count > 0;
+        let shows = |side: Side| count > 0 && (is_split || note.shows == side);
+        let (shows_pages, shows_text) = (shows(Side::Pages), shows(Side::Text));
+
+        if shows_pages {
+            self.zoom_keys(ui.ctx());
+        }
+        let bar = place.with_max_y(place.top() + metrics::TOP_BAR);
+        self.note_bar(ui, bar, places);
+        self.under(ui, bar);
+        let body = self.note_line(ui, place.with_min_y(bar.bottom()));
+        self.window.note.place = Some(place);
+        self.window.note.body = Some(body);
+
+        let mut sight = None;
+        if count == 0 {
+            self.no_pages(ui, body);
+        } else {
+            let foot = body.with_min_y(body.bottom() - metrics::NOTE_FOOT);
+            let sides = body.with_max_y(foot.top());
+            sight = self.sides(ui, sides, shows_pages, shows_text);
+            self.note_foot(ui, foot);
+        }
+        let now = self.around.now_ms;
+        let asked = self.library.pages_in_view(sight, now);
+        self.commands.core.extend(asked);
+        let seen = self.library.note_text_on_screen(shows_text, now);
+        self.commands.core.extend(seen);
+    }
+
+    /// The line above the pages: what is not there yet, or not the one of now. Gives what is below it.
+    fn note_line(&mut self, ui: &mut Ui, place: Rect) -> Rect {
+        let pause = self.around.status.paused();
+        let Some(text) = self.library.note().and_then(|note| note.line(pause)) else {
+            return place;
+        };
+        let bar = place.with_max_y(place.top() + metrics::TABLE_ROW);
+        let words = bar.shrink2(vec2(metrics::SPACE_20, 0.0));
+        let colour = theme::palette(ui).muted;
+        let painter = ui.painter_at(bar);
+        let (at, line) = put(
+            ui,
+            &painter,
+            &text,
+            metrics::secondary(),
+            colour,
+            words,
+            Align2::LEFT_CENTER,
+        );
+        let id = self.root.with("line of the note");
+        let response = ui.interact(at, id, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text.as_str()));
+        if line.elided {
+            bidi::tooltip(response, &text, Start::Left);
+        }
+        self.under(ui, bar);
+        place.with_min_y(bar.bottom())
+    }
+
+    /// What stands in place of the pages.
+    fn no_pages(&mut self, ui: &mut Ui, place: Rect) {
+        let id = self.note_id();
+        let response = ui.interact(place, id, Sense::click());
+        if response.clicked() {
+            response.request_focus();
+        }
+        response.widget_info(|| WidgetInfo::labeled(Role::Group, true, "Open note"));
+        let note = self.library.note();
+        let error = note.and_then(Note::error).map(str::to_owned);
+        let text = match &error {
+            Some(error) => error.as_str(),
+            None if note.is_none_or(Note::is_opening) => "Opening the note...",
+            None => "This note has no pages.",
+        };
+        let bottom = alone(ui, place, text);
+        if error.is_some() {
+            let below = place.with_min_y((bottom + metrics::SPACE_16).min(place.bottom()));
+            let mut part = self.part(ui, "help of the note", below);
+            let button = |ui: &mut Ui| widgets::button(ui, "Try Again", Kind::Plain);
+            if part.vertical_centered(button).inner.clicked() {
+                self.act(Library::read_note_again);
+            }
+        }
+        if response.has_focus() && self.window.by_key {
+            widgets::paint_ring(ui, place.shrink(metrics::SPACE_4), metrics::RADIUS);
+        }
+    }
+
+    /// Draws one side or both. Gives which pages can be seen, and how large.
+    fn sides(&mut self, ui: &mut Ui, place: Rect, pages: bool, text: bool) -> Option<Sight> {
+        let share = note_scroll::share(self.window.columns.pages);
+        let is_split = pages && text;
+        let (left, right) = if is_split {
+            let (left, right) = place.split_left_right_at_fraction(share);
+            (left, right)
+        } else {
+            (place, place)
+        };
+        let mut open_alone = false;
+        if pages {
+            open_alone = self.side_keys(ui, Side::Pages);
+        }
+        if text {
+            self.side_keys(ui, Side::Text);
+        }
+        let hand = pages.then(|| pinched(ui, left)).flatten();
+        let mut anchor = vec2(left.width() * 0.5, 0.0);
+        let it = &mut self.window.note;
+        if let Some((factor, at)) = hand {
+            it.zoom = Some(note_scroll::by_hand(it.zoom(), factor));
+            anchor = at - left.min;
+        }
+        let views = [left.size(), right.size()];
+        if let Some(note) = self.library.note() {
+            it.lay_out(ui, note, views, text, anchor);
+        }
+        if let Some(target) = self.library.take_target() {
+            self.go_to_target(ui, target);
+        }
+        let it = &mut self.window.note;
+        if let Some(alone) = it.alone.take() {
+            it.go_to_page(alone.page);
+        }
+        if open_alone {
+            let page = it.page();
+            self.library.show_alone(page);
+            self.acted = true;
+        }
+
+        let drawn = [it.pages.at.y, it.text.at.y];
+        let mut sight = None;
+        if pages {
+            sight = self.pages_side(ui, left);
+        } else {
+            // It takes its place when it is drawn again.
+            self.window.note.pages.is_set = true;
+        }
+        if text {
+            self.text_side(ui, right);
+        } else {
+            self.window.note.text.is_set = true;
+        }
+        // After both sides, because it lies over the edges of them.
+        if is_split {
+            let line = Divider {
+                name: DIVIDER,
+                least: note_scroll::share(0.0),
+                most: note_scroll::share(WHOLE),
+                step: SHARE_STEP,
+                shown: share,
+                one: place.width(),
+                spoken: PERCENT,
+                usual: Some(HALF),
+            };
+            self.divide(ui, Column::Pages, left, &line);
+        }
+        self.window.note.follow(ui.ctx(), drawn);
+        sight
+    }
+
+    /// What a search found, near the top of the text.
+    fn go_to_target(&mut self, ui: &Ui, target: notedown_app_model::note::Target) {
+        let Some(read) = self.library.note().and_then(Note::text) else {
+            return;
+        };
+        let it = &mut self.window.note;
+        let width = text::width(it.text.view.x);
+        // Without its block it is the page.
+        let inside = target.block.and_then(|block| {
+            let blocks = text::blocks(ui, read, target.page, width).0;
+            blocks.get(block + 1).map(|block| block.top)
+        });
+        it.heights.measure(ui, read, target.page..=target.page);
+        it.lay_out_text();
+        it.go_to_text(target.page, inside.unwrap_or_default());
+        // What is in view now was only guessed so far.
+        for _ in read.pages() {
+            let seen = it.text.sheets.in_view(it.text.at.y, it.text.view.y);
+            if !it.heights.measure(ui, read, seen.into_iter().flatten()) {
+                break;
+            }
+            it.lay_out_text();
+            it.go_to_text(target.page, inside.unwrap_or_default());
+        }
+    }
+
+    /// Scrolls a side with the keys while it has the focus. Gives whether a page is to be shown alone.
+    fn side_keys(&mut self, ui: &Ui, side: Side) -> bool {
+        let ctx = ui.ctx();
+        let id = match side {
+            Side::Pages => self.note_id(),
+            Side::Text => self.text_id(),
+        };
+        if !ctx.memory(|memory| memory.has_focus(id)) || Popup::is_any_open(ctx) {
+            return false;
+        }
+        let filter = EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            ..Default::default()
+        };
+        ctx.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+        let keys = widgets::keys(ctx, &SCROLL_KEYS);
+        let it = &mut self.window.note;
+        let before = [it.pages.at.y, it.text.at.y];
+        match side {
+            Side::Pages => it.pages.keys(&keys),
+            Side::Text => it.text.keys(&keys),
+        }
+        if !keys.is_empty() {
+            it.follow(ctx, before);
+        }
+        if side == Side::Text {
+            return false;
+        }
+        if crate::library::menu_key(ctx) {
+            self.open_page_menu_by_key();
+            return false;
+        }
+        ctx.input(|input| {
+            widgets::key_goes_down(input, Key::Enter) || widgets::key_goes_down(input, Key::Space)
+        })
+    }
+
+    /// Cmd with +, - and 0. They are not for the pages while somebody types.
+    fn zoom_keys(&mut self, ctx: &Context) {
+        if ctx.text_edit_focused() || Popup::is_any_open(ctx) {
+            return;
+        }
+        let all = [
+            (Key::Plus, Zoom::In),
+            (Key::Equals, Zoom::In),
+            (Key::Minus, Zoom::Out),
+            (Key::Num0, Zoom::Actual),
+        ];
+        for (key, by) in all {
+            if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, key)) {
+                self.zoom_note(by);
+            }
+        }
+    }
+
+    fn zoom_note(&mut self, by: Zoom) {
+        let it = &mut self.window.note;
+        it.zoom = Some(note_scroll::zoomed(it.zoom(), by));
+        self.acted = true;
+    }
+
+    /// Which page it is, and in a narrow window the choice of what is shown.
+    fn note_foot(&mut self, ui: &mut Ui, foot: Rect) {
+        let it = &self.window.note;
+        let (count, is_split) = (it.pages.sheets.len(), it.is_split);
+        let text = page_name(it.page(), count);
+        let mut chosen = it.shows as usize;
+        let p = theme::palette(ui);
+        let y = foot.top() + metrics::LINE * 0.5;
+        let line = egui::Stroke::new(metrics::LINE, p.rule);
+        ui.painter().hline(foot.x_range(), y, line);
+        let inner = foot.shrink2(vec2(metrics::SPACE_20, 0.0));
+        let painter = ui.painter_at(foot);
+        let left = Align2::LEFT_CENTER;
+        let (at, _) = put(ui, &painter, &text, metrics::small(), p.muted, inner, left);
+        let id = self.root.with("page of the note");
+        let response = ui.interact(at, id, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text.as_str()));
+        if is_split {
+            return;
+        }
+        let size = vec2(widgets::segmented_width(ui, &SIDES), metrics::CONTROL);
+        let place = Align2::RIGHT_CENTER.align_size_within_rect(size, inner);
+        let mut part = self.part(ui, "sides", place);
+        part.set_clip_rect(place.expand(metrics::SPACE_6));
+        if widgets::segmented(&mut part, "Side of the note", &mut chosen, &SIDES).changed() {
+            let side = if chosen == 0 { Side::Pages } else { Side::Text };
+            let it = &mut self.window.note;
+            (it.shows, it.chosen) = (side, side);
+            self.acted = true;
+        }
+    }
+
+    /// Closes the large view. The page that it showed last is the one that the note goes to.
+    pub(crate) fn end_alone(&mut self) {
+        self.library.end_alone();
+        self.acted = true;
+        if self.window.wants != Some(Part::Search) {
+            self.window.wants = Some(Part::Note);
+        }
+    }
+}
+
+/// Puts what scrolls in `ui` at `at`. egui knows only the size that it had in the frame before, and it
+/// would pull a place that is behind that end back like a rubber band.
+fn scrolled_to(ui: &mut Ui, area: ScrollArea, at: Vec2) -> ScrollArea {
+    ui.spacing_mut().scroll.kinetic.rubber_band = false;
+    area.scroll_offset(at)
+}
+
+/// How much a pinch, or the wheel with Cmd, zooms in this frame, and where the pointer is.
+fn pinched(ui: &Ui, place: Rect) -> Option<(f32, egui::Pos2)> {
+    let (factor, at) = ui.input(|input| (input.zoom_delta(), input.pointer.hover_pos()));
+    let at = at.filter(|at| place.contains(*at))?;
+    (factor != WHOLE && !Popup::is_any_open(ui.ctx())).then_some((factor, at))
+}
+
+/// The longest side of a picture that the graphics card takes, and the size in its pixels.
+fn sight_of(ui: &Ui, pages: std::ops::RangeInclusive<usize>, size: impl Fn(f32) -> Size) -> Sight {
+    let limit = ui.input(|input| input.max_texture_side);
+    Sight {
+        pages,
+        size: size(ui.pixels_per_point()),
+        limit: u32::try_from(limit).unwrap_or(u32::MAX),
+    }
+}

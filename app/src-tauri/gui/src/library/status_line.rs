@@ -143,7 +143,7 @@ impl Frame<'_> {
     }
 
     /// What went wrong, in one line below the list and the note. It stays until somebody says OK.
-    pub(super) fn notice(&mut self, ui: &mut Ui, place: Rect) {
+    pub(crate) fn notice(&mut self, ui: &mut Ui, place: Rect) {
         let Some(text) = self.library.notice().map(str::to_owned) else {
             return;
         };

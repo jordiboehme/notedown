@@ -225,6 +225,11 @@ impl Note {
         self.stale.clone().or_else(|| is_read.then(reads))
     }
 
+    /// Why the text is not the one of now.
+    pub fn stale(&self) -> Option<&str> {
+        self.stale.as_deref()
+    }
+
     pub fn images(&self) -> &PageImages {
         &self.images
     }

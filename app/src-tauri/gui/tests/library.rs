@@ -13,6 +13,8 @@ mod files;
 mod menus;
 #[path = "library/names.rs"]
 mod names;
+#[path = "library/note.rs"]
+mod notes;
 #[path = "library/questions.rs"]
 mod questions;
 #[path = "library/search.rs"]
@@ -57,6 +59,8 @@ struct State {
     ui: LibraryUi,
     status: PanelView,
     now_ms: u64,
+    /// How much later each frame is.
+    ticks_ms: u64,
     asked: Vec<Action>,
     /// What went to the core.
     log: Vec<String>,
@@ -180,6 +184,7 @@ impl App {
             ui: LibraryUi::new(Columns::default()),
             status: status(|_| {}),
             now_ms: NOW,
+            ticks_ms: 0,
             asked: Vec::new(),
             log: Vec::new(),
             is_slow: false,
@@ -188,6 +193,7 @@ impl App {
         let shared = state.clone();
         let window = window_with_frames_of(seconds, theme, size, move |ui| {
             let state = &mut *shared.borrow_mut();
+            state.now_ms += state.ticks_ms;
             let pointer = state.pointer;
             let around = Around {
                 now_ms: state.now_ms,
@@ -251,11 +257,20 @@ impl App {
             .get_by(|node| node.role() == Role::ListBoxOption && starts(node.label(), name))
     }
 
+    /// The list of the rows. The pages of an open note are a list too.
+    fn list(&self) -> Option<Node<'_>> {
+        self.window.query_by(|node| {
+            node.role() == Role::ListBox && node.label().as_deref() != Some("Pages")
+        })
+    }
+
     fn rows(&self) -> Vec<String> {
+        let is_page = |row: &String| row.starts_with("Page ") && row.contains(" of ");
         let rows = self
             .window
             .query_all(by().role(Role::ListBoxOption))
-            .filter_map(|row| row.accesskit_node().label());
+            .filter_map(|row| row.accesskit_node().label())
+            .filter(|row| !is_page(row));
         rows.map(|row| row.replace('\u{a0}', " ")).collect()
     }
 
@@ -1039,7 +1054,7 @@ fn return_goes_into_the_note_and_escape_back_and_out() {
     let mut app = App::light(with_note());
     app.click("Garden plan");
     app.key(Key::Enter);
-    assert_eq!(app.focused(), "Open note");
+    assert_eq!(app.focused(), "Pages");
     app.key(Key::Escape);
     assert_eq!(app.focused(), "New notes");
     assert!(app.note().is_some());
@@ -1096,7 +1111,7 @@ fn cmd_f_selects_the_text_from_everywhere() {
         app.window.run();
         // The second text takes the place of the first one.
         assert_eq!(search(&app).as_deref(), Some(text));
-        app.window.get_by_role(Role::ListBox).focus();
+        app.list().unwrap().focus();
         app.window.run();
         cmd(&mut app.window, Key::F);
     }
@@ -1437,8 +1452,8 @@ fn only_what_went_wrong_is_read_out() {
 
 fn parts(app: &App) -> (bool, bool, bool) {
     let has = |role| app.window.query_by_role(role).is_some();
-    let note = app.window.query_by_role_and_label(Role::Group, "Open note");
-    (has(Role::Tree), has(Role::ListBox), note.is_some())
+    let note = app.window.query_by_role_and_label(Role::ListBox, "Pages");
+    (has(Role::Tree), app.list().is_some(), note.is_some())
 }
 
 #[test]
@@ -1512,7 +1527,7 @@ fn a_folded_list_gives_its_focus_to_the_note() {
     app.key(Key::ArrowDown);
     app.key(Key::Enter);
     assert_eq!(parts(&app), (false, false, true));
-    assert_eq!(app.focused(), "Open note");
+    assert_eq!(app.focused(), "Pages");
     // There is no list to go back to.
     app.key(Key::Escape);
     assert_eq!(app.note(), None);
@@ -1525,12 +1540,11 @@ fn wide_columns_leave_room_for_the_note() {
     let columns = Columns {
         sidebar: metrics::SIDEBAR_MAX,
         list: metrics::LIST_MAX,
+        pages: 0.5,
     };
     app.change(|state| state.ui = LibraryUi::new(columns));
-    let note = app
-        .window
-        .get_by_role_and_label(Role::Group, "Open note")
-        .rect();
+    let part = |role, name| app.window.get_by_role_and_label(role, name).rect();
+    let note = part(Role::ListBox, "Pages").union(part(Role::ScrollView, "Text of the note"));
     assert!(note.width() >= metrics::NOTE_MIN, "{note}");
     assert_eq!(app.state.borrow().ui.columns(), columns);
 }
@@ -1539,7 +1553,8 @@ fn wide_columns_leave_room_for_the_note() {
 
 #[test]
 fn a_folder_of_the_path_changes_the_list() {
-    let mut app = App::light(with_note());
+    // Wide enough for the folder beside the buttons of the note.
+    let mut app = App::new(Theme::Light, vec2(1400.0, 760.0), with_note());
     let path = app.window.get_by_role_and_label(Role::Group, "Path");
     assert_eq!(
         path.accesskit_node().value().as_deref(),
@@ -1588,14 +1603,14 @@ fn the_last_folder_of_a_path_is_cut_to_the_room_that_is_left() {
     let mut model = garden();
     model.folder("NOTE/Note", vec![dir(&folder)]);
     model.folder(&folder, vec![file(&path)]);
-    let mut app = App::new(Theme::Light, vec2(1000.0, 620.0), model);
+    let mut app = App::new(Theme::Light, vec2(1099.0, 620.0), model);
     app.change(|state| state.model.act(|library| library.open_note(&path, None)));
     let name = by().role(Role::Heading).label("Ideas");
     let name = app.window.get(name).rect();
     let cut = app.window.get_by_role_and_label(Role::Button, long).rect();
     assert!(cut.width() >= metrics::PATH_PART_MIN, "{cut}");
     assert!(cut.right() < name.left(), "{cut} {name}");
-    let end = app.window.get_by_label("Close").rect().left();
+    let end = app.window.get_by_label("Zoom Out").rect().left();
     assert!(name.right() <= end - metrics::SPACE_12, "{name}");
     assert!(name.right() >= end - metrics::SPACE_24, "{name}");
     assert_eq!(app.painted(long).len(), 1);
@@ -1800,7 +1815,7 @@ fn a_press_of_voiceover_on_a_row_opens_the_note() {
 fn tab_goes_through_the_window_and_comes_back() {
     let mut app = App::light(with_note());
     let mut seen = Vec::new();
-    for _ in 0..25 {
+    for _ in 0..30 {
         app.key(Key::Tab);
         let now = app.focused();
         if seen.contains(&now) {
@@ -1818,9 +1833,11 @@ fn tab_goes_through_the_window_and_comes_back() {
         "Sort",
         "Mark All as Seen",
         "New notes",
-        "Open note",
-        "Note",
-        "Home",
+        "Pages",
+        "Text of the note",
+        "Divider between pages and text",
+        "Zoom In",
+        "Save Markdown...",
         "Close",
         "Search",
         "Width of the sidebar",
@@ -1829,7 +1846,7 @@ fn tab_goes_through_the_window_and_comes_back() {
         assert!(seen.iter().any(|seen| seen == name), "{name}: {seen:?}");
     }
     // Rows and folders are no stops.
-    assert_eq!(seen.len(), 16, "{seen:?}");
+    assert_eq!(seen.len(), 18, "{seen:?}");
     assert!(name_clashes(&app.window.ctx).is_empty());
 }
 

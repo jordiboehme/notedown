@@ -43,7 +43,14 @@ impl Frame<'_> {
             self.path(ui, words, &path, metrics::title());
         } else {
             let title = self.library.list().title;
-            heading(ui, words, &title, metrics::title(), self.root.with("title"));
+            heading(
+                ui,
+                words,
+                &title,
+                metrics::title(),
+                self.root.with("title"),
+                &title,
+            );
         }
         self.search_field(ui, field);
         self.under(ui, bar);
@@ -129,6 +136,7 @@ impl Frame<'_> {
             &view.title,
             metrics::title(),
             self.root.with("list title"),
+            &view.title,
         );
         let mut below = place.with_min_y(buttons.bottom());
         if self.is_searching() {
@@ -140,7 +148,7 @@ impl Frame<'_> {
     }
 
     /// The bar of the open note.
-    pub(super) fn note_bar(&mut self, ui: &mut Ui, bar: Rect, places: Places) {
+    pub(crate) fn note_bar(&mut self, ui: &mut Ui, bar: Rect, places: Places) {
         let mut left = bar.left() + metrics::SPACE_20;
         let is_first = places.sidebar.is_none() && places.list.is_none();
         if is_first || self.window.unfolded {
@@ -160,9 +168,18 @@ impl Frame<'_> {
             ),
             pos2(search.left() - metrics::SPACE_8, search.bottom()),
         );
-        let words = Rect::from_x_y_ranges(left..=close.left() - metrics::SPACE_12, bar.y_range());
-        let path = self.library.place().path();
+        let mut path = self.library.place().path();
+        if let (Some(last), Some(title)) = (path.parts.last_mut(), self.library.note_title()) {
+            last.label = title;
+        }
+        let title = path.parts.last().map_or("", |part| part.label.as_str());
+        let title = widgets::width_of(ui, title, metrics::body_strong());
+        let right = close.left() - metrics::SPACE_8;
+        let head = self.note_head(ui, left, right, title);
+        let buttons = bar.with_max_x(right).with_min_x(right - head.width(ui));
+        let words = Rect::from_x_y_ranges(left..=buttons.left() - metrics::SPACE_12, bar.y_range());
         self.path(ui, words, &path, metrics::body_strong());
+        self.note_buttons(ui, buttons, &head);
         let mut part = self.part(ui, "close", close);
         if icon_button(&mut part, Icon::Close, "Close").clicked() {
             self.act(Library::close_note);
@@ -288,6 +305,8 @@ impl Frame<'_> {
             there
         };
         let is_cut = first > 0 || is_last_cut || name_width > place.width();
+        // The name needs the room more than the dots.
+        let has_dots = first > 0 && name_width + dots <= place.width();
 
         let painter = part.painter().clone();
         let mut x = place.left();
@@ -296,7 +315,7 @@ impl Frame<'_> {
             icons::paint(ui, Icon::ChevronRight, at, metrics::ICON_SMALL, p.muted);
         };
         let left = Align2::LEFT_CENTER;
-        if first > 0 {
+        if has_dots {
             let at = place.with_min_x(x).with_max_x(x + dots);
             put(&part, &painter, DOTS, font.clone(), p.muted, at, left);
             chevron(&part, x + dots - between);
@@ -337,6 +356,7 @@ impl Frame<'_> {
             &name.label,
             last,
             self.root.with("title"),
+            &path.full,
         );
         if is_cut {
             tooltip(whole, &path.full, Start::Left);
@@ -390,13 +410,15 @@ fn at_right<R>(ui: &mut Ui, draw: impl FnOnce(&mut Ui) -> R) -> R {
     draw(&mut ui.new_child(builder))
 }
 
-/// The name of the list or of the note.
-fn heading(ui: &mut Ui, place: Rect, text: &str, font: FontId, id: Id) {
+/// The name of the list or of the note. `cut` is what shows as a whole when the name has no room.
+fn heading(ui: &mut Ui, place: Rect, text: &str, font: FontId, id: Id, cut: &str) {
     let painter = ui.painter_at(place);
     let colour = theme::palette(ui).ink;
     let left = Align2::LEFT_CENTER;
     let (at, line) = put(ui, &painter, text, font, colour, place, left);
     let response = ui.interact(at, id, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
-    widgets::whole_text(response, &line, text);
+    if line.elided {
+        tooltip(response, cut, Start::Left);
+    }
 }

@@ -1,8 +1,10 @@
 //! What belongs only to the drawing of the window, and lives from frame to frame.
 
 use egui::{Context, Id, Rect};
+use notedown_app_model::note_scroll::HALF;
 
 use super::{drop, file_menu, jobs_line, list, sidebar};
+use crate::note::NoteUi;
 use crate::{metrics, widgets};
 
 /// How wide the user made the columns, to be saved with the window.
@@ -10,6 +12,8 @@ use crate::{metrics, widgets};
 pub struct Columns {
     pub sidebar: f32,
     pub list: f32,
+    /// The share of the open note that its pages have beside the text.
+    pub pages: f32,
 }
 
 impl Default for Columns {
@@ -17,23 +21,24 @@ impl Default for Columns {
         Self {
             sidebar: metrics::SIDEBAR_W,
             list: metrics::LIST_W,
+            pages: HALF,
         }
     }
 }
 
 /// What belongs only to the drawing. Make a new one for each window that opens.
 pub struct LibraryUi {
-    pub(super) columns: Columns,
+    pub(crate) columns: Columns,
     /// No frame was drawn yet.
     pub(super) opening: bool,
     /// The folded columns were brought back beside the open note.
     pub(super) unfolded: bool,
     /// The last thing used was the keyboard, so the ring of the focus shows in the list and the tree.
-    pub(super) by_key: bool,
+    pub(crate) by_key: bool,
     /// Whether the window was in front in the last frame.
     pub(super) in_front: bool,
     /// Where the focus goes as soon as that part is drawn.
-    pub(super) wants: Option<Part>,
+    pub(crate) wants: Option<Part>,
     pub(super) search_id: Option<Id>,
     /// See [`Library::accounts_left`].
     pub(super) accounts_left: u64,
@@ -42,6 +47,7 @@ pub struct LibraryUi {
     pub(super) list: list::ListUi,
     pub(super) tree: sidebar::TreeUi,
     pub(super) menu: file_menu::MenuUi,
+    pub(crate) note: NoteUi,
     pub(super) drop: drop::DropUi,
     pub(super) jobs: jobs_line::JobsUi,
     /// The field of the name that is typed.
@@ -70,7 +76,7 @@ impl std::fmt::Debug for LibraryUi {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Part {
+pub(crate) enum Part {
     List,
     Tree,
     Note,
@@ -78,9 +84,11 @@ pub(super) enum Part {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Column {
+pub(crate) enum Column {
     Sidebar,
     List,
+    /// The pages of the open note, beside their text.
+    Pages,
 }
 
 impl LibraryUi {
@@ -98,6 +106,7 @@ impl LibraryUi {
             list: list::ListUi::default(),
             tree: sidebar::TreeUi::default(),
             menu: file_menu::MenuUi::default(),
+            note: NoteUi::default(),
             drop: drop::DropUi::default(),
             jobs: jobs_line::JobsUi::default(),
             name_id: None,
@@ -122,6 +131,7 @@ impl LibraryUi {
         self.list.leave_account();
         self.tree.leave_account();
         self.menu.leave_account();
+        self.note.leave_account();
         self.drop.leave_account();
     }
 }
@@ -140,5 +150,14 @@ mod tests {
         ui.leave_account(&Context::default());
         let now = format!("{:?}", (&ui.list.clicked, &ui.tree.at));
         assert_eq!(now, as_new);
+    }
+
+    #[test]
+    fn a_note_is_not_known_after_its_account() {
+        let mut ui = LibraryUi::new(Columns::default());
+        ui.note.show_as_open();
+        assert!(ui.note.knows_a_note());
+        ui.leave_account(&Context::default());
+        assert!(!ui.note.knows_a_note());
     }
 }

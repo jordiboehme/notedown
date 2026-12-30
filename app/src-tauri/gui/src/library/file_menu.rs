@@ -67,7 +67,7 @@ fn keys_for(action: Do, of: &Of) -> Option<&'static str> {
 }
 
 /// Whether a key asks for the menu: Ctrl and Return as on a Mac, or Shift and F10.
-pub(super) fn menu_key(ctx: &Context) -> bool {
+pub(crate) fn menu_key(ctx: &Context) -> bool {
     ctx.input_mut(|input| {
         input.consume_key(Modifiers::CTRL, Key::Enter)
             || input.consume_key(Modifiers::SHIFT, Key::F10)

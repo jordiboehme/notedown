@@ -17,7 +17,7 @@ fn hit(title: &str, path: &str, page: usize, line: &str) -> ContentHit {
         path: path.to_owned(),
         title: title.to_owned(),
         page,
-        page_id: format!("P{page}"),
+        page_id: format!("P{}", page - 1),
         block_id: "b1".to_owned(),
         context: line.to_owned(),
     }
@@ -81,8 +81,11 @@ impl App {
 
     /// Where the switch of the scope stands.
     fn scope(&self) -> Rect {
-        let parts = self.window.query_all(by().role(Role::RadioButton));
-        let parts = parts.map(|part| part.rect());
+        let options = ["This list", "Everywhere"].map(|label| {
+            let options = by().role(Role::RadioButton);
+            self.window.query(options.label(label))
+        });
+        let parts = options.into_iter().flatten().map(|part| part.rect());
         parts.reduce(Rect::union).expect("the scope")
     }
 
@@ -293,7 +296,7 @@ fn escape_ends_the_note_and_then_the_search() {
     app.search("plan");
     app.click("Workshop ideas");
     app.key(Key::Enter);
-    assert_eq!(app.focused(), "Open note");
+    assert_eq!(app.focused(), "Pages");
     app.key(Key::Escape);
     assert_eq!(app.focused(), "Search results");
     app.key(Key::Escape);
@@ -310,11 +313,19 @@ fn tab_goes_from_the_field_over_the_scope_and_the_results_to_the_note() {
         let mut app = App::light(if note { planned_with_note() } else { planned() });
         app.search("plan");
         let mut seen = vec![app.focused()];
-        for _ in 0..if note { 3 } else { 2 } {
+        for _ in 0..if note { 6 } else { 2 } {
             app.key(Key::Tab);
             seen.push(app.focused());
         }
-        let order = ["Search", "Everywhere", "Search results", "Open note"];
+        let order = [
+            "Search",
+            "Everywhere",
+            "Search results",
+            "Zoom In",
+            "Save Markdown...",
+            "Close",
+            "Pages",
+        ];
         assert_eq!(seen, order[..seen.len()]);
         assert!(name_clashes(&app.window.ctx).is_empty());
     }
@@ -350,7 +361,7 @@ fn the_results_are_there_beside_a_note_in_the_smallest_window() {
     assert_eq!(parts(&app), (false, true, true));
     assert_eq!(app.focused(), "Search");
     let group = app.scope();
-    let list = app.window.get_by_role(Role::ListBox).rect();
+    let list = app.list().unwrap().rect();
     assert!(
         group.left() >= list.left() && group.right() <= list.right(),
         "{group} {list}"
@@ -441,7 +452,7 @@ fn error_in(model: Model) {
         button.y_range().contains(error.center().y),
         "{button} {error}"
     );
-    let list = app.window.get_by_role(Role::ListBox).rect();
+    let list = app.list().unwrap().rect();
     assert!(list.contains_rect(error) && list.contains_rect(button));
     // VoiceOver reads it out by itself.
     let is_read =
@@ -516,7 +527,7 @@ fn it_waits_with_one_frame_and_rests_after_it() {
     app.window.run();
     app.type_text("plan");
     // The cursor of the field blinks, so the list takes the focus.
-    app.window.get_by_role(Role::ListBox).focus();
+    app.list().unwrap().focus();
     app.window.run();
     assert_eq!(delay(&app).as_millis(), u128::from(WAIT_MS));
     app.wait();
@@ -524,7 +535,7 @@ fn it_waits_with_one_frame_and_rests_after_it() {
     assert_eq!(delay(&app), std::time::Duration::MAX);
     // Hidden before the wait is over.
     app.type_text("plans");
-    app.window.get_by_role(Role::ListBox).focus();
+    app.list().unwrap().focus();
     app.change(|state| state.model.act(|library| library.visible(false, NOW)));
     app.window.run();
     assert_eq!(delay(&app), std::time::Duration::MAX);

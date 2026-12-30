@@ -1511,3 +1511,59 @@ fn a_dropped_page_stops_its_run() {
         data_url(&png_of(5, BYTES))
     );
 }
+
+/// The library renamed the note on the server, and the pipeline did not write it again yet.
+#[test]
+fn a_renamed_note_has_its_text_from_where_the_store_has_it() {
+    let s = setup(vec![(look(NEW), entry()), (look(NEW), entry())]);
+    let md5 = md5_hex(BYTES);
+    let one = page("P1", 0, "done", vec![block("b1", "x")]);
+    s.store(&stored(&md5, vec![one]));
+    let view = s.review.open_as(NEW, Some(NOTE)).unwrap();
+    assert_eq!((view.path.as_str(), view.title.as_str()), (NEW, "New"));
+    assert_eq!(rows(&view), [("P1", PageState::Done, "x", false)]);
+    assert!(view.key.is_some() && !view.catching_up);
+    assert!(
+        s.calls().is_empty(),
+        "the file is not read: {:?}",
+        s.calls()
+    );
+    // Its pages count at the new path. The review at the old one is another one.
+    s.review.close(NOTE);
+    assert_eq!(s.review.page_image(NEW, 1).unwrap_err(), NO_SUCH_PAGE);
+    s.review.close(NEW);
+    assert_eq!(s.downloads(), 0);
+}
+
+/// Another note was at this path when the pipeline read it.
+#[test]
+fn the_text_of_another_note_at_the_same_path_is_not_taken() {
+    let s = setup(vec![
+        (look(NOTE), entry()),
+        (FILE.to_owned(), bytes_of(BYTES)),
+    ]);
+    let one = page("P1", 0, "done", vec![block("b1", "x")]);
+    s.store(&stored(&md5_hex(BYTES), vec![one]));
+    s.info(&[("P1", false)]);
+    let view = s.review.open_as(NOTE, None).unwrap();
+    assert_eq!(rows(&view), [("P1", PageState::Pending, "", false)]);
+    assert_eq!(view.key, None);
+}
+
+/// A failed assertion or a log line must not have the text of a note.
+#[test]
+fn debug_has_no_handwriting() {
+    let s = setup(vec![(look(NOTE), entry())]);
+    let one = page("P1", 0, "done", vec![block("b1", "Dear diary")]);
+    s.store(&stored(&md5_hex(BYTES), vec![one]));
+    let view = s.review.open(NOTE).unwrap();
+    assert_eq!(view.pages[0].markdown, "Dear diary");
+    for text in [
+        format!("{view:?}"),
+        format!("{:?}", view.pages),
+        format!("{:?}", view.pages[0].blocks),
+    ] {
+        assert!(!text.contains("diary"), "it has the text");
+        assert!(!text.is_empty());
+    }
+}

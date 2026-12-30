@@ -117,7 +117,7 @@ const LINES_KEPT: usize = 16;
 const CHUNK: usize = 64 * 1024;
 
 /// One page of a note as the review shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageView {
     /// 0-based, as `note_page_image` takes it.
@@ -133,7 +133,7 @@ pub struct PageView {
 }
 
 /// One block of a page: its id in the store and its text (without trailing white space).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockView {
     pub id: String,
@@ -152,7 +152,7 @@ pub enum PageState {
 }
 
 /// A page image as a `data:image/png;base64,...` URL.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DataUrl(String);
 
 impl DataUrl {
@@ -180,8 +180,29 @@ impl PartialEq<String> for DataUrl {
     }
 }
 
+/// Without the text, the id and the image of a page: none of them may get into a log, also not with an
+/// error.
+macro_rules! private {
+    ($($name:ident($($shown:ident),*)),*) => {$(
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($name))
+                    $(.field(stringify!($shown), &self.$shown))*
+                    .finish_non_exhaustive()
+            }
+        }
+    )*};
+}
+
+private!(
+    PageView(index, state, landscape),
+    BlockView(),
+    DataUrl(),
+    NoteView(catching_up, pages)
+);
+
 /// A note as the review shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteView {
     /// The key of the note in the pipeline's store; none when the store does not know it.
@@ -670,6 +691,12 @@ impl Review {
     /// Blocking: it scans the store, asks the server for the entry and may download the note
     /// and count its pages.
     pub fn open(&self, path: &str) -> Result<NoteView, String> {
+        self.open_as(path, Some(path))
+    }
+
+    /// The same for a note whose text the store has at another path: after a rename the pipeline writes
+    /// it anew only with the next sync. Without `stored` the store has another note there.
+    pub fn open_as(&self, path: &str, stored: Option<&str>) -> Result<NoteView, String> {
         let inner = &self.inner;
         let mark = {
             let table = lock(&inner.table);
@@ -678,7 +705,8 @@ impl Review {
             }
             table.marks(path)
         };
-        let stored: Option<StoredNote> = match inner.notes.store_file(path) {
+        let is_renamed = stored != Some(path);
+        let stored: Option<StoredNote> = match stored.and_then(|at| inner.notes.store_file(at)) {
             None => None,
             Some(file) => match File::open(&file) {
                 Ok(f) => Some(
@@ -688,6 +716,13 @@ impl Review {
                 Err(_) => return Err(NOT_READ.to_owned()),
             },
         };
+        let stored = stored.map(|mut note| {
+            if is_renamed {
+                note.title = title_of(path);
+                path.clone_into(&mut note.path);
+            }
+            note
+        });
         let entry = match inner.library.entry_at(path) {
             Ok(entry) if entry.kind == EntryKind::File => entry,
             Ok(_) | Err(LibraryError::Rest(RestError::NotFound)) => {

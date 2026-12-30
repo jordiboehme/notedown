@@ -379,6 +379,18 @@ impl Rows {
         }
     }
 
+    /// The id that the server has for this row. `None` when the row is of the lists on this Mac.
+    pub(crate) fn server_id(&self, index: usize) -> Option<u64> {
+        match &self.source {
+            Source::Found(found) => found.name(index)?.entry,
+            _ => self.entry(index).map(|entry| entry.id),
+        }
+    }
+
+    pub(crate) fn index_of_server_id(&self, id: u64) -> Option<usize> {
+        (0..self.len()).find(|index| self.server_id(*index) == Some(id))
+    }
+
     /// The binding of the library that listed these rows. `None` for rows that are not of a folder.
     pub(crate) fn generation(&self) -> Option<u64> {
         match &self.source {
@@ -397,11 +409,7 @@ impl Rows {
 
     /// Whether the path of the row is the one of the server, and not the one of the lists.
     pub fn is_from_server(&self, index: usize) -> bool {
-        match &self.source {
-            Source::Folder(_) => true,
-            Source::Found(found) => found.name(index).is_some_and(|name| name.from_server),
-            _ => false,
-        }
+        self.server_id(index).is_some()
     }
 
     pub fn picked(&self) -> Option<usize> {

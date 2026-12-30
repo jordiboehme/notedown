@@ -14,7 +14,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::Arc;
 
-use notedown_app_core::library::{Found as FoundFiles, LibraryError, Plain};
+use notedown_app_core::library::{Entry, Found as FoundFiles, LibraryError, Plain};
 use notedown_app_core::search::{ContentHit, MIN_CHARS, NOT_SEARCHED, wants_text};
 
 use crate::command::{Command, FindAsk, Run, TextAsk};
@@ -97,6 +97,8 @@ pub struct SearchView<'a> {
 struct FoundFile {
     /// The path when it was found. The row keeps it when the file is renamed.
     id: String,
+    /// The id of the server.
+    entry: u64,
     path: String,
     folder: String,
 }
@@ -125,8 +127,9 @@ pub(crate) struct FoundName<'a> {
     pub id: &'a str,
     pub path: &'a str,
     pub folder: &'a str,
-    /// The path is the one of the server, and not the one of the lists.
-    pub from_server: bool,
+    /// The id of the server, when it is the one that found it. Then the path is of the server too, and
+    /// not of the lists.
+    pub entry: Option<u64>,
 }
 
 impl Names {
@@ -145,7 +148,7 @@ impl Names {
                     id: &file.id,
                     path: &file.path,
                     folder: &file.folder,
-                    from_server: true,
+                    entry: Some(file.entry),
                 }
             }
             Self::List { read, which } => {
@@ -154,7 +157,7 @@ impl Names {
                     id: &note.summary().key,
                     path: &note.summary().path,
                     folder: note.folder(),
-                    from_server: false,
+                    entry: None,
                 }
             }
         })
@@ -194,17 +197,14 @@ pub struct NamesRead {
 
 impl NamesRead {
     pub fn new(found: FoundFiles) -> Self {
-        let name = |path: String| FoundFile {
-            id: path.clone(),
-            folder: folder_label(&path),
-            path,
+        let name = |entry: Entry| FoundFile {
+            id: entry.path.clone(),
+            entry: entry.id,
+            folder: folder_label(&entry.path),
+            path: entry.path,
         };
         Self {
-            names: found
-                .entries
-                .into_iter()
-                .map(|entry| name(entry.path))
-                .collect(),
+            names: found.entries.into_iter().map(name).collect(),
             more: found.more,
         }
     }

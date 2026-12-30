@@ -7,7 +7,7 @@ use common::office::{change, deleted, done, failed, into, item};
 use common::search::{search, window as searching};
 use common::window::{ACCOUNT, Window, folder};
 use common::{dir, file};
-use notedown_app_core::library::{JobState, LibraryState};
+use notedown_app_core::library::{JobState, LibraryState, Which};
 use notedown_app_model::actions::{Action, Item, MenuItem};
 use notedown_app_model::file_command::CHANGED;
 use notedown_app_model::library::{Library, NameAt, Named, News};
@@ -115,10 +115,58 @@ fn an_action_takes_the_picked_hit_and_not_the_row_behind_it() {
     let item = delete(&w).unwrap();
     assert_eq!(
         (item.path.as_str(), item.kind, item.id),
-        ("INBOX/plan.pdf", RowKind::File, None)
+        (
+            "INBOX/plan.pdf",
+            RowKind::File,
+            Some(file("INBOX/plan.pdf").id)
+        )
     );
     w.act(|l| l.end_search());
     assert_eq!(delete(&w).unwrap().path, "NOTE/Note/Work/Plan.note");
+}
+
+/// The server says the id of what it finds by name, so nothing else can be taken for it.
+#[test]
+fn a_hit_by_its_name_goes_by_its_id() {
+    let mut w = searching();
+    let mut plan = file("INBOX/plan.pdf");
+    plan.id = 71;
+    w.folder("INBOX", vec![plan, file("INBOX/b.note")]);
+    search(&mut w, "plan");
+    hit_menu(&mut w, "INBOX/plan.pdf");
+    let item = w.library.row_menu().unwrap().item.unwrap();
+    assert!(matches!(item.which(), Which::Id(71)));
+    for action in [Action::Rename, Action::Delete, Action::Download] {
+        assert_eq!(w.library.item_for(action).unwrap().id, Some(71));
+    }
+    // Its name is typed in its row, also from the menu, when another one is picked by then.
+    hit_menu(&mut w, "INBOX/b.note");
+    w.act(|l| l.begin_rename_of(&item));
+    assert_eq!(w.picked(), Some("plan.pdf"));
+    assert_eq!(w.name_at(), Some(NameAt::Row("INBOX/plan.pdf".to_owned())));
+    w.types("new.pdf");
+    let Some(Named::Rename { item, .. }) = w.ends(End::Return) else {
+        panic!()
+    };
+    assert!(matches!(item.which(), Which::Id(71)));
+    // Another file has the path now.
+    let mut b = file("INBOX/plan.pdf");
+    b.id = 72;
+    w.folder("INBOX", vec![b]);
+    w.relist(false);
+    search(&mut w, "pla");
+    assert_eq!(
+        w.library.item_for(Action::Delete).and_then(|now| now.id),
+        None
+    );
+    w.act(|l| l.begin_rename_of(&item));
+    assert_eq!(w.name_at(), None);
+    let gone = Some("This file is not there anymore.");
+    assert_eq!(w.library.notice(), gone);
+    // One by its text has none.
+    w.library.dismiss_notice();
+    hit_menu(&mut w, "NOTE/Note/List.note");
+    assert_eq!(w.library.item_for(Action::Delete).unwrap().id, None);
 }
 
 #[test]

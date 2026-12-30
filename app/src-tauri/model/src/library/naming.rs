@@ -100,7 +100,7 @@ impl Library {
         let rows = self.rows();
         let entry = rows.entry(row);
         Some(Item {
-            id: entry.map(|entry| entry.id),
+            id: rows.server_id(row),
             path: rows.path(row)?.to_owned(),
             kind: rows.kind(row)?,
             writable: entry.is_none_or(|entry| entry.writable),
@@ -302,7 +302,7 @@ impl Library {
 
     fn row_of(&self, item: &Item) -> Option<usize> {
         match item.id {
-            Some(id) => self.rows().index_of(&RowId::Entry(id)),
+            Some(id) => self.rows().index_of_server_id(id),
             None => self.rows().index_of_path(&item.path),
         }
     }

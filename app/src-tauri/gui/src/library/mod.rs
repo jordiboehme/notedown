@@ -345,9 +345,11 @@ impl Frame<'_> {
         }
         self.window.in_front = in_front;
         ui.input(|input| {
-            if input.pointer.any_pressed() {
+            if input.pointer.primary_pressed() {
                 // The row below it says it again with its item.
                 self.window.drop.drag.press(None, Default::default(), true);
+            }
+            if input.pointer.any_pressed() {
                 self.window.by_key = false;
                 self.window.pressed_ms = self.around.now_ms;
             } else if input.events.iter().any(is_key) {

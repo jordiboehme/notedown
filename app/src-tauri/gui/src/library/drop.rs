@@ -64,12 +64,16 @@ pub(super) struct DropUi {
     pub(super) drag: Drag,
     /// For files. The drag has its own.
     hover: Hover,
+    /// The folder below files in the last frame, `None` when they were not there. The inner `None` is a
+    /// place that is no folder.
+    below: Option<Option<FolderAt>>,
 }
 
 impl DropUi {
     pub(super) fn leave_account(&mut self) {
         self.drag.stop();
         self.hover = Hover::default();
+        self.below = None;
     }
 }
 
@@ -132,9 +136,10 @@ impl Pointed {
         }
     }
 
-    pub(super) fn tree(&mut self, row: &TreeRow, place: Rect, view: Rect) {
-        let place = place.intersect(view);
-        if self.is_in(place) {
+    /// A folder of the tree. It is the place down to `end`, where the next one begins.
+    pub(super) fn tree(&mut self, row: &TreeRow, place: Rect, end: f32, view: Rect) {
+        if self.is_in(place.with_max_y(end).intersect(view)) {
+            let place = place.intersect(view);
             let path = row.path.clone();
             let is_closed = !row.open && !row.empty;
             self.over = Some((Spot::Tree { path, is_closed }, place));
@@ -184,6 +189,10 @@ impl Frame<'_> {
         let path = folder.map(|folder| folder.path.as_str());
         if !self.pointed.dropped.is_empty() {
             let dropped = std::mem::take(&mut self.pointed.dropped);
+            // They go to what was marked. The pointer can be somewhere else by the time of this frame.
+            let below = self.window.drop.below.take();
+            let folder = below.as_ref().map_or(folder, Option::as_ref);
+            self.close_menu(ui.ctx());
             self.commands
                 .files
                 .extend(self.work.add_files(dropped, folder));
@@ -194,8 +203,10 @@ impl Frame<'_> {
         }
         if !self.pointed.are_files {
             self.window.drop.hover = Hover::default();
+            self.window.drop.below = None;
             return;
         }
+        self.window.drop.below = Some(folder.cloned());
         let now_ms = self.around.now_ms;
         let hover = &mut self.window.drop.hover;
         hover.over(path.filter(|_| is_closed), now_ms);
@@ -205,7 +216,7 @@ impl Frame<'_> {
         if file_target(path).is_ok()
             && let Some(place) = place
         {
-            widgets::paint_ring(ui, place, metrics::RADIUS);
+            mark(ui, place);
         }
     }
 
@@ -236,7 +247,7 @@ impl Frame<'_> {
             .at
             .or_else(|| ui.input(|input| input.pointer.latest_pos()));
         if at.is_none() && button == Button::Down {
-            // The pointer is outside of the window, and it can come back.
+            drag.outside();
             return true;
         }
         let folder = folder.map(|folder| folder.path.as_str());
@@ -250,7 +261,7 @@ impl Frame<'_> {
         if drag.is_on() {
             let is_target = drag.target().is_some();
             if let Some(place) = place.filter(|_| is_target) {
-                widgets::paint_ring(ui, place, metrics::RADIUS);
+                mark(ui, place);
             }
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             if let Some((name, at)) = drag.label() {
@@ -261,7 +272,9 @@ impl Frame<'_> {
             self.act(|library| library.open_in_tree(&open));
         }
         match released {
-            None | Some(Released::Click) => true,
+            // Until it ends nothing else is clicked, also not with the other button.
+            None => !self.window.drop.drag.is_on(),
+            Some(Released::Click) => true,
             Some(Released::Nothing) => false,
             Some(Released::Move { item, to }) => {
                 self.commands.files.extend(self.work.move_to(&item, &to));
@@ -321,6 +334,13 @@ impl View {
         self.pull = moves.then_some(to);
         moves
     }
+}
+
+/// Marks a folder that takes what is over it. A fill tells it from the ring of the focus.
+fn mark(ui: &Ui, place: Rect) {
+    let fill = theme::palette(ui).drop_mark();
+    ui.painter().rect_filled(place, metrics::RADIUS, fill);
+    widgets::paint_ring(ui, place, metrics::RADIUS);
 }
 
 fn point(at: Pos2) -> Point {

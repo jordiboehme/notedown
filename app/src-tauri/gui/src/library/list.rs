@@ -197,6 +197,8 @@ impl Frame<'_> {
             if ring {
                 widgets::paint_ring(ui, place.shrink(metrics::SPACE_4), metrics::RADIUS);
             }
+            // Nothing scrolls here, also not below a drag.
+            self.window.list.view = View::default();
             return;
         }
 

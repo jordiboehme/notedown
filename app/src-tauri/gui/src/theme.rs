@@ -84,6 +84,9 @@ const PRESSED: f32 = 0.24;
 /// The same for a chosen row, which is filled already.
 const HOVER_CHOSEN: f32 = 0.06;
 
+/// How strong the mark of a drop is over the row.
+const DROP: f32 = 0.12;
+
 impl Palette {
     /// The names of `DESIGN.md` with their colours.
     pub fn colours(&self) -> [(&'static str, Color32); 12] {
@@ -111,6 +114,11 @@ impl Palette {
     /// Second text on a row filled with `tint`, where `muted` has too little contrast.
     pub fn second_on_tint(&self) -> Color32 {
         self.tint.lerp_to_gamma(self.ink, SECOND)
+    }
+
+    /// What lies over a folder that takes what is dragged onto it.
+    pub fn drop_mark(&self) -> Color32 {
+        self.ink.gamma_multiply(DROP)
     }
 
     /// The edge of a control that stands on `ground`. On `side` and `tint` it is `muted`, because

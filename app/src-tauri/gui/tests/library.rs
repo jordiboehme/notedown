@@ -2,6 +2,8 @@
 //! `UPDATE_SNAPSHOTS=1` writes the pictures, and then somebody looks at them.
 
 mod common;
+#[path = "library/drops.rs"]
+mod drops;
 /// The library with a small core, the same as in the tests of the model.
 #[path = "../../model/tests/common/mod.rs"]
 mod facts;

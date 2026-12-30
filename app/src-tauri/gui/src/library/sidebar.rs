@@ -131,6 +131,7 @@ impl Frame<'_> {
             bidi::sentence(&mut below, &instead.text, metrics::secondary(), colour);
             below.add_space(metrics::SPACE_12);
             self.settings_button(&mut below, &instead);
+            self.window.tree.view = View::default();
         } else {
             self.tree(ui, tree);
         }
@@ -142,7 +143,11 @@ impl Frame<'_> {
         let items = self.library.new_menu();
         let texts: Vec<_> = items.iter().filter(|item| item.enabled).collect();
         let texts: Vec<_> = texts.into_iter().map(|item| item.text).collect();
-        if !texts.is_empty() && widgets::right_click_menu(row, "New", &texts).is_some() {
+        let is_dragging = self.window.drop.drag.is_on();
+        if !texts.is_empty()
+            && !is_dragging
+            && widgets::right_click_menu(row, "New", &texts).is_some()
+        {
             self.act(Library::mark_all_seen);
         }
     }
@@ -222,7 +227,7 @@ impl Frame<'_> {
                     pos2(origin.x + metrics::SPACE_8, origin.y + slot.top),
                     vec2(width - metrics::SPACE_16, metrics::ROW),
                 );
-                pointed.tree(row, line, place);
+                pointed.tree(row, line, origin.y + slot.bottom, place);
                 let is_named = named.as_ref() == Some(&row.path);
                 if is_named {
                     name = Some(line.with_min_x(line.left() - metrics::SPACE_8 + words_x(row)));

@@ -3,7 +3,7 @@
 //!
 //! A menu keeps what it was opened for. The list can be another one by the time an entry is chosen.
 
-use egui::{Context, Id, Key, Modifiers, Pos2, Ui};
+use egui::{Context, Id, Key, Modifiers, Popup, Pos2, Ui};
 use notedown_app_model::actions::{Action as Do, Item, Menu, MenuItem};
 use notedown_app_model::library::Library;
 use notedown_app_model::place::At;
@@ -68,7 +68,7 @@ impl Frame<'_> {
     }
 
     fn open_menu(&mut self, of: Of, at: Pos2, items: Vec<MenuItem>, mut item: Option<Item>) {
-        if items.is_empty() {
+        if items.is_empty() || self.window.drop.drag.is_on() {
             return;
         }
         if let Some(item) = &mut item {
@@ -82,6 +82,14 @@ impl Frame<'_> {
             is_new: true,
         });
         self.acted = true;
+    }
+
+    /// Closes this menu or any other one, for something that goes on without it.
+    pub(super) fn close_menu(&mut self, ctx: &Context) {
+        if Popup::is_any_open(ctx) {
+            Popup::close_all(ctx);
+            self.window.menu.0 = None;
+        }
     }
 
     /// The menu of the picked row, or of the list without one.

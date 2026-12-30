@@ -231,7 +231,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   who has a menu open. Afterwards the focus goes back. A click beside the answers does not change that. The
   answers of something new count only after 0.4 seconds, also Return and Escape, because they can be for
   what was there before.
-- The tick for all files of a drop goes with its box. A file that is tried again asks again.
+- The tick for all files of a drop goes with its box. It is for each file that asks after it, but not for one
+  that is tried again after it.
 - The question before the bin is emptied stands above its rows. Cancel has the focus, so Return never
   empties it.
 - When something cannot come back under its name, its row in the bin has a field for another name and says

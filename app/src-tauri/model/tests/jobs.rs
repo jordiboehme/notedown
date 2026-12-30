@@ -428,6 +428,8 @@ fn l62_an_answer_for_all_files_of_the_drop() {
     // Another file is there now. Nobody was asked about that one.
     assert_eq!(o.hear(asks(4, true)), NONE);
     assert_eq!(o.row(4).unwrap().tone, Tone::Question);
+    // Also not with the file whose question had the tick.
+    assert_eq!(o.hear(asks(1, true)), NONE);
 }
 
 /// Its question comes anew, and nobody has seen it with the box.
@@ -453,6 +455,76 @@ fn a_file_that_is_tried_again_asks_again() {
     assert_eq!(o.act(|w| w.retry_all(5)), ["retry 4"]);
     assert_eq!(o.hear(asks(4)), NONE);
     assert_eq!(o.act(|w| w.press(3, Skip, true)), ["skip 3", "skip 4"]);
+}
+
+/// The box was there after they were tried again, so its tick is for them too.
+#[test]
+fn a_tick_after_a_retry_is_for_the_files_that_were_tried_again() {
+    let asks = |id| clash(upload(id, JobState::Queued), true);
+    let mut o = one(upload(1, JobState::Failed));
+    for id in 2..=4 {
+        o.hear(upload(id, JobState::Failed));
+    }
+    let again = ["retry 1", "retry 2", "retry 3", "retry 4"];
+    assert_eq!(o.act(|w| w.retry_all(5)), again);
+    assert_eq!(o.hear(asks(1)), NONE);
+    assert!(o.row(1).unwrap().for_all);
+    assert_eq!(o.act(|w| w.press(1, Replace, true)), ["replace 1"]);
+    assert_eq!(o.hear(asks(2)), ["replace 2"]);
+    o.hear(upload(3, JobState::Running));
+    assert_eq!(o.hear(asks(3)), ["replace 3"]);
+    // Only the last tick counts, and only for what was not tried again after it.
+    o.hear(upload(4, JobState::Failed));
+    assert_eq!(o.press(4, Retry), ["retry 4"]);
+    assert_eq!(o.hear(asks(4)), NONE);
+}
+
+/// Each answer for all is for what asks after it, also for a file that an answer was given for before.
+#[test]
+fn a_retry_ends_a_tick_and_the_next_tick_counts_again() {
+    let asks = |id| clash(upload(id, JobState::Queued), true);
+    let mut o = one(asks(1));
+    o.hear(asks(2));
+    o.hear(asks(3));
+    let all = ["replace 1", "replace 2", "replace 3"];
+    assert_eq!(o.act(|w| w.press(1, Replace, true)), all);
+    for id in 1..=3 {
+        o.hear(upload(id, JobState::Failed));
+    }
+    let again = ["retry 1", "retry 2", "retry 3"];
+    assert_eq!(o.act(|w| w.retry_all(5)), again);
+    assert_eq!(o.hear(asks(1)), NONE);
+    assert_eq!(o.act(|w| w.press(1, Skip, true)), ["skip 1"]);
+    assert_eq!(o.hear(asks(2)), ["skip 2"]);
+    // The tick is for one more question of each file, and this one was tried again after it.
+    o.hear(upload(3, JobState::Failed));
+    assert_eq!(o.press(3, Retry), ["retry 3"]);
+    assert_eq!(o.hear(asks(3)), NONE);
+    // Another drop has its own.
+    let other = |job| Job {
+        drop_id: Some(6),
+        ..job
+    };
+    o.hear(other(upload(7, JobState::Failed)));
+    assert_eq!(o.press(7, Retry), ["retry 7"]);
+    assert_eq!(o.act(|w| w.press(3, KeepBoth, true)), ["keep both 3"]);
+    assert_eq!(o.hear(other(asks(7))), NONE);
+}
+
+/// A folder is there under the name of the file.
+#[test]
+fn what_cannot_be_replaced_asks_after_a_retry_too() {
+    let asks = |id, can| clash(upload(id, JobState::Queued), can);
+    let mut o = one(upload(1, JobState::Failed));
+    o.hear(upload(2, JobState::Failed));
+    o.hear(upload(3, JobState::Failed));
+    let again = ["retry 1", "retry 2", "retry 3"];
+    assert_eq!(o.act(|w| w.retry_all(5)), again);
+    o.hear(asks(1, true));
+    assert_eq!(o.act(|w| w.press(1, Replace, true)), ["replace 1"]);
+    assert_eq!(o.hear(asks(2, false)), NONE);
+    assert_eq!(o.row(2).unwrap().tone, Tone::Question);
+    assert_eq!(o.hear(asks(3, true)), ["replace 3"]);
 }
 
 #[test]

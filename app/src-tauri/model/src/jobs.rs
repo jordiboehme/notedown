@@ -157,10 +157,9 @@ struct Kept {
     job: Job,
     /// When this heard that it is over.
     ended_ms: Option<u64>,
-    /// Its question was answered, so another one is about another file.
-    is_answered: bool,
-    /// It was tried again. So its question comes anew, and an answer for all files of before is not for it.
-    is_again: bool,
+    /// The answer for all files of its drop is not for its next question. It was answered already, so
+    /// another question is about another file, or it was tried again after that answer.
+    asks_anew: bool,
     /// The core refused to go on with it.
     is_stuck: bool,
     /// Its item is looked for in the bin. The row stays until that is known.
@@ -383,8 +382,7 @@ impl Jobs {
         let was_asking = before.is_some_and(|kept| kept.job.state == JobState::Asking);
         let mut kept = Kept {
             ended_ms: is_over.then_some(now_ms),
-            is_answered: before.is_some_and(|kept| kept.is_answered),
-            is_again: before.is_some_and(|kept| kept.is_again),
+            asks_anew: before.is_some_and(|kept| kept.asks_anew),
             is_stuck: false,
             looks: false,
             undo: None,
@@ -392,7 +390,7 @@ impl Jobs {
             job,
         };
         let mut answer = None;
-        if kept.job.state == JobState::Asking && !kept.is_answered && !kept.is_again {
+        if kept.job.state == JobState::Asking && !kept.asks_anew {
             let for_all = kept.job.drop_id.and_then(|drop| self.answers.get(&drop));
             answer = for_all.and_then(|choice| answer_with(&mut kept, *choice));
         }
@@ -589,7 +587,7 @@ impl Jobs {
             JobAction::KeepBoth => Choice::KeepBoth,
             JobAction::Skip => Choice::Skip,
             JobAction::Retry => {
-                kept.is_again = true;
+                kept.asks_anew = true;
                 kept.goes_on();
                 return vec![Press::Retry(id)];
             }
@@ -619,10 +617,17 @@ impl Jobs {
         let mut answers: Vec<_> = answer_with(kept, choice).into_iter().collect();
         if let Some(drop) = kept.job.drop_id.filter(|_| for_all) {
             self.answers.insert(drop, choice);
-            let asking = self.jobs.values_mut().filter(|kept| {
-                kept.job.drop_id == Some(drop) && kept.job.state == JobState::Asking
-            });
-            answers.extend(asking.filter_map(|kept| answer_with(kept, choice)));
+            let others = self
+                .jobs
+                .values_mut()
+                .filter(|kept| kept.job.drop_id == Some(drop) && kept.job.id != id);
+            for kept in others {
+                // It is for all that ask from now on, whatever was before.
+                kept.asks_anew = false;
+                if kept.job.state == JobState::Asking {
+                    answers.extend(answer_with(kept, choice));
+                }
+            }
         }
         self.settle_open(false);
         answers
@@ -907,7 +912,7 @@ fn answer_with(kept: &mut Kept, choice: Choice) -> Option<Press> {
     if choice == Choice::Replace && !clash.can_replace {
         return None;
     }
-    kept.is_answered = true;
+    kept.asks_anew = true;
     kept.goes_on();
     Some(Press::Answer(kept.job.id, choice))
 }

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::{AppCore, Event};
 use crate::config::{AppConfig, Mode, NotificationChoices};
 use crate::import_job::{self, UseGuard};
+use crate::info::{self, Info, Wanted};
 use crate::library::{Entry, Found, Key, LibraryError};
 use crate::links::allowed_link;
 use crate::login::{self, Password};
@@ -404,6 +405,11 @@ impl AppCore {
     /// The file or folder at `path` as the server has it now. Blocking.
     pub fn entry_at(&self, path: &str) -> Result<Entry, String> {
         self.library.entry_at(path).map_err(|e| e.to_string())
+    }
+
+    /// What "Info" shows where the lists do not have it. Blocking.
+    pub fn info(&self, wanted: Wanted<'_>) -> Info {
+        info::read(&self.library, &self.notes, wanted)
     }
 
     /// The notes whose text holds `query`, one per note at its first block, by the bundled

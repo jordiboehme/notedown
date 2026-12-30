@@ -23,6 +23,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::config::AppConfig;
@@ -629,6 +630,11 @@ impl Library {
     /// The file or folder at `path` as the server has it now. Blocking.
     pub fn entry_at(&self, path: &str) -> Result<Entry, LibraryError> {
         self.call(|rest| rest.get_json("/entries", &[("path", path)]))
+    }
+
+    /// The JSON that the server has at `path`. Blocking.
+    pub(crate) fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, LibraryError> {
+        self.call(|rest| rest.get_json(path, &[]))
     }
 }
 

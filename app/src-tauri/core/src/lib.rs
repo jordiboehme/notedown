@@ -7,6 +7,7 @@ pub mod app;
 pub mod config;
 pub mod hand;
 pub mod import_job;
+pub mod info;
 pub mod library;
 pub mod links;
 pub mod login;

@@ -504,6 +504,17 @@ impl Notes {
         by_path(&state).remove(path).map(|n| n.summary.clone())
     }
 
+    /// The same, only for a note that is there, and only while the index is of the account of now:
+    /// until the next scan it can be of the one before.
+    pub fn live_at(&self, path: &str) -> Option<NoteSummary> {
+        let state = lock(&self.inner.state);
+        if state.place != self.place_now() {
+            return None;
+        }
+        let note = by_path(&state).remove(path).filter(|note| note.live())?;
+        Some(note.summary.clone())
+    }
+
     /// How many notes are new in the index as it is, without waiting: `None` while a scan
     /// holds the index (for the main thread, which must not wait for one).
     pub fn try_new_count(&self) -> Option<usize> {

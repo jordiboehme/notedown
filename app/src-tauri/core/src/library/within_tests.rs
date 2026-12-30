@@ -249,7 +249,8 @@ fn what_a_look_found_counts_only_at_its_path() {
         path: PATH.to_owned(),
         kind: EntryKind::File,
     };
-    let acts: [(&str, fn(&Within<'_>, &Which) -> Option<String>); 4] = [
+    type Act = fn(&Within<'_>, &Which) -> Option<String>;
+    let acts: [(&str, Act); 4] = [
         ("rename", |l, which| l.rename(which, "c.note").text),
         ("move", |l, which| l.move_to(which, "NOTE/Note/a").text),
         ("delete", |l, which| l.delete(which).0.text),

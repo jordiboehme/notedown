@@ -3817,6 +3817,18 @@ fn pipeline_search_prints_hits_as_json() {
     );
 }
 
+/// The line shows why the block was found, also when the word is far from its start.
+#[cfg(feature = "ocr")]
+#[test]
+fn pipeline_search_shows_the_word_of_a_long_line() {
+    let dir = data_with_an_account();
+    let line = format!("{}then we need a plan", "All that we want. ".repeat(20));
+    save_note(dir.path(), "F1", "Ideas", &[&line]);
+    let out = pipeline_search(dir.path(), "plan");
+    let hits: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(hits[0]["context"], "...we need a plan");
+}
+
 #[cfg(feature = "ocr")]
 #[test]
 fn pipeline_search_refuses_an_empty_query() {

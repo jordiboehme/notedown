@@ -8,10 +8,13 @@
 //! A hit is the anchor of the block plus one line of context: the first line of the block that
 //! holds a query word.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use serde::Serialize;
-use unicode_normalization::UnicodeNormalization as _;
+use unicode_normalization::{IsNormalized, UnicodeNormalization as _, is_nfc_quick};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::store::TextStore;
 use crate::{Error, Result};
@@ -19,8 +22,14 @@ use crate::{Error, Result};
 /// The number of hits when the caller gives no limit.
 pub const DEFAULT_LIMIT: usize = 20;
 
-/// The longest context line in characters; a longer line is cut and ends with `...`.
+/// The longest context line in characters. A longer line is cut.
 const CONTEXT_CHARS: usize = 200;
+
+/// What stands where a context line is cut.
+const CUT: &str = "...";
+
+/// How many words stand before the found one when the start of its line is cut.
+const WORDS_BEFORE: usize = 3;
 
 /// One block that holds every word of the query.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -32,14 +41,20 @@ pub struct Hit {
     pub note: String,
     /// The page number, from 1.
     pub page: usize,
-    /// The first line of the block that holds a query word.
+    /// The first line of the block that holds a query word, with that word in view.
     pub context: String,
 }
 
 /// The lowercase words of `text`: the runs of letters and digits. The text is composed first (NFC):
 /// a lone accent is no letter, so it would end the word.
 fn words(text: &str) -> impl Iterator<Item = String> {
-    let text: String = text.nfc().collect();
+    // Nearly all texts are composed, and looking costs less than composing.
+    let is_composed = text.is_ascii() || is_nfc_quick(text.chars()) == IsNormalized::Yes;
+    let text: Cow<'_, str> = if is_composed {
+        text.into()
+    } else {
+        text.nfc().collect()
+    };
     let words = text
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -92,7 +107,9 @@ pub fn search(store: &TextStore, slug: &str, query: &str, limit: usize) -> Resul
     Ok(hits)
 }
 
-/// The first line of `text` that holds one of `words`, trimmed and cut to [`CONTEXT_CHARS`].
+/// The first line of `text` that holds one of the words of `query`, trimmed and cut to
+/// [`CONTEXT_CHARS`]. When that would cut its first found word away, the line begins a few words
+/// before it.
 fn context(text: &str, query: &BTreeSet<String>) -> String {
     let line = text
         .lines()
@@ -100,12 +117,61 @@ fn context(text: &str, query: &BTreeSet<String>) -> String {
         .or_else(|| text.lines().next())
         .unwrap_or_default()
         .trim();
-    if line.chars().count() <= CONTEXT_CHARS {
-        line.to_string()
-    } else {
-        let cut: String = line.chars().take(CONTEXT_CHARS).collect();
-        format!("{}...", cut.trim_end())
+    let end = fitting(line);
+    if end == line.len() {
+        return line.to_string();
     }
+    let start = first_found(line, query)
+        .filter(|word| word.end > end)
+        .map_or(0, |word| start_before(line, &word));
+    let front = if start > 0 { CUT } else { "" };
+    let rest = &line[start..];
+    let end = fitting(rest);
+    let back = if end < rest.len() { CUT } else { "" };
+    format!("{front}{}{back}", rest[..end].trim_end())
+}
+
+/// How many bytes of `text` are in its first [`CONTEXT_CHARS`] characters, without a part of a sign:
+/// a letter keeps its accents.
+fn fitting(text: &str) -> usize {
+    let Some((most, _)) = text.char_indices().nth(CONTEXT_CHARS) else {
+        return text.len();
+    };
+    let ends = text
+        .grapheme_indices(true)
+        .map(|(at, sign)| at + sign.len());
+    ends.take_while(|end| *end <= most).last().unwrap_or(0)
+}
+
+/// Where the first word of `query` stands in `line`.
+fn first_found(line: &str, query: &BTreeSet<String>) -> Option<Range<usize>> {
+    let is_letter = |sign: &str| sign.nfc().any(char::is_alphanumeric);
+    let mut start = None;
+    // One more sign ends the last word.
+    let signs = line.grapheme_indices(true).chain([(line.len(), "")]);
+    for (at, sign) in signs {
+        if is_letter(sign) {
+            start.get_or_insert(at);
+        } else if let Some(start) = start.take()
+            && words(&line[start..at]).any(|word| query.contains(&word))
+        {
+            return Some(start..at);
+        }
+    }
+    None
+}
+
+/// Where a line begins that has `word` in view: up to [`WORDS_BEFORE`] words before it, as many as
+/// there is room for.
+fn start_before(line: &str, word: &Range<usize>) -> usize {
+    let before = &line[..word.start];
+    let spaces = before.char_indices().filter(|(_, c)| c.is_whitespace());
+    let starts = spaces.map(|(at, c)| at + c.len_utf8());
+    let is_word = |at: &usize| before[*at..].starts_with(|c: char| !c.is_whitespace());
+    let starts: Vec<usize> = starts.filter(is_word).collect();
+    let near = &starts[starts.len().saturating_sub(WORDS_BEFORE)..];
+    let has_room = |at: &usize| line[*at..word.end].chars().count() <= CONTEXT_CHARS;
+    near.iter().copied().find(has_room).unwrap_or(word.start)
 }
 
 #[cfg(test)]
@@ -155,5 +221,49 @@ mod tests {
         let c = context(&text, &q("word"));
         assert!(c.ends_with("..."), "{c}");
         assert!(c.chars().count() <= CONTEXT_CHARS + 3, "{c}");
+    }
+
+    /// A letter keeps its accent, and a sign of many characters stays whole or goes.
+    #[test]
+    fn a_long_line_is_cut_between_two_signs() {
+        for (sign, chars) in [("u\u{308}", 2), ("👨\u{200d}👩\u{200d}👧", 5)] {
+            for over in 1..chars {
+                let before = format!("a plan {}", "x".repeat(CONTEXT_CHARS - 7 - over));
+                let line = format!("{before}{sign} and more");
+                assert_eq!(context(&line, &q("plan")), format!("{before}..."));
+            }
+            let before = format!("a plan {}", "x".repeat(CONTEXT_CHARS - 7 - chars));
+            let line = format!("{before}{sign} and more");
+            assert_eq!(context(&line, &q("plan")), format!("{before}{sign}..."));
+        }
+    }
+
+    #[test]
+    fn a_word_far_in_a_long_line_is_in_the_context() {
+        let long = "word ".repeat(60);
+        let line = format!("  {long}then we need a plan for it ");
+        assert_eq!(context(&line, &q("plan")), "...we need a plan for it");
+        // What comes after it is cut as before.
+        let line = format!("{long}we need a Plan {long}");
+        let c = context(&line, &q("plan"));
+        assert!(c.starts_with("...we need a Plan word "), "{c}");
+        assert!(c.ends_with(" word..."), "{c}");
+        assert!(c.chars().count() <= CONTEXT_CHARS + 6, "{c}");
+        // A word at the cut counts as cut away, and one before it does not.
+        let before = "x".repeat(CONTEXT_CHARS - 5);
+        let line = format!("{before} plan and more");
+        assert_eq!(context(&line, &q("plan")), format!("{before} plan..."));
+        let line = format!("{before}x plan and more");
+        assert_eq!(context(&line, &q("plan")), "...plan and more");
+        // The first found word counts.
+        let line = format!("a plan {long} plan B");
+        assert!(context(&line, &q("plan")).starts_with("a plan word"));
+        // Both forms of an umlaut, and one word that is longer than the context.
+        let line = format!("{long}one Gemu\u{308}se");
+        let c = context(&line, &q("gem\u{fc}se"));
+        assert_eq!(c, "...word word one Gemu\u{308}se");
+        let huge = "y".repeat(300);
+        let c = context(&format!("{long}{huge}"), &q(&huge));
+        assert_eq!(c, format!("...{}...", "y".repeat(CONTEXT_CHARS)));
     }
 }

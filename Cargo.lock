@@ -2224,6 +2224,7 @@ dependencies = [
  "tokio",
  "toml",
  "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]

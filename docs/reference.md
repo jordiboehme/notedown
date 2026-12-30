@@ -357,7 +357,8 @@ as an option and the call fails. Deleted notes are left out. Each hit has:
 - `anchor`: `notedown://<account>/<key>/<pageId>#<blockId>`, the block.
 - `note`: the title of the note.
 - `page`: the page number, from 1.
-- `context`: the first line of the block that holds a word of the query, cut at 200 characters.
+- `context`: the first line of the block that holds a word of the query, cut at 200 characters. When the
+  word would be cut away, it begins up to three words before it. `...` stands where something is cut.
 
 ## Pipeline note
 

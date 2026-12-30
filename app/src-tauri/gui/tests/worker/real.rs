@@ -14,11 +14,12 @@ use std::thread::JoinHandle;
 use egui::ViewportId;
 use notedown_app_core::app::{AppCore, Event, Outside, Paths};
 use notedown_app_core::config::{self, AppConfig, Mode};
-use notedown_app_core::library::{Choice, EntryKind, Which};
+use notedown_app_core::library::{Choice, EntryKind, Job, JobState, LibraryError, Which};
 use notedown_app_core::notify::deliver::FakeDeliver;
 use notedown_app_core::supervisor::system_clock;
 use notedown_app_core::test_procs::{kill_in, tagged_sleep};
 use notedown_app_core::token::{MemoryStore, Token, TokenStore, token_key};
+use notedown_app_model::file_command::CHANGED;
 use notedown_app_model::jobs::{JobLine, Tone};
 use notedown_app_model::library::{Library, Memory};
 use notedown_app_model::place::At;
@@ -460,6 +461,63 @@ fn the_jobs_of_the_real_core_go_with_its_account() {
     assert_eq!(real.names(), ["Garden plan of bob.note"]);
 }
 
+/// The number of the binding goes on to the core with each call: in another one nothing is done.
+#[test]
+fn the_real_core_does_nothing_in_another_binding() {
+    let mut real = Real::start();
+    real.until(|library| library.sidebar().tree.is_some());
+    let core: &dyn FileCore = &*real.core;
+    let now = core.binding().generation;
+    let of = now + 1;
+    let b = Which::Id(5);
+    let key = "9/INBOX/b.pdf";
+    let jobs: [(&str, &dyn Fn() -> Job); 6] = [
+        ("new folder", &|| core.new_folder(of, "INBOX", "n")),
+        ("rename", &|| core.rename(of, &b, "c.pdf")),
+        ("move", &|| core.move_to(of, &b, "EXPORT")),
+        ("delete", &|| {
+            let (job, find) = core.delete(of, &b);
+            assert!(find.is_none());
+            job
+        }),
+        ("restore", &|| core.restore(of, key, None)),
+        ("empty", &|| core.empty_bin(of)),
+    ];
+    let quiet = |name: &str| {
+        let request = real.server.requests.try_recv();
+        assert!(request.is_err(), "{name}: {request:?}");
+    };
+    for (name, call) in jobs {
+        let job = call();
+        assert_eq!(job.state, JobState::Cancelled, "{name}");
+        assert_eq!(job.text.as_deref(), Some(CHANGED), "{name}");
+        quiet(name);
+    }
+    let path = real.dir.path().join("up.txt");
+    std::fs::write(&path, "text").unwrap();
+    // The files are there, so only the binding can be the reason.
+    let drop = core.add_files(now, vec![path.clone()]).unwrap();
+    let changed = || Some(CHANGED.to_owned());
+    let calls: [(&str, &dyn Fn() -> Option<String>); 4] = [
+        ("look up", &|| {
+            core.look_up(of, "INBOX/b.pdf", EntryKind::File).err()
+        }),
+        ("download", &|| core.download(of, &b).err()),
+        ("add files", &|| {
+            core.add_files(of, vec![path.clone()]).err()
+        }),
+        ("upload", &|| {
+            core.upload(of, drop, "INBOX", false, None).err()
+        }),
+    ];
+    for (name, call) in calls {
+        assert_eq!(call(), changed(), "{name}");
+        quiet(name);
+    }
+    assert_eq!(core.recycle(of, None), Err(LibraryError::Changed));
+    quiet("recycle");
+}
+
 /// Each call of the jobs asks the server for what its name says, with all that it was given.
 #[test]
 fn the_real_core_does_what_the_jobs_ask_for() {
@@ -500,6 +558,12 @@ fn the_real_core_does_what_the_jobs_ask_for() {
     asked(&[bin]);
     assert_eq!(core.recycle(of, Some("n1")).unwrap().items.len(), 0);
     asked(&["GET /recycle?cursor=n1"]);
+
+    let look = |path: &str, kind| core.look_up(of, path, kind).unwrap();
+    assert_eq!(look("INBOX/b.pdf", EntryKind::File), Some(5));
+    asked(&["GET /entries?path=INBOX%2Fb.pdf"]);
+    assert_eq!(look("INBOX/b.pdf", EntryKind::Folder), None);
+    asked(&["GET /entries?path=INBOX%2Fb.pdf"]);
 
     // A load that fails, once more, and given up.
     let load = core.download(of, &b).unwrap();

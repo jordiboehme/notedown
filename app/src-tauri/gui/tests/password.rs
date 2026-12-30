@@ -4,7 +4,8 @@
 //! typed, pasted, changed, taken and dropped. Overwritten memory does not have it any more.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::backtrace::Backtrace;
+use std::cell::{Cell, RefCell};
 
 use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
 use egui::{Event, FullOutput, ImeEvent, Key, Modifiers, OutputCommand, RawInput, TextEdit};
@@ -20,16 +21,38 @@ struct Watch;
 
 thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
-    static FOUND: Cell<usize> = const { Cell::new(0) };
+    /// What was given back with the password in it, and where.
+    static FOUND: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-fn holds_start(memory: &[u8]) -> bool {
+/// Where the start of the password is in `memory`, and in which form.
+fn find_start(memory: &[u8]) -> Option<(usize, &'static str)> {
     let letters: Vec<u8> = START
         .chars()
         .flat_map(|c| (c as u32).to_le_bytes())
         .collect();
-    let has = |part: &[u8]| memory.windows(part.len()).any(|window| window == part);
-    has(START.as_bytes()) || has(&letters)
+    let place = |part: &[u8]| memory.windows(part.len()).position(|window| window == part);
+    let text = place(START.as_bytes()).map(|place| (place, "text"));
+    text.or_else(|| place(&letters).map(|place| (place, "row of characters")))
+}
+
+/// Tells about a find as much as a failure on another machine needs. The bytes are those around
+/// the start of the test password: a copy goes on with the rest of it. The hash tables of egui have
+/// random keys, and about once in a million runs four bytes of them are the start by chance.
+fn describe(memory: &[u8], layout: Layout, place: usize, form: &str) -> String {
+    let around = &memory[place.saturating_sub(32)..memory.len().min(place + 64)];
+    format!(
+        "{form} at byte {place} of {layout:?}, the bytes from {}: {around:02x?}\n{}",
+        place.saturating_sub(32),
+        Backtrace::force_capture(),
+    )
+}
+
+/// Fails with everything that was found since the last call.
+#[track_caller]
+fn nothing_found(what: &str) {
+    let found = FOUND.take();
+    assert!(found.is_empty(), "{what}:\n{}", found.join("\n"));
 }
 
 // SAFETY: everything goes to the allocator of the system. The memory is only read before it is
@@ -43,8 +66,14 @@ unsafe impl GlobalAlloc for Watch {
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
         if WATCHING.try_with(|watching| watching.replace(false)) == Ok(true) {
             let bytes = unsafe { std::slice::from_raw_parts(memory, layout.size()) };
-            if holds_start(bytes) {
-                FOUND.with(|found| found.set(found.get() + 1));
+            if let Some((place, form)) = find_start(bytes) {
+                // A panic holds the lock of the backtraces while it prints its own.
+                let found = if std::thread::panicking() {
+                    form.to_owned()
+                } else {
+                    describe(bytes, layout, place, form)
+                };
+                let _ = FOUND.try_with(|all| all.borrow_mut().push(found));
             }
             WATCHING.with(|watching| watching.set(true));
         }
@@ -84,6 +113,7 @@ impl Window {
 
     /// One frame with these events, watched. Checks everything egui gives out and keeps.
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+        let sent = events.clone();
         let input = RawInput {
             events,
             ..Default::default()
@@ -97,7 +127,7 @@ impl Window {
         // Nobody draws here. This comes before the checks: egui panics when it is dropped with
         // something in it, and a second panic ends the program with all its tests.
         output.textures_delta.clear();
-        assert_eq!(FOUND.take(), 0, "given back without being overwritten");
+        nothing_found(&format!("given back in the frame with {sent:?}"));
 
         let state = TextEdit::load_state(&self.ctx, self.id);
         let kept = state.map(|state| {
@@ -114,7 +144,7 @@ impl Window {
             self.ctx.input(Clone::clone),
             self.secret,
         );
-        assert!(!holds_start(seen.as_bytes()), "{seen}");
+        assert_eq!(find_start(seen.as_bytes()), None, "{seen}");
         output
     }
 
@@ -137,7 +167,7 @@ impl Window {
         WATCHING.set(true);
         let password = self.secret.take();
         WATCHING.set(false);
-        assert_eq!(FOUND.take(), 0, "a copy was left behind");
+        nothing_found("given back when it was taken");
         assert!(self.secret.is_empty());
         password.one_line().unwrap_or_default().to_owned()
     }
@@ -149,7 +179,8 @@ fn the_watch_finds_what_was_not_overwritten() {
     drop(PASSWORD.to_owned());
     drop(PASSWORD.chars().collect::<Vec<char>>());
     WATCHING.set(false);
-    assert!(FOUND.take() >= 2);
+    let found = FOUND.take();
+    assert!(found.len() >= 2, "{found:?}");
 }
 
 #[test]
@@ -263,7 +294,7 @@ fn a_field_that_goes_away_or_is_emptied_is_overwritten() {
         WATCHING.set(true);
         empty(&mut window.secret);
         WATCHING.set(false);
-        assert_eq!(FOUND.take(), 0);
+        nothing_found("given back when it was emptied");
         assert!(window.secret.is_empty());
     }
 }

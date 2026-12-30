@@ -6,8 +6,8 @@
 //! - One thread takes the commands in their order. It runs [`Command::Shown`] itself and hands on the
 //!   others, so a command starts only after every `Shown` before it returned.
 //! - [`LISTS`] threads list folders, [`AT_ONCE`] at once for the tree and the newest first. The folder
-//!   of the list does not wait for them: see [`Folders`]. They can wait long for a server that does not answer, so the notes on this Mac
-//!   have [`STORE`] threads of their own.
+//!   of the list does not wait for them: see [`Folders`]. They can wait long for a server that does not
+//!   answer, so the notes on this Mac have [`STORE`] threads of their own.
 //! - One thread takes the events of the core in their order.
 //!
 //! Every command with an answer gets one, also when its call panics or when nobody wants it any more.

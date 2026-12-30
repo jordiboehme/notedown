@@ -58,6 +58,15 @@ pub(crate) struct Started {
     pub(crate) told: Receiver<Event>,
 }
 
+impl Started {
+    /// Waits until the first start of the children is through. It uses the server until then.
+    pub(crate) fn first_start_is_over(&self) {
+        let server = self.core.jobs.server_use();
+        let over = || self.core.processes.began() && server.hold_for_test().is_some();
+        assert!(wait_until(over), "the first start does not end");
+    }
+}
+
 impl Rig {
     pub(crate) fn new() -> Self {
         let rig = Self {

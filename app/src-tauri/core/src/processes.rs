@@ -300,6 +300,12 @@ impl Processes {
         self.ops.try_lock().is_err()
     }
 
+    /// Somebody started or stopped the children, or does it now.
+    #[cfg(test)]
+    pub(crate) fn began(&self) -> bool {
+        self.touched.load(Ordering::SeqCst)
+    }
+
     /// [`start_with`](Self::start_with) with a fixed config.
     #[cfg(test)]
     pub(crate) fn start_all(&self, config: &AppConfig) {

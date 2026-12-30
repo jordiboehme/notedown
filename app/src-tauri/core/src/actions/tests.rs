@@ -397,6 +397,7 @@ fn a_pause_polls_at_once() {
 fn a_failed_login_changes_nothing_and_does_not_name_the_password() {
     let rig = Rig::new();
     let started = rig.start(&rig.config(Mode::Remote));
+    started.first_start_is_over();
     let core = &started.core;
     let before = core.config.current();
     let why = core.log_in("me@example.org", password()).unwrap_err();
@@ -486,6 +487,7 @@ fn a_connected_pipeline_starts() {
 fn a_new_place_starts_the_children_and_the_first_on_this_mac_the_autostart() {
     let rig = Rig::new();
     let started = rig.start(&rig.config(Mode::NotSet));
+    started.first_start_is_over();
     let core = &started.core;
     let mut autostarts = 0;
     let refused = core.set_mode(Mode::Remote, None, None, || autostarts += 1);

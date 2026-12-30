@@ -286,7 +286,14 @@ fn breaks(file: &str, code: &str) -> Vec<(usize, &'static str)> {
         }
 
         if file != "fonts.rs" && file != "metrics.rs" {
-            let font = ["FontId", "FontFamily"].contains(&text(i)) && (path || text(i + 1) == "{");
+            // What a function gives back is a type, and the brace behind it begins the function.
+            let mut start = i;
+            while start > 1 && text(start - 1) == "::" {
+                start -= 2;
+            }
+            let is_given = start > 1 && text(start - 1) == ">" && text(start - 2) == "-";
+            let font = ["FontId", "FontFamily"].contains(&text(i))
+                && (path || (text(i + 1) == "{" && !is_given));
             let size = text(i) == "."
                 && text(i + 1) == "size"
                 && text(i + 2) == "("
@@ -430,6 +437,8 @@ fn the_rules_find_what_they_are_for() {
         "const R: u8 = 6;",
         "let f = FontId::proportional(12.0);",
         "let f = FontId { size, family };",
+        "let f = egui::FontId { size, family };",
+        "fn f() -> FontId { FontId { size, family } }",
         "let f = FontFamily::Monospace;",
         "RichText::new(\"a\").size(12.0);",
         "ui.add_space(7.0);",
@@ -468,6 +477,8 @@ fn the_rules_leave_other_code_alone() {
         "let x = 0xE1;",
         "let n = 1usize;",
         "fn c(c: Color32) {}",
+        "fn f() -> FontId { metrics::body() }",
+        "fn f() -> egui::FontId { metrics::body() }",
         "for i in 0..12 { page(i); }",
         "const PAGES: usize = 5;",
         "if spacing == 5 {}",

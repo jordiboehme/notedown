@@ -243,6 +243,26 @@ fn l63_a_closed_folder_opens_after_a_rest() {
     assert_eq!(drag.next_change_ms(), None);
 }
 
+/// Outside of the window there is nothing below the pointer, and nothing to wait for.
+#[test]
+fn a_drag_outside_of_the_window_waits_for_nothing() {
+    let closed = Over {
+        folder: Some("INBOX"),
+        is_closed: true,
+    };
+    let mut drag = pressed();
+    drag.frame(at(200.0, 100.0), closed, Button::Down, NOW);
+    assert!(drag.target().is_some() && drag.next_change_ms().is_some());
+    drag.outside();
+    assert_eq!((drag.target(), drag.next_change_ms()), (None, None));
+    assert_eq!(drag.take_open(NOW + 9_000), None);
+    assert!(drag.is_on());
+    // It comes back, and the rest begins anew.
+    drag.frame(at(200.0, 100.0), closed, Button::Down, NOW + 9_000);
+    let due = NOW + 9_000 + OPEN_AFTER_MS;
+    assert_eq!(drag.next_change_ms(), Some(due));
+}
+
 #[test]
 fn a_dragged_folder_does_not_open_itself() {
     let mut drag = Drag::default();

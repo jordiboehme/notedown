@@ -218,6 +218,15 @@ impl Drag {
         self.state = State::Dragged { item, at, target };
     }
 
+    /// The pointer left the window with the button down. It can come back. Until then no folder opens, so
+    /// there is nothing to wait for.
+    pub fn outside(&mut self) {
+        self.hover = Hover::default();
+        if let State::Dragged { target, .. } = &mut self.state {
+            *target = None;
+        }
+    }
+
     /// Whether a row is dragged. For [`crate::escape::On::dragging`] too.
     pub fn is_on(&self) -> bool {
         matches!(self.state, State::Dragged { .. })

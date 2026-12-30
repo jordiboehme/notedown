@@ -5,14 +5,15 @@
 //! whatever came from outside.
 
 use notedown_app_core::config::Mode;
-use notedown_app_core::notes::{NOTES_NOT_READ, ReadNew};
+use notedown_app_core::notes::ReadNew;
 use notedown_app_core::process::ChildKind;
 use notedown_app_core::status::{Attention, Connection, Status};
 use notedown_app_core::supervisor::ChildState;
 use notedown_app_core::update::UpdateState;
 
 use crate::SettingsPage;
-use crate::text::{Handwriting, count, grouped, one_line};
+use crate::paths::{folder_label, short_folder_label};
+use crate::text::{ERROR, Handwriting, NAME, count, grouped, notes_reason, one_line};
 use crate::time::{DAY, LocalTime, Said, ago, day};
 
 pub const QUIT_QUESTION: &str =
@@ -23,11 +24,8 @@ pub const NOTES_SHOWN: usize = 5;
 /// How many agents that are behind are shown.
 pub const AGENTS_SHOWN: usize = 3;
 
-/// The most characters of what comes from outside: a name that gets one line of the window, and an
-/// error that gets a few.
-const NAME: usize = 200;
+/// The most characters of the name of an agent, which comes from outside.
 const AGENT: usize = 60;
-const ERROR: usize = 400;
 
 const LOOKING: &str = "Looking at the status...";
 
@@ -104,9 +102,7 @@ impl NewNotes {
         let first = all.iter().take(NOTES_SHOWN).map(|note| {
             let text = first_lines(&note.path).map(|text| beside(&text));
             let title = one_line(&note.title, NAME);
-            let folders = folders_of(&note.path);
-            let known = folders.strip_prefix(&[HOME]).unwrap_or(&folders);
-            let mut place = one_line(&folders.join(" / "), NAME);
+            let mut place = folder_label(&note.path);
             if !place.is_empty() {
                 place += " / ";
             }
@@ -115,7 +111,7 @@ impl NewNotes {
                 key: note.key.clone(),
                 path: note.path.clone(),
                 title,
-                folder: one_line(&known.join(" / "), NAME),
+                folder: short_folder_label(&note.path),
                 place,
                 text: text.filter(|text| !text.is_empty()).map(Handwriting::new),
                 changed_ms: note.changed_ms.try_into().unwrap_or(0),
@@ -124,7 +120,7 @@ impl NewNotes {
         Self {
             first: first.collect(),
             more: all.len().saturating_sub(NOTES_SHOWN),
-            not_read: read.not_read.as_deref().map(reason_of),
+            not_read: read.not_read.as_deref().map(notes_reason),
         }
     }
 
@@ -134,19 +130,9 @@ impl NewNotes {
     #[must_use]
     pub fn read_failed(self, reason: &str) -> Self {
         Self {
-            not_read: Some(reason_of(reason)),
+            not_read: Some(notes_reason(reason)),
             ..self
         }
-    }
-}
-
-/// Why notes could not be read, never without words.
-fn reason_of(reason: &str) -> String {
-    let reason = one_line(reason, ERROR);
-    if reason.is_empty() {
-        NOTES_NOT_READ.to_owned()
-    } else {
-        reason
     }
 }
 
@@ -156,33 +142,6 @@ fn beside(text: &str) -> String {
     // More lines than letters do not fit anyway.
     let lines: Vec<_> = lines.filter(|line| !line.is_empty()).take(NAME).collect();
     one_line(&lines.join(" \u{b7} "), NAME)
-}
-
-/// The folder of all notes, as the library names it.
-const HOME: &str = "Note";
-
-/// The folders of the device as the library names them. The rest of a path keeps its names.
-const ROOTS: [(&str, &str); 6] = [
-    ("NOTE/Note", HOME),
-    ("DOCUMENT/Document", "Document"),
-    ("INBOX", "Inbox"),
-    ("EXPORT", "Export"),
-    ("SCREENSHOT", "Screenshot"),
-    ("NOTE/MyStyle", "MyStyle"),
-];
-
-/// The folders of the note at a wire path: "Note", "Work". Empty without one.
-fn folders_of(path: &str) -> Vec<&str> {
-    let Some((folder, _)) = path.rsplit_once('/') else {
-        return Vec::new();
-    };
-    let root = ROOTS.iter().find_map(|(root, name)| {
-        let rest = folder.strip_prefix(root)?;
-        (rest.is_empty() || rest.starts_with('/')).then_some((*name, rest))
-    });
-    let (name, rest) = root.unwrap_or(("", folder));
-    let parts = std::iter::once(name).chain(rest.split('/'));
-    parts.filter(|part| !part.is_empty()).collect()
 }
 
 /// Everything the window depends on.

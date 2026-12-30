@@ -6,12 +6,15 @@
 )]
 
 use notedown_app_core::config::{ExistingSetup, Mode};
-use notedown_app_core::notes::{NoteSummary, ReadNew};
+use notedown_app_core::library::{Entry as LibraryEntry, EntryKind, FolderState, Listed};
+use notedown_app_core::notes::{NoteSummary, ReadLists, ReadNew};
 use notedown_app_core::status::{
     AgentStatus, Attention, Connection, DeviceStatus, LastError, OcrStatus, PipelineStatus,
     ServerStatus, Setup, Status,
 };
 use notedown_app_core::supervisor::ChildState;
+use notedown_app_model::listings::FolderRead;
+use notedown_app_model::notes_lists::NotesRead;
 use notedown_app_model::time::LocalTime;
 
 pub const MINUTE: u64 = 60_000;
@@ -30,6 +33,15 @@ impl LocalTime for Utc {
 
     fn date(&self, ms: u64) -> String {
         format!("day {}", ms / DAY)
+    }
+
+    fn short_date(&self, ms: u64, year: bool) -> String {
+        let day = ms / DAY;
+        if year {
+            format!("{day} in {}", day / 365)
+        } else {
+            format!("the {day}th")
+        }
     }
 
     fn midnight(&self, ms: u64, days: i32) -> u64 {
@@ -213,4 +225,88 @@ pub fn note(title: &str, path: &str, changed_ms: u64) -> NoteSummary {
         pages_with_text: 2,
         changed_ms: changed_ms as i64,
     }
+}
+
+/// Names in the order of macOS, near enough for the tests: numbers by their value, without case.
+pub fn places(names: &[&str]) -> Vec<u32> {
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Part {
+        Number(u64),
+        Text(String),
+    }
+    let key = |name: &str| {
+        let mut parts: Vec<Part> = Vec::new();
+        for c in name.to_lowercase().replace('ä', "a").chars() {
+            match (c.to_digit(10), parts.last_mut()) {
+                (Some(d), Some(Part::Number(n))) => *n = *n * 10 + u64::from(d),
+                (Some(d), _) => parts.push(Part::Number(d.into())),
+                (None, Some(Part::Text(text))) => text.push(c),
+                (None, _) => parts.push(Part::Text(c.into())),
+            }
+        }
+        parts
+    };
+    let keys: Vec<_> = names.iter().map(|name| key(name)).collect();
+    let mut sorted: Vec<_> = keys.iter().collect();
+    sorted.sort();
+    let place = |key| sorted.partition_point(|other| *other < key) as u32;
+    keys.iter().map(place).collect()
+}
+
+fn entry(path: &str, kind: EntryKind) -> LibraryEntry {
+    LibraryEntry {
+        // A number that stays with the path.
+        id: path.bytes().fold(7, |id, b| {
+            id.wrapping_mul(31).wrapping_add(b.into()) % 1_000_000_007
+        }),
+        path: path.to_owned(),
+        name: path.rsplit('/').next().unwrap().to_owned(),
+        kind,
+        size: (kind == EntryKind::File).then_some(100),
+        md5: None,
+        mtime_ms: 1_000,
+        writable: true,
+    }
+}
+
+pub fn file(path: &str) -> LibraryEntry {
+    entry(path, EntryKind::File)
+}
+
+pub fn dir(path: &str) -> LibraryEntry {
+    entry(path, EntryKind::Folder)
+}
+
+/// A folder as the core answers it. It is complete without a cursor.
+pub fn listed(path: &str, entries: Vec<LibraryEntry>, next: Option<&str>, revision: u64) -> Listed {
+    Listed {
+        folder: FolderState {
+            path: path.to_owned(),
+            entries,
+            complete: next.is_none(),
+            loading: false,
+            error: None,
+        },
+        next: next.map(str::to_owned),
+        revision,
+    }
+}
+
+pub fn folder_read(
+    path: &str,
+    entries: Vec<LibraryEntry>,
+    next: Option<&str>,
+    revision: u64,
+) -> FolderRead {
+    FolderRead::new(listed(path, entries, next, revision), &places)
+}
+
+/// Both lists: `all`, newest first, and which of them are new.
+pub fn notes_read(all: &[NoteSummary], new: &[&NoteSummary]) -> NotesRead {
+    let lists = ReadLists {
+        all: all.to_vec(),
+        new: Ok(new.iter().map(|note| note.key.clone()).collect()),
+        not_read: None,
+    };
+    NotesRead::new(lists, &places)
 }

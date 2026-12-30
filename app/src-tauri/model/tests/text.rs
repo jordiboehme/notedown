@@ -1,4 +1,10 @@
-use notedown_app_model::text::{grouped, one_line};
+use notedown_app_model::text::{Handwriting, grouped, one_line};
+
+#[test]
+fn a_card_has_two_lines() {
+    let text = Handwriting::of_lines("\n one\t line \n\u{202e}\ntwo\nthree");
+    assert_eq!(text.as_str(), "one line\ntwo");
+}
 
 #[test]
 fn a_text_from_outside_is_one_line() {

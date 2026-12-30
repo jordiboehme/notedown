@@ -6,6 +6,8 @@ pub trait LocalTime {
     fn clock(&self, ms: u64) -> String;
     /// The date in the short form of the user's region.
     fn date(&self, ms: u64) -> String;
+    /// The day and the month in a short form, "3 Dec", with the year when `year` is set.
+    fn short_date(&self, ms: u64, year: bool) -> String;
     /// The start of the day that is `days` after the day of `ms`; before it with a minus.
     fn midnight(&self, ms: u64, days: i32) -> u64;
 }

@@ -5,6 +5,7 @@ use notedown_app_model::time::LocalTime;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_foundation::{
     NSCalendar, NSCalendarOptions, NSCalendarUnit, NSDate, NSDateFormatter, NSDateFormatterStyle,
+    ns_string,
 };
 
 /// The time of this Mac. It follows the settings of macOS while the app runs, and any thread can ask.
@@ -24,6 +25,20 @@ impl LocalTime for MacTime {
                 NSDateFormatterStyle::NoStyle,
             )
             .to_string()
+        })
+    }
+
+    fn short_date(&self, ms: u64, year: bool) -> String {
+        autoreleasepool(|_| {
+            let formatter = NSDateFormatter::new();
+            // The parts that show. macOS puts them in the order of the region: "3 Dec" or "Dec 3".
+            let parts = if year {
+                ns_string!("dMMMy")
+            } else {
+                ns_string!("dMMM")
+            };
+            formatter.setLocalizedDateFormatFromTemplate(parts);
+            formatter.stringFromDate(&date_of(ms)).to_string()
         })
     }
 
@@ -130,5 +145,28 @@ mod tests {
         // A time far off does not stop the app.
         MacTime.date(u64::MAX);
         MacTime.midnight(u64::MAX, 1);
+    }
+
+    #[test]
+    fn a_short_date_has_a_year_only_when_asked() {
+        let noon = MacTime.midnight(TIMES[0], 0) + 12 * HOUR;
+        let (short, long) = (
+            MacTime.short_date(noon, false),
+            MacTime.short_date(noon, true),
+        );
+        assert_ne!(short, long);
+        assert!(short.chars().any(char::is_numeric), "{short}");
+        assert!(
+            !short.contains(':') && !long.contains(':'),
+            "{short}, {long}"
+        );
+        assert!(
+            short.chars().count() < long.chars().count(),
+            "{short}, {long}"
+        );
+        // Another day has another date, and half a year is another month.
+        assert_ne!(MacTime.short_date(noon + 24 * HOUR, false), short);
+        assert_ne!(MacTime.short_date(noon - 184 * 24 * HOUR, false), short);
+        MacTime.short_date(u64::MAX, true);
     }
 }

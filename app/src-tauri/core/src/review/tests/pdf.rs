@@ -1,7 +1,7 @@
 //! Save as PDF, with the server, the fake sidecar and the folders of the review's tests.
 
 use super::*;
-use crate::library::{CHANGED as OTHER_BINDING, Which};
+use crate::library::{CHANGED as OTHER_BINDING, LibraryEvent, Which};
 use crate::review::pdf::*;
 use std::thread::JoinHandle;
 
@@ -175,14 +175,18 @@ fn an_md5_that_is_none_never_becomes_a_path() {
 
 #[test]
 fn a_broken_note_leaves_the_old_pdf() {
-    let s = ready(3);
+    let s = ready(4);
     let target = Target::with_old();
     // It cannot be read at all.
     s.flag("info", "no json");
     assert_eq!(s.save(&target).unwrap_err(), NOT_READ);
     assert!(s.pdf_calls().is_empty());
-    // One of its pages is broken. What the program says is not for the user.
+    // Its reason has the path of the cache in it.
     s.info(&[("P0", false)]);
+    s.flag("fail-info", "error: /cache/notes/x.note: bad header");
+    assert_eq!(s.save(&target).unwrap_err(), NOT_READ);
+    fs::remove_file(s.bin.path().join("fail-info")).unwrap();
+    // One of its pages is broken. What the program says is not for the user.
     s.flag("fail", "error: cannot render the PDF: /x/y.note: bad block");
     assert_eq!(s.save(&target).unwrap_err(), NO_PDF);
     s.flag("fail", "error: cannot write x: gone (os error 28)");
@@ -260,6 +264,10 @@ fn a_place_that_takes_no_file_says_why() {
 
 #[test]
 fn a_full_disk_says_so() {
+    let cache = |code| no_cache(&io::Error::from_raw_os_error(code));
+    assert_eq!(cache(libc::ENOSPC), NO_SPACE);
+    assert_eq!(cache(libc::EDQUOT), NO_SPACE);
+    assert_eq!(cache(libc::EACCES), NO_CACHE);
     let why = |code| crate::review::pdf::why_not_written(&io::Error::from_raw_os_error(code));
     assert_eq!(why(libc::ENOSPC), NO_SPACE);
     assert_eq!(why(libc::EDQUOT), NO_SPACE);
@@ -293,6 +301,229 @@ fn another_account_and_quit_end_a_save() {
     s.review.quit();
     assert_eq!(s.save(&Target::new()).unwrap_err(), QUITTING);
     assert!(s.calls().is_empty());
+}
+
+/// Quit can come while the server says what the note is.
+#[test]
+fn a_save_that_comes_after_quit_does_not_begin() {
+    let s = ready(0);
+    let target = Target::new();
+    let begin = || {
+        let place = Place::of(&target.path()).unwrap();
+        s.review.inner.begin_save(&md5_hex(BYTES), None, place)
+    };
+    drop(begin().unwrap());
+    s.review.quit();
+    assert_eq!(begin().err().as_deref(), Some(QUITTING));
+    assert_eq!(s.review.saves(), 0);
+}
+
+/// The app ends right after it: nothing of a save may stay in the folder of the user.
+#[test]
+fn quit_waits_for_the_saves_but_not_for_long() {
+    let s = ready(1);
+    let target = Target::with_old();
+    s.flag("linger", "344");
+    let saving = s.saving(&target);
+    s.wait_until("the PDF", || runs_in(s.bin.path(), "sleep 344"));
+    let start = Instant::now();
+    s.review.quit();
+    assert_eq!(s.review.saves(), 0);
+    assert!(start.elapsed() < QUIT_WAIT);
+    assert_eq!(saving.join().unwrap().unwrap_err(), QUITTING);
+    assert!(target.is_untouched() && !s.has_temp());
+    // One that hangs does not hold the app up.
+    let s = ready(0);
+    let place = Place::of(&target.path()).unwrap();
+    let _hangs = s.review.inner.begin_save(&md5_hex(BYTES), None, place);
+    let start = Instant::now();
+    s.review.quit();
+    let waited = start.elapsed();
+    assert!(waited >= QUIT_WAIT && waited < QUIT_WAIT * 4, "{waited:?}");
+}
+
+#[test]
+fn a_stop_after_the_file_has_its_place_is_no_failure() {
+    let failed = || Err(NOT_WRITTEN.to_owned());
+    assert_eq!(outcome(Ok(()), Some(QUITTING)), Ok(()));
+    assert_eq!(outcome(failed(), Some(QUITTING)), Err(QUITTING.to_owned()));
+    assert_eq!(outcome(failed(), None), failed());
+}
+
+/// After a binding that failed the library does not say that the account is another one.
+#[test]
+fn another_account_ends_a_save_also_when_nobody_says_leave() {
+    let s = ready(1);
+    let target = Target::with_old();
+    s.flag("linger", "345");
+    let saving = s.saving(&target);
+    s.wait_until("the PDF", || runs_in(s.bin.path(), "sleep 345"));
+    let mut binding = s.review.library().binding();
+    let relist = |binding: &crate::library::Binding| LibraryEvent::Relist {
+        leave: false,
+        binding: binding.clone(),
+    };
+    s.review.downgrade().heard(&relist(&binding));
+    assert!(runs_in(s.bin.path(), "sleep 345") && !saving.is_finished());
+    binding.account = Some("another".to_owned());
+    s.review.downgrade().heard(&relist(&binding));
+    s.wait_until("the end", || saving.is_finished());
+    assert_eq!(saving.join().unwrap().unwrap_err(), OTHER_BINDING);
+    assert!(target.is_untouched());
+}
+
+/// Nobody waits for the count of the pages of a large note.
+#[test]
+fn a_stop_ends_the_count_of_the_pages_too() {
+    let s = ready(1);
+    s.flag("slow-info", "346");
+    let target = Target::with_old();
+    let saving = s.saving(&target);
+    s.wait_until("the count", || runs_in(s.bin.path(), "sleep 346"));
+    let start = Instant::now();
+    s.review.downgrade().bound_for(None);
+    s.wait_until("the end", || saving.is_finished());
+    assert!(start.elapsed() < INFO_TIMEOUT / 2);
+    assert_eq!(saving.join().unwrap().unwrap_err(), OTHER_BINDING);
+    assert!(gone(s.bin.path()) && target.is_untouched());
+}
+
+/// The list is not what the user looks at.
+#[test]
+fn a_new_binding_during_the_download_says_try_again() {
+    let (arrived, downloading) = std::sync::mpsc::channel();
+    let (go, held) = std::sync::mpsc::channel();
+    let hold = Act::Hold {
+        answer: String::new(),
+        arrived,
+        go: held,
+    };
+    let s = setup(vec![(look(NOTE), entry()), (FILE.to_owned(), hold)]);
+    let target = Target::new();
+    let saving = s.saving(&target);
+    downloading.recv_timeout(WAIT).unwrap();
+    s.review.library().relogin();
+    assert_eq!(saving.join().unwrap().unwrap_err(), OTHER_BINDING);
+    let _ = go.send(());
+}
+
+#[test]
+fn two_notes_are_not_saved_to_one_file() {
+    let s = ready(5);
+    let target = Target::new();
+    s.flag("hold", "");
+    let first = s.saving(&target);
+    s.wait_until("the first PDF", || s.pdf_calls().len() == 1);
+    // The same file by other ways: in lower case, and through a link to the folder.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("link");
+    std::os::unix::fs::symlink(target.dir.path(), &link).unwrap();
+    for same in [
+        target.path(),
+        target.dir.path().join("PLAN.pdf"),
+        link.join("Plan.pdf"),
+    ] {
+        let second = s.review.save_pdf(s.of(), &which(), &same);
+        assert_eq!(second.unwrap_err(), SAME_PLACE);
+    }
+    assert_eq!(s.pdf_calls().len(), 1);
+    s.flag("release", "");
+    first.join().unwrap().unwrap();
+    assert_eq!(target.names(), ["Plan.pdf"]);
+    // Then it is free again.
+    s.save(&target).unwrap();
+}
+
+#[test]
+fn two_places_are_the_same_when_they_mean_one_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| Place::of(&dir.path().join(name)).unwrap();
+    fs::create_dir(dir.path().join("a")).unwrap();
+    fs::create_dir(dir.path().join("b")).unwrap();
+    fs::write(dir.path().join("b/Real.pdf"), OLD).unwrap();
+    std::os::unix::fs::symlink("../b/Real.pdf", dir.path().join("a/Link.pdf")).unwrap();
+    assert!(at("a/Plan.pdf") == at("b/../a/Plan.pdf"));
+    assert!(at("a/Plan.pdf") != at("b/Plan.pdf"));
+    assert!(at("a/Plan.pdf") != at("a/Plan 2.pdf"));
+    assert!(at("a/Link.pdf") == at("b/Real.pdf"));
+    // One name in the two ways to write it.
+    assert!(at("a/M\u{fc}ller.pdf") == at("a/Mu\u{308}ller.pdf"));
+}
+
+/// On the same volume it is the file of the program itself, so nothing hidden is ever in the folder of the
+/// user.
+#[test]
+fn the_pdf_moves_to_its_place_or_is_copied_to_another_volume() {
+    use std::os::unix::fs::MetadataExt;
+    type Rename = fn(&Path, &Path) -> io::Result<()>;
+    let other_volume: Rename = |_, _| Err(io::Error::from_raw_os_error(libc::EXDEV));
+    let same: Rename = |from, to| fs::rename(from, to);
+    for (rename, moves) in [(same, true), (other_volume, false)] {
+        let target = Target::with_old();
+        let cache = tempfile::tempdir().unwrap();
+        let made = cache.path().join("made.pdf");
+        fs::write(&made, pdf_of(BYTES)).unwrap();
+        let id = fs::metadata(&made).unwrap().ino();
+        put(&made, &target.path(), &Slot::default(), rename).unwrap();
+        assert_eq!(fs::read(target.path()).unwrap(), pdf_of(BYTES));
+        assert_eq!(target.names(), ["Plan.pdf"]);
+        let now = fs::metadata(target.path()).unwrap();
+        assert_eq!((now.ino() == id, made.exists()), (moves, !moves));
+    }
+    // A stop comes before it, and another fault is no reason to copy.
+    let target = Target::with_old();
+    let cache = tempfile::tempdir().unwrap();
+    let made = cache.path().join("made.pdf");
+    fs::write(&made, pdf_of(BYTES)).unwrap();
+    let full: Rename = |_, _| Err(io::Error::from_raw_os_error(libc::ENOSPC));
+    let why = put(&made, &target.path(), &Slot::default(), full).unwrap_err();
+    assert_eq!(why.raw_os_error(), Some(libc::ENOSPC));
+    let slot = Slot::default();
+    stop(&mut lock(&slot.state), QUITTING);
+    assert!(put(&made, &target.path(), &slot, same).is_err());
+    assert!(target.is_untouched());
+}
+
+/// As every other new file of the user.
+#[test]
+fn the_pdf_has_the_rights_of_a_new_file() {
+    let s = ready(1);
+    let target = Target::new();
+    s.save(&target).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+    let usual = target.dir.path().join("usual");
+    fs::write(&usual, "").unwrap();
+    assert_eq!(mode(&target.path()), mode(&usual));
+    let made = target.dir.path().join("made");
+    fs::write(&made, pdf_of(BYTES)).unwrap();
+    let other_volume = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(libc::EXDEV));
+    let copied = target.dir.path().join("copied");
+    put(&made, &copied, &Slot::default(), other_volume).unwrap();
+    assert_eq!(mode(&copied), mode(&usual));
+}
+
+/// The one behind it is what the user means.
+#[test]
+fn a_link_at_the_place_stays() {
+    let s = ready(1);
+    let real = Target::with_old();
+    let target = Target::new();
+    std::os::unix::fs::symlink(real.path(), target.path()).unwrap();
+    s.save(&target).unwrap();
+    assert!(target.path().is_symlink());
+    assert_eq!(fs::read(real.path()).unwrap(), pdf_of(BYTES));
+}
+
+#[test]
+fn each_run_has_its_own_limit() {
+    let s = ready(2);
+    s.review.page_png(NOTE, 0).unwrap();
+    s.save(&Target::new()).unwrap();
+    let limits = lock(&s.review.inner.limits).clone();
+    let of = |kind: &str| limits.iter().find(|one| one.0 == kind).map(|one| one.1);
+    assert_eq!(of("--info"), Some(INFO_TIMEOUT));
+    assert_eq!(of("--page"), Some(RENDER_TIMEOUT));
+    assert_eq!(of("--pdf"), Some(PDF_TIMEOUT));
 }
 
 /// The user leaves the note, the window or the network, and still wants the file.

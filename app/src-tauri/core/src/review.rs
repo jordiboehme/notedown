@@ -45,6 +45,8 @@
 //! (`notes/` and `pages/` together) is trimmed to [`CACHE_LIMIT`], the oldest files first (a
 //! file used is touched); files of a note that is being rendered stay.
 
+pub mod pdf;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -402,6 +404,8 @@ struct Inner {
     runs: Mutex<Runs>,
     /// Signals a free run, a new waiter or a stop.
     runs_changed: Condvar,
+    /// One PDF is made at a time. A stop ends all of them, so nobody waits here for long after it.
+    pdf_turn: Mutex<()>,
     /// Orders the requests: the newest waits least.
     next_order: AtomicU64,
 }
@@ -424,6 +428,8 @@ struct Table {
     /// The downloads and counts of note files for `open` (and for a page of a note the index
     /// does not know), by note path, with their md5. Not renders: they never get a result.
     opens: HashMap<String, Vec<(String, Arc<Slot>)>>,
+    /// The saves as a PDF. They belong to an account and not to a review.
+    saves: Vec<pdf::Save>,
     /// The cached notes whose bytes were checked in this run.
     verified: HashSet<String>,
     handles: Vec<JoinHandle<()>>,
@@ -467,10 +473,17 @@ impl Table {
         (self.closes.get(path).copied().unwrap_or(0), self.all_closes)
     }
 
-    /// A render or a download for `open` uses the note with `md5`: its cache files stay.
+    /// A render, a download for `open` or a save uses the note with `md5`: its cache files stay.
     fn uses(&self, md5: &str) -> bool {
-        self.jobs.keys().any(|(m, _)| m == md5)
-            || self.opens.values().flatten().any(|(m, _)| m == md5)
+        self.used().any(|used| used == md5)
+    }
+
+    /// The md5 of each note that is used now.
+    fn used(&self) -> impl Iterator<Item = &str> {
+        let jobs = self.jobs.keys().map(|(md5, _)| md5);
+        let opens = self.opens.values().flatten().map(|(md5, _)| md5);
+        let saves = self.saves.iter().map(|save| &save.md5);
+        jobs.chain(opens).chain(saves).map(String::as_str)
     }
 }
 
@@ -682,6 +695,7 @@ impl Review {
                 next_job: AtomicU64::new(0),
                 runs: Mutex::new(Runs::default()),
                 runs_changed: Condvar::new(),
+                pdf_turn: Mutex::new(()),
                 next_order: AtomicU64::new(0),
             }),
         }
@@ -950,6 +964,9 @@ impl Review {
             }
             for (_, slot) in table.opens.values().flatten() {
                 stop(&mut lock(&slot.state), QUITTING);
+            }
+            for save in &table.saves {
+                save.stop(QUITTING);
             }
         }
         self.inner.wake_runs();
@@ -1616,17 +1633,9 @@ impl Inner {
 
     /// Trims `notes/` and `pages/` together to the limit, the oldest files first. Only the
     /// cache's own files count: `notes/<md5>.note` and `pages/<md5>/<n>.png`. Files of a note
-    /// that is being rendered stay.
+    /// that is used stay.
     fn trim(&self) {
-        let busy: HashSet<String> = {
-            let table = lock(&self.table);
-            table
-                .jobs
-                .keys()
-                .map(|(md5, _)| md5.clone())
-                .chain(table.opens.values().flatten().map(|(md5, _)| md5.clone()))
-                .collect()
-        };
+        let busy: HashSet<String> = lock(&self.table).used().map(str::to_owned).collect();
         let mut files: Vec<(SystemTime, PathBuf, u64, String)> = Vec::new();
         let mut folders = Vec::new();
         let regular = |path: &Path| {

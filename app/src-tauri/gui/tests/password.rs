@@ -94,9 +94,10 @@ impl Window {
             self.id = password_field(ui, "Password", &mut self.secret).id;
         });
         WATCHING.set(false);
-        assert_eq!(FOUND.take(), 0, "given back without being overwritten");
-        // Nobody draws here.
+        // Nobody draws here. This comes before the checks: egui panics when it is dropped with
+        // something in it, and a second panic ends the program with all its tests.
         output.textures_delta.clear();
+        assert_eq!(FOUND.take(), 0, "given back without being overwritten");
 
         let state = TextEdit::load_state(&self.ctx, self.id);
         let kept = state.map(|state| {

@@ -30,6 +30,7 @@ pub mod place;
 pub mod rows;
 pub mod search;
 pub mod seen;
+pub mod selection;
 pub mod sort;
 pub mod text;
 pub mod time;

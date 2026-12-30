@@ -357,6 +357,30 @@ fn a_change_of_another_file_leaves_a_look_alone() {
     assert!(is_found(&name(&mut b), 5, B));
 }
 
+/// The look for a second name can come after the first name is on the server and before anybody here
+/// knows it. Then nothing is at the old path, and that is our own doing.
+#[test]
+fn a_look_that_sees_the_own_rename_loses_no_name() {
+    let mut b = field();
+    let _first = held(&mut b.o);
+    b.w.types("n.note");
+    b.w.library.end_name(End::Return);
+    b.tell();
+    b.w.act(Library::begin_rename);
+    b.tell();
+    let second = held(&mut b.o);
+    b.act(|w| w.looked_up(second, Ok(None)));
+    b.w.types("o.note");
+    b.w.library.end_name(End::Return);
+    b.tell();
+    assert_eq!(b.w.library.notice(), None);
+    b.asked();
+    b.ends(done(1, Some("INBOX/n.note")), None);
+    let asked = b.asked();
+    let rename = "rename INBOX/n.note to o.note".to_owned();
+    assert!(asked.contains(&rename), "{asked:?}");
+}
+
 /// The name is on its way to the jobs, in the same frame.
 #[test]
 fn a_name_that_ended_goes_on_as_its_field_would() {

@@ -311,15 +311,16 @@ impl Work {
         if !self.is_in_time(generation) || self.changes().any(|one| *one == what) {
             return Vec::new();
         }
-        if let Some(gone) = what.gone() {
-            self.say(gone);
-            return Vec::new();
-        }
         let asked = Asked { generation, what };
+        // First, because a look can have seen what the change before it did to the path.
         if self.changes().any(|one| one.meets(&asked.what)) {
             let row = self.jobs.waits(asked.what.label(), generation);
             self.waiting.push(Queued { row, asked });
             self.bin_moves();
+            return Vec::new();
+        }
+        if let Some(gone) = asked.what.gone() {
+            self.say(gone);
             return Vec::new();
         }
         vec![self.start(asked)]

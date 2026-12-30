@@ -1539,6 +1539,31 @@ fn the_last_folder_of_a_path_is_cut_to_the_room_that_is_left() {
 
 // The cards
 
+/// Until the text of a card is there its folder keeps the place that it has below two lines.
+#[test]
+fn a_card_without_a_text_has_its_folder_below_the_name() {
+    let folder_below_name = |app: &App| {
+        let card = app.rect("Reading list");
+        let name = app.painted("Reading list")[0].bottom();
+        let folder = app.painted("Home");
+        let folder = folder.iter().find(|place| card.contains_rect(**place));
+        folder.expect("the folder").top() - name
+    };
+    let mut model = garden();
+    model.texts.insert(TEXTS[2].0.to_owned(), String::new());
+    model.holding = true;
+    model.click("Garden plan.note");
+    let mut app = App::light(model);
+    let waits = folder_below_name(&app);
+    assert!(waits > metrics::SPACE_24, "{waits}");
+    app.change(|state| {
+        state.model.holding = false;
+        state.model.release();
+    });
+    let none = folder_below_name(&app);
+    assert!((0.0..=metrics::SPACE_8).contains(&none), "{none}");
+}
+
 /// The folder is directly below the text, and what is free is at the foot of the card.
 #[test]
 fn a_card_has_no_hole_below_a_short_text() {

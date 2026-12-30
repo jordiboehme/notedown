@@ -26,6 +26,8 @@ struct Lines {
     text: Option<Handwriting>,
     /// The time of change of the note that the text belongs to.
     read_at: Option<i64>,
+    /// There was an answer, so without a text the note has none. It can be older than the note.
+    is_known: bool,
     /// The newest call and the time of change it was made for.
     asked: Option<(Run, i64)>,
     looked: u64,
@@ -92,6 +94,7 @@ impl FirstLines {
         let text = text.map(Handwriting::of_lines);
         lines.text = text.filter(|text| !text.as_str().is_empty());
         lines.read_at = Some(changed);
+        lines.is_known = true;
         lines.asked = None;
         true
     }
@@ -117,6 +120,12 @@ impl FirstLines {
 
     pub fn get(&self, path: &str) -> Option<&Handwriting> {
         self.notes.get(path)?.text.as_ref()
+    }
+
+    /// For the card of a note: its text, or `Some(None)` when it has none. `None` while nobody knows.
+    pub fn known(&self, path: &str) -> Option<Option<Handwriting>> {
+        let lines = self.notes.get(path).filter(|lines| lines.is_known)?;
+        Some(lines.text.clone())
     }
 
     pub fn len(&self) -> usize {

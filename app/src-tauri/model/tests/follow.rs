@@ -14,7 +14,7 @@ use notedown_app_model::command::Command;
 use notedown_app_model::library::{Library, Memory};
 use notedown_app_model::notes_lists::NotesRead;
 use notedown_app_model::place::{At, Change};
-use notedown_app_model::rows::RowId;
+use notedown_app_model::rows::{RowId, RowKind};
 use notedown_app_model::sort::Column;
 
 fn path_of(name: &str) -> String {
@@ -794,6 +794,9 @@ fn a_new_note_with_an_old_name_does_not_get_the_text_of_the_other() {
         w.asked();
         w.click("b.note");
         let rows = w.library.rows_in_view(NOW, &Utc).rows;
+        // Nobody asks for a text that the store does not have yet, so no card waits for it.
+        let mut notes = rows.iter().filter(|row| row.kind == RowKind::Note);
+        assert!(notes.all(|row| row.text_is_known));
         let texts = rows.iter().map(|row| row.text.is_some());
         assert_eq!(
             texts.collect::<Vec<_>>(),

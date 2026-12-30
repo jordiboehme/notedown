@@ -1133,6 +1133,30 @@ fn a_note_that_opens_while_the_lists_are_read_gets_its_row() {
     assert_eq!(w.picked(), Some("Fresh.note"));
 }
 
+/// A card that waits for its text looks other than one that has none.
+#[test]
+fn a_card_knows_whether_its_text_is_still_to_come() {
+    let mut w = Window::ready();
+    let path = "NOTE/Note/Work/Plan.note".to_owned();
+    w.texts.insert(path.clone(), String::new());
+    w.holding = true;
+    w.click("Plan.note");
+    let card = |w: &mut Window| {
+        let row = &w.library.rows_in_view(NOW, &Utc).rows[0];
+        (row.text.is_some(), row.text_is_known)
+    };
+    assert_eq!(card(&mut w), (false, false));
+    w.holding = false;
+    w.release();
+    assert_eq!(card(&mut w), (false, true));
+    // The core reads the note again. Until its answer nothing on the card changes.
+    w.holding = true;
+    let changed = NotesChanged { paths: vec![path] };
+    w.act(|library| library.notes_changed(&changed));
+    w.library.words_changed();
+    assert_eq!(card(&mut w), (false, true));
+}
+
 /// Two accounts can have a note with the same path.
 #[test]
 fn the_text_of_a_card_is_not_of_another_account() {

@@ -311,7 +311,7 @@ fn one(source: Source, form: Form) -> RowView {
     rows.set(source, by_name());
     rows.set_form(form);
     rows.scrolled(0.0, 400.0);
-    let lines = |path: &str| Some(Handwriting::of_lines(&format!("text of {path}")));
+    let lines = |path: &str| Some(Some(Handwriting::of_lines(&format!("text of {path}"))));
     rows.views(NOW, &Utc, &lines)[0].clone()
 }
 

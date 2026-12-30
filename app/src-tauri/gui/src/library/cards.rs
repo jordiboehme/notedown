@@ -40,7 +40,11 @@ pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<St
     }
     let mut text_is_cut = false;
     // While the text is still on its way, the folder keeps the place that most cards have.
-    let mut folder_y = metrics::CARD_FOLDER_Y;
+    let mut folder_y = if row.text_is_known {
+        metrics::CARD_TEXT_Y
+    } else {
+        metrics::CARD_FOLDER_Y
+    };
     if let Some(text) = &row.text {
         let text = bidi::some_lines(
             ui,

@@ -172,6 +172,8 @@ pub struct RowView {
     pub place: String,
     /// The first lines of the note, on a card.
     pub text: Option<Handwriting>,
+    /// Whether a card without a text has none, and not only none yet.
+    pub text_is_known: bool,
     /// A note that was not seen yet. Its dot needs a word for VoiceOver.
     pub new: bool,
     pub height: f32,
@@ -574,12 +576,13 @@ impl Rows {
     }
 
     /// The rows of [`Rows::visible`] in words. They are kept, so a frame in which nothing changed
-    /// costs nothing. `lines` gives the first lines of the note at a path and must not read a file.
+    /// costs nothing. `lines` gives the first lines of the note at a path, `Some(None)` when it
+    /// has none and `None` when nobody knows yet. It must not read a file.
     pub fn views(
         &mut self,
         now_ms: u64,
         local: &dyn LocalTime,
-        lines: &dyn Fn(&str) -> Option<Handwriting>,
+        lines: &dyn Fn(&str) -> Option<Option<Handwriting>>,
     ) -> &[RowView] {
         let words_hold = self.next_change_ms().is_none_or(|until| now_ms < until);
         // A clock that was set back changes the words too.
@@ -608,7 +611,7 @@ impl Rows {
         &self,
         now_ms: u64,
         local: &dyn LocalTime,
-        lines: &dyn Fn(&str) -> Option<Handwriting>,
+        lines: &dyn Fn(&str) -> Option<Option<Handwriting>>,
     ) -> Option<(usize, f32, RowView)> {
         let index = self.picked?;
         if self.view.is_none() || self.visible().rows.contains(&index) {
@@ -629,6 +632,7 @@ impl Rows {
             let views = self.built.iter_mut();
             for view in views.filter(|view| view.kind == RowKind::Note && view.path == path) {
                 view.text = text.cloned();
+                view.text_is_known = true;
             }
         }
     }
@@ -666,7 +670,7 @@ impl Rows {
         row: usize,
         now_ms: u64,
         local: &dyn LocalTime,
-        lines: &dyn Fn(&str) -> Option<Handwriting>,
+        lines: &dyn Fn(&str) -> Option<Option<Handwriting>>,
     ) -> Option<(RowView, Option<u64>)> {
         let index = *self.order.get(row)?;
         let at = |ms: i64| u64::try_from(ms).unwrap_or(0);
@@ -695,6 +699,7 @@ impl Rows {
             when: String::new(),
             place: String::new(),
             text: None,
+            text_is_known: false,
             new: false,
             height: self.offset(row + 1) - self.offset(row),
         };
@@ -748,7 +753,9 @@ impl Rows {
             .join(" / ");
         view.place = one_line(&view.place, NAME);
         if cards && kind == RowKind::Note {
-            view.text = lines(path);
+            let text = lines(path);
+            view.text_is_known = text.is_some();
+            view.text = text.flatten();
         }
         Some((view, until_ms))
     }

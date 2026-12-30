@@ -24,6 +24,7 @@ use crate::place::{At, Block, Opening, Place};
 use crate::rows::{BinRead, Form, Heights, Move, RowId, RowKind, RowView, Rows, Source};
 use crate::seen::SeenTimer;
 use crate::sort::{Column, ListKind, Sort, Sorts};
+use crate::text::Handwriting;
 use crate::time::LocalTime;
 use crate::tree::Tree;
 
@@ -74,6 +75,15 @@ const ALL: Dirty = Dirty {
     tree: true,
     rows: true,
 };
+
+/// The text for the card of the note at `path`, as [`FirstLines::known`] gives it. A note that is not in
+/// the store yet has none.
+fn text_of(lines: &FirstLines, lists: &NotesLists, path: &str) -> Option<Option<Handwriting>> {
+    match lists.stored_path(path) {
+        Some(stored) => lines.known(stored),
+        None => Some(None),
+    }
+}
 
 /// Everything that the library window shows. It lives as long as the window: a new one starts from
 /// [`Memory`], and answers for the old one do nothing.
@@ -225,7 +235,7 @@ impl Library {
     pub fn rows_in_view(&mut self, now_ms: u64, local: &dyn LocalTime) -> RowsInView<'_> {
         let visible = self.rows.visible();
         let (lines, lists) = (&self.lines, &self.lists);
-        let text = |path: &str| lines.get(lists.stored_path(path)?).cloned();
+        let text = |path: &str| text_of(lines, lists, path);
         RowsInView {
             rows: self.rows.views(now_ms, local, &text),
             above: visible.above,
@@ -240,7 +250,7 @@ impl Library {
         now_ms: u64,
         local: &dyn LocalTime,
     ) -> Option<(usize, f32, RowView)> {
-        let text = |path: &str| self.lines.get(self.lists.stored_path(path)?).cloned();
+        let text = |path: &str| text_of(&self.lines, &self.lists, path);
         self.rows.picked_out_of_view(now_ms, local, &text)
     }
 

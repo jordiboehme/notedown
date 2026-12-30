@@ -12,6 +12,7 @@ pub mod links;
 pub mod login;
 pub mod menu_model;
 pub mod model;
+pub mod name_order;
 pub mod notes;
 pub mod notify;
 pub mod page_image;

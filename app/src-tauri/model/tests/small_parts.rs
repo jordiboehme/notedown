@@ -52,7 +52,7 @@ fn a_note_is_seen_after_a_second_with_its_text() {
     let mut timer = SeenTimer::default();
     timer.visible(true, 0);
     assert_eq!(timer.due_ms(), None);
-    timer.text_shown("a", 10_000);
+    timer.text_shown("a", 1, 10_000);
     assert_eq!(timer.due_ms(), Some(11_000));
     assert_eq!(timer.tick(10_999), None);
     assert_eq!(timer.tick(11_000).as_deref(), Some("a"));
@@ -60,9 +60,9 @@ fn a_note_is_seen_after_a_second_with_its_text() {
     assert_eq!(timer.due_ms(), None);
     assert_eq!(timer.tick(20_000), None);
     // New text waits a second again.
-    timer.text_shown("a", 30_000);
+    timer.text_shown("a", 2, 30_000);
     assert_eq!(timer.tick(30_500), None);
-    timer.text_shown("a", 30_600);
+    timer.text_shown("a", 3, 30_600);
     assert_eq!(timer.tick(31_100), None);
     assert_eq!(timer.tick(31_600).as_deref(), Some("a"));
 }
@@ -70,7 +70,7 @@ fn a_note_is_seen_after_a_second_with_its_text() {
 #[test]
 fn the_second_runs_only_while_the_window_is_visible() {
     let mut timer = SeenTimer::default();
-    timer.text_shown("a", 0);
+    timer.text_shown("a", 1, 0);
     assert_eq!(timer.due_ms(), None);
     timer.visible(true, 10_000);
     timer.visible(true, 10_300);
@@ -86,7 +86,7 @@ fn the_second_runs_only_while_the_window_is_visible() {
 fn a_closed_note_is_not_seen() {
     let mut timer = SeenTimer::default();
     timer.visible(true, 0);
-    timer.text_shown("a", 0);
+    timer.text_shown("a", 1, 0);
     timer.stop();
     assert_eq!(timer.tick(5_000), None);
 }
@@ -95,7 +95,7 @@ fn a_closed_note_is_not_seen() {
 fn a_clock_that_is_set_back_does_not_stop_the_second() {
     let mut timer = SeenTimer::default();
     timer.visible(true, 9_000_000);
-    timer.text_shown("a", 9_000_000);
+    timer.text_shown("a", 1, 9_000_000);
     assert_eq!(timer.tick(1_000), None);
     assert_eq!(timer.due_ms(), Some(2_000));
     assert_eq!(timer.tick(2_000).as_deref(), Some("a"));
@@ -178,4 +178,14 @@ fn handwriting_is_never_in_a_log() {
     let ask = asks(lines.want([("a", 1)].into_iter())).pop().unwrap();
     lines.answered(ask, Some("a secret"));
     assert!(!format!("{lines:?}").contains("secret"));
+}
+
+#[test]
+fn another_note_with_the_same_revision_counts_anew() {
+    let mut timer = SeenTimer::default();
+    timer.visible(true, 0);
+    timer.text_shown("a", 1, 0);
+    timer.text_shown("b", 1, 600);
+    assert_eq!(timer.tick(1_000), None);
+    assert_eq!(timer.tick(1_600).as_deref(), Some("b"));
 }

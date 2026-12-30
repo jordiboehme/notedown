@@ -3,14 +3,15 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use common::window::*;
 
 use common::{MINUTE, NOW, Utc, dir, file, folder_read, listed, note, notes_read};
 use notedown_app_core::library::{
     Entry, EntryKind, LibraryError, LibraryEvent, LibraryState, RecycleItem, StateView,
 };
-use notedown_app_core::notes::{NOTES_NOT_READ, NoteSummary, NotesChanged, SEEN_NOT_SAVED};
+use notedown_app_core::notes::{NOTES_NOT_READ, NotesChanged, SEEN_NOT_SAVED};
 use notedown_app_core::notify::LibraryAt;
+use notedown_app_core::rest::RestError;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::actions::{Action, MenuItem};
 use notedown_app_model::command::Command;
@@ -18,273 +19,8 @@ use notedown_app_model::first_lines::ASKED_AT_ONCE;
 use notedown_app_model::library::{Focus, Library, Memory, News, OPEN_AFTER_MS};
 use notedown_app_model::listings::FolderRead;
 use notedown_app_model::place::{At, Block, Change};
-use notedown_app_model::rows::{BinRead, Form, Heights, Move, RowId};
+use notedown_app_model::rows::{BinRead, Form, Move};
 use notedown_app_model::sort::{Column, ListKind, Sort, Sorts};
-
-const PAGE: usize = 100;
-
-/// The window with a core that answers at once, unless a test holds an answer back.
-struct Window {
-    library: Library,
-    /// Folders with their files. A folder that is not in here cannot be listed.
-    folders: BTreeMap<String, Vec<Entry>>,
-    notes: Vec<NoteSummary>,
-    new: Vec<String>,
-    /// What was asked, for the tests.
-    log: Vec<String>,
-    revision: u64,
-    held: Vec<Command>,
-    holding: bool,
-}
-
-impl Window {
-    fn with(memory: Memory) -> Self {
-        let (library, first) = Library::new(memory);
-        let mut w = Self {
-            library,
-            folders: BTreeMap::new(),
-            notes: Vec::new(),
-            new: Vec::new(),
-            log: Vec::new(),
-            revision: 0,
-            held: Vec::new(),
-            holding: false,
-        };
-        w.folder(
-            "INBOX",
-            vec![dir("INBOX/a"), file("INBOX/b.note"), file("INBOX/c.pdf")],
-        );
-        w.folder("INBOX/a", vec![file("INBOX/a/x.note")]);
-        w.folder("NOTE/Note", vec![dir("NOTE/Note/Work")]);
-        w.folder("NOTE/Note/Work", vec![file("NOTE/Note/Work/Plan.note")]);
-        w.notes = vec![
-            note("Plan", "NOTE/Note/Work/Plan.note", NOW - MINUTE),
-            note("b", "INBOX/b.note", NOW - 2 * MINUTE),
-            note("List", "NOTE/Note/List.note", NOW - 3 * MINUTE),
-        ];
-        w.new = vec!["key of Plan".to_owned(), "key of b".to_owned()];
-        w.library.set_heights(Heights {
-            row: 24.0,
-            card: 96.0,
-            line: 36.0,
-        });
-        w.run(first);
-        w.act(|l| l.scrolled(0.0, 480.0));
-        w.act(|l| l.visible(true, NOW));
-        w
-    }
-
-    fn new() -> Self {
-        Self::with(Memory::default())
-    }
-
-    /// With the library ready.
-    fn ready() -> Self {
-        let mut w = Self::new();
-        w.bind(false);
-        w
-    }
-
-    /// Ready, at `path`.
-    fn at(path: &str) -> Self {
-        let mut w = Self::ready();
-        w.show(path);
-        w
-    }
-
-    fn folder(&mut self, path: &str, entries: Vec<Entry>) {
-        self.folders.insert(path.to_owned(), entries);
-    }
-
-    /// What the core sends when it binds.
-    fn bind(&mut self, leave: bool) {
-        self.state(LibraryState::Ready);
-        self.act(|l| l.news(News::Relist { leave }));
-    }
-
-    fn state(&mut self, state: LibraryState) {
-        self.act(|l| l.news(News::State(StateView::of(state))));
-    }
-
-    fn show(&mut self, path: &str) {
-        self.act(|l| l.show(At::Folder(path.to_owned())));
-    }
-
-    fn act(&mut self, act: impl FnOnce(&mut Library) -> Vec<Command>) {
-        let commands = act(&mut self.library);
-        self.run(commands);
-    }
-
-    /// A frame of the window after the user scrolled.
-    fn scroll(&mut self, top: f32) {
-        self.library.take_jump();
-        self.act(|l| l.scrolled(top, 480.0));
-    }
-
-    fn run(&mut self, commands: Vec<Command>) {
-        let mut waiting = commands;
-        waiting.reverse();
-        while let Some(command) = waiting.pop() {
-            self.log.push(said(&command));
-            assert!(
-                self.log.len() < 5_000,
-                "it asks and asks: {:?}",
-                &self.log[..20]
-            );
-            if self.holding && !matches!(command, Command::Shown { .. }) {
-                self.held.push(command);
-                continue;
-            }
-            waiting.extend(self.answer(command));
-        }
-    }
-
-    fn release(&mut self) {
-        self.holding = false;
-        let held = std::mem::take(&mut self.held);
-        self.log.clear();
-        for command in held {
-            let next = self.answer(command);
-            self.run(next);
-        }
-    }
-
-    fn answer(&mut self, command: Command) -> Vec<Command> {
-        match command {
-            Command::Shown { .. } | Command::Seen { .. } => Vec::new(),
-            Command::List(ask) => {
-                let key = ask.key().clone();
-                let answer = match self.folders.get(&key.path) {
-                    None => Err(LibraryError::NotReady(LibraryState::Unreachable)),
-                    Some(all) => {
-                        let kind = |e: &&Entry| !key.folders_only || e.kind == EntryKind::Folder;
-                        let all: Vec<_> = all.iter().filter(kind).cloned().collect();
-                        let from: usize = ask.cursor().map_or(0, |cursor| cursor.parse().unwrap());
-                        let to = (from + PAGE).min(all.len());
-                        let next = (to < all.len()).then(|| to.to_string());
-                        self.revision += 1;
-                        let entries = all[..to].to_vec();
-                        Ok(folder_read(
-                            &key.path,
-                            entries,
-                            next.as_deref(),
-                            self.revision,
-                        ))
-                    }
-                };
-                self.library.listed(ask, answer)
-            }
-            Command::ReadNotes(ask) => {
-                let new: Vec<_> = self
-                    .notes
-                    .iter()
-                    .filter(|n| self.new.contains(&n.key))
-                    .collect();
-                self.library
-                    .notes_read(ask, Ok(notes_read(&self.notes, &new)))
-            }
-            Command::SeenAll(ask) => {
-                self.new.clear();
-                self.library.seen_all(ask, Ok(()))
-            }
-            Command::FirstLines(ask) => {
-                let text = format!("text of {}", ask.path());
-                self.library.first_lines(ask, Some(&text))
-            }
-        }
-    }
-
-    /// The core marked `key` and tells it.
-    fn saw(&mut self, key: &str) {
-        self.new.retain(|new| new != key);
-        self.act(|l| l.notes_changed(&NotesChanged::default()));
-    }
-
-    fn names(&self) -> Vec<String> {
-        let rows = self.library.rows();
-        (0..rows.len())
-            .map(|i| rows.path(i).unwrap().rsplit('/').next().unwrap().to_owned())
-            .collect()
-    }
-
-    fn id(&self, name: &str) -> RowId {
-        let names = self.names();
-        let index = names.iter().position(|n| n == name);
-        self.library
-            .rows()
-            .id(index.unwrap_or_else(|| panic!("{name} in {names:?}")))
-            .unwrap()
-    }
-
-    fn click(&mut self, name: &str) {
-        let id = self.id(name);
-        self.act(|l| l.click(&id));
-    }
-
-    fn picked(&self) -> Option<&str> {
-        let rows = self.library.rows();
-        rows.path(rows.picked()?)
-            .and_then(|path| path.rsplit('/').next())
-    }
-
-    fn note(&self) -> Option<&str> {
-        self.library.place().note().map(|note| note.path.as_str())
-    }
-
-    fn instead(&self) -> Option<String> {
-        self.library.list().instead.map(|instead| instead.text)
-    }
-
-    /// What was asked since the last look, without the listings that are told.
-    fn asked(&mut self) -> Vec<String> {
-        let log = std::mem::take(&mut self.log);
-        log.into_iter()
-            .filter(|line| !line.starts_with("shown"))
-            .collect()
-    }
-
-    fn told(&mut self) -> Vec<String> {
-        let log = std::mem::take(&mut self.log);
-        log.into_iter()
-            .filter(|line| line.starts_with("shown"))
-            .collect()
-    }
-}
-
-fn said(command: &Command) -> String {
-    match command {
-        Command::Shown { listings, bin } => {
-            let mut line = "shown".to_owned();
-            for l in listings {
-                line += if l.folders_only { " tree:" } else { " list:" };
-                line += &l.path;
-            }
-            if *bin { line + " bin" } else { line }
-        }
-        Command::List(ask) => {
-            let kind = if ask.key().folders_only {
-                "tree"
-            } else {
-                "list"
-            };
-            let cursor = ask
-                .cursor()
-                .map(|c| format!(" from {c}"))
-                .unwrap_or_default();
-            format!("{kind}:{}{cursor}", ask.key().path)
-        }
-        Command::ReadNotes(_) => "notes".to_owned(),
-        Command::SeenAll(_) => "seen all".to_owned(),
-        Command::Seen { key } => format!("seen {key}"),
-        Command::FirstLines(ask) => format!("lines {}", ask.path()),
-    }
-}
-
-fn folder(path: &str) -> At {
-    At::Folder(path.to_owned())
-}
-
-const SILENT: &str = "The server does not answer.";
 
 // The window and the server.
 
@@ -350,7 +86,7 @@ fn l3_a_note_opens_beside_the_list_it_is_in() {
     assert_ne!(w.library.place().note().unwrap().opening, opening);
 
     // Before the lists are read: the row is picked once it is there.
-    let (mut library, first) = Library::new(Memory::default());
+    let (mut library, first) = Library::new(Memory::default(), None, true);
     library.open_at(at_note("INBOX/b.note"));
     let Some(Command::ReadNotes(ask)) = first.into_iter().last() else {
         panic!()
@@ -369,6 +105,7 @@ fn it_comes_back_as_it_was() {
     };
     sorts.set(ListKind::Folder, by_size);
     let memory = Memory {
+        account: None,
         at: folder("INBOX/a"),
         open: vec!["INBOX".to_owned(), "gone/x".to_owned()],
         note: Some("INBOX/a/x.note".to_owned()),
@@ -382,6 +119,7 @@ fn it_comes_back_as_it_was() {
         (Some("INBOX/a/x.note"), Some("x.note"))
     );
     let again = w.library.memory();
+    assert_eq!(again.account.as_deref(), Some(ACCOUNT));
     assert_eq!(again.at, folder("INBOX/a"));
     assert_eq!(again.open, ["INBOX"]);
     assert_eq!(again.note.as_deref(), Some("INBOX/a/x.note"));
@@ -728,7 +466,7 @@ fn l27_an_error_stops_the_pages_until_you_scroll() {
     // Once, not again and again.
     assert_eq!(w.asked(), ["list:INBOX from 100"]);
     let list = w.library.list();
-    assert_eq!(list.error.unwrap().text, SILENT);
+    assert_eq!(list.error.unwrap(), SILENT);
     assert_eq!((list.instead, list.below), (None, None));
     assert_eq!(w.library.rows().len(), 100);
     // The same place again is no scroll.
@@ -765,7 +503,7 @@ fn l35_a_folder_that_failed_is_tried_again_with_the_window() {
     w.show("INBOX");
     w.act(|l| l.toggle("INBOX"));
     let list = w.library.list();
-    assert_eq!(list.error.unwrap().text, SILENT);
+    assert_eq!(list.error.unwrap(), SILENT);
     assert_eq!(list.instead, None, "it does not load");
     w.asked();
     w.state(LibraryState::Unreachable);
@@ -829,7 +567,7 @@ fn l36_the_words_of_the_lists() {
     w.act(|l| l.show(At::All));
     assert_eq!(w.instead().as_deref(), Some("No notes with text yet."));
     assert_eq!(w.library.list().title, "All notes");
-    let (library, _) = Library::new(Memory::default());
+    let (library, _) = Library::new(Memory::default(), None, true);
     assert_eq!(library.list().instead.unwrap().text, "Loading...");
     w.bind(false);
     w.act(|l| l.show(At::Bin));
@@ -840,14 +578,14 @@ fn l36_the_words_of_the_lists() {
 
 #[test]
 fn l36_notes_that_cannot_be_read() {
-    let (mut library, first) = Library::new(Memory::default());
+    let (mut library, first) = Library::new(Memory::default(), None, true);
     let Some(Command::ReadNotes(ask)) = first.into_iter().last() else {
         panic!()
     };
     library.notes_read(ask, Err(NOTES_NOT_READ.to_owned()));
     let list = library.list();
     let error = list.error.unwrap();
-    assert_eq!((error.text.as_str(), error.again), (NOTES_NOT_READ, true));
+    assert_eq!(error, NOTES_NOT_READ);
     assert_eq!(list.instead, None);
     // Try Again shows that it reads.
     let mut again = library.try_again();
@@ -866,7 +604,7 @@ fn l36_notes_that_cannot_be_read() {
     };
     library.notes_read(ask, Err(NOTES_NOT_READ.to_owned()));
     assert_eq!(library.rows().len(), 1);
-    assert_eq!(library.list().error.unwrap().text, NOTES_NOT_READ);
+    assert_eq!(library.list().error.unwrap(), NOTES_NOT_READ);
 }
 
 #[test]
@@ -883,7 +621,7 @@ fn l38_mark_all_as_seen() {
     // Only New has it, and it needs something new.
     w.act(|l| l.show(At::All));
     assert_eq!(w.library.list().mark_all, None);
-    let (library, _) = Library::new(Memory::default());
+    let (library, _) = Library::new(Memory::default(), None, true);
     assert_eq!(library.list().mark_all, Some(false));
 
     // A failure brings the notes back and says why.
@@ -906,7 +644,7 @@ fn l39_a_note_is_seen_a_second_after_its_text() {
     w.click("Plan.note");
     let opening = w.library.place().note().unwrap().opening;
     w.asked();
-    w.act(|l| l.note_text_shown(opening, "key of Plan", NOW));
+    w.act(|l| l.note_text_shown(opening, "key of Plan", 1, NOW));
     assert_eq!(w.library.next_change_ms(), Some(NOW + 1_000));
     w.act(|l| l.tick(NOW + 999));
     assert!(w.asked().is_empty());
@@ -917,11 +655,11 @@ fn l39_a_note_is_seen_a_second_after_its_text() {
 
     // The text of a note that is not open any more.
     w.click("b.note");
-    w.act(|l| l.note_text_shown(opening, "key of Plan", NOW + 10_000));
+    w.act(|l| l.note_text_shown(opening, "key of Plan", 1, NOW + 10_000));
     w.act(|l| l.tick(NOW + 20_000));
     // And a note that closed before its second was over.
     let opening = w.library.place().note().unwrap().opening;
-    w.act(|l| l.note_text_shown(opening, "key of b", NOW + 20_000));
+    w.act(|l| l.note_text_shown(opening, "key of b", 1, NOW + 20_000));
     w.act(|l| l.close_note());
     w.act(|l| l.tick(NOW + 30_000));
     assert!(!w.asked().iter().any(|line| line.starts_with("seen")));
@@ -932,7 +670,7 @@ fn l40_seen_notes_stay_in_new_until_you_leave_it() {
     let mut w = Window::ready();
     w.click("Plan.note");
     let opening = w.library.place().note().unwrap().opening;
-    w.act(|l| l.note_text_shown(opening, "key of Plan", NOW));
+    w.act(|l| l.note_text_shown(opening, "key of Plan", 1, NOW));
     w.act(|l| l.tick(NOW + 1_000));
     w.saw("key of Plan");
     assert_eq!(w.names(), ["Plan.note", "b.note"]);
@@ -1189,12 +927,23 @@ fn the_bin_in_the_same_rows() {
     };
     w.act(|l| l.show(At::Bin));
     let read = BinRead::new(vec![item("a", 1), item("b", 2)], true, &common::places);
-    w.act(|l| l.bin_changed(Some(read)));
+    let binding = w.library.binding();
+    w.act(|l| l.bin_changed(binding, Some(read.clone())));
     assert_eq!(w.names(), ["b", "a"]);
     w.click("a");
     assert_eq!((w.picked(), w.note()), (Some("a"), None));
-    w.act(|l| l.news(News::Relist { leave: true }));
-    assert_eq!(w.library.rows().len(), 0);
+    // A page of the old account that comes too late.
+    for leave in [true, false] {
+        w.act(|l| l.news(News::Relist { leave }));
+        assert_eq!(w.library.rows().len(), 0);
+        w.act(|l| l.bin_changed(binding, Some(read.clone())));
+        assert_eq!(w.library.rows().len(), 0);
+        let now = w.library.binding();
+        w.act(|l| l.bin_changed(now, Some(read.clone())));
+        assert_eq!(w.library.rows().len(), 2);
+        w.act(|l| l.bin_changed(binding, None));
+        assert_eq!(w.library.rows().len(), 2);
+    }
 }
 
 // What can be done.
@@ -1300,7 +1049,7 @@ fn l43_the_menus() {
     assert_eq!(enabled(&w.library.new_menu()), "Mark All as Seen");
     w.act(|l| l.mark_all_seen());
     assert_eq!(enabled(&w.library.new_menu()), "(Mark All as Seen)");
-    let (library, _) = Library::new(Memory::default());
+    let (library, _) = Library::new(Memory::default(), None, true);
     assert_eq!(
         enabled(&library.new_menu()),
         "Mark All as Seen",
@@ -1414,7 +1163,9 @@ fn a_note_does_not_open_beside_the_bin() {
         size: 1,
         files: None,
     };
-    w.act(|l| l.bin_changed(Some(BinRead::new(vec![item], true, &common::places))));
+    let read = BinRead::new(vec![item], true, &common::places);
+    let binding = w.library.binding();
+    w.act(|l| l.bin_changed(binding, Some(read)));
     let path = "INBOX/b.note".to_owned();
     w.act(|l| l.open_at(Some(LibraryAt::Note { path })));
     assert_eq!(w.library.place().at(), &At::New);
@@ -1514,4 +1265,539 @@ fn an_event_of_another_part_is_handed_on() {
         &common::places,
     );
     assert_eq!(read.texts().collect::<Vec<_>>(), ["a.pdf"]);
+}
+
+// Faults that a review found.
+
+/// The list can be folded away while its rows still hold words that run out.
+#[test]
+fn a_list_that_is_not_drawn_does_not_wake_the_window_again_and_again() {
+    let mut w = Window::ready();
+    w.library.rows_in_view(NOW, &Utc);
+    for now in [
+        NOW + common::DAY,
+        NOW + common::DAY + 1,
+        NOW + 9 * common::DAY,
+    ] {
+        w.act(|l| l.tick(now));
+        let next = w.library.next_change_ms();
+        assert!(next.is_none_or(|next| next > now), "{next:?} at {now}");
+    }
+    // At the very moment, too.
+    w.library.rows_in_view(NOW, &Utc);
+    let due = w.library.next_change_ms().unwrap();
+    w.act(|l| l.tick(due));
+    assert_eq!(w.library.next_change_ms(), None);
+    // Drawn again, the words are right.
+    let later = NOW + common::DAY;
+    assert_eq!(
+        w.library.rows_in_view(later, &Utc).rows[0].when,
+        "Yesterday, 14:05"
+    );
+}
+
+fn unrelated() -> NotesChanged {
+    NotesChanged::default()
+}
+
+/// The lists come from files that are older than the rename until the pipeline wrote them anew.
+#[test]
+fn an_open_note_keeps_its_new_path_until_the_lists_know_it() {
+    let mut w = Window::at("INBOX");
+    w.click("b.note");
+    let to = |from: &str, to: &str| Change {
+        from: from.to_owned(),
+        to: Some(to.to_owned()),
+    };
+    w.act(|l| l.follow(&to("INBOX/b.note", "INBOX/new.note")));
+    w.act(|l| l.notes_changed(&unrelated()));
+    assert_eq!(w.note(), Some("INBOX/new.note"));
+    // Renamed once more, and then the lists learn the name in the middle first.
+    w.act(|l| l.follow(&to("INBOX/new.note", "INBOX/last.note")));
+    for path in ["INBOX/new.note", "INBOX/last.note"] {
+        w.notes[1].path = path.to_owned();
+        w.act(|l| l.notes_changed(&unrelated()));
+        assert_eq!(w.note(), Some("INBOX/last.note"));
+    }
+    // And from then on a rename on the Supernote counts, also back to an old name.
+    for path in ["INBOX/other.note", "INBOX/b.note"] {
+        w.notes[1].path = path.to_owned();
+        w.act(|l| l.notes_changed(&unrelated()));
+        assert_eq!(w.note(), Some(path));
+    }
+}
+
+/// The lists can miss a name in the middle. Then the names of before are over, too.
+#[test]
+fn a_note_can_go_back_to_a_name_it_had() {
+    let mut w = Window::at("INBOX");
+    w.click("b.note");
+    for (from, to) in [("b", "new"), ("new", "last")] {
+        let change = Change {
+            from: format!("INBOX/{from}.note"),
+            to: Some(format!("INBOX/{to}.note")),
+        };
+        w.act(|l| l.follow(&change));
+    }
+    for path in ["INBOX/last.note", "INBOX/b.note"] {
+        w.notes[1].path = path.to_owned();
+        w.act(|l| l.notes_changed(&unrelated()));
+        assert_eq!(w.note(), Some(path));
+    }
+}
+
+#[test]
+fn a_note_that_was_renamed_on_the_supernote_keeps_the_path_it_was_opened_at() {
+    let mut w = Window::ready();
+    w.folder("INBOX", vec![file("INBOX/z.note")]);
+    w.show("INBOX");
+    w.click("z.note");
+    let opening = w.library.place().note().unwrap().opening;
+    w.act(|l| l.note_text_shown(opening, "key of b", 1, NOW));
+    for _ in 0..2 {
+        w.act(|l| l.notes_changed(&unrelated()));
+        assert_eq!(w.note(), Some("INBOX/z.note"));
+    }
+    w.notes[1].path = "INBOX/y.note".to_owned();
+    w.act(|l| l.notes_changed(&unrelated()));
+    assert_eq!(w.note(), Some("INBOX/y.note"));
+}
+
+/// INBOX with its first page, in the tree or in the list, where the next page failed.
+fn failed_page(in_tree: bool, answers_first: bool) -> (Window, Vec<Entry>) {
+    let mut w = Window::ready();
+    w.answers_first = answers_first;
+    let all: Vec<_> = (0..350).map(|i| dir(&format!("INBOX/{i:03}"))).collect();
+    w.folder("INBOX", all.clone());
+    if in_tree {
+        w.holding = true;
+        w.act(|l| l.toggle("INBOX"));
+        let first = w.held.pop().unwrap();
+        let next = w.answer(first);
+        w.folders.remove("INBOX");
+        w.holding = false;
+        w.run(next);
+        assert_eq!(w.library.tree().rows()[2].error.as_deref(), Some(SILENT));
+    } else {
+        w.show("INBOX");
+        w.folders.remove("INBOX");
+        w.scroll(24.0 * 70.0);
+        assert_eq!(w.library.list().error.unwrap(), SILENT);
+    }
+    w.asked();
+    w.state(LibraryState::Unreachable);
+    assert!(w.asked().is_empty());
+    w.folders.insert("INBOX".to_owned(), all.clone());
+    (w, all)
+}
+
+#[test]
+fn a_next_page_that_failed_is_tried_again() {
+    type Try = fn(&mut Library) -> Vec<Command>;
+    let ready: Try = |l| l.news(News::State(StateView::of(LibraryState::Ready)));
+    let focus: Try = Library::window_focused;
+    let click: Try = |l| l.show(folder("INBOX"));
+    let again: Try = Library::try_again;
+    let sort: Try = |l| l.sort_by(Column::Size);
+    for answers_first in [false, true] {
+        for (name, by) in [("ready", ready), ("focus", focus)] {
+            let (mut w, all) = failed_page(true, answers_first);
+            w.act(by);
+            assert_eq!(w.library.tree().rows().len(), 6 + all.len(), "{name}");
+            assert_eq!(w.library.tree().rows()[2].error, None);
+        }
+        for (name, by) in [
+            ("ready", ready),
+            ("focus", focus),
+            ("click", click),
+            ("again", again),
+            ("sort", sort),
+        ] {
+            let (mut w, _) = failed_page(false, answers_first);
+            if !["ready", "focus"].contains(&name) {
+                // The state is told, and the page fails once more.
+                let all = w.folders.remove("INBOX").unwrap();
+                w.state(LibraryState::Ready);
+                assert_eq!(w.library.list().error.unwrap(), SILENT);
+                w.folders.insert("INBOX".to_owned(), all);
+            }
+            w.asked();
+            w.act(by);
+            if name == "click" {
+                // At the top nothing is asked yet, but the error is gone.
+                assert_eq!(w.library.list().error, None);
+                w.scroll(24.0 * 70.0);
+            }
+            w.state(LibraryState::Ready);
+            assert!(
+                w.asked().contains(&"list:INBOX from 100".to_owned()),
+                "{name}"
+            );
+            assert_eq!(w.library.list().error, None, "{name}");
+            assert!(w.library.rows().len() >= 200, "{name}");
+        }
+    }
+}
+
+/// The error can overtake the event that says that the page loads.
+#[test]
+fn a_late_event_does_not_ask_for_a_failed_page_again() {
+    let (mut w, _) = failed_page(true, true);
+    w.folders.remove("INBOX");
+    w.state(LibraryState::Ready);
+    assert_eq!(w.asked(), ["tree:INBOX from 100"], "once");
+}
+
+#[test]
+fn a_row_that_is_deleted_here_is_not_picked_any_more() {
+    let mut w = Window::at("INBOX");
+    w.click("c.pdf");
+    let gone = Change {
+        from: "INBOX/c.pdf".to_owned(),
+        to: None,
+    };
+    w.act(|l| l.follow(&gone));
+    assert_eq!((w.picked(), w.library.place().picked()), (None, None));
+    assert_eq!(w.library.can(), [Action::NewFolder, Action::AddFiles]);
+}
+
+#[test]
+fn l35_a_first_listing_that_failed_has_try_again() {
+    // The server is silent, or it says that the folder is not there. The core tells that one with
+    // an event too.
+    for is_told in [false, true] {
+        let mut w = Window::ready();
+        let inbox = w.folders.remove("INBOX").unwrap();
+        w.show("INBOX");
+        if is_told {
+            let mut gone = listed("INBOX", vec![], None, 900);
+            gone.folder.complete = false;
+            gone.folder.error = Some("This folder is not there anymore.".to_owned());
+            let read = FolderRead::new(gone, &common::places);
+            w.act(|l| {
+                l.news(News::Folder {
+                    folders_only: false,
+                    read,
+                })
+            });
+        }
+        assert!(w.library.list().error.is_some());
+        w.folder("INBOX", inbox);
+        w.asked();
+        w.revision = 900;
+        w.act(Library::try_again);
+        assert_eq!(w.asked(), ["list:INBOX"]);
+        assert_eq!((w.library.rows().len(), w.library.list().error), (3, None));
+    }
+}
+
+/// The window opened with a note, and the lists are not read after its second.
+#[test]
+fn l40_a_note_that_was_seen_before_the_first_read_stays_in_new() {
+    let mut w = Window::new();
+    let (library, mut first) = Library::new(Memory::default(), None, true);
+    w.library = library;
+    let path = "INBOX/b.note".to_owned();
+    w.act(|l| l.open_at(Some(LibraryAt::Note { path })));
+    let opening = w.library.place().note().unwrap().opening;
+    w.act(|l| l.note_text_shown(opening, "key of b", 1, NOW));
+    w.act(|l| l.tick(NOW + 1_000));
+    w.new.retain(|key| key != "key of b");
+    let read = first.pop().unwrap();
+    let next = w.answer(read);
+    w.run(next);
+    assert_eq!(w.names(), ["Plan.note", "b.note"]);
+    assert_eq!(w.picked(), Some("b.note"));
+}
+
+/// The name of a folder of the old account says something about it.
+#[test]
+fn l7_a_folder_that_the_new_account_does_not_have() {
+    for is_told in [false, true] {
+        let mut w = Window::at("INBOX/a");
+        w.folders.remove("INBOX/a");
+        w.failure = LibraryError::Rest(RestError::NotFound);
+        w.holding = true;
+        w.act(|l| l.news(News::Relist { leave: true }));
+        assert_eq!(w.library.place().at(), &folder("INBOX/a"));
+        if is_told {
+            let mut gone = listed("INBOX/a", vec![], None, 900);
+            gone.folder.complete = false;
+            gone.folder.error = Some("This folder is not there anymore.".to_owned());
+            let read = FolderRead::new(gone, &common::places);
+            w.act(|l| {
+                l.news(News::Folder {
+                    folders_only: false,
+                    read,
+                })
+            });
+            assert_eq!(w.library.place().at(), &At::New);
+        }
+        w.release();
+        assert_eq!(w.library.place().at(), &At::New);
+        assert_eq!(w.names(), ["Plan.note", "b.note"]);
+    }
+    // For the same account it says so.
+    let mut w = Window::at("INBOX/a");
+    w.folders.remove("INBOX/a");
+    w.act(|l| l.news(News::Relist { leave: false }));
+    assert_eq!(w.library.place().at(), &folder("INBOX/a"));
+    assert!(w.library.list().error.is_some());
+}
+
+/// Once the new account listed the folder, one that goes says so.
+#[test]
+fn l7_a_folder_that_the_new_account_has_is_like_all_others() {
+    let mut w = Window::at("INBOX/a");
+    w.act(|l| l.news(News::Relist { leave: true }));
+    assert_eq!(w.names(), ["x.note"]);
+    let mut gone = listed("INBOX/a", vec![], None, 900);
+    gone.folder.complete = false;
+    gone.folder.error = Some("This folder is not there anymore.".to_owned());
+    let read = FolderRead::new(gone, &common::places);
+    w.act(|l| {
+        l.news(News::Folder {
+            folders_only: false,
+            read,
+        })
+    });
+    assert_eq!(w.library.place().at(), &folder("INBOX/a"));
+    assert!(w.library.list().error.is_some());
+}
+
+/// A folder with pages is there, and a folder that was clicked after the change is no old name.
+#[test]
+fn l7_the_new_account_leaves_only_the_folder_that_is_not_there() {
+    let mut w = Window::at("INBOX/a");
+    w.folder(
+        "INBOX/a",
+        (0..150).map(|i| file(&format!("INBOX/a/{i}"))).collect(),
+    );
+    w.act(|l| l.news(News::Relist { leave: true }));
+    assert_eq!(w.library.place().at(), &folder("INBOX/a"));
+    assert_eq!(w.library.rows().len(), 100);
+
+    w.failure = LibraryError::Rest(RestError::NotFound);
+    w.holding = true;
+    w.act(|l| l.news(News::Relist { leave: true }));
+    w.show("INBOX/not here");
+    w.release();
+    assert_eq!(w.library.place().at(), &folder("INBOX/not here"));
+    assert!(w.library.list().error.is_some());
+}
+
+/// A window says it in each frame that draws the note.
+#[test]
+fn l39_the_same_text_in_each_frame_is_seen_after_one_second() {
+    let mut w = Window::ready();
+    w.click("Plan.note");
+    let opening = w.library.place().note().unwrap().opening;
+    w.asked();
+    let mut frame = |now: u64, revision: u64| {
+        w.act(|l| l.note_text_shown(opening, "key of Plan", revision, now));
+        w.act(|l| l.tick(now));
+        w.asked()
+    };
+    for ms in (0..1_000).step_by(16) {
+        assert!(frame(NOW + ms, 1).is_empty());
+    }
+    assert_eq!(frame(NOW + 1_000, 1), ["seen key of Plan"]);
+    // Once, until the text is another one.
+    assert!(frame(NOW + 5_000, 1).is_empty());
+    assert!(frame(NOW + 6_000, 2).is_empty());
+    assert!(frame(NOW + 6_900, 2).is_empty());
+    assert_eq!(frame(NOW + 7_000, 2), ["seen key of Plan"]);
+    // The same note opened again counts again.
+    let id = w.id("Plan.note");
+    w.act(|l| l.close_note());
+    w.act(|l| l.click(&id));
+    let opening = w.library.place().note().unwrap().opening;
+    w.act(|l| l.note_text_shown(opening, "key of Plan", 2, NOW + 8_000));
+    assert_eq!(w.library.next_change_ms(), Some(NOW + 9_000));
+}
+
+#[test]
+fn a_window_knows_from_the_start_whether_it_can_be_seen() {
+    for visible in [true, false] {
+        let mut w = Window::new();
+        let (library, first) = Library::new(Memory::default(), None, visible);
+        w.library = library;
+        w.run(first);
+        w.click("Plan.note");
+        let opening = w.library.place().note().unwrap().opening;
+        w.act(|l| l.note_text_shown(opening, "key of Plan", 1, NOW));
+        w.act(|l| l.scrolled(0.0, 480.0));
+        w.library.rows_in_view(NOW, &Utc);
+        let due = visible.then_some(NOW + 1_000);
+        assert_eq!(w.library.next_change_ms(), due);
+        // Hidden, nothing was counted.
+        w.act(|l| l.visible(true, NOW + 700));
+        let due = if visible { NOW + 1_000 } else { NOW + 1_700 };
+        assert_eq!(w.library.next_change_ms(), Some(due));
+    }
+}
+
+/// The names of folders and notes are of the account.
+#[test]
+fn what_is_remembered_of_another_account_is_dropped() {
+    let mut sorts = Sorts::default();
+    let by_size = Sort {
+        by: Column::Size,
+        ascending: false,
+    };
+    sorts.set(ListKind::Folder, by_size);
+    let memory = |account: Option<&str>| Memory {
+        account: account.map(str::to_owned),
+        at: folder("INBOX/a"),
+        open: vec!["INBOX".to_owned()],
+        note: Some("INBOX/a/x.note".to_owned()),
+        sorts,
+    };
+    let (library, _) = Library::new(memory(Some("me")), Some("me"), true);
+    assert_eq!(library.memory(), memory(Some("me")));
+    // Nobody is not the same as nobody.
+    for (before, now) in [
+        (Some("me"), Some("you")),
+        (Some("me"), None),
+        (None, Some("you")),
+        (None, None),
+    ] {
+        let (library, _) = Library::new(memory(before), now, true);
+        let only_sorts = Memory {
+            account: now.map(str::to_owned),
+            sorts,
+            ..Memory::default()
+        };
+        assert_eq!(library.memory(), only_sorts);
+    }
+    // The account changes while the window is open.
+    let mut w = Window::at("INBOX/a");
+    w.act(|l| l.news(News::Relist { leave: false }));
+    assert_eq!(w.library.memory().account.as_deref(), Some(ACCOUNT));
+    w.act(|l| l.news(News::Relist { leave: true }));
+    assert_eq!(w.library.memory().account, None);
+    w.library.set_account(Some("you"));
+    assert_eq!(w.library.memory().account.as_deref(), Some("you"));
+}
+
+/// The first lines come one after the other while the list scrolls. Each one is for one card.
+#[test]
+fn the_first_lines_of_a_note_change_only_its_card() {
+    use notedown_app_model::time::LocalTime;
+    use std::cell::Cell;
+
+    struct Counting(Cell<u32>);
+    impl LocalTime for Counting {
+        fn clock(&self, ms: u64) -> String {
+            self.0.set(self.0.get() + 1);
+            Utc.clock(ms)
+        }
+        fn date(&self, ms: u64) -> String {
+            self.0.set(self.0.get() + 1);
+            Utc.date(ms)
+        }
+        fn short_date(&self, ms: u64, year: bool) -> String {
+            self.0.set(self.0.get() + 1);
+            Utc.short_date(ms, year)
+        }
+        fn midnight(&self, ms: u64, days: i32) -> u64 {
+            Utc.midnight(ms, days)
+        }
+    }
+    let local = Counting(Cell::new(0));
+    let mut w = Window::ready();
+    w.holding = true;
+    w.click("Plan.note");
+    let texts = |w: &mut Window| -> Vec<Option<String>> {
+        let rows = w.library.rows_in_view(NOW, &local).rows.iter();
+        rows.map(|row| row.text.as_ref().map(|text| text.as_str().to_owned()))
+            .collect()
+    };
+    assert_eq!(texts(&mut w), [None, None]);
+    assert_eq!(local.0.replace(0), 2);
+    let ask = w.held.remove(0);
+    let next = w.answer(ask);
+    w.run(next);
+    let first = Some("text of NOTE/Note/Work/Plan.note".to_owned());
+    assert_eq!(texts(&mut w), [first.clone(), None]);
+    assert_eq!(local.0.get(), 0, "no row is built again");
+    let ask = w.held.remove(0);
+    let next = w.answer(ask);
+    w.run(next);
+    let second = Some("text of INBOX/b.note".to_owned());
+    assert_eq!(texts(&mut w), [first, second]);
+
+    // The table has no first lines, also when they come late.
+    w.act(|l| {
+        l.notes_changed(&NotesChanged {
+            paths: vec!["INBOX/b.note".to_owned()],
+        })
+    });
+    w.act(|l| l.close_note());
+    assert_eq!(texts(&mut w), [None, None]);
+    let is_lines = |command: &Command| matches!(command, Command::FirstLines(_));
+    let at = w.held.iter().position(is_lines).unwrap();
+    let ask = w.held.remove(at);
+    let next = w.answer(ask);
+    w.run(next);
+    assert_eq!(texts(&mut w), [None, None]);
+}
+
+/// A runner answers each ask, also when the call panicked.
+#[test]
+fn every_ask_has_an_answer_for_a_call_that_ended_without_one() {
+    let mut w = Window::at("INBOX");
+    w.click("b.note");
+    w.holding = true;
+    w.held.clear();
+    let mut fresh = Window::with(Memory::default());
+    fresh.holding = true;
+    fresh.bind(false);
+    fresh.show("INBOX");
+    fresh.act(|l| l.show(At::New));
+    fresh.show("INBOX");
+    let failed = |w: &mut Window, kind: &str| {
+        let at = w
+            .held
+            .iter()
+            .position(|command| said(command).starts_with(kind));
+        let command = w.held.remove(at.unwrap_or_else(|| panic!("{kind}")));
+        w.act(|l| match command {
+            Command::List(ask) => {
+                let answer = Err(ask.failed());
+                l.listed(ask, answer)
+            }
+            Command::ReadNotes(ask) => {
+                let answer = Err(ask.failed());
+                l.notes_read(ask, answer)
+            }
+            Command::SeenAll(ask) => {
+                let answer = Err(ask.failed());
+                l.seen_all(ask, answer)
+            }
+            Command::FirstLines(ask) => {
+                let answer = ask.failed();
+                l.first_lines(ask, answer)
+            }
+            other => panic!("{other:?}"),
+        });
+    };
+    let last = fresh.held.len() - 1;
+    fresh.held.swap(0, last);
+    failed(&mut fresh, "list:INBOX");
+    assert_eq!(
+        fresh.library.list().error.as_deref(),
+        Some("The request failed (an error in Notedown).")
+    );
+    failed(&mut fresh, "notes");
+    fresh.act(|l| l.show(At::New));
+    assert_eq!(fresh.library.list().error.as_deref(), Some(NOTES_NOT_READ));
+
+    w.act(|l| l.show(At::New));
+    w.act(|l| l.mark_all_seen());
+    failed(&mut w, "seen all");
+    assert_eq!(w.library.notice(), Some(SEEN_NOT_SAVED));
+    failed(&mut w, "lines");
+    let rows = w.library.rows_in_view(NOW, &Utc).rows;
+    assert!(rows.iter().any(|row| row.text.is_none()));
 }

@@ -1,0 +1,322 @@
+//! The library window with a small core that answers at once, unless a test holds an answer back.
+
+use std::collections::BTreeMap;
+
+use notedown_app_core::library::{Entry, EntryKind, Key, LibraryError, LibraryState, StateView};
+use notedown_app_core::notes::{NoteSummary, NotesChanged};
+use notedown_app_model::command::{Command, ListAsk};
+use notedown_app_model::library::{Library, Memory, News};
+use notedown_app_model::listings::FolderRead;
+use notedown_app_model::place::At;
+use notedown_app_model::rows::{Heights, RowId};
+
+use super::{MINUTE, NOW, dir, file, folder_read, listed, note, notes_read, places};
+
+pub const PAGE: usize = 100;
+
+pub const ACCOUNT: &str = "the server and me";
+
+/// The window with a core that answers at once, unless a test holds an answer back.
+pub struct Window {
+    pub library: Library,
+    /// Folders with their files. A folder that is not in here cannot be listed.
+    pub folders: BTreeMap<String, Vec<Entry>>,
+    pub notes: Vec<NoteSummary>,
+    pub new: Vec<String>,
+    /// What was asked, for the tests.
+    pub log: Vec<String>,
+    pub revision: u64,
+    pub held: Vec<Command>,
+    pub holding: bool,
+    /// What the core has of each listing: its entries and the cursor of the next page.
+    pub loaded: BTreeMap<Key, (Vec<Entry>, Option<String>)>,
+    /// The answer of a call overtakes its events.
+    pub answers_first: bool,
+    /// Why a folder that is not there cannot be listed.
+    pub failure: LibraryError,
+}
+
+impl Window {
+    pub fn with(mut memory: Memory) -> Self {
+        memory.account = Some(ACCOUNT.to_owned());
+        let (library, first) = Library::new(memory, Some(ACCOUNT), true);
+        let mut w = Self {
+            library,
+            folders: BTreeMap::new(),
+            notes: Vec::new(),
+            new: Vec::new(),
+            log: Vec::new(),
+            revision: 0,
+            held: Vec::new(),
+            holding: false,
+            loaded: BTreeMap::new(),
+            answers_first: false,
+            failure: LibraryError::NotReady(LibraryState::Unreachable),
+        };
+        w.folder(
+            "INBOX",
+            vec![dir("INBOX/a"), file("INBOX/b.note"), file("INBOX/c.pdf")],
+        );
+        w.folder("INBOX/a", vec![file("INBOX/a/x.note")]);
+        w.folder("NOTE/Note", vec![dir("NOTE/Note/Work")]);
+        w.folder("NOTE/Note/Work", vec![file("NOTE/Note/Work/Plan.note")]);
+        w.notes = vec![
+            note("Plan", "NOTE/Note/Work/Plan.note", NOW - MINUTE),
+            note("b", "INBOX/b.note", NOW - 2 * MINUTE),
+            note("List", "NOTE/Note/List.note", NOW - 3 * MINUTE),
+        ];
+        w.new = vec!["key of Plan".to_owned(), "key of b".to_owned()];
+        w.library.set_heights(Heights {
+            row: 24.0,
+            card: 96.0,
+            line: 36.0,
+        });
+        w.run(first);
+        w.act(|l| l.scrolled(0.0, 480.0));
+        w
+    }
+
+    pub fn new() -> Self {
+        Self::with(Memory::default())
+    }
+
+    /// With the library ready.
+    pub fn ready() -> Self {
+        let mut w = Self::new();
+        w.bind(false);
+        w
+    }
+
+    /// Ready, at `path`.
+    pub fn at(path: &str) -> Self {
+        let mut w = Self::ready();
+        w.show(path);
+        w
+    }
+
+    pub fn folder(&mut self, path: &str, entries: Vec<Entry>) {
+        self.folders.insert(path.to_owned(), entries);
+    }
+
+    /// What the core sends when it binds.
+    pub fn bind(&mut self, leave: bool) {
+        self.state(LibraryState::Ready);
+        self.act(|l| l.news(News::Relist { leave }));
+    }
+
+    pub fn state(&mut self, state: LibraryState) {
+        self.act(|l| l.news(News::State(StateView::of(state))));
+    }
+
+    pub fn show(&mut self, path: &str) {
+        self.act(|l| l.show(At::Folder(path.to_owned())));
+    }
+
+    pub fn act(&mut self, act: impl FnOnce(&mut Library) -> Vec<Command>) {
+        let commands = act(&mut self.library);
+        self.run(commands);
+    }
+
+    /// A frame of the window after the user scrolled.
+    pub fn scroll(&mut self, top: f32) {
+        self.library.take_jump();
+        self.act(|l| l.scrolled(top, 480.0));
+    }
+
+    pub fn run(&mut self, commands: Vec<Command>) {
+        let mut waiting = commands;
+        waiting.reverse();
+        while let Some(command) = waiting.pop() {
+            self.log.push(said(&command));
+            assert!(
+                self.log.len() < 5_000,
+                "it asks and asks: {:?}",
+                &self.log[..20]
+            );
+            if self.holding && !matches!(command, Command::Shown { .. }) {
+                self.held.push(command);
+                continue;
+            }
+            waiting.extend(self.answer(command));
+        }
+    }
+
+    pub fn release(&mut self) {
+        self.holding = false;
+        let held = std::mem::take(&mut self.held);
+        self.log.clear();
+        for command in held {
+            let next = self.answer(command);
+            self.run(next);
+        }
+    }
+
+    pub fn answer(&mut self, command: Command) -> Vec<Command> {
+        match command {
+            Command::Shown { .. } | Command::Seen { .. } => Vec::new(),
+            Command::List(ask) => self.list(ask),
+            Command::ReadNotes(ask) => {
+                let new: Vec<_> = self
+                    .notes
+                    .iter()
+                    .filter(|n| self.new.contains(&n.key))
+                    .collect();
+                self.library
+                    .notes_read(ask, Ok(notes_read(&self.notes, &new)))
+            }
+            Command::SeenAll(ask) => {
+                self.new.clear();
+                self.library.seen_all(ask, Ok(()))
+            }
+            Command::FirstLines(ask) => {
+                let text = format!("text of {}", ask.path());
+                self.library.first_lines(ask, Some(&text))
+            }
+        }
+    }
+
+    /// Lists as the core does: it tells each step with an event and then answers. A page that fails
+    /// is told twice.
+    fn list(&mut self, ask: ListAsk) -> Vec<Command> {
+        let key = ask.key().clone();
+        let before = self.loaded.get(&key).cloned();
+        let from = ask.cursor().map(|cursor| cursor.parse::<usize>().unwrap());
+        let mut events = Vec::new();
+        if let (Some(_), Some((entries, next))) = (from, &before) {
+            events.push(self.event(&key, entries, next.as_deref(), None));
+        }
+        let answer = match self.folders.get(&key.path) {
+            None => {
+                if let (Some(_), Some((entries, next))) = (from, &before) {
+                    events.push(self.event(&key, entries, next.as_deref(), Some(SILENT)));
+                }
+                Err(self.failure.clone())
+            }
+            Some(all) => {
+                let kind = |e: &&Entry| !key.folders_only || e.kind == EntryKind::Folder;
+                let all: Vec<_> = all.iter().filter(kind).cloned().collect();
+                let to = (from.unwrap_or(0) + PAGE).min(all.len());
+                let next = (to < all.len()).then(|| to.to_string());
+                let entries = all[..to].to_vec();
+                events.push(self.event(&key, &entries, next.as_deref(), None));
+                let read = folder_read(&key.path, entries.clone(), next.as_deref(), self.revision);
+                self.loaded.insert(key, (entries, next));
+                Ok(read)
+            }
+        };
+        let mut commands = Vec::new();
+        if self.answers_first {
+            commands.extend(self.library.listed(ask, answer));
+            for event in events {
+                commands.extend(self.library.news(event));
+            }
+        } else {
+            for event in events {
+                commands.extend(self.library.news(event));
+            }
+            commands.extend(self.library.listed(ask, answer));
+        }
+        commands
+    }
+
+    fn event(&mut self, key: &Key, entries: &[Entry], next: Option<&str>, e: Option<&str>) -> News {
+        self.revision += 1;
+        let mut listed = listed(&key.path, entries.to_vec(), next, self.revision);
+        listed.folder.error = e.map(str::to_owned);
+        News::Folder {
+            folders_only: key.folders_only,
+            read: FolderRead::new(listed, &places),
+        }
+    }
+
+    /// The core marked `key` and tells it.
+    pub fn saw(&mut self, key: &str) {
+        self.new.retain(|new| new != key);
+        self.act(|l| l.notes_changed(&NotesChanged::default()));
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        let rows = self.library.rows();
+        (0..rows.len())
+            .map(|i| rows.path(i).unwrap().rsplit('/').next().unwrap().to_owned())
+            .collect()
+    }
+
+    pub fn id(&self, name: &str) -> RowId {
+        let names = self.names();
+        let index = names.iter().position(|n| n == name);
+        self.library
+            .rows()
+            .id(index.unwrap_or_else(|| panic!("{name} in {names:?}")))
+            .unwrap()
+    }
+
+    pub fn click(&mut self, name: &str) {
+        let id = self.id(name);
+        self.act(|l| l.click(&id));
+    }
+
+    pub fn picked(&self) -> Option<&str> {
+        let rows = self.library.rows();
+        rows.path(rows.picked()?)
+            .and_then(|path| path.rsplit('/').next())
+    }
+
+    pub fn note(&self) -> Option<&str> {
+        self.library.place().note().map(|note| note.path.as_str())
+    }
+
+    pub fn instead(&self) -> Option<String> {
+        self.library.list().instead.map(|instead| instead.text)
+    }
+
+    /// What was asked since the last look, without the listings that are told.
+    pub fn asked(&mut self) -> Vec<String> {
+        let log = std::mem::take(&mut self.log);
+        log.into_iter()
+            .filter(|line| !line.starts_with("shown"))
+            .collect()
+    }
+
+    pub fn told(&mut self) -> Vec<String> {
+        let log = std::mem::take(&mut self.log);
+        log.into_iter()
+            .filter(|line| line.starts_with("shown"))
+            .collect()
+    }
+}
+
+pub fn said(command: &Command) -> String {
+    match command {
+        Command::Shown { listings, bin } => {
+            let mut line = "shown".to_owned();
+            for l in listings {
+                line += if l.folders_only { " tree:" } else { " list:" };
+                line += &l.path;
+            }
+            if *bin { line + " bin" } else { line }
+        }
+        Command::List(ask) => {
+            let kind = if ask.key().folders_only {
+                "tree"
+            } else {
+                "list"
+            };
+            let cursor = ask
+                .cursor()
+                .map(|c| format!(" from {c}"))
+                .unwrap_or_default();
+            format!("{kind}:{}{cursor}", ask.key().path)
+        }
+        Command::ReadNotes(_) => "notes".to_owned(),
+        Command::SeenAll(_) => "seen all".to_owned(),
+        Command::Seen { key } => format!("seen {key}"),
+        Command::FirstLines(ask) => format!("lines {}", ask.path()),
+    }
+}
+
+pub fn folder(path: &str) -> At {
+    At::Folder(path.to_owned())
+}
+
+pub const SILENT: &str = "The server does not answer.";

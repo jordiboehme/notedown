@@ -5,6 +5,8 @@
     reason = "each test file is its own program and uses a part of this"
 )]
 
+pub mod window;
+
 use notedown_app_core::config::{ExistingSetup, Mode};
 use notedown_app_core::library::{Entry as LibraryEntry, EntryKind, FolderState, Listed};
 use notedown_app_core::notes::{NoteSummary, ReadLists, ReadNew};

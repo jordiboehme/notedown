@@ -246,10 +246,14 @@ impl NotesLists {
         }
     }
 
-    /// The note with this key counts as seen. In New its row stays.
+    /// The note with this key counts as seen. In New its row stays. Before the first read nobody
+    /// knows whether it was new, and when the read comes it is not any more, so it stays too.
     pub fn mark_seen(&mut self, key: &str) {
-        let mut notes = self.read.iter().flat_map(|read| read.notes());
-        if self.in_new && notes.any(|note| note.summary.key == key && self.is_new(note)) {
+        let was_new = self.read.as_ref().is_none_or(|read| {
+            let mut notes = read.notes().iter();
+            notes.any(|note| note.summary.key == key && self.is_new(note))
+        });
+        if self.in_new && was_new {
             self.kept.insert(key.to_owned());
         }
     }

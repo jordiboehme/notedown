@@ -35,6 +35,26 @@ pub struct OpenNote {
     /// The hit of a search that it was opened at.
     pub block: Option<Block>,
     pub opening: Opening,
+    /// The path that the lists gave last. They come from files that can be hours older than a
+    /// rename, so only another one than this says something new.
+    listed: Option<String>,
+    /// The paths it had before it was renamed here. The lists can still give them.
+    left: Vec<String>,
+}
+
+impl OpenNote {
+    /// The lists have the note at `path`.
+    pub(crate) fn is_listed_at(&mut self, path: &str) {
+        if self.listed.as_deref() == Some(path) {
+            return;
+        }
+        // The note can be open at a newer path than the first one that the lists give.
+        let is_first = self.listed.replace(path.to_owned()).is_none();
+        if !is_first && !self.left.iter().any(|left| left == path) {
+            self.path = path.to_owned();
+            self.left.clear();
+        }
+    }
 }
 
 /// A file or a folder is at another path, or gone without `to`.
@@ -118,6 +138,8 @@ impl Place {
             key: None,
             block,
             opening: Opening(Run::next()),
+            listed: None,
+            left: Vec::new(),
         });
     }
 
@@ -169,7 +191,7 @@ impl Place {
             && is_in(&note.path, from)
         {
             match after(&note.path) {
-                Some(path) => note.path = path,
+                Some(path) => note.left.push(std::mem::replace(&mut note.path, path)),
                 None => self.note = None,
             }
         }

@@ -4,10 +4,10 @@ mod common;
 
 use std::slice::from_ref as only;
 
-use common::{dir, file, folder_read};
+use common::{dir, file, folder_read, listed, places};
 use notedown_app_core::library::{Key, LibraryError, LibraryState};
 use notedown_app_model::command::{Command, ListAsk};
-use notedown_app_model::listings::Listings;
+use notedown_app_model::listings::{FolderRead, Listings};
 
 fn list(path: &str) -> Key {
     Key::new(path, false)
@@ -309,4 +309,100 @@ fn the_core_hears_what_is_shown_only_when_it_changes() {
     let keys = || both[..1].iter().cloned().collect();
     assert!(said(l.show(keys(), true)).1);
     assert_eq!(l.show(keys(), true), None);
+}
+
+fn with_error(read: (&[&str], Option<&str>, u64), complete: bool) -> FolderRead {
+    let (names, next, revision) = read;
+    let mut listed = listed("INBOX", files(names), next, revision);
+    listed.folder.complete = complete;
+    listed.folder.error = Some("It failed.".to_owned());
+    FolderRead::new(listed, &places)
+}
+
+/// The next page is asked for: the error of before is over, although no news came yet.
+#[test]
+fn a_new_call_takes_the_error_away() {
+    let inbox = list("INBOX");
+    for of_core in [false, true] {
+        let mut l = showing(only(&inbox));
+        l.changed(false, folder_read("INBOX", files(&["a"]), Some("1"), 1));
+        assert!(!l.is_gone(&inbox), "it has only more pages");
+        if of_core {
+            l.changed(false, with_error((&["a"], Some("1"), 2), false));
+        } else {
+            let next = ask(l.next(&inbox));
+            l.listed(next, Err(unreachable()));
+        }
+        assert!(l.error(&inbox).is_some());
+        let next = ask(l.next(&inbox));
+        assert_eq!(l.error(&inbox), None);
+        assert!(l.listed(next, Err(unreachable())));
+    }
+}
+
+/// The core lists a whole folder again by itself, first after 30 seconds.
+#[test]
+fn a_whole_folder_with_an_error_is_listed_anew_only_by_a_click() {
+    let inbox = list("INBOX");
+    let mut l = showing(only(&inbox));
+    assert!(l.changed(false, with_error((&["a"], None, 1), true)));
+    assert!(!l.try_failed_again());
+    assert_eq!(l.error(&inbox), Some("It failed."));
+    assert!(!l.is_missing(&inbox) && !l.is_gone(&inbox));
+
+    assert!(l.try_again(&inbox));
+    assert!(l.is_missing(&inbox));
+    assert_eq!(l.error(&inbox), None);
+    assert_eq!(names(&l, &inbox), ["a"], "the rows stay");
+    let first = ask(l.list(&inbox));
+    assert_eq!(first.cursor(), None);
+    assert!(!l.is_missing(&inbox));
+    // It fails once more, and then the window comes to the front.
+    assert!(l.listed(first, Err(unreachable())));
+    assert_eq!(l.error(&inbox), Some(SILENT));
+    assert!(!l.is_missing(&inbox));
+    assert!(l.try_failed_again());
+    assert!(l.is_missing(&inbox));
+    let again = ask(l.list(&inbox));
+    assert!(l.listed(again, Err(unreachable())));
+    // The core got it, with the same files as before.
+    assert!(l.changed(false, folder_read("INBOX", files(&["a"]), None, 2)));
+    assert_eq!(l.error(&inbox), None);
+    let again = ask(l.list(&inbox));
+    assert!(l.listed(again, Ok(folder_read("INBOX", files(&["b"]), None, 3))));
+    assert_eq!((l.error(&inbox), l.is_missing(&inbox)), (None, false));
+    assert_eq!(names(&l, &inbox), ["b"]);
+}
+
+#[test]
+fn a_folder_that_was_not_there_is_asked_for_again() {
+    let inbox = list("INBOX");
+    let mut l = showing(only(&inbox));
+    assert!(l.changed(false, with_error((&[], None, 1), false)));
+    assert!(l.is_gone(&inbox) && !l.is_missing(&inbox));
+    assert!(l.try_failed_again());
+    assert!(l.is_missing(&inbox));
+    // Another event brings it back before anybody asked.
+    assert!(l.changed(false, folder_read("INBOX", files(&["a"]), None, 2)));
+    assert!(!l.is_missing(&inbox) && !l.is_gone(&inbox));
+}
+
+#[test]
+fn a_failure_stays_until_the_folder_is_another_one() {
+    let inbox = list("INBOX");
+    let first = |revision| folder_read("INBOX", files(&["a"]), Some("1"), revision);
+    for (read, is_cleared) in [
+        // Only the news that the page loads.
+        (first(2), false),
+        (folder_read("INBOX", files(&["a", "b"]), Some("1"), 2), true),
+        (folder_read("INBOX", files(&["a"]), Some("2"), 2), true),
+        (folder_read("INBOX", files(&["a"]), None, 2), true),
+    ] {
+        let mut l = showing(only(&inbox));
+        l.changed(false, first(1));
+        let next = ask(l.next(&inbox));
+        l.listed(next, Err(unreachable()));
+        assert!(l.changed(false, read));
+        assert_eq!(l.error(&inbox).is_none(), is_cleared);
+    }
 }

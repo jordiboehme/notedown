@@ -4,17 +4,22 @@
 //!
 //! - **In the order they come.** [`Command::Shown`] only takes short locks, but the last one wins,
 //!   so all of them run on one thread. The others block: they run on workers and can overtake each
-//!   other.
-//! - **Each one with an answer gets it**, also when the call failed or panicked (then an error or
-//!   `None`). The command holds an "ask" for this. It cannot be copied, and the method that takes
-//!   the answer takes the ask too, so nothing is answered twice. An answer that comes too late, for
-//!   an account of before or for a window that is closed does nothing.
+//!   other. But a command after a `Shown`, of the same list or of a later one, starts only when the
+//!   call of that `Shown` returned: the core drops a listing that it does not know as shown.
+//! - **Each one with an answer gets it**, also when the call failed or panicked: a listing without
+//!   an answer loads for ever. After a panic the answer is `ask.failed()`. It has words of ours. The
+//!   text of the panic is never shown or logged, because it can hold a path or handwriting.
+//! - **Nothing is answered twice.** The command holds an "ask" that cannot be copied, and the method
+//!   that takes the answer takes the ask too. An answer that comes too late, for an account of before
+//!   or for a window that is closed does nothing.
 //! - **What an answer returns are commands again.**
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use notedown_app_core::actions::ShownListing;
-use notedown_app_core::library::Key;
+use notedown_app_core::library::{Key, LibraryError};
+use notedown_app_core::notes::{NOTES_NOT_READ, SEEN_NOT_SAVED};
+use notedown_app_core::rest::RestError;
 
 /// One call of the core.
 #[derive(Debug, PartialEq, Eq)]
@@ -37,6 +42,11 @@ pub enum Command {
     /// `Notes::first_lines` with [`crate::text::LINES`]. The answer goes to `Library::first_lines`.
     FirstLines(LinesAsk),
 }
+
+/// Which binding of the library something was read for. Take it from `Library::binding` before the
+/// call, because the library can bind again while the call runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binding(pub(crate) Run);
 
 /// The number of a call. No two in this process are the same, so the answer for a window that was
 /// closed never fits the next one.
@@ -67,6 +77,11 @@ impl ListAsk {
     pub fn cursor(&self) -> Option<&str> {
         self.cursor.as_deref()
     }
+
+    /// The answer when the call ended without one.
+    pub fn failed(&self) -> LibraryError {
+        LibraryError::Rest(RestError::Failed("an error in Notedown".to_owned()))
+    }
 }
 
 /// Asks for both lists of notes.
@@ -76,11 +91,25 @@ pub struct NotesAsk {
     pub(crate) run: Run,
 }
 
+impl NotesAsk {
+    /// The answer when the call ended without one.
+    pub fn failed(&self) -> String {
+        NOTES_NOT_READ.to_owned()
+    }
+}
+
 /// Asks to mark all notes as seen.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "New stays empty until this is answered"]
 pub struct SeenAllAsk {
     pub(crate) run: Run,
+}
+
+impl SeenAllAsk {
+    /// The answer when the call ended without one.
+    pub fn failed(&self) -> String {
+        SEEN_NOT_SAVED.to_owned()
+    }
 }
 
 /// Asks for the first lines of a note.
@@ -94,5 +123,10 @@ pub struct LinesAsk {
 impl LinesAsk {
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// The answer when the call ended without one: a card without a text.
+    pub fn failed(&self) -> Option<&'static str> {
+        None
     }
 }

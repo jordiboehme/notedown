@@ -73,6 +73,11 @@ struct Slot {
     run: Option<Run>,
     /// Why the last call failed.
     failed: Option<String>,
+    /// The error that came with the folder. The core tells a page that failed twice: with an event
+    /// and with the answer.
+    core_error: Option<String>,
+    /// The first page is asked for although a folder is there.
+    again: bool,
     /// The library bound again while a call ran. A new binding comes, so nothing asks until then.
     crossed: bool,
 }
@@ -80,15 +85,42 @@ struct Slot {
 impl Slot {
     /// Takes `read` unless a newer one is there.
     fn take(&mut self, read: FolderRead) -> bool {
-        let old = self
-            .read
-            .as_ref()
-            .is_some_and(|kept| read.revision < kept.revision);
-        if !old {
-            self.read = Some(Arc::new(read));
+        let kept = self.read.as_ref();
+        if kept.is_some_and(|kept| read.revision < kept.revision) {
+            return false;
+        }
+        // An answer with an error can overtake the event that says that its page loads. That one
+        // has nothing new.
+        let is_same = |kept: &Arc<FolderRead>| {
+            read.next.is_some()
+                && read.next == kept.next
+                && read.folder.entries == kept.folder.entries
+        };
+        if self.failed.is_some() && !kept.is_some_and(is_same) {
             self.failed = None;
         }
-        !old
+        self.core_error.clone_from(&read.folder.error);
+        self.again = false;
+        self.read = Some(Arc::new(read));
+        true
+    }
+
+    fn error(&self) -> Option<&str> {
+        self.failed.as_deref().or(self.core_error.as_deref())
+    }
+
+    /// Forgets the errors, so that the page is asked for again. A whole folder that the core could
+    /// not list anew is left to it, because it tries by itself, unless someone clicked.
+    fn try_again(&mut self, clicked: bool) -> bool {
+        let read = self.read.as_ref();
+        let has_more = read.is_some_and(|read| read.next.is_some());
+        let is_whole = read.is_some_and(|read| read.folder.complete);
+        let had_failed = self.failed.take().is_some();
+        let had_error = (clicked || !is_whole) && self.core_error.take().is_some();
+        if had_failed || had_error {
+            self.again = !has_more;
+        }
+        had_failed || had_error
     }
 }
 
@@ -152,6 +184,9 @@ impl Listings {
         let cursor = at(slot)?;
         let run = Run::next();
         slot.run = Some(run);
+        slot.failed = None;
+        slot.core_error = None;
+        slot.again = false;
         Some(Command::List(ListAsk {
             key: key.clone(),
             cursor,
@@ -195,10 +230,18 @@ impl Listings {
         self.slots.get(key).is_some_and(|slot| slot.run.is_some())
     }
 
-    /// Whether nothing is known of the folder, not even why it cannot be listed.
+    /// Whether the first page must be asked for: nothing is known of the folder, not even why it
+    /// cannot be listed, or it is tried again.
     pub fn is_missing(&self, key: &Key) -> bool {
         let slot = self.slots.get(key);
-        slot.is_none_or(|slot| slot.read.is_none() && slot.failed.is_none())
+        slot.is_none_or(|slot| slot.again || (slot.read.is_none() && slot.error().is_none()))
+    }
+
+    /// Whether the core said that there is no such folder: a listing without a next page that is
+    /// not complete either.
+    pub fn is_gone(&self, key: &Key) -> bool {
+        self.folder(key)
+            .is_some_and(|read| read.next.is_none() && !read.folder.complete)
     }
 
     pub fn has_more(&self, key: &Key) -> bool {
@@ -207,24 +250,18 @@ impl Listings {
 
     /// Why the last call for the folder failed, in one line. Its rows stay.
     pub fn error(&self, key: &Key) -> Option<&str> {
-        let slot = self.slots.get(key)?;
-        let of_core = || slot.read.as_ref()?.folder.error.as_deref();
-        slot.failed.as_deref().or_else(of_core)
+        self.slots.get(key)?.error()
     }
 
-    /// Forgets that a call for this folder failed, so that it is asked again.
+    /// After a click: forgets that this folder failed, so that it is asked for again.
     pub fn try_again(&mut self, key: &Key) -> bool {
-        self.slots
-            .get_mut(key)
-            .is_some_and(|slot| slot.failed.take().is_some())
+        let slot = self.slots.get_mut(key);
+        slot.is_some_and(|slot| slot.try_again(true))
     }
 
-    /// [`Listings::try_again`] for all folders. True when there was one.
+    /// The same for all folders when the server or the window is back. True when there was one.
     pub fn try_failed_again(&mut self) -> bool {
-        let failed = self
-            .slots
-            .values_mut()
-            .filter_map(|slot| slot.failed.take());
-        failed.count() > 0
+        let tried = self.slots.values_mut().map(|slot| slot.try_again(false));
+        tried.fold(false, |any, one| any | one)
     }
 }

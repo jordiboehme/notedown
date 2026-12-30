@@ -607,7 +607,17 @@ impl Rows {
         self.built_until.iter().flatten().copied().min()
     }
 
-    /// The first lines of a note came, or the time zone or the region of the Mac changed.
+    /// The first lines of a note came. The words of the other rows stay as they are.
+    pub fn text_changed(&mut self, path: &str, text: Option<&Handwriting>) {
+        if self.form == Form::Cards {
+            let views = self.built.iter_mut();
+            for view in views.filter(|view| view.kind == RowKind::Note && view.path == path) {
+                view.text = text.cloned();
+            }
+        }
+    }
+
+    /// The words ran out, or the time zone or the region of the Mac changed.
     pub fn words_changed(&mut self) {
         self.built.clear();
         self.built_until.clear();

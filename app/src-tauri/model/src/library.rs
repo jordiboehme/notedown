@@ -11,35 +11,37 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use notedown_app_core::library::{
-    Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
-};
-use notedown_app_core::notes::NotesChanged;
+use notedown_app_core::library::{Key, LibraryState, StateView};
 use notedown_app_core::notify::LibraryAt;
 
-use crate::actions::{Action, MenuItem, menu, of_row};
-use crate::command::{Command, LinesAsk, ListAsk, NotesAsk, SeenAllAsk};
+use crate::actions::Action;
+use crate::command::{Binding, Command, Run};
 use crate::first_lines::FirstLines;
-use crate::listings::{FolderRead, Listings};
-use crate::notes_lists::{List, NotesLists, NotesRead};
-use crate::paths::{is_in_tree, parent_of, parts, takes_files};
-use crate::place::{At, Block, Change, Opening, Place};
-use crate::rows::{BinRead, Form, Heights, Move, RowId, RowKind, RowView, Rows, Source};
+use crate::listings::Listings;
+use crate::notes_lists::{List, NotesLists};
+use crate::paths::{is_in_tree, parent_of};
+use crate::place::{At, Block, Opening, Place};
+use crate::rows::{BinRead, Form, Heights, Move, RowId, RowKind, Rows, Source};
 use crate::seen::SeenTimer;
 use crate::sort::{Column, ListKind, Sort, Sorts};
-use crate::text::{ERROR, grouped, one_line};
 use crate::time::LocalTime;
-use crate::tree::{Tree, TreeRow};
-use crate::{NameOrder, SettingsPage};
+use crate::tree::Tree;
 
 /// How long the arrow keys rest on a note before it opens. A held key opens nothing on its way.
 pub const OPEN_AFTER_MS: u64 = 150;
 
-const LOADING: &str = "Loading...";
+mod menus;
+mod news;
+mod view;
+
+pub use news::News;
+pub use view::{Instead, ListView, RowsInView, Sidebar, SidebarRow};
 
 /// What the window knows from before, and what to save when it closes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
+    /// Whose library it was. For another one only the sorts count: paths are names of the user.
+    pub account: Option<String>,
     pub at: At,
     /// The open folders of the tree.
     pub open: Vec<String>,
@@ -48,111 +50,11 @@ pub struct Memory {
     pub sorts: Sorts,
 }
 
-/// An event of the core, ready for the model. Make it with [`News::of`] on one worker that takes the
-/// events in their order: it sorts the names of a folder, which is too slow for the thread that draws
-/// and for the one that sends.
-#[derive(Clone, Debug)]
-pub enum News {
-    State(StateView),
-    Folder {
-        folders_only: bool,
-        read: FolderRead,
-    },
-    Relist {
-        leave: bool,
-    },
-    /// The jobs, the drops and the news of the bin are not for this model.
-    Other(LibraryEvent),
-}
-
-impl News {
-    pub fn of(event: LibraryEvent, order: NameOrder<'_>) -> Self {
-        match event {
-            LibraryEvent::State(state) => Self::State(state),
-            LibraryEvent::Relist { leave } => Self::Relist { leave },
-            LibraryEvent::Folder {
-                folder,
-                folders_only,
-                next,
-                revision,
-            } => {
-                let listed = Listed {
-                    folder,
-                    next,
-                    revision,
-                };
-                Self::Folder {
-                    folders_only,
-                    read: FolderRead::new(listed, order),
-                }
-            }
-            other => Self::Other(other),
-        }
-    }
-}
-
 /// Where the focus must go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     List,
     Note,
-}
-
-/// A line in place of the rows or the tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Instead {
-    pub text: String,
-    /// The page that the button "Settings" opens.
-    pub settings: Option<SettingsPage>,
-}
-
-/// An error above the rows, which stay.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ErrorLine {
-    pub text: String,
-    /// With the button "Try Again". The core tries a folder again by itself.
-    pub again: bool,
-}
-
-/// The list without its rows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListView {
-    pub title: String,
-    /// Whether the button "Mark All as Seen" is on. `None` where there is none.
-    pub mark_all: Option<bool>,
-    pub error: Option<ErrorLine>,
-    /// Shown in place of the rows. Then no row can be used.
-    pub instead: Option<Instead>,
-    /// The line below the rows.
-    pub below: Option<&'static str>,
-}
-
-/// A row of the sidebar that is not a folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SidebarRow {
-    pub label: &'static str,
-    /// The number beside it. None for 0.
-    pub count: Option<String>,
-    pub selected: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sidebar<'a> {
-    pub new: SidebarRow,
-    pub all: SidebarRow,
-    /// The tree and the bin are there only while the library is ready.
-    pub tree: Option<&'a [TreeRow]>,
-    pub bin: Option<SidebarRow>,
-    /// Why they are not.
-    pub state: Option<Instead>,
-}
-
-/// The rows to draw, with the empty space around them.
-#[derive(Clone, Copy, Debug)]
-pub struct RowsInView<'a> {
-    pub rows: &'a [RowView],
-    pub above: f32,
-    pub below: f32,
 }
 
 /// The note that opens when the arrow keys rest.
@@ -177,6 +79,10 @@ const ALL: Dirty = Dirty {
 /// [`Memory`], and answers for the old one do nothing.
 #[derive(Clone, Debug)]
 pub struct Library {
+    account: Option<String>,
+    binding: Binding,
+    /// The account changed, and the shown folder is still the one of the old account.
+    from_other_account: bool,
     state: Option<StateView>,
     listings: Listings,
     tree: Tree,
@@ -198,8 +104,21 @@ pub struct Library {
 
 impl Library {
     /// A window that opens. Its first commands read the notes; the folders wait for the state.
-    pub fn new(memory: Memory) -> (Self, Vec<Command>) {
+    /// `account` says whose library it is. It must be the same text only for the same server and
+    /// login, and nothing shows it. A window that opens behind others is not `visible`.
+    pub fn new(memory: Memory, account: Option<&str>, visible: bool) -> (Self, Vec<Command>) {
+        let memory = if account.is_some() && memory.account.as_deref() == account {
+            memory
+        } else {
+            Memory {
+                sorts: memory.sorts,
+                ..Memory::default()
+            }
+        };
         let mut library = Self {
+            account: account.map(str::to_owned),
+            binding: Binding(Run::next()),
+            from_other_account: false,
             state: None,
             listings: Listings::default(),
             tree: Tree::with_open(memory.open),
@@ -214,9 +133,11 @@ impl Library {
             rest: None,
             focus: None,
             notice: None,
-            visible: false,
+            visible,
             dirty: ALL,
         };
+        // Nothing counts yet, so the time does not matter.
+        library.seen.visible(visible, 0);
         match memory.at {
             At::Folder(path) if !is_in_tree(&path) => {}
             at => library.place.show(at),
@@ -234,11 +155,23 @@ impl Library {
     /// What to save, so that the next window opens as this one was.
     pub fn memory(&self) -> Memory {
         Memory {
+            account: self.account.clone(),
             at: self.place.at().clone(),
             open: self.tree.opened().map(str::to_owned).collect(),
             note: self.place.note().map(|note| note.path.clone()),
             sorts: self.sorts,
         }
+    }
+
+    /// Whose library it is now. Say it after [`News::Relist`] with `leave`, because until then
+    /// [`Library::memory`] belongs to nobody.
+    pub fn set_account(&mut self, account: Option<&str>) {
+        self.account = account.map(str::to_owned);
+    }
+
+    /// For [`Library::bin_changed`].
+    pub fn binding(&self) -> Binding {
+        self.binding
     }
 
     // What the window shows.
@@ -265,91 +198,6 @@ impl Library {
             At::New | At::All => ListKind::Notes,
             At::Bin => ListKind::Bin,
             At::Folder(_) => ListKind::Folder,
-        }
-    }
-
-    pub fn sidebar(&self) -> Sidebar<'_> {
-        let at = self.place.at();
-        let row = |label, place, count: Option<usize>| SidebarRow {
-            label,
-            count: count
-                .filter(|count| *count > 0)
-                .map(|count| grouped(count as u64)),
-            selected: *at == place,
-        };
-        let ready = self.is_ready();
-        Sidebar {
-            new: row("New", At::New, self.lists.count(List::New)),
-            all: row("All notes", At::All, self.lists.count(List::All)),
-            tree: ready.then(|| self.tree.rows()),
-            bin: ready.then(|| row("Recycle bin", At::Bin, None)),
-            state: self.not_ready(),
-        }
-    }
-
-    pub fn list(&self) -> ListView {
-        let title = match self.place.at() {
-            At::New => "New notes".to_owned(),
-            At::All => "All notes".to_owned(),
-            At::Bin => "Recycle bin".to_owned(),
-            At::Folder(path) => parts(path)
-                .pop()
-                .map_or_else(String::new, |part| part.label),
-        };
-        let error = self.error();
-        let instead = self.instead(error.is_some());
-        let more = self
-            .list_key()
-            .is_some_and(|key| self.listings.has_more(&key));
-        ListView {
-            title,
-            mark_all: (*self.place.at() == At::New).then(|| self.lists.can_mark_all()),
-            below: (more && instead.is_none() && error.is_none()).then_some("Loading more..."),
-            error,
-            instead,
-        }
-    }
-
-    fn error(&self) -> Option<ErrorLine> {
-        let (text, again) = match self.place.at() {
-            At::New => (self.lists.error(List::New)?, true),
-            At::All => (self.lists.error(List::All)?, true),
-            // The bin tells its errors itself.
-            At::Bin => return None,
-            At::Folder(_) if !self.is_ready() => return None,
-            At::Folder(path) => (self.listings.error(&Key::new(path, false))?, false),
-        };
-        Some(ErrorLine {
-            text: text.to_owned(),
-            again,
-        })
-    }
-
-    fn instead(&self, failed: bool) -> Option<Instead> {
-        let say = |text: &str| {
-            Some(Instead {
-                text: text.to_owned(),
-                settings: None,
-            })
-        };
-        if self.needs_server()
-            && let Some(state) = self.not_ready()
-        {
-            return Some(state);
-        }
-        if !self.rows.is_empty() {
-            return None;
-        }
-        let (is_loaded, empty) = match self.place.at() {
-            At::New => (self.lists.count(List::New).is_some(), "No new notes."),
-            At::All => (self.lists.notes().is_some(), "No notes with text yet."),
-            At::Bin => (self.is_complete(), "The recycle bin is empty."),
-            At::Folder(_) => (self.is_complete(), "This folder is empty."),
-        };
-        match (is_loaded, failed) {
-            (true, _) => say(empty),
-            (false, false) => say(LOADING),
-            (false, true) => None,
         }
     }
 
@@ -405,156 +253,6 @@ impl Library {
             state,
             Some(LibraryState::Ready | LibraryState::Unreachable | LibraryState::NotImported)
         )
-    }
-
-    fn not_ready(&self) -> Option<Instead> {
-        let Some(view) = &self.state else {
-            return Some(Instead {
-                text: "Looking at the library...".to_owned(),
-                settings: None,
-            });
-        };
-        if view.state == LibraryState::Ready {
-            return None;
-        }
-        let text = view.text.as_deref().map(|text| one_line(text, ERROR));
-        let text = text.filter(|text| !text.is_empty());
-        let page = view.page.as_deref().or(view.state.settings_page());
-        Some(Instead {
-            text: text.unwrap_or_else(|| view.state.text().unwrap_or_default().to_owned()),
-            settings: page.and_then(settings_page),
-        })
-    }
-
-    /// The state that was asked for once after the events were subscribed. An event that came before
-    /// it is newer.
-    pub fn first_state(&mut self, state: Option<StateView>) -> Vec<Command> {
-        match state {
-            Some(state) if self.state.is_none() => self.news(News::State(state)),
-            _ => Vec::new(),
-        }
-    }
-
-    /// An event of the library. With [`News::Relist`] the open note is read again by whoever reads
-    /// it, and closed here when the account changed.
-    pub fn news(&mut self, news: News) -> Vec<Command> {
-        match news {
-            News::State(state) => {
-                let was_ready = self.is_ready();
-                self.state = Some(state);
-                if !was_ready && self.is_ready() {
-                    self.listings.try_failed_again();
-                }
-                self.dirty = ALL;
-                self.settle(None)
-            }
-            News::Folder { folders_only, read } => {
-                if self.listings.changed(folders_only, read) {
-                    self.folder_changed(folders_only);
-                }
-                self.settle(None)
-            }
-            News::Relist { leave } => self.relist(leave),
-            News::Other(_) => Vec::new(),
-        }
-    }
-
-    fn relist(&mut self, leave: bool) -> Vec<Command> {
-        self.listings.relist();
-        self.bin = None;
-        if leave {
-            self.lists.forget();
-            self.lines.forget();
-            self.place.show(self.place.at().clone());
-            self.end_note();
-            self.rest = None;
-        } else {
-            self.lines.all_changed();
-        }
-        self.dirty = ALL;
-        let read = self.lists.read();
-        self.settle(read)
-    }
-
-    /// The answer to [`Command::List`].
-    pub fn listed(
-        &mut self,
-        ask: ListAsk,
-        answer: Result<FolderRead, LibraryError>,
-    ) -> Vec<Command> {
-        let folders_only = ask.key.folders_only;
-        if self.listings.listed(ask, answer) {
-            self.folder_changed(folders_only);
-        }
-        self.settle(None)
-    }
-
-    fn folder_changed(&mut self, folders_only: bool) {
-        if folders_only {
-            self.dirty.tree = true;
-        } else {
-            self.dirty.rows = true;
-        }
-    }
-
-    /// The notes changed: the event of `Notes`.
-    pub fn notes_changed(&mut self, changed: &NotesChanged) -> Vec<Command> {
-        self.lines.changed(&changed.paths);
-        let read = self.lists.read();
-        self.settle(read)
-    }
-
-    /// The answer to [`Command::ReadNotes`].
-    pub fn notes_read(&mut self, ask: NotesAsk, answer: Result<NotesRead, String>) -> Vec<Command> {
-        let (changed, next) = self.lists.answered(ask, answer);
-        if changed {
-            self.find_open_note();
-            self.dirty.rows |= self.kind() == ListKind::Notes;
-        }
-        self.settle(next)
-    }
-
-    /// The answer to [`Command::SeenAll`].
-    pub fn seen_all(&mut self, ask: SeenAllAsk, answer: Result<(), String>) -> Vec<Command> {
-        if !self.lists.is_marking(&ask) {
-            return Vec::new();
-        }
-        let next = self.lists.marked_all(ask, answer.is_ok());
-        if let Err(reason) = answer {
-            self.notice = Some(one_line(&reason, ERROR)).filter(|text| !text.is_empty());
-        }
-        self.dirty.rows |= self.kind() == ListKind::Notes;
-        self.settle(next)
-    }
-
-    /// The answer to [`Command::FirstLines`].
-    pub fn first_lines(&mut self, ask: LinesAsk, text: Option<&str>) -> Vec<Command> {
-        if self.lines.answered(ask, text) {
-            self.rows.words_changed();
-        }
-        self.settle(None)
-    }
-
-    /// What is loaded of the bin. `None` while nothing is.
-    pub fn bin_changed(&mut self, bin: Option<BinRead>) -> Vec<Command> {
-        self.bin = bin.map(Arc::new);
-        self.dirty.rows |= *self.place.at() == At::Bin;
-        self.settle(None)
-    }
-
-    /// A file or a folder was renamed, moved or deleted here.
-    pub fn follow(&mut self, change: &Change) -> Vec<Command> {
-        let (at, was_open) = (self.place.at().clone(), self.place.note().is_some());
-        self.place.follow(change);
-        self.tree.follow(&change.from, change.to.as_deref());
-        if was_open && self.place.note().is_none() {
-            self.note_closed();
-        }
-        if *self.place.at() != at {
-            self.opened_place();
-        }
-        self.dirty = ALL;
-        self.settle(None)
     }
 
     // The window and its clock.
@@ -625,6 +323,10 @@ impl Library {
             self.open_picked();
             commands.extend(self.settle(None));
         }
+        // Rows that are not drawn now would ask for the next frame again and again.
+        if self.rows.next_change_ms().is_some_and(|due| due <= now_ms) {
+            self.rows.words_changed();
+        }
         commands
     }
 
@@ -633,12 +335,21 @@ impl Library {
         self.rows.words_changed();
     }
 
-    /// The text of this opening of a note is on the screen, for the first time or because it
-    /// changed. A note without a key is not in the store yet and does not count as seen.
-    pub fn note_text_shown(&mut self, opening: Opening, key: &str, now_ms: u64) -> Vec<Command> {
+    /// The text of this opening of a note is on the screen. Say it in each frame: `revision` is a
+    /// number that is another one when the text is, and the same one changes nothing. A note without
+    /// a key is not in the store yet and does not count as seen.
+    pub fn note_text_shown(
+        &mut self,
+        opening: Opening,
+        key: &str,
+        revision: u64,
+        now_ms: u64,
+    ) -> Vec<Command> {
         if let Some(note) = self.place.note_mut().filter(|note| note.opening == opening) {
-            note.key = Some(key.to_owned());
-            self.seen.text_shown(key, now_ms);
+            if note.key.as_deref() != Some(key) {
+                note.key = Some(key.to_owned());
+            }
+            self.seen.text_shown(key, revision, now_ms);
         }
         Vec::new()
     }
@@ -662,6 +373,7 @@ impl Library {
             At::New | At::All => {}
         }
         self.lists.enter(*self.place.at() == At::New);
+        self.from_other_account = false;
         self.sorted_here = false;
         self.rest = None;
         self.rows.open();
@@ -853,24 +565,21 @@ impl Library {
         self.focus = Some(Focus::List);
     }
 
-    /// Learns the key of the open note from the lists, and its new path when it has another one.
+    /// Learns the key of the open note from the lists, and its new path when they have another one
+    /// than before.
     /// A note that is gone stays open: its view says so.
     fn find_open_note(&mut self) {
         let (Some(note), Some(read)) = (self.place.note_mut(), self.lists.notes()) else {
             return;
         };
         let mut all = read.notes().iter().map(|row| row.summary());
-        match &note.key {
-            None => {
-                note.key = all
-                    .find(|one| one.path == note.path)
-                    .map(|one| one.key.clone());
-            }
-            Some(key) => {
-                if let Some(one) = all.find(|one| one.key == *key) {
-                    note.path.clone_from(&one.path);
-                }
-            }
+        let found = all.find(|one| match &note.key {
+            None => one.path == note.path,
+            Some(key) => one.key == *key,
+        });
+        if let Some(one) = found {
+            note.key = Some(one.key.clone());
+            note.is_listed_at(&one.path);
         }
     }
 
@@ -938,108 +647,6 @@ impl Library {
         };
         self.dirty.rows = true;
         self.settle(read)
-    }
-
-    // Buttons and menus.
-
-    /// The actions whose buttons are on. New Folder and Add Files are for the shown folder, the rest
-    /// for the picked row. A note of the lists has no entry here: look it up by its path when the
-    /// action runs.
-    pub fn can(&self) -> Vec<Action> {
-        let mut can = Vec::new();
-        if let At::Folder(path) = self.place.at()
-            && self.is_ready()
-            && takes_files(path)
-        {
-            can.extend([Action::NewFolder, Action::AddFiles]);
-        }
-        if let Some(row) = self.rows.picked().filter(|_| self.shows_rows()) {
-            can.extend(self.can_with_row(row));
-        }
-        can
-    }
-
-    fn can_with_row(&self, row: usize) -> Vec<Action> {
-        let ready = self.is_ready();
-        if self.kind() == ListKind::Bin {
-            return if ready {
-                vec![Action::Restore]
-            } else {
-                Vec::new()
-            };
-        }
-        let kind = self.rows.kind(row);
-        let is_writable = self.rows.entry(row).is_none_or(|entry| entry.writable);
-        let mut can = Vec::new();
-        if matches!(kind, Some(RowKind::Note | RowKind::Folder)) {
-            can.push(Action::Open);
-        }
-        if ready && is_writable {
-            can.extend([Action::Rename, Action::Delete]);
-        }
-        if ready && kind != Some(RowKind::Folder) {
-            can.push(Action::Download);
-        }
-        can
-    }
-
-    /// The menu of the picked row. A right click picks it first.
-    pub fn row_menu(&self) -> Vec<MenuItem> {
-        let Some(row) = self.rows.picked().filter(|_| self.shows_rows()) else {
-            return Vec::new();
-        };
-        let can = self.can_with_row(row);
-        if self.kind() == ListKind::Bin {
-            return menu(&[Action::Restore], |action| can.contains(&action));
-        }
-        let (Some(kind), Some(path)) = (self.rows.kind(row), self.rows.path(row)) else {
-            return Vec::new();
-        };
-        menu(of_row(kind), |action| match action {
-            // This is for the folder of the row, not for the shown one.
-            Action::NewFolder | Action::AddFiles => self.is_ready() && takes_files(path),
-            Action::SaveMarkdown => self.has_text(path),
-            action => can.contains(&action),
-        })
-    }
-
-    /// Whether the note has something to save. Yes until the lists are read: the save looks again.
-    fn has_text(&self, path: &str) -> bool {
-        self.lists.notes().is_none_or(|read| {
-            let mut notes = read.notes().iter().map(|note| note.summary());
-            notes.any(|note| note.path == path && note.pages_with_text > 0)
-        })
-    }
-
-    /// The menu of the empty part of the list.
-    pub fn list_menu(&self) -> Vec<MenuItem> {
-        match self.place.at() {
-            At::Folder(_) => {
-                let can = self.can();
-                menu(&[Action::NewFolder, Action::AddFiles], |action| {
-                    can.contains(&action)
-                })
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// The menu of a folder in the tree.
-    pub fn tree_menu(&self, path: &str) -> Vec<MenuItem> {
-        let row = self.tree.rows().iter().find(|row| row.path == path);
-        let is_writable = row.is_some_and(|row| row.writable);
-        let ready = self.is_ready();
-        menu(of_row(RowKind::Folder), |action| match action {
-            Action::Open => true,
-            Action::NewFolder | Action::AddFiles => ready && takes_files(path),
-            _ => ready && is_writable,
-        })
-    }
-
-    /// The menu of New in the sidebar. It does not wait for the list.
-    pub fn new_menu(&self) -> Vec<MenuItem> {
-        let some = self.lists.count(List::New).is_none_or(|count| count > 0);
-        menu(&[Action::MarkAllSeen], |_| some)
     }
 
     // How it all fits together.
@@ -1174,15 +781,5 @@ impl Library {
             None if self.is_complete() => self.place.picked_is_at(None),
             None => {}
         }
-    }
-}
-
-/// The page with the name that the core uses.
-fn settings_page(name: &str) -> Option<SettingsPage> {
-    match name {
-        "server" => Some(SettingsPage::Server),
-        "account" => Some(SettingsPage::Account),
-        "setup" => Some(SettingsPage::Setup),
-        _ => None,
     }
 }

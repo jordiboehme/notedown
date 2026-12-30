@@ -7,6 +7,8 @@ const SECOND: u64 = 1_000;
 pub struct SeenTimer {
     visible: bool,
     waits: Option<Waits>,
+    /// The key and the revision of the text that is on the screen.
+    shown: Option<(String, u64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -33,9 +35,14 @@ impl SeenTimer {
         }
     }
 
-    /// The text of the note with this key is on the screen, for the first time or because it is
-    /// another one: the second starts anew.
-    pub fn text_shown(&mut self, key: &str, now_ms: u64) {
+    /// The text of the note with this key is on the screen. The second starts with the first text
+    /// and anew with each other `revision`; the same one changes nothing.
+    pub fn text_shown(&mut self, key: &str, revision: u64, now_ms: u64) {
+        let is_same = |(of, at): &(String, u64)| of == key && *at == revision;
+        if self.shown.as_ref().is_some_and(is_same) {
+            return;
+        }
+        self.shown = Some((key.to_owned(), revision));
         self.waits = Some(Waits {
             key: key.to_owned(),
             left_ms: SECOND,
@@ -46,6 +53,7 @@ impl SeenTimer {
     /// The note was closed.
     pub fn stop(&mut self) {
         self.waits = None;
+        self.shown = None;
     }
 
     /// When to call [`SeenTimer::tick`].

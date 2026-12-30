@@ -335,8 +335,9 @@ pub struct Worker {
     ear: Ear,
     /// Ends the threads that list folders.
     _folders: Lister,
-    /// End the threads that read the note, and those for "Info".
+    /// End the threads that read the note.
     _note: (EndWaits<OpenAsk>, EndWaits<PageAsk>),
+    /// Ends those for "Info".
     _infos: EndWaits<InfoAsk>,
     searches: Searches,
 }

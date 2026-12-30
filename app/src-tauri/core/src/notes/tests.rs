@@ -864,6 +864,56 @@ fn a_new_note_that_cannot_be_read_does_not_hide_the_others() {
     assert_eq!(read(), (vec![B.to_owned()], None));
 }
 
+/// The library shows both lists from one read, so they never disagree.
+#[test]
+fn both_lists_come_from_one_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = after_baseline();
+    f.write(&note(A, "NOTE/Note/a.note", &[("P1", Some(4), true)]), 10);
+    f.write(&note(B, "NOTE/Note/b.note", &[("P1", Some(5), true)]), 11);
+    f.notes.seen(A).unwrap();
+    let read = f.notes.read_lists().unwrap();
+    assert_eq!(read.all, f.notes.all());
+    assert_eq!(read.all.len(), 2);
+    assert_eq!(read.new, Ok(vec![B.to_owned()]));
+    assert_eq!(read.not_read, None);
+
+    // A note that cannot be read is told beside the others.
+    let c = "NEVERREAD";
+    f.write(&note(c, "NOTE/Note/c.note", &[("P1", Some(6), true)]), 12);
+    let file = f.notes_dir().join(format!("{c}.json"));
+    if unreadable(&file).is_some() {
+        let read = f.notes.read_lists().unwrap();
+        assert_eq!(read.all.len(), 2);
+        assert_eq!(read.not_read.as_deref(), Some(SOME_NOT_READ));
+        readable(&file);
+    }
+    // The folder.
+    let mode = |mode| fs::set_permissions(f.notes_dir(), fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if fs::read_dir(f.notes_dir()).is_err() {
+        assert_eq!(f.notes.read_lists(), Err(NOTES_NOT_READ.to_owned()));
+    }
+    mode(0o755);
+    // Without an account there is nothing to read.
+    *lock(&f.account) = None;
+    let read = f.notes.read_lists().unwrap();
+    assert_eq!((read.all, read.new), (vec![], Ok(vec![])));
+}
+
+/// All notes needs no markers.
+#[test]
+fn all_notes_are_there_without_the_markers() {
+    let f = Fixture::with_seen(Some(json!({})));
+    f.write(&note(A, "NOTE/Note/a.note", &[("P1", Some(4), true)]), 10);
+    if unreadable(&f.config.path().join("seen.json")).is_none() {
+        return;
+    }
+    let read = f.notes.read_lists().unwrap();
+    assert_eq!(read.all.len(), 1);
+    assert_eq!(read.new, Err(SEEN_NOT_READ.to_owned()));
+}
+
 #[test]
 fn a_store_that_disappears_empties_the_index() {
     let f = after_baseline();

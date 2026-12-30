@@ -85,6 +85,17 @@ pub struct ReadNew {
     pub not_read: Option<String>,
 }
 
+/// The lists All notes and New, from one look at the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadLists {
+    /// Every note with text, newest first.
+    pub all: Vec<NoteSummary>,
+    /// The keys of those with text the user has not seen, or why nobody can say which they are.
+    pub new: Result<Vec<String>, String>,
+    /// Why a note can be missing in `all`.
+    pub not_read: Option<String>,
+}
+
 /// One note as the panel and the library list it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -360,18 +371,28 @@ impl Notes {
         self.scan(&mut state);
         self.save_seen(&mut state);
         self.tell(&mut state);
-        if state.folder_not_read {
-            return Err(NOTES_NOT_READ.to_owned());
-        }
-        if state.place.is_some() && state.seen.is_none() {
-            return Err(SEEN_NOT_READ.to_owned());
-        }
-        let not_read = state.file_not_read.then(|| {
-            let all = state.files.is_empty();
-            if all { NOTES_NOT_READ } else { SOME_NOT_READ }.to_owned()
-        });
+        let not_read = not_read(&state)?;
+        markers_read(&state)?;
         Ok(ReadNew {
             notes: new_of(&state),
+            not_read,
+        })
+    }
+
+    /// All notes and which of them are new, or why the notes cannot be read. Scans first.
+    pub fn read_lists(&self) -> Result<ReadLists, String> {
+        let mut state = lock(&self.inner.state);
+        self.scan(&mut state);
+        self.save_seen(&mut state);
+        self.tell(&mut state);
+        let not_read = not_read(&state)?;
+        let new = markers_read(&state).map(|()| {
+            let new = new_notes_of(&state).into_iter();
+            new.map(|n| n.summary.key.clone()).collect()
+        });
+        Ok(ReadLists {
+            all: listed(&state),
+            new,
             not_read,
         })
     }
@@ -972,6 +993,25 @@ fn listed(state: &State) -> Vec<NoteSummary> {
         .into_iter()
         .map(|n| n.summary.clone())
         .collect()
+}
+
+/// Why some notes are missing in the index, or an error when nobody can say which notes there are.
+fn not_read(state: &State) -> Result<Option<String>, String> {
+    if state.folder_not_read {
+        return Err(NOTES_NOT_READ.to_owned());
+    }
+    Ok(state.file_not_read.then(|| {
+        let none = state.files.is_empty();
+        if none { NOTES_NOT_READ } else { SOME_NOT_READ }.to_owned()
+    }))
+}
+
+/// Whether the seen markers of the account are there.
+fn markers_read(state: &State) -> Result<(), String> {
+    if state.place.is_some() && state.seen.is_none() {
+        return Err(SEEN_NOT_READ.to_owned());
+    }
+    Ok(())
 }
 
 /// New notes: none before the baseline of the store is set, or while the markers cannot be

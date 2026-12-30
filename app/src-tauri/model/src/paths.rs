@@ -1,33 +1,16 @@
 //! What the paths of the library are called. A path is a wire path, as the core has it:
 //! "NOTE/Note/Work/Plan.note".
 
+pub use notedown_app_core::library::ROOTS;
+use notedown_app_core::library::root_of;
+
 use crate::text::{NAME, one_line};
 
 /// The folder of the notes. Where only notes show, its name says nothing.
-const HOME: &str = "Note";
-
-/// The folders of the device with the names the library gives them. The rest of a path keeps its
-/// names.
-pub const ROOTS: [(&str, &str); 6] = [
-    ("NOTE/Note", HOME),
-    ("DOCUMENT/Document", "Document"),
-    ("INBOX", "Inbox"),
-    ("EXPORT", "Export"),
-    ("SCREENSHOT", "Screenshot"),
-    ("NOTE/MyStyle", "MyStyle"),
-];
+const HOME: &str = ROOTS[0].1;
 
 /// Between the parts of a path.
 const BETWEEN: &str = " / ";
-
-/// The folder of the device that holds `path` or is it, and the rest of the path without a slash.
-fn root_of(path: &str) -> Option<(&'static str, &'static str, &str)> {
-    ROOTS.iter().find_map(|(root, name)| {
-        let rest = path.strip_prefix(root)?;
-        let below = rest.strip_prefix('/');
-        (rest.is_empty() || below.is_some()).then_some((*root, *name, below.unwrap_or("")))
-    })
-}
 
 /// One step of a path.
 #[derive(Clone, Debug, PartialEq, Eq)]

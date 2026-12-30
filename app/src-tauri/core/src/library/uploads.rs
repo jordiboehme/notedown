@@ -45,6 +45,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::cache::name_of;
 use super::changes::{WAIT_STEP, WAITING};
+use super::roots::shown_name;
 use super::within::CHANGED;
 use super::{
     Clash, Entry, EntryKind, Inner, Job, JobKind, JobState, Library, LibraryEvent, Position,
@@ -382,8 +383,7 @@ pub(super) fn ask_for(
             text,
         });
     }
-    let folder = folder.trim_end_matches('/');
-    let to = folder.rsplit('/').next().unwrap_or(folder);
+    let to = shown_name(folder.trim_end_matches('/'));
     if walk.capped && !many {
         return Some(UploadAsk {
             ask: Ask::Many,

@@ -543,6 +543,16 @@ fn more_than_500_files_asks() {
         ask_for(&plan, "NOTE/Note/Trip", false, None).unwrap().text,
         "Upload 1,234 files to Trip?"
     );
+    // A folder of the device has the name that the window shows.
+    for (folder, name) in [
+        ("INBOX", "Inbox"),
+        ("SCREENSHOT/", "Screenshot"),
+        ("NOTE/MyStyle", "MyStyle"),
+        ("INBOX/INBOX", "INBOX"),
+    ] {
+        let asks = ask_for(&plan, folder, false, None).unwrap().text;
+        assert_eq!(asks, format!("Upload 1,234 files to {name}?"));
+    }
     assert_eq!(ask_for(&plan, "NOTE/Note/Trip", true, None), None);
     plan.packages = vec!["A.app".into(), "B.photoslibrary".into()];
     assert_eq!(

@@ -637,12 +637,14 @@ mod changes;
 mod downloads;
 mod find;
 mod listing;
+mod roots;
 mod uploads;
 mod within;
 
 pub use cache::{Key, Listed};
 pub use find::{Found, Plain, name_matches};
 pub use listing::{FOLLOW_EVERY, RecycleItem, RecyclePage};
+pub use roots::{ROOTS, root_of};
 pub(crate) use uploads::is_md5;
 pub use uploads::{Ask, Choice, UploadAsk};
 pub use within::{CHANGED, Look, Which, Within};

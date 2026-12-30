@@ -214,6 +214,31 @@ fn only_a_pdf_from_the_folder_of_the_run_is_taken() {
 }
 
 #[test]
+fn only_what_begins_as_a_pdf_is_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Plan.pdf");
+    let mut opened = |bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        crate::review::pdf::open_pdf(&path).is_ok()
+    };
+    assert!(opened(&pdf_of(BYTES)));
+    assert!(!opened(b"error: no PDF") && !opened(b"%PD") && !opened(b""));
+}
+
+/// A long PDF on a slow disk.
+#[test]
+fn a_stop_comes_into_the_copy_too() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("from"), pdf_of(BYTES)).unwrap();
+    let mut from = fs::File::open(dir.path().join("from")).unwrap();
+    let mut to = fs::File::create(dir.path().join("to")).unwrap();
+    let slot = Slot::default();
+    stop(&mut lock(&slot.state), QUITTING);
+    assert!(crate::review::pdf::copy(&mut from, &mut to, &slot).is_err());
+    assert_eq!(to.metadata().unwrap().len(), 0);
+}
+
+#[test]
 fn a_place_that_takes_no_file_says_why() {
     let s = ready(3);
     let target = Target::with_old();

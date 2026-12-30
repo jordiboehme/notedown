@@ -212,7 +212,7 @@ impl Inner {
 }
 
 /// The file when it is a PDF, at its start.
-fn open_pdf(path: &Path) -> io::Result<File> {
+pub(super) fn open_pdf(path: &Path) -> io::Result<File> {
     let mut file = open_regular(path)?;
     let mut start = [0; PDF_SIGNATURE.len()];
     file.read_exact(&mut start)?;
@@ -224,7 +224,7 @@ fn open_pdf(path: &Path) -> io::Result<File> {
 }
 
 /// Copies in pieces, so that a long PDF is never in memory as a whole and a stop comes in between.
-fn copy(from: &mut File, to: &mut File, slot: &Slot) -> io::Result<()> {
+pub(super) fn copy(from: &mut File, to: &mut File, slot: &Slot) -> io::Result<()> {
     loop {
         if lock(&slot.state).stopped.is_some() {
             return Err(io::Error::other("stopped"));

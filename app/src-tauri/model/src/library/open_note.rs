@@ -57,7 +57,8 @@ impl Library {
             commands.extend(self.with_note(Note::follow).flatten());
             return commands;
         }
-        let next = open.map(|note| Note::new(note.opening, note.block.clone()));
+        let query = self.search.text();
+        let next = open.map(|note| Note::new(note.opening, note.block.clone(), query));
         // The core ends what was opened before a close, so that comes first.
         commands.extend(self.close_read());
         self.note = next;
@@ -149,6 +150,11 @@ impl Library {
     /// Where the text scrolls to, once: the place that a search found.
     pub fn take_target(&mut self) -> Option<Target> {
         self.note.as_mut()?.take_target()
+    }
+
+    /// The user clicked in the text, so what a search found there needs no mark any more.
+    pub fn forget_found(&mut self) {
+        self.with_note(|note, _| note.forget_found());
     }
 
     /// Shows a page alone, in the large view.

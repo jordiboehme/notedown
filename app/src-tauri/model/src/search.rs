@@ -454,6 +454,11 @@ impl Search {
         self.wait.is_some() || self.asked.is_some() || self.waits_for_list
     }
 
+    /// What stands in the field.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     pub fn view(&self, place: Where) -> SearchView<'_> {
         let here = match place {
             Where::List => "This list",

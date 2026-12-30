@@ -4,13 +4,16 @@
 //! for the one before never gets into it. Where the note is comes in with each call, because it can be
 //! renamed while it is open.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use notedown_app_core::notes::NOTE_GONE;
-use notedown_app_core::review::{NOT_READ, NoteView, PageState, REVIEW_CLOSED};
+use notedown_app_core::review::{NOT_READ, NoteView, PageState, PageView, REVIEW_CLOSED};
 
 use crate::command::{Command, OpenAsk, Run};
+use crate::markdown::{self, Doc, LONGEST};
+use crate::marks;
 use crate::note_scroll::{self, Step};
 use crate::page_images::{Of, PageImages, Sight};
 use crate::place::{Block, Opening};
@@ -18,6 +21,12 @@ use crate::text::{ERROR, NAME, one_line, silent};
 
 /// Width by height of a page of a Supernote, for a page that had no picture yet.
 const PORTRAIT: f32 = 1404.0 / 1872.0;
+
+/// Below a page that is longer than [`LONGEST`].
+const LONG: &str = "This page is very long. Only its start is shown here.";
+/// In how much of a block the found words are looked for, in bytes. This runs where the window is
+/// drawn.
+const LOOKED_AT: usize = 1 << 16;
 
 /// The name of the page `index`, from 0: "Page 2 of 5".
 pub fn page_name(index: usize, count: usize) -> String {
@@ -28,22 +37,62 @@ pub fn page_name(index: usize, count: usize) -> String {
 pub struct PageText {
     id: String,
     state: PageState,
-    /// The ones with text, by their ids.
-    blocks: Vec<(String, String)>,
+    /// Its Markdown, line by line, and its parts by their ids.
+    raw: Doc,
+    blocks: Vec<(String, Range<usize>)>,
+    /// The same to read.
+    doc: Doc,
+    is_cut: bool,
     landscape: bool,
 }
 
 impl PageText {
+    /// Reads the Markdown of the page, which takes a while.
+    fn new(page: PageView) -> Self {
+        let mut source = String::new();
+        let mut blocks = Vec::new();
+        let with_text = page.blocks.into_iter();
+        for block in with_text.filter(|block| !block.text.trim().is_empty()) {
+            if !source.is_empty() {
+                source.push_str("\n\n");
+            }
+            let start = source.len();
+            source.push_str(&block.text);
+            blocks.push((block.id, start..source.len()));
+        }
+        let is_cut = source.len() > LONGEST;
+        source.truncate(source.floor_char_boundary(LONGEST));
+        blocks.retain_mut(|(_, at)| {
+            at.end = at.end.min(source.len());
+            at.start < at.end
+        });
+        Self {
+            id: page.page_id,
+            state: page.state,
+            doc: markdown::parse(&source),
+            raw: markdown::raw(&source),
+            blocks,
+            is_cut,
+            landscape: page.landscape,
+        }
+    }
+
     /// Without the blank ones.
     pub fn blocks(&self) -> impl Iterator<Item = (&str, &str)> {
         let blocks = self.blocks.iter();
-        blocks.map(|(id, text)| (id.as_str(), text.as_str()))
+        blocks.map(|(id, at)| (id.as_str(), &self.raw.text()[at.clone()]))
+    }
+
+    /// The text to read, or its Markdown.
+    pub fn doc(&self, raw: bool) -> &Doc {
+        if raw { &self.raw } else { &self.doc }
     }
 
     /// Why there is no text, or not all of it.
     pub fn line(&self) -> Option<&'static str> {
         match self.state {
-            PageState::Done => self.blocks.is_empty().then_some("No text on this page."),
+            PageState::Done if self.blocks.is_empty() => Some("No text on this page."),
+            PageState::Done => self.is_cut.then_some(LONG),
             PageState::Pending => Some("Waiting for the OCR."),
             PageState::Failed => Some("Notedown could not read this page."),
             PageState::Truncated => Some("The text of this page was cut short."),
@@ -64,18 +113,8 @@ silent!(PageText, NoteRead, Note);
 
 impl NoteRead {
     pub fn new(view: NoteView) -> Self {
-        let pages = view.pages.into_iter().map(|page| {
-            let blocks = page.blocks.into_iter();
-            let blocks = blocks.filter(|block| !block.text.trim().is_empty());
-            PageText {
-                id: page.page_id,
-                state: page.state,
-                blocks: blocks.map(|block| (block.id, block.text)).collect(),
-                landscape: page.landscape,
-            }
-        });
         Self {
-            pages: pages.collect(),
+            pages: view.pages.into_iter().map(PageText::new).collect(),
             key: view.key,
             md5: view.md5,
             title: one_line(&view.title, NAME),
@@ -108,7 +147,9 @@ impl NoteRead {
     fn is_same_text(&self, other: &Self) -> bool {
         let of = |read: &Self| read.pages.len();
         let mut pages = self.pages.iter().zip(&other.pages);
-        of(self) == of(other) && pages.all(|(a, b)| a.id == b.id && a.blocks == b.blocks)
+        of(self) == of(other)
+            && pages
+                .all(|(a, b)| a.id == b.id && a.blocks == b.blocks && a.raw.text() == b.raw.text())
     }
 
     fn has_same_lines(&self, other: &Self) -> bool {
@@ -123,6 +164,37 @@ pub(crate) struct Where<'a> {
     pub path: &'a str,
     /// Where the store has its text.
     pub stored: Option<&'a str>,
+}
+
+/// What a search found in the text.
+#[derive(Clone)]
+pub struct Found {
+    pub page: usize,
+    text: Marked,
+    raw: Marked,
+}
+
+/// What has a mark in a [`Doc`].
+#[derive(Clone, Default)]
+pub struct Marked {
+    /// The pieces, in their order.
+    pub pieces: Vec<usize>,
+    /// The words, as parts of the text, in their order.
+    pub words: Vec<Range<usize>>,
+}
+
+impl Found {
+    /// What is marked in the text to read, or in its Markdown.
+    pub fn marked(&self, raw: bool) -> &Marked {
+        if raw { &self.raw } else { &self.text }
+    }
+}
+
+/// The block that a search found, with the words of the search as [`marks::words`] gives them.
+#[derive(Clone)]
+struct Hit {
+    block: Block,
+    words: HashSet<String>,
 }
 
 /// The place in the text that a search found.
@@ -173,14 +245,23 @@ pub struct Note {
     again_pages: BTreeSet<usize>,
     images: PageImages,
     alone: Option<usize>,
-    /// Where it was opened, until the first text is there.
-    hit: Option<Block>,
+    /// Where it was opened, until the user clicks in the text.
+    hit: Option<Hit>,
+    found: Option<Found>,
     target: Option<Target>,
     refreshes: u64,
 }
 
 impl Note {
-    pub(crate) fn new(opening: Opening, hit: Option<Block>) -> Self {
+    /// `query` is what stands in the search field.
+    pub(crate) fn new(opening: Opening, hit: Option<Block>, query: &str) -> Self {
+        let hit = hit.map(|block| Hit {
+            block,
+            words: marks::words(query)
+                .into_iter()
+                .map(|(_, word)| word)
+                .collect(),
+        });
         Self {
             opening,
             read: None,
@@ -200,6 +281,7 @@ impl Note {
             images: PageImages::default(),
             alone: None,
             hit,
+            found: None,
             target: None,
             refreshes: 0,
         }
@@ -252,6 +334,16 @@ impl Note {
     /// Why the text is not the one of now.
     pub fn stale(&self) -> Option<&str> {
         self.stale.as_deref()
+    }
+
+    /// What the search found that the note was opened with. It stays until [`Self::forget_found`].
+    pub fn found(&self) -> Option<&Found> {
+        self.found.as_ref()
+    }
+
+    pub(crate) fn forget_found(&mut self) {
+        self.hit = None;
+        self.found = None;
     }
 
     pub fn images(&self) -> &PageImages {
@@ -409,8 +501,14 @@ impl Note {
         let is_same_layout = is_same_text && old.is_some_and(|old| old.has_same_lines(&read));
         self.revision += u64::from(!is_same_text);
         self.layout += u64::from(!is_same_layout);
-        if let Some(hit) = self.hit.take() {
-            self.target = find(&read, &hit);
+        if let Some(hit) = &self.hit {
+            // It scrolls there once.
+            if self.read.is_none() {
+                self.target = hit.target(&read);
+            }
+            if !is_same_text {
+                self.found = hit.find(&read);
+            }
         }
         self.alone = self.alone.and_then(|page| within(page, read.pages.len()));
         self.read = Some(Arc::new(read));
@@ -485,11 +583,58 @@ fn within(page: usize, count: usize) -> Option<usize> {
     Some(page.min(count.checked_sub(1)?))
 }
 
-fn find(read: &NoteRead, hit: &Block) -> Option<Target> {
-    let page = read.pages.iter().position(|page| page.id == hit.page)?;
-    let mut blocks = read.pages[page].blocks();
-    Some(Target {
-        page,
-        block: blocks.position(|(id, _)| id == hit.block),
-    })
+impl Hit {
+    fn target(&self, read: &NoteRead) -> Option<Target> {
+        let page = read
+            .pages
+            .iter()
+            .position(|page| page.id == self.block.page)?;
+        let mut blocks = read.pages[page].blocks();
+        Some(Target {
+            page,
+            block: blocks.position(|(id, _)| id == self.block.block),
+        })
+    }
+
+    fn find(&self, read: &NoteRead) -> Option<Found> {
+        let target = self.target(read)?;
+        let page = &read.pages[target.page];
+        let (_, block) = &page.blocks[target.block?];
+        Some(Found {
+            page: target.page,
+            text: self.mark(&page.doc, block),
+            raw: self.mark(&page.raw, block),
+        })
+    }
+
+    /// What of `block` gets a mark. Of a list, a table and code that is what has one of the words, or
+    /// all when none has one.
+    fn mark(&self, doc: &Doc, block: &Range<usize>) -> Marked {
+        let mut marked = Marked::default();
+        let all = doc.pieces_from(block);
+        let mut left = LOOKED_AT;
+        for at in all.clone() {
+            let piece = &doc.pieces()[at];
+            let mut has_word = false;
+            if let Some(rest) = left.checked_sub(piece.text.len() + 1) {
+                left = rest;
+                let words = marks::words(&doc.text()[piece.text.clone()]).into_iter();
+                let words = words.filter(|(_, word)| self.words.contains(word));
+                let start = piece.text.start;
+                let before = marked.words.len();
+                let places = words.map(|(at, _)| start + at.start..start + at.end);
+                marked.words.extend(places);
+                has_word = marked.words.len() > before;
+            } else {
+                left = 0;
+            }
+            if has_word || !doc.is_line(piece) {
+                marked.pieces.push(at);
+            }
+        }
+        if marked.words.is_empty() {
+            marked.pieces = all.collect();
+        }
+        marked
+    }
 }

@@ -589,7 +589,7 @@ fn at(source: &str, part: &str) -> Range<usize> {
 fn a_part_of_the_markdown_has_its_pieces() {
     let doc = check(GARDEN);
     let touched = |part: &str| -> Vec<&str> {
-        let pieces = doc.elements_touching(&at(GARDEN, part));
+        let pieces = doc.pieces_from(&at(GARDEN, part));
         doc.pieces()[pieces]
             .iter()
             .map(|one| text(&doc, one))
@@ -601,7 +601,7 @@ fn a_part_of_the_markdown_has_its_pieces() {
     assert_eq!(touched("| South"), ["South\tTomatoes, Sungold\t12"]);
     assert_eq!(touched("area * 4"), ["    return area * 4 * days"]);
     assert_eq!(touched("noon.\n>\n> > Said").len(), 2);
-    let all = doc.elements_touching(&(0..GARDEN.len()));
+    let all = doc.pieces_from(&(0..GARDEN.len()));
     assert_eq!(all, 0..doc.pieces().len());
     let south = doc.piece_of(at(GARDEN, "Sungold").start);
     assert!(text(&doc, &doc.pieces()[south]).starts_with("South"));

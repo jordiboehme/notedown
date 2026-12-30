@@ -10,6 +10,7 @@ use notedown_app_core::notes::{NOTE_GONE, NotesChanged};
 use notedown_app_core::review::{BlockView, NoteView, PageState, REVIEW_CLOSED};
 use notedown_app_model::command::Command;
 use notedown_app_model::library::{Library, Memory};
+use notedown_app_model::markdown::LONGEST;
 use notedown_app_model::note::{Note, NoteRead, page_name};
 use notedown_app_model::note_scroll::Step;
 use notedown_app_model::page_images::{Look, Sight, Size};
@@ -893,4 +894,163 @@ fn a_note_that_was_renamed_before_the_lists_were_read() {
     w.reads(Ok(plan(&["One"])));
     w.act(|l| l.notes_changed(&changed(PLAN)));
     assert_eq!(w.of_note(), [wanted]);
+}
+
+// Its text to read, and what a search found in it
+
+#[test]
+fn the_blocks_of_a_page_are_one_text() {
+    let mut view = many(1);
+    let id = |id: &str, text: &str| BlockView {
+        id: id.to_owned(),
+        text: text.to_owned(),
+    };
+    view.pages[0].blocks = vec![id("a", "# One"), id("b", " \n"), id("c", "Two **beds**")];
+    let read = NoteRead::new(view);
+    let page = &read.pages()[0];
+    assert_eq!(page.doc(false).text(), "One\n\nTwo beds");
+    assert_eq!(page.doc(true).text(), "# One\n\nTwo **beds**");
+    let blocks: Vec<_> = page.blocks().collect();
+    assert_eq!(blocks, [("a", "# One"), ("c", "Two **beds**")]);
+}
+
+#[test]
+fn a_very_long_page_shows_its_start_and_says_so() {
+    let long = "\u{fc}ber ".repeat(LONGEST / 5);
+    let read = NoteRead::new(plan(&[&long, "short"]));
+    let [page, short] = read.pages() else {
+        panic!("two pages");
+    };
+    assert_eq!(
+        page.line(),
+        Some("This page is very long. Only its start is shown here.")
+    );
+    let shown = page.doc(true).text().len();
+    assert!(shown <= LONGEST && shown > LONGEST - 4);
+    assert_eq!(page.blocks().count(), 1);
+    assert_eq!(short.line(), None);
+    // What the OCR did not read is said first.
+    let mut view = plan(&[&long]);
+    view.pages[0].state = PageState::Truncated;
+    let read = NoteRead::new(view);
+    assert_eq!(
+        read.pages()[0].line(),
+        Some("The text of this page was cut short.")
+    );
+}
+
+/// The pieces and the words that are marked in the text to read or in the Markdown.
+fn found(w: &Window, raw: bool) -> (Vec<String>, Vec<String>) {
+    let note = shown(w);
+    let found = note.found().expect("something found");
+    let doc = note.text().unwrap().pages()[found.page].doc(raw);
+    let marked = found.marked(raw);
+    let text = |at: &std::ops::Range<usize>| doc.text()[at.clone()].to_owned();
+    let pieces = marked
+        .pieces
+        .iter()
+        .map(|piece| text(&doc.pieces()[*piece].text));
+    (pieces.collect(), marked.words.iter().map(text).collect())
+}
+
+/// Opens the first page at its only block, after a search.
+fn open_hit(query: &str, text: &str) -> Window {
+    let mut w = Window::ready();
+    w.library.search_for(query);
+    w.holding_note = true;
+    let hit = Block {
+        page: "P0".to_owned(),
+        block: "b0".to_owned(),
+    };
+    w.act(|l| l.open_note(PLAN, Some(hit)));
+    w.reads(Ok(plan(&[text])));
+    w.of_note();
+    w
+}
+
+#[test]
+fn a_hit_marks_its_part_of_the_text() {
+    const TABLE: &str = "|Bed|Plant|\n|-|-|\n|North|Beans|\n|South|Tomatoes|\n|Fence|beans, bean|";
+    for (query, text, pieces, words) in [
+        (
+            "BEANS x",
+            TABLE,
+            vec!["North\tBeans", "Fence\tbeans, bean"],
+            vec!["Beans", "beans"],
+        ),
+        ("two", "- one\n- **two**\n- three", vec!["two"], vec!["two"]),
+        (
+            "two",
+            "```\none\nlet two;\n```",
+            vec!["let two;"],
+            vec!["two"],
+        ),
+        // The words of a paragraph can stand in another one of its block.
+        ("two", "# One\n\ntwo", vec!["One", "two"], vec!["two"]),
+        ("two", "a one\\\ntwo", vec!["a one\ntwo"], vec!["two"]),
+        // A word over two styles is one word.
+        (
+            "gem\u{fc}se",
+            "- Ge**mu\u{308}se**\n- b",
+            vec!["Gemu\u{308}se"],
+            vec!["Gemu\u{308}se"],
+        ),
+        // The words are not there any more.
+        ("four", "- one\n- two", vec!["one", "two"], vec![]),
+    ] {
+        let w = open_hit(query, text);
+        assert_eq!(
+            found(&w, false),
+            (
+                pieces.iter().map(|one| (*one).to_owned()).collect(),
+                words.iter().map(|one| (*one).to_owned()).collect()
+            ),
+            "{query} in {text}"
+        );
+        let (_, raw_words) = found(&w, true);
+        assert_eq!(
+            raw_words.is_empty(),
+            words.is_empty() || text.contains("Ge**"),
+            "{text}"
+        );
+    }
+    let w = open_hit("beans", TABLE);
+    assert_eq!(found(&w, true).0, ["|North|Beans|", "|Fence|beans, bean|"]);
+}
+
+#[test]
+fn a_mark_stays_with_another_text_until_a_click() {
+    let mut w = open_hit("beans", "- one\n- beans");
+    reload(&mut w);
+    w.reads(Ok(plan(&["- beans\n- one\n- beans"])));
+    assert_eq!(found(&w, false).0, ["beans", "beans"]);
+    // The block is gone, and is there again.
+    reload(&mut w);
+    w.reads(Ok(plan(&[""])));
+    assert!(shown(&w).found().is_none());
+    reload(&mut w);
+    w.reads(Ok(plan(&["beans"])));
+    assert_eq!(found(&w, false).0, ["beans"]);
+    w.library.forget_found();
+    assert!(shown(&w).found().is_none());
+    reload(&mut w);
+    w.reads(Ok(plan(&["beans and more"])));
+    assert!(shown(&w).found().is_none());
+}
+
+#[test]
+fn a_note_that_was_not_found_by_its_text_has_no_mark() {
+    let mut w = Window::ready();
+    w.library.search_for("text");
+    w.act(|l| l.open_note(PLAN, None));
+    assert!(shown(&w).found().is_none());
+}
+
+/// The search for the marks runs where the window is drawn.
+#[test]
+fn a_hit_in_a_very_long_block_is_found_at_once() {
+    let long = format!("- {}", "one two\n- ".repeat(LONGEST / 12));
+    let w = open_hit("two", &long);
+    let (pieces, words) = found(&w, false);
+    assert!(pieces.len() == words.len() && pieces.len() > 1_000 && pieces.len() < 20_000);
 }

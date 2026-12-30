@@ -274,6 +274,13 @@ impl Doc {
         &self.cells[piece.cells.clone()]
     }
 
+    /// Whether a piece is one of many like it: an item, a row or a line.
+    pub fn is_line(&self, piece: &Piece) -> bool {
+        let is_list = |level: &Level| matches!(level, Level::List(_));
+        matches!(piece.kind, Kind::Code | Kind::Row { .. } | Kind::Raw)
+            || self.levels(piece).iter().any(is_list)
+    }
+
     pub fn link(&self, link: usize) -> Option<&Address> {
         self.links.get(link)
     }
@@ -291,7 +298,7 @@ impl Doc {
     }
 
     /// The pieces of which something came from this part of the Markdown.
-    pub fn elements_touching(&self, source: &Range<usize>) -> Range<usize> {
+    pub fn pieces_from(&self, source: &Range<usize>) -> Range<usize> {
         let pieces = &self.pieces;
         let first = pieces.partition_point(|piece| piece.source.end <= source.start);
         let end = pieces.partition_point(|piece| piece.source.start < source.end);

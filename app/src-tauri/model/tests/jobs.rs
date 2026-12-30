@@ -430,6 +430,31 @@ fn l62_an_answer_for_all_files_of_the_drop() {
     assert_eq!(o.row(4).unwrap().tone, Tone::Question);
 }
 
+/// Its question comes anew, and nobody has seen it with the box.
+#[test]
+fn a_file_that_is_tried_again_asks_again() {
+    let asks = |id| clash(upload(id, JobState::Queued), true);
+    let mut o = one(asks(1));
+    o.hear(asks(2));
+    o.hear(upload(3, JobState::Failed));
+    o.hear(upload(4, JobState::Failed));
+    o.hear(upload(5, JobState::Queued));
+    assert_eq!(
+        o.act(|w| w.press(1, Replace, true)),
+        ["replace 1", "replace 2"]
+    );
+    assert_eq!(o.press(3, Retry), ["retry 3"]);
+    o.hear(upload(3, JobState::Running));
+    assert_eq!(o.hear(asks(3)), NONE);
+    assert_eq!(o.row(3).unwrap().tone, Tone::Question);
+    // The first question of this one is covered by the tick.
+    assert_eq!(o.hear(asks(5)), ["replace 5"]);
+    // A tick in a question that shows now is for all that ask.
+    assert_eq!(o.act(|w| w.retry_all(5)), ["retry 4"]);
+    assert_eq!(o.hear(asks(4)), NONE);
+    assert_eq!(o.act(|w| w.press(3, Skip, true)), ["skip 3", "skip 4"]);
+}
+
 #[test]
 fn an_answer_for_one_file_is_for_one() {
     let asks = |id| clash(upload(id, JobState::Queued), true);

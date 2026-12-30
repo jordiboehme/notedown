@@ -159,6 +159,8 @@ struct Kept {
     ended_ms: Option<u64>,
     /// Its question was answered, so another one is about another file.
     is_answered: bool,
+    /// It was tried again. So its question comes anew, and an answer for all files of before is not for it.
+    is_again: bool,
     /// The core refused to go on with it.
     is_stuck: bool,
     /// Its item is looked for in the bin. The row stays until that is known.
@@ -382,6 +384,7 @@ impl Jobs {
         let mut kept = Kept {
             ended_ms: is_over.then_some(now_ms),
             is_answered: before.is_some_and(|kept| kept.is_answered),
+            is_again: before.is_some_and(|kept| kept.is_again),
             is_stuck: false,
             looks: false,
             undo: None,
@@ -389,7 +392,7 @@ impl Jobs {
             job,
         };
         let mut answer = None;
-        if kept.job.state == JobState::Asking && !kept.is_answered {
+        if kept.job.state == JobState::Asking && !kept.is_answered && !kept.is_again {
             let for_all = kept.job.drop_id.and_then(|drop| self.answers.get(&drop));
             answer = for_all.and_then(|choice| answer_with(&mut kept, *choice));
         }
@@ -586,6 +589,7 @@ impl Jobs {
             JobAction::KeepBoth => Choice::KeepBoth,
             JobAction::Skip => Choice::Skip,
             JobAction::Retry => {
+                kept.is_again = true;
                 kept.goes_on();
                 return vec![Press::Retry(id)];
             }

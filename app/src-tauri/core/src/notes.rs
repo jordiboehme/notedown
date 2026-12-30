@@ -60,8 +60,11 @@ const SEEN_FILE: &str = "seen.json";
 const SEEN_TEMP: &str = "seen.json.tmp";
 const SEEN_BROKEN: &str = "seen.json.broken";
 
-/// What [`Notes::read_new`] says when the folder of the notes cannot be read.
+/// What [`Notes::read_new`] says when it could read no note.
 pub const NOTES_NOT_READ: &str = "The notes could not be read.";
+
+/// What [`Notes::read_new`] says when it could read some of the notes but not all.
+pub const SOME_NOT_READ: &str = "Some notes could not be read.";
 
 /// What `note_seen` says for a key that is not in the index.
 pub const NOTE_GONE: &str = "This note is not there anymore.";
@@ -72,6 +75,15 @@ pub const FOLDERS_KEPT: usize = 3;
 
 /// What `note_seen` says when the markers could not be saved.
 pub const SEEN_NOT_SAVED: &str = "Notedown could not save which notes you have seen.";
+
+/// The new notes that could be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadNew {
+    /// Newest first.
+    pub notes: Vec<NoteSummary>,
+    /// Why a new note can be missing in `notes`.
+    pub not_read: Option<String>,
+}
 
 /// One note as the panel and the library list it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -243,9 +255,11 @@ struct State {
     place: Option<(PathBuf, String)>,
     /// By file name.
     files: BTreeMap<String, Indexed>,
-    /// The last scan could not read the folder of the notes or a note that is not in `files`, so a
-    /// new note can be missing there.
-    not_read: bool,
+    /// The last scan could not read the folder of the notes, so `files` is what it was before.
+    folder_not_read: bool,
+    /// The last scan could not read a note that is not in `files` either, so a new note can be
+    /// missing there.
+    file_not_read: bool,
     /// Loaded at the first use; `None` also while seen.json cannot be read (nothing is written
     /// then, and every scan tries to load it again).
     seen: Option<Seen>,
@@ -296,7 +310,8 @@ impl Notes {
                 state: Mutex::new(State {
                     place: None,
                     files: BTreeMap::new(),
-                    not_read: false,
+                    folder_not_read: false,
+                    file_not_read: false,
                     seen: None,
                     dirty: false,
                     told: None,
@@ -338,19 +353,27 @@ impl Notes {
     }
 
     /// [`new_notes`](Self::new_notes), or why nobody can say which notes are new: the folder of the
-    /// notes, a note that was never read before or the seen markers cannot be read. Scans first.
-    pub fn read_new(&self) -> Result<Vec<NoteSummary>, String> {
+    /// notes or the seen markers cannot be read. A note that was never read and cannot be read now
+    /// does not hide the others, [`ReadNew::not_read`] tells it. Scans first.
+    pub fn read_new(&self) -> Result<ReadNew, String> {
         let mut state = lock(&self.inner.state);
         self.scan(&mut state);
         self.save_seen(&mut state);
         self.tell(&mut state);
-        if state.not_read {
+        if state.folder_not_read {
             return Err(NOTES_NOT_READ.to_owned());
         }
         if state.place.is_some() && state.seen.is_none() {
             return Err(SEEN_NOT_READ.to_owned());
         }
-        Ok(new_of(&state))
+        let not_read = state.file_not_read.then(|| {
+            let all = state.files.is_empty();
+            if all { NOTES_NOT_READ } else { SOME_NOT_READ }.to_owned()
+        });
+        Ok(ReadNew {
+            notes: new_of(&state),
+            not_read,
+        })
     }
 
     /// How many notes of [`all`](Self::all) have text with a seq above `seq`, and the newest
@@ -573,7 +596,8 @@ impl Notes {
     /// Brings the index up to the store, then sets the baseline, brings markers along and
     /// prunes them.
     fn scan(&self, state: &mut State) {
-        state.not_read = false;
+        state.folder_not_read = false;
+        state.file_not_read = false;
         let place = self.place_now();
         if state.place != place {
             state.place = place.clone();
@@ -608,7 +632,7 @@ impl Notes {
                 return;
             }
             Err(_) => {
-                state.not_read = true;
+                state.folder_not_read = true;
                 return;
             }
         };
@@ -619,7 +643,7 @@ impl Notes {
         let mut complete = true;
         for entry in read {
             let Ok(entry) = entry else {
-                state.not_read = true;
+                state.file_not_read = true;
                 complete = false;
                 continue;
             };
@@ -640,7 +664,7 @@ impl Notes {
                     if let Some(known) = old.remove(name) {
                         files.insert(name.to_owned(), known);
                     } else {
-                        state.not_read = true;
+                        state.file_not_read = true;
                     }
                     complete = false;
                     continue;
@@ -676,7 +700,7 @@ impl Notes {
                         match known {
                             Some(known) => known,
                             None => {
-                                state.not_read = true;
+                                state.file_not_read = true;
                                 continue;
                             }
                         }

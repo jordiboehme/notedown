@@ -789,8 +789,8 @@ fn new_notes_that_cannot_be_read_are_not_no_new_notes() {
     use std::os::unix::fs::PermissionsExt;
     let f = after_baseline();
     f.write(&note(A, "NOTE/Note/a.note", &[("P1", Some(4), true)]), 10);
-    assert_eq!(f.notes.read_new().unwrap(), f.notes.new_notes());
-    assert_eq!(f.notes.read_new().unwrap().len(), 1);
+    assert_eq!(f.notes.read_new().unwrap().notes, f.notes.new_notes());
+    assert_eq!(f.notes.read_new().unwrap().notes.len(), 1);
 
     // The folder of the notes.
     let mode = |mode| fs::set_permissions(f.notes_dir(), fs::Permissions::from_mode(mode)).unwrap();
@@ -799,17 +799,17 @@ fn new_notes_that_cannot_be_read_are_not_no_new_notes() {
         assert_eq!(f.notes.read_new(), Err(NOTES_NOT_READ.to_owned()));
     }
     mode(0o755);
-    assert_eq!(f.notes.read_new().unwrap().len(), 1);
+    assert_eq!(f.notes.read_new().unwrap().notes.len(), 1);
 
     // A data folder that is gone, as on a disk that is not there.
     *lock(&f.data_dir) = f.data.path().join("gone");
     assert_eq!(f.notes.read_new(), Err(NOTES_NOT_READ.to_owned()));
     // One without notes yet, and no account, are no failure.
     fs::create_dir(f.data.path().join("gone")).unwrap();
-    assert_eq!(f.notes.read_new(), Ok(Vec::new()));
+    assert_eq!(f.notes.read_new(), Ok(ReadNew::default()));
     *lock(&f.data_dir) = f.data.path().join("gone too");
     *lock(&f.account) = None;
-    assert_eq!(f.notes.read_new(), Ok(Vec::new()));
+    assert_eq!(f.notes.read_new(), Ok(ReadNew::default()));
 }
 
 #[test]
@@ -822,30 +822,46 @@ fn new_notes_without_the_markers_are_not_known() {
     assert_eq!(f.notes.read_new(), Err(SEEN_NOT_READ.to_owned()));
     // Without an account there are no notes to know about.
     *lock(&f.account) = None;
-    assert_eq!(f.notes.read_new(), Ok(Vec::new()));
+    assert_eq!(f.notes.read_new(), Ok(ReadNew::default()));
     *lock(&f.account) = Some(ACCOUNT.to_owned());
     readable(&path);
-    assert_eq!(f.notes.read_new(), Ok(Vec::new()));
+    assert_eq!(f.notes.read_new(), Ok(ReadNew::default()));
 }
 
-/// A note that was never read is missing in the list, so the list is not all of the new notes.
+/// The others are there all the same. One file that can never be read must not hide them.
 #[test]
-fn a_new_note_that_cannot_be_read_is_told() {
+fn a_new_note_that_cannot_be_read_does_not_hide_the_others() {
+    use std::os::unix::fs::PermissionsExt;
     let f = after_baseline();
-    f.write(&note(A, "NOTE/Note/a.note", &[("P1", Some(4), true)]), 10);
-    assert_eq!(f.notes.read_new().unwrap().len(), 1);
+    let read = || {
+        let read = f.notes.read_new().unwrap();
+        let keys: Vec<_> = read.notes.into_iter().map(|n| n.key).collect();
+        (keys, read.not_read)
+    };
+    let some = Some(SOME_NOT_READ.to_owned());
     f.write(&note(B, "NOTE/Note/b.note", &[("P1", Some(5), true)]), 11);
     let b = f.notes_dir().join(format!("{B}.json"));
     if unreadable(&b).is_none() {
         return;
     }
+    // It is the only one.
+    assert_eq!(read(), (vec![], Some(NOTES_NOT_READ.to_owned())));
+    f.write(&note(A, "NOTE/Note/a.note", &[("P1", Some(4), true)]), 10);
+    assert_eq!(read(), (vec![A.to_owned()], some.clone()));
+    // Also when it is asked again, and when nothing else is new.
+    f.notes.seen(A).unwrap();
+    assert_eq!(read(), (vec![], some));
+    // Without the folder there is nothing to give.
+    let mode = |mode| fs::set_permissions(f.notes_dir(), fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
     assert_eq!(f.notes.read_new(), Err(NOTES_NOT_READ.to_owned()));
+    mode(0o755);
     readable(&b);
-    assert_eq!(f.notes.read_new().unwrap().len(), 2);
+    assert_eq!(read(), (vec![B.to_owned()], None));
     // One that was read before stays in the list as it was.
     f.write(&note(B, "NOTE/Note/b.note", &[("P1", Some(6), true)]), 12);
     unreadable(&b);
-    assert_eq!(f.notes.read_new().unwrap().len(), 2);
+    assert_eq!(read(), (vec![B.to_owned()], None));
 }
 
 #[test]

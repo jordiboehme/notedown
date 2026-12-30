@@ -14,8 +14,8 @@ use egui::accesskit::{HasPopup, Live, Role};
 use egui::{Color32, Event, Key, Modifiers, Pos2, Rect, Theme, Ui, UiBuilder, vec2};
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use egui_kittest::{Harness, SnapshotResults};
-use facts::{MINUTE, NOW, Utc, agent, note};
-use notedown_app_core::notes::NoteSummary;
+use facts::{MINUTE, NOW, Utc, agent, all_read, note};
+use notedown_app_core::notes::{NoteSummary, SOME_NOT_READ};
 use notedown_app_core::process::ChildKind;
 use notedown_app_core::status::{InWork, RESET_NOTE, Status};
 use notedown_app_core::supervisor::ChildState;
@@ -73,7 +73,9 @@ const TEXTS: [&str; 3] = [
 
 fn read(all: &[NoteSummary]) -> NewNotes {
     let mut texts = TEXTS.iter().cycle();
-    NewNotes::read(all, |_| texts.next().map(|text| (*text).to_owned()))
+    NewNotes::read(&all_read(all), |_| {
+        texts.next().map(|text| (*text).to_owned())
+    })
 }
 
 fn notes_named(names: &[&str]) -> NewNotes {
@@ -283,6 +285,19 @@ fn picture_notes_not_read() {
 }
 
 #[test]
+fn picture_some_notes_not_read() {
+    let mut facts = Facts::new(|_| ());
+    let mut two = all_read(&[
+        note("Garden plan", "NOTE/Note/Home/Garden plan.note", NOW),
+        note("Reading list", "NOTE/Note/Home/Reading list.note", NOW),
+    ]);
+    two.not_read = Some(SOME_NOT_READ.to_owned());
+    let mut texts = TEXTS.iter();
+    facts.notes = NewNotes::read(&two, |_| texts.next().map(|text| (*text).to_owned()));
+    picture("some-notes-not-read", &facts, false);
+}
+
+#[test]
 fn picture_not_set_up() {
     let mut facts = Facts::new(|_| ());
     facts.status = Some(facts::not_set_up());
@@ -350,7 +365,7 @@ fn german() -> Facts {
         "Übergangslösung",
     ];
     let all = titles.map(|title| note(title, &format!("{folder}/{title}.note"), NOW));
-    facts.notes = NewNotes::read(&all, |_| {
+    facts.notes = NewNotes::read(&all_read(&all), |_| {
         Some("Größere Änderungen müssen vorher schriftlich angekündigt werden".to_owned())
     });
     facts
@@ -378,7 +393,7 @@ fn picture_other_scripts() {
         "# not a heading",
     ]
     .iter();
-    facts.notes = NewNotes::read(&all, |_| texts.next().map(|t| (*t).to_owned()));
+    facts.notes = NewNotes::read(&all_read(&all), |_| texts.next().map(|t| (*t).to_owned()));
     picture("scripts", &facts, false);
 }
 
@@ -1027,10 +1042,10 @@ fn all_states() -> Vec<(&'static str, Facts)> {
     let mut wide = Facts::new(|s| {
         s.agents = vec![agent(&long, 4)];
         facts::ocr_error(s);
-        s.ocr.line = long.clone();
+        s.ocr.last_error.as_mut().unwrap().text = long.clone();
     });
     wide.notes = NewNotes::read(
-        &[note(&long, &format!("NOTE/Note/{long}/a.note"), NOW)],
+        &all_read(&[note(&long, &format!("NOTE/Note/{long}/a.note"), NOW)]),
         |_| Some(long.clone()),
     );
     wide.update = Some("0.5.0-beta.20261230+build.1234567890.0123456789");

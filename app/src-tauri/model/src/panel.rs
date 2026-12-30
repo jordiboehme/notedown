@@ -5,8 +5,7 @@
 //! whatever came from outside.
 
 use notedown_app_core::config::Mode;
-use notedown_app_core::notes::NOTES_NOT_READ;
-use notedown_app_core::notes::NoteSummary;
+use notedown_app_core::notes::{NOTES_NOT_READ, ReadNew};
 use notedown_app_core::process::ChildKind;
 use notedown_app_core::status::{Attention, Connection, Status};
 use notedown_app_core::supervisor::ChildState;
@@ -91,7 +90,8 @@ pub struct NewNotes {
     pub first: Vec<NewNote>,
     /// How many there are after `first`.
     pub more: usize,
-    /// Why the last read failed. The notes are the ones from before.
+    /// Why notes are missing or old: the last read left some out, or it failed and the notes are the
+    /// ones from before.
     pub not_read: Option<String>,
 }
 
@@ -99,7 +99,8 @@ impl NewNotes {
     /// The new notes `all`, newest first as the core gives them. `first_lines` reads the first lines
     /// of the note at a path and is asked only for the notes that show. It reads files: call this on
     /// a worker.
-    pub fn read(all: &[NoteSummary], mut first_lines: impl FnMut(&str) -> Option<String>) -> Self {
+    pub fn read(read: &ReadNew, mut first_lines: impl FnMut(&str) -> Option<String>) -> Self {
+        let all = &read.notes;
         let first = all.iter().take(NOTES_SHOWN).map(|note| {
             let text = first_lines(&note.path).map(|text| beside(&text));
             let title = one_line(&note.title, NAME);
@@ -123,24 +124,28 @@ impl NewNotes {
         Self {
             first: first.collect(),
             more: all.len().saturating_sub(NOTES_SHOWN),
-            not_read: None,
+            not_read: read.not_read.as_deref().map(reason_of),
         }
     }
 
-    /// The same notes after a read that failed, with the `reason` the core gave. After a change of
+    /// The same notes after a read that failed as a whole, with the `reason` the core gave. After a change of
     /// the account start with `NewNotes::default()` instead, so that no note of the old one stays.
     #[must_use]
     pub fn read_failed(self, reason: &str) -> Self {
-        let reason = one_line(reason, ERROR);
-        let reason = if reason.is_empty() {
-            NOTES_NOT_READ.to_owned()
-        } else {
-            reason
-        };
         Self {
-            not_read: Some(reason),
+            not_read: Some(reason_of(reason)),
             ..self
         }
+    }
+}
+
+/// Why notes could not be read, never without words.
+fn reason_of(reason: &str) -> String {
+    let reason = one_line(reason, ERROR);
+    if reason.is_empty() {
+        NOTES_NOT_READ.to_owned()
+    } else {
+        reason
     }
 }
 

@@ -6,7 +6,7 @@
 )]
 
 use notedown_app_core::config::{ExistingSetup, Mode};
-use notedown_app_core::notes::NoteSummary;
+use notedown_app_core::notes::{NoteSummary, ReadNew};
 use notedown_app_core::status::{
     AgentStatus, Attention, Connection, DeviceStatus, LastError, OcrStatus, PipelineStatus,
     ServerStatus, Setup, Status,
@@ -193,6 +193,14 @@ pub fn agent(name: &str, behind: u64) -> AgentStatus {
             1 => "1 note behind".to_owned(),
             n => format!("{n} notes behind"),
         },
+    }
+}
+
+/// The answer of a read that worked.
+pub fn all_read(notes: &[NoteSummary]) -> ReadNew {
+    ReadNew {
+        notes: notes.to_vec(),
+        not_read: None,
     }
 }
 

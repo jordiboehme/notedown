@@ -572,7 +572,7 @@ fn s25_the_quit_question() {
 
 fn one_note() -> NewNotes {
     NewNotes::read(
-        &[note("Garden plan", "NOTE/Note/Home/Garden plan.note", NOW)],
+        &all_read(&[note("Garden plan", "NOTE/Note/Home/Garden plan.note", NOW)]),
         |_| None,
     )
 }
@@ -596,7 +596,7 @@ fn s27_new_notes() {
         note("Sixth", "NOTE/Note/Sixth.note", NOW),
     ];
     let mut asked = Vec::new();
-    let notes = NewNotes::read(&all, |path| {
+    let notes = NewNotes::read(&all_read(&all), |path| {
         asked.push(path.to_owned());
         (asked.len() == 1).then(|| "\nTwo  raised beds\n \nTomatoes\n".to_owned())
     });
@@ -637,7 +637,7 @@ fn s27_new_notes() {
     assert_eq!(part.rows[0].path, "NOTE/Note/Home/Garden plan.note");
     assert_eq!(part.more.as_deref(), Some("1\u{a0}more"));
     // Nothing new, nothing shown.
-    assert_eq!(notes_part(&NewNotes::read(&[], |_| None)), None);
+    assert_eq!(notes_part(&NewNotes::read(&all_read(&[]), |_| None)), None);
 }
 
 #[test]
@@ -646,7 +646,7 @@ fn a_folder_that_only_starts_like_one_of_the_device() {
         note("x", "NOTE/Notebook/x.note", NOW),
         note("x", "EXPORT/Note/x.note", NOW),
     ];
-    let part = notes_part(&NewNotes::read(&all, |_| None)).unwrap();
+    let part = notes_part(&NewNotes::read(&all_read(&all), |_| None)).unwrap();
     assert_eq!(part.rows[0].folder, "NOTE / Notebook");
     // Only the folder of the notes is left out, not each one with its name.
     assert_eq!(part.rows[1].folder, "Export / Note");
@@ -678,10 +678,27 @@ fn s28_n_more() {
         let all: Vec<_> = (0..n)
             .map(|i| note(&i.to_string(), "a.note", NOW))
             .collect();
-        notes_part(&NewNotes::read(&all, |_| None)).unwrap()
+        notes_part(&NewNotes::read(&all_read(&all), |_| None)).unwrap()
     };
     assert_eq!((of(5).rows.len(), of(5).more), (5, None));
     assert_eq!(of(1_209).more.as_deref(), Some("1,204\u{a0}more"));
+}
+
+/// The notes that could be read are there, and beside them why some are missing.
+#[test]
+fn some_new_notes_cannot_be_read() {
+    let mut read = all_read(&[note("Plan", "NOTE/Note/Plan.note", NOW)]);
+    read.not_read = Some("Some notes could not be read.".to_owned());
+    let notes = NewNotes::read(&read, |_| None);
+    let s = status();
+    let v = view(&known(&s, &notes), NOW, &Utc);
+    assert_eq!(lines(&v), ["! Some notes could not be read [Try Again]"]);
+    assert_eq!(v.notes.unwrap().rows[0].title, "Plan");
+    // The next read has them all.
+    read.not_read = None;
+    let notes = NewNotes::read(&read, |_| None);
+    let v = view(&known(&s, &notes), NOW, &Utc);
+    assert!(lines(&v)[0].contains("All in sync"), "{:?}", lines(&v));
 }
 
 #[test]
@@ -869,7 +886,7 @@ fn a_number_stays_with_its_word() {
     let all: Vec<_> = (0..9)
         .map(|i| note(&i.to_string(), "a.note", NOW))
         .collect();
-    let notes = NewNotes::read(&all, |_| None);
+    let notes = NewNotes::read(&all_read(&all), |_| None);
     let v = view(&known(&s, &notes), NOW, &Utc);
     let mut found = 0;
     for text in v.texts() {
@@ -981,7 +998,7 @@ fn long_and_hostile_texts_get_short() {
         &format!("NOTE/Note/{}/a.note", long.replace('\n', "/")),
         NOW,
     );
-    let notes = NewNotes::read(&[summary], |_| Some(long.clone()));
+    let notes = NewNotes::read(&all_read(&[summary]), |_| Some(long.clone()));
     let mut k = known(&s, &notes);
     k.update = Some(&long);
     let v = view(&k, NOW, &Utc);
@@ -1012,7 +1029,7 @@ fn the_texts_are_all_there() {
         reason: "reason".to_owned(),
     };
     let notes = [note("title", "NOTE/Note/folder/a.note", NOW)];
-    let notes = NewNotes::read(&notes, |_| Some("words".to_owned()));
+    let notes = NewNotes::read(&all_read(&notes), |_| Some("words".to_owned()));
     let mut k = known(&s, &notes);
     k.failed = Some(&failed);
     k.update = Some("9.9.9");
@@ -1040,7 +1057,7 @@ fn the_texts_are_all_there() {
 #[test]
 fn handwriting_is_not_in_debug() {
     let all = [note("Plan", "a.note", NOW)];
-    let notes = NewNotes::read(&all, |_| Some("my secret".to_owned()));
+    let notes = NewNotes::read(&all_read(&all), |_| Some("my secret".to_owned()));
     let s = status();
     let v = view(&known(&s, &notes), NOW, &Utc);
     let debug = format!("{notes:?} {v:?} {:?}", known(&s, &notes));

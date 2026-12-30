@@ -278,6 +278,63 @@ fn what_stands_in_place_of_a_note() {
     assert!(app.page("Page 1 of 2").is_some());
 }
 
+/// A click for one button must not meet another one.
+#[test]
+fn the_buttons_keep_their_place_while_the_note_opens() {
+    for wide in [WIDE.x, 1_300.0, 1_400.0, metrics::LIBRARY_MIN.x] {
+        let mut model = garden_with(Ok(pages(2)));
+        model.holding_note = true;
+        model.click("Garden plan.note");
+        let mut app = App::noted(vec2(wide, WIDE.y), model);
+        assert!(app.has("Opening the note..."));
+        let places = |app: &App| {
+            ["Save Markdown...", "More", "Info", "Close"].map(|name| {
+                let button = app.window.query_by_role_and_label(Role::Button, name);
+                button.map(|button| button.rect())
+            })
+        };
+        let before = places(&app);
+        app.change(|state| state.model.reads(Ok(pages(2))));
+        app.window.run_steps(4);
+        assert!(app.has("Page 1 of 2"));
+        assert_eq!(places(&app), before, "{wide}");
+    }
+}
+
+/// Where all has its room there is nothing for a menu.
+#[test]
+fn a_note_without_pages_has_no_empty_menu() {
+    let app = App::noted(vec2(1_400.0, WIDE.y), noted(pages(0)));
+    let has = |name| {
+        let button = app.window.query_by_role_and_label(Role::Button, name);
+        button.is_some()
+    };
+    assert_eq!(
+        ["Save Markdown...", "Info", "More", "Zoom In"].map(has),
+        [true, true, false, false]
+    );
+}
+
+/// Beside a text of before a page is not asked for, so the button reads the note.
+#[test]
+fn a_failed_page_beside_an_old_text_reads_the_note_again() {
+    for is_large in [false, true] {
+        let mut model = garden_with(Ok(pages(1)));
+        model.page = |_| Some(Err(CUT));
+        model.click("Garden plan.note");
+        let mut app = App::noted(WIDE, model);
+        if is_large {
+            app.focus_pages();
+            app.key(Key::Enter);
+            assert!(in_large(&app));
+        }
+        app.changed(Err(CUT));
+        app.reads();
+        app.press("Try Again");
+        assert_eq!(app.reads(), [format!("open {PLAN}")], "large: {is_large}");
+    }
+}
+
 #[test]
 fn a_line_above_the_pages_says_what_is_not_there_yet() {
     let mut app = App::noted(WIDE, noted(pending(pages(2))));

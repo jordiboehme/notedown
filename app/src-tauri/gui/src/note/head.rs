@@ -105,11 +105,14 @@ impl Frame<'_> {
     /// What of the buttons has room in `width`, beside a title that is `title` wide. The last folder of
     /// the path needs `folder`.
     pub(crate) fn note_head(&self, ui: &Ui, width: f32, title: f32, folder: Option<f32>) -> Head {
-        let has_pages = self.library.note().is_some_and(|note| note.count() > 0);
+        // While the note opens the zoom has its room already, so that no button changes its place when
+        // the pages come.
+        let note = self.library.note();
+        let has_zoom = note.is_none_or(|note| note.is_opening() || note.count() > 0);
         let head = |zoom, save, info| Head {
-            zoom: zoom && has_pages,
+            zoom: zoom && has_zoom,
             save,
-            more: !save || (has_pages && !zoom),
+            more: !save || (has_zoom && !zoom),
             info,
             zoom_now: self.window.note.zoom(),
         };
@@ -135,7 +138,10 @@ impl Frame<'_> {
         if !head.more {
             self.window.note.more = None;
         }
-        if head.zoom
+        let has_pages = self.library.note().is_some_and(|note| note.count() > 0);
+        if head.zoom && !has_pages {
+            row.add_space(zoom_width(&row, zoom) + metrics::SPACE_8);
+        } else if head.zoom
             && let Some(by) = zoom_buttons(&mut row, zoom, self.shows_pages(), FIT_WIDTH)
         {
             self.zoom_note(by);

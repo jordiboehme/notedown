@@ -208,21 +208,32 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   Ctrl and a click, and with Ctrl and Return or Shift and F10. What is not possible is off in it, and the
   arrows leave it out. A menu does what it says with what it was opened for, also when the list is another
   one by then.
+- A menu shows the keys that do the same where it was opened, muted at its right edge. A line stands before
+  Delete. Opened with the pointer it marks nothing until the pointer moves onto an entry or an arrow goes to
+  one. Opened with the keys it marks the first entry.
 - F2 or Rename types a name over the old one, in the same place, with the part before the ending selected.
+  In the tree F2 is for the marked folder. The six folders of the device keep their names. A column that has
+  no room any more stays until the name in it is typed.
   Return and a click elsewhere take the name, Escape drops it. A new folder gets its field above the first
   row.
 - A row that is dragged has its name on a small label beside the pointer. The folder that takes it has a
-  ring, the same for files from the Finder. A closed folder of the tree opens when you wait on it, and a
+  ring and is filled, so that it does not look like the focus. It is the same for files from the Finder, and
+  they go into the folder that was marked last. A closed folder of the tree opens when you wait on it, and a
   list scrolls at its edges.
 - What goes on with files is one line at the foot, with a name, how far it is and its buttons. With more
   than one job it opens to a list. By itself it opens only for a question.
 - What went wrong stays with Retry. What is done goes after 6 seconds.
-- A question about a file stands in its job, a question about a drop above the jobs. It does not take the
-  focus from somebody who types.
+- Questions show one at a time, the oldest first, at the top of the open list, with "Question 1 of 3" when
+  more wait. The buttons stand beside the words when there is room, else below them. All of them show
+  without scrolling. The closed line only says that something is asked, and Show opens the list.
+- A question takes the focus to the answer that loses nothing, but not from somebody who types or drags, or
+  who has a menu open. Afterwards the focus goes back. The buttons of something new take no press for 0.4
+  seconds, because the click can be for what was there before.
 - The question before the bin is emptied stands above its rows. Cancel has the focus, so Return never
   empties it.
 - When something cannot come back under its name, its row in the bin has a field for another name and says
-  why beside it. Without the bin on the screen its job has the field.
+  why beside it. Without the bin on the screen its job asks. It never asks in both.
+- The buttons of the rows, of the questions and of the jobs end at the right edge of the search field.
 
 ## Motion
 

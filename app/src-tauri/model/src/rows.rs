@@ -466,14 +466,15 @@ impl Rows {
     /// where it is. After a click on a head the list starts at the top, unless the picked row was in
     /// view.
     pub fn set(&mut self, source: Source, sort: Sort) {
-        let place = self.place();
+        let is_anew = match (&source, &self.source) {
+            (Source::Found(found), Source::Found(before)) => found.has_other_names(before),
+            _ => false,
+        };
+        let place = self.place_for(is_anew);
         if self.sort.is_some_and(|before| before != sort) && !place.is_picked {
             self.scroll_to(0.0);
         }
-        let picked = self.picked.and_then(|index| {
-            let path = self.path(index).map(str::to_owned);
-            Some((self.id(index)?, path))
-        });
+        let picked = self.picked.and_then(|index| self.id_for(index, is_anew));
         self.order = match &source {
             Source::Nothing => Vec::new(),
             Source::Folder(read) => order_folder(read, sort),
@@ -487,13 +488,7 @@ impl Rows {
         };
         self.source = source;
         self.sort = Some(sort);
-        self.picked = picked.and_then(|(id, path)| {
-            // A file that was renamed is found anew under its new path.
-            let renamed = || self.index_of(&RowId::Name(path?));
-            let is_name = matches!(id, RowId::Name(_));
-            let same = self.index_of(&id);
-            same.or_else(|| is_name.then(renamed).flatten())
-        });
+        self.picked = picked.and_then(|id| self.index_of(&id));
         self.count_cards();
         self.back_to(place);
     }
@@ -674,14 +669,29 @@ impl Rows {
         }
     }
 
+    /// The id of the row in the next rows. With `is_anew` they are of another run: a file that was
+    /// renamed since it was found has the id of its new path there, and another file can have the old
+    /// one.
+    fn id_for(&self, row: usize, is_anew: bool) -> Option<RowId> {
+        let id = self.id(row)?;
+        if is_anew && matches!(id, RowId::Name(_)) && self.is_from_server(row) {
+            return self.path(row).map(|path| RowId::Name(path.to_owned()));
+        }
+        Some(id)
+    }
+
     /// The rows by which to find back to what is in view.
     fn place(&self) -> Kept {
+        self.place_for(false)
+    }
+
+    fn place_for(&self, is_anew: bool) -> Kept {
         let seen = self.in_view();
         let top = self.top();
         let is_seen = |index: &usize| seen.contains(index);
         let picked = self.picked.filter(is_seen);
         let rows = picked.into_iter().chain(seen.clone()).filter_map(|index| {
-            let id = self.id(index)?;
+            let id = self.id_for(index, is_anew)?;
             Some((id, self.offset(index) - top))
         });
         Kept {

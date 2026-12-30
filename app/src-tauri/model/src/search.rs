@@ -9,7 +9,7 @@
 //!
 //! What is typed and what is found is private: `Debug` shows none of it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use crate::text::{ERROR, Handwriting, NAME, one_line};
 pub const WAIT_MS: u64 = 200;
 /// How many characters go into the search field.
 pub const LONGEST: usize = 200;
-/// The most characters of a found line. The core cuts it at 200 and puts "..." behind it.
+/// The most characters of a found line. The core cuts it at 200 and puts "..." where it is cut.
 const FOUND_LINE: usize = 220;
 
 /// Why "This folder" is off.
@@ -175,6 +175,16 @@ pub(crate) struct FoundNote {
     pub marks: Vec<Range<usize>>,
 }
 
+impl FoundNote {
+    fn move_to(&mut self, path: String) {
+        if name_of(&path) != name_of(&self.path) {
+            self.title = note_title(&path);
+        }
+        self.folder = folder_label(&path);
+        self.path = path;
+    }
+}
+
 /// The names that the server has, ready for the rows. Make it on a worker.
 #[derive(Clone)]
 pub struct NamesRead {
@@ -255,6 +265,8 @@ pub enum Line {
 #[derive(Clone, Default)]
 pub struct Found {
     names: Names,
+    /// Another number for other names. A rename changes the files, but not the number.
+    names_run: u64,
     /// What the names hold.
     named: Plain,
     notes: Arc<Vec<Arc<FoundNote>>>,
@@ -270,6 +282,11 @@ pub(crate) enum Step {
 }
 
 impl Found {
+    /// Whether the names are those of another run.
+    pub(crate) fn has_other_names(&self, before: &Self) -> bool {
+        self.names_run != before.names_run
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.names.len() + self.notes.len()
     }
@@ -411,10 +428,11 @@ pub(crate) struct Search {
     /// The rows are for another question since the last look.
     restarts: bool,
     names: Names,
+    names_run: u64,
     /// What `names` were searched for.
     named: Plain,
     more: bool,
-    /// What the core answered, with the paths of the store.
+    /// What the core answered, with the paths of the store as far as the lists know them.
     hits: Arc<Vec<Arc<FoundNote>>>,
     /// Those of `hits` that show, where they are now.
     notes: Arc<Vec<Arc<FoundNote>>>,
@@ -476,6 +494,7 @@ impl Search {
         };
         Found {
             names: self.names.clone(),
+            names_run: self.names_run,
             named: self.named.clone(),
             notes: self.notes.clone(),
             below: [below_names, below_notes],
@@ -615,6 +634,7 @@ impl Search {
         }
         if let (Scope::Here, Shown::List { notes, error, .. }) = (self.scope, shown) {
             self.has_other_rows();
+            self.names_run += 1;
             self.more = false;
             self.failed = Default::default();
             let Some(notes) = notes else {
@@ -718,6 +738,7 @@ impl Search {
         };
         asked.names = false;
         self.answered();
+        self.names_run += 1;
         self.names = Names::default();
         self.named = Plain::new(text);
         self.more = false;
@@ -768,6 +789,25 @@ impl Search {
         });
     }
 
+    /// The store has these notes at another path than when it was searched, or not any more. The lists
+    /// say it only once, so the hits must know it until the next answer.
+    pub fn store_has(&mut self, learned: Vec<(String, Option<String>)>) {
+        if self.hits.is_empty() {
+            return;
+        }
+        let learned: HashMap<_, _> = learned.into_iter().collect();
+        let mut hits = Vec::clone(&self.hits);
+        hits.retain_mut(|hit| match learned.get(&hit.key) {
+            Some(Some(path)) => {
+                Arc::make_mut(hit).move_to(path.clone());
+                true
+            }
+            Some(None) => false,
+            None => true,
+        });
+        self.has_hits(hits);
+    }
+
     /// Puts the notes where they are now and leaves out those that were deleted here: the store does
     /// not know it yet.
     pub fn place_notes(&mut self, shown: &Shown<'_>, lists: &NotesLists) {
@@ -802,11 +842,7 @@ impl Search {
                 return Some(note.clone());
             }
             let mut note = FoundNote::clone(note);
-            if name_of(&path) != name_of(&note.path) {
-                note.title = note_title(&path);
-            }
-            note.folder = folder_label(&path);
-            note.path = path;
+            note.move_to(path);
             Some(Arc::new(note))
         };
         self.notes = Arc::new(self.hits.iter().filter_map(place).collect());

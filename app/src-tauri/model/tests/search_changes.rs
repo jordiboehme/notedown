@@ -164,6 +164,181 @@ fn a_note_that_was_moved_out_of_the_folder_is_not_found_in_it() {
     assert_eq!(texts_of(&w), [""; 0]);
 }
 
+// The pipeline catches up
+
+/// Lets the lists be read, but no search is answered.
+fn read_lists(w: &mut Window) {
+    w.holding = true;
+    w.act(|l| l.notes_changed(&NotesChanged::default()));
+    let reads = std::mem::take(&mut w.held);
+    w.held = Vec::new();
+    for command in reads {
+        assert!(matches!(command, Command::ReadNotes(_)), "{command:?}");
+        let next = w.answer(command);
+        w.run(next);
+    }
+}
+
+fn runs_again(w: &mut Window) {
+    assert!(is_busy(w));
+    w.asked();
+    w.held.clear();
+    wait(w);
+    let asked = w.asked();
+    assert!(
+        asked.iter().any(|ask| ask.starts_with("text plan")),
+        "{asked:?}"
+    );
+}
+
+/// The lists do not know the deleted note any more, but what was found is older than that.
+#[test]
+fn a_deleted_note_stays_away_when_the_lists_know_it() {
+    for fails in [false, true] {
+        let mut w = window();
+        search(&mut w, "plan");
+        change(&mut w, "INBOX/b.note", None);
+        wait(&mut w);
+        w.notes.retain(|note| note.path != "INBOX/b.note");
+        w.hits.remove(0);
+        read_lists(&mut w);
+        assert_eq!(texts_of(&w), ["NOTE/Note/List.note"]);
+        runs_again(&mut w);
+        assert_eq!(texts_of(&w), ["NOTE/Note/List.note"]);
+        if fails {
+            let (_, asked_text) = held(&mut w);
+            w.act(|l| l.found_text(asked_text.unwrap(), Err("x".to_owned())));
+            assert_eq!(texts_of(&w), [""; 0]);
+            assert!(error(&w).is_some());
+        } else {
+            w.release();
+            assert_eq!(texts_of(&w), ["NOTE/Note/List.note"]);
+        }
+    }
+}
+
+#[test]
+fn a_renamed_note_keeps_its_new_path_when_the_lists_know_it() {
+    for scope in Scope::ALL {
+        let mut w = window();
+        w.act(|l| l.show(At::All));
+        w.act(|l| l.set_scope(scope));
+        search(&mut w, "plan");
+        change(&mut w, "INBOX/b.note", Some("INBOX/new.note"));
+        wait(&mut w);
+        assert_eq!(texts_of(&w)[0], "INBOX/new.note");
+        w.notes[1].path = "INBOX/new.note".to_owned();
+        w.hits[0].path = "INBOX/new.note".to_owned();
+        read_lists(&mut w);
+        assert_eq!(texts_of(&w)[0], "INBOX/new.note");
+        runs_again(&mut w);
+        assert_eq!(texts_of(&w)[0], "INBOX/new.note");
+        w.release();
+        assert_eq!(texts_of(&w)[0], "INBOX/new.note");
+    }
+}
+
+/// The lists know the first of two renames.
+#[test]
+fn a_note_that_was_renamed_twice_keeps_its_last_path() {
+    let mut w = window();
+    search(&mut w, "plan");
+    change(&mut w, "INBOX/b.note", Some("INBOX/m.note"));
+    change(&mut w, "INBOX/m.note", Some("INBOX/z.note"));
+    wait(&mut w);
+    w.notes[1].path = "INBOX/m.note".to_owned();
+    read_lists(&mut w);
+    assert_eq!(texts_of(&w)[0], "INBOX/z.note");
+    runs_again(&mut w);
+    // The next change here still finds it.
+    change(&mut w, "INBOX/z.note", None);
+    assert_eq!(texts_of(&w), ["NOTE/Note/List.note"]);
+}
+
+#[test]
+fn a_note_that_came_back_shows_when_the_lists_know_it() {
+    // It was written anew, which the lists say.
+    let mut w = window();
+    search(&mut w, "plan");
+    change(&mut w, "INBOX/b.note", None);
+    wait(&mut w);
+    w.notes[1].changed_ms += 1;
+    w.notes[1].path = "INBOX/b2.note".to_owned();
+    read_lists(&mut w);
+    assert_eq!(texts_of(&w)[0], "INBOX/b2.note");
+    runs_again(&mut w);
+    // The same at its old path. Its text is another one now.
+    let mut w = window();
+    search(&mut w, "plan");
+    change(&mut w, "INBOX/b.note", None);
+    wait(&mut w);
+    w.notes[1].changed_ms += 1;
+    read_lists(&mut w);
+    assert_eq!(texts_of(&w), BOTH);
+    runs_again(&mut w);
+    // It was restored here, after the lists knew that it was gone.
+    let mut w = window();
+    search(&mut w, "plan");
+    change(&mut w, "INBOX/b.note", None);
+    wait(&mut w);
+    let (notes, hits) = (w.notes.clone(), w.hits.clone());
+    w.notes.remove(1);
+    w.hits.remove(0);
+    w.act(|l| l.notes_changed(&NotesChanged::default()));
+    wait(&mut w);
+    assert_eq!(texts_of(&w), ["NOTE/Note/List.note"]);
+    (w.notes, w.hits) = (notes, hits);
+    w.act(|l| l.restored("INBOX/b.note", "INBOX/b.note"));
+    wait(&mut w);
+    assert_eq!(texts_of(&w), BOTH);
+}
+
+/// The reader looks at the server, so it knows more than the lists.
+#[test]
+fn a_hit_follows_what_the_reader_found() {
+    // The deleted note is there.
+    let open = |w: &mut Window, path: &str| {
+        w.act(|l| l.open_note(path, None));
+        w.library.place().note().unwrap().opening
+    };
+    let mut w = window();
+    search(&mut w, "plan");
+    change(&mut w, "INBOX/b.note", None);
+    wait(&mut w);
+    w.holding = true;
+    let opening = open(&mut w, "INBOX/b.note");
+    w.act(|l| l.note_text_shown(opening, "key of b", 1, NOW));
+    assert_eq!(texts_of(&w), BOTH);
+    // The renamed one is not.
+    let mut w = window();
+    search(&mut w, "plan");
+    change(&mut w, "INBOX/b.note", Some("INBOX/new.note"));
+    wait(&mut w);
+    w.holding = true;
+    let opening = open(&mut w, "INBOX/new.note");
+    w.act(|l| l.note_is_gone(opening));
+    assert_eq!(texts_of(&w), BOTH);
+}
+
+/// The reader can be faster than the first read of the lists.
+#[test]
+fn a_note_that_the_reader_found_before_the_lists_are_there_has_its_path() {
+    let mut w = Window::new();
+    w.hits = window().hits;
+    w.holding = true;
+    w.bind(true);
+    w.held
+        .retain(|command| !matches!(command, Command::ReadNotes(_)));
+    w.holding = false;
+    w.folder("INBOX", vec![file("INBOX/new.note")]);
+    w.show("INBOX");
+    w.click("new.note");
+    let opening = w.library.place().note().unwrap().opening;
+    w.act(|l| l.note_text_shown(opening, "key of b", 1, NOW));
+    search(&mut w, "plan");
+    assert_eq!(texts_of(&w)[0], "INBOX/new.note");
+}
+
 // The state of the library
 
 /// A refused token ends the call of the names, and no new binding comes that would ask again.
@@ -346,6 +521,67 @@ fn a_place_from_outside_ends_the_search() {
     search(&mut w, "plan");
     w.act(|l| l.open_at(None));
     assert!(w.library.search().is_on);
+}
+
+/// The names on the worker are of before the rename.
+#[test]
+fn a_renamed_note_is_found_in_its_list_at_once() {
+    let mut w = window();
+    w.act(|l| l.show(At::All));
+    w.act(|l| l.set_scope(Scope::Here));
+    w.holding = true;
+    change(&mut w, "INBOX/b.note", Some("INBOX/quer.note"));
+    type_text(&mut w, "quer");
+    assert_eq!(names_of(&w), ["INBOX/quer.note"]);
+}
+
+/// The hits of the narrow scope are there with the click, before any answer.
+#[test]
+fn the_narrow_scope_leaves_other_hits_out_at_once() {
+    let mut w = window();
+    w.show("INBOX");
+    search(&mut w, "plan");
+    assert_eq!(texts_of(&w), BOTH);
+    w.holding = true;
+    w.act(|l| l.set_scope(Scope::Here));
+    assert_eq!(texts_of(&w), ["INBOX/b.note"]);
+}
+
+#[test]
+fn failed_names_do_not_say_that_the_server_has_more() {
+    let mut w = window();
+    w.more_names = true;
+    search(&mut w, "plan");
+    w.holding = true;
+    search(&mut w, "plans");
+    let (asked_names, _) = held(&mut w);
+    let silent = LibraryError::NotReady(LibraryState::Unreachable);
+    w.act(|l| l.found_names(asked_names.unwrap(), Err(silent)));
+    assert!(error(&w).is_some());
+    assert!(!shown(&w).iter().any(|row| row.starts_with("More than")));
+}
+
+/// Two files change their names within one run: the new run has another file under the old name.
+#[test]
+fn the_picked_file_stays_picked_after_two_renames() {
+    let (a, b, c) = ("INBOX/plan a.pdf", "INBOX/plan b.pdf", "INBOX/plan c.pdf");
+    let mut w = window();
+    w.folder("INBOX", vec![file(a), file(b)]);
+    search(&mut w, "plan");
+    let id = w.library.rows().id(0).unwrap();
+    w.act(|l| l.click(&id));
+    change(&mut w, a, Some(c));
+    change(&mut w, b, Some(a));
+    assert_eq!(w.picked(), Some("plan c.pdf"));
+    w.folder("INBOX", vec![file(a), file(c)]);
+    wait(&mut w);
+    assert_eq!(names_of(&w)[..2], [a, c]);
+    assert_eq!(w.picked(), Some("plan c.pdf"));
+    // It is gone, and the other one is not it.
+    change(&mut w, c, Some("INBOX/x.pdf"));
+    w.folder("INBOX", vec![file(a), file("INBOX/x.pdf")]);
+    wait(&mut w);
+    assert_eq!(w.picked(), None);
 }
 
 // The open note

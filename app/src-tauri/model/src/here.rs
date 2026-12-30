@@ -21,7 +21,11 @@ use crate::paths::moved;
 
 /// The notes whose path from here is not the one that the lists gave last, by their key.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Here(HashMap<String, Moved>);
+pub(crate) struct Here {
+    notes: HashMap<String, Moved>,
+    /// See [`Here::take_learned`].
+    learned: Vec<(String, Option<String>)>,
+}
 
 #[derive(Clone, Debug)]
 struct Moved {
@@ -47,7 +51,7 @@ impl Here {
     /// The note with this key was at `from` until now, and is at `to`, or deleted without it.
     /// `changed_ms` is its time in the lists.
     pub fn put(&mut self, key: &str, from: &str, changed_ms: i64, to: Option<String>) {
-        let note = self.0.entry(key.to_owned()).or_insert_with(|| Moved {
+        let note = self.notes.entry(key.to_owned()).or_insert_with(|| Moved {
             given: from.to_owned(),
             left: Vec::new(),
             path: Some(from.to_owned()),
@@ -56,7 +60,7 @@ impl Here {
         note.changed_ms = changed_ms;
         if to.as_deref() == Some(note.given.as_str()) {
             // Back to where the lists have it, so there is nothing to wait for.
-            self.0.remove(key);
+            self.notes.remove(key);
             return;
         }
         let old = std::mem::replace(&mut note.path, to);
@@ -66,17 +70,21 @@ impl Here {
 
     /// A read of the lists gives the note at `path`, with this time.
     pub fn given(&mut self, key: &str, path: &str, changed_ms: i64) -> Now {
-        let Some(note) = self.0.get_mut(key) else {
+        let Some(note) = self.notes.get_mut(key) else {
             return Now::AsGiven;
         };
-        if note.path.is_none() && note.changed_ms != changed_ms {
-            self.0.remove(key);
+        let is_anew = note.path.is_none() && note.changed_ms != changed_ms;
+        if is_anew || note.given != path {
+            self.learned.push((key.to_owned(), Some(path.to_owned())));
+        }
+        if is_anew {
+            self.notes.remove(key);
             return Now::AsGiven;
         }
         if note.given != path {
             let Some(at) = note.left.iter().position(|left| left == path) else {
                 // They know it now, or it was moved there.
-                self.0.remove(key);
+                self.notes.remove(key);
                 return Now::AsGiven;
             };
             note.left.drain(..=at);
@@ -89,7 +97,7 @@ impl Here {
     /// store knows more.
     pub fn now(&self, key: &str, stored: &str) -> Now {
         let known = |note: &&Moved| note.given == stored || note.left.iter().any(|p| p == stored);
-        match self.0.get(key).filter(known) {
+        match self.notes.get(key).filter(known) {
             None => Now::AsGiven,
             Some(note) => note.path.clone().map_or(Now::Deleted, Now::At),
         }
@@ -97,12 +105,22 @@ impl Here {
 
     /// The lists have only the notes with these keys, so the others are gone for both sides.
     pub fn retain(&mut self, keys: &HashSet<String>) {
-        self.0.retain(|key, _| keys.contains(key));
+        let gone = self.notes.keys().filter(|key| !keys.contains(*key));
+        let gone = gone.map(|key| (key.clone(), None));
+        self.learned.extend(gone);
+        self.notes.retain(|key, _| keys.contains(key));
+    }
+
+    /// The notes from here for which the lists gave something new since the last call, with the path
+    /// that they have there. `None` when they have the note no more. What was asked before is older
+    /// than that.
+    pub fn take_learned(&mut self) -> Vec<(String, Option<String>)> {
+        std::mem::take(&mut self.learned)
     }
 
     /// Something that was deleted at `from` came back at `to`. True when a note was in it.
     pub fn restore(&mut self, from: &str, to: &str) -> bool {
-        let back = self.0.iter().filter_map(|(key, note)| {
+        let back = self.notes.iter().filter_map(|(key, note)| {
             let was = note.left.last().unwrap_or(&note.given);
             let to = moved(was, from, to).filter(|_| note.path.is_none())?;
             Some((key.clone(), note.changed_ms, to))
@@ -116,7 +134,7 @@ impl Here {
 
     /// The reader found the note at `path`. True when it was deleted here, so it is alive again.
     pub fn found(&mut self, key: &str, path: &str) -> bool {
-        let deleted = self.0.get(key).filter(|note| note.path.is_none());
+        let deleted = self.notes.get(key).filter(|note| note.path.is_none());
         let Some(changed_ms) = deleted.map(|note| note.changed_ms) else {
             return false;
         };
@@ -126,30 +144,31 @@ impl Here {
 
     /// The server has no note at `path`. True when the path was from here: the lists know more.
     pub fn gone(&mut self, path: &str) -> bool {
-        let before = self.0.len();
-        self.0.retain(|_, note| note.path.as_deref() != Some(path));
-        self.0.len() < before
+        let before = self.notes.len();
+        self.notes
+            .retain(|_, note| note.path.as_deref() != Some(path));
+        self.notes.len() < before
     }
 
     /// The paths from here.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
-        self.0.values().filter_map(|note| note.path.as_deref())
+        self.notes.values().filter_map(|note| note.path.as_deref())
     }
 
     /// The path in the lists of the note that is at `path`. `None` when the lists have another note
     /// there, which is elsewhere now or was deleted.
     pub fn stored<'a>(&'a self, path: &'a str) -> Option<&'a str> {
-        let mut notes = self.0.values();
+        let mut notes = self.notes.values();
         if let Some(note) = notes.find(|note| note.path.as_deref() == Some(path)) {
             return Some(&note.given);
         }
-        let is_other = self.0.values().any(|note| note.given == path);
+        let is_other = self.notes.values().any(|note| note.given == path);
         (!is_other).then_some(path)
     }
 
     /// Where the note is that the lists have at `stored`.
     pub fn shown<'a>(&'a self, stored: &'a str) -> &'a str {
-        let mut notes = self.0.values();
+        let mut notes = self.notes.values();
         let note = notes.find(|note| note.given == stored);
         note.and_then(|note| note.path.as_deref()).unwrap_or(stored)
     }

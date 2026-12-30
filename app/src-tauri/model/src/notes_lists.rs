@@ -406,6 +406,11 @@ impl NotesLists {
         path
     }
 
+    /// See [`Here::take_learned`].
+    pub(crate) fn take_learned(&mut self) -> Vec<(String, Option<String>)> {
+        self.here.take_learned()
+    }
+
     /// While it is the same, [`NotesLists::path_now`] gives the same.
     pub(crate) fn changes(&self) -> u64 {
         self.changes
@@ -415,7 +420,6 @@ impl NotesLists {
     pub fn forget(&mut self) {
         *self = Self {
             in_new: self.in_new,
-            changes: self.changes + 1,
             ..Self::default()
         };
     }

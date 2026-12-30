@@ -187,7 +187,13 @@ impl Library {
             marks = self.lists.take_marks();
             self.dirty.rows |= self.kind() == ListKind::Notes;
         }
-        let mut commands = self.settle(next);
+        let learned = self.lists.take_learned();
+        let mut commands = if learned.is_empty() {
+            self.settle(next)
+        } else {
+            self.search.store_has(learned);
+            self.search_changed(next)
+        };
         commands.extend(marks);
         commands
     }
@@ -247,7 +253,8 @@ impl Library {
         self.search_changed(read)
     }
 
-    /// Runs the search again after a change here: a new name can match, or the old one did.
+    /// Runs the search again after a change here, or when the lists know it: a new name can match, or
+    /// the old one did.
     fn search_changed(&mut self, first: Option<Command>) -> Vec<Command> {
         let mut commands = Vec::new();
         if self.search.is_on() {

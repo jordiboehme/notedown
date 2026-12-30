@@ -5,13 +5,13 @@
 //!
 //! - One thread takes the commands in their order. It runs [`Command::Shown`] itself and hands on the
 //!   others, so a command starts only after every `Shown` before it returned.
-//! - [`LISTS`] threads list folders, [`AT_ONCE`] of those that are shown at once and the newest first:
-//!   see [`Folders`]. They can wait long for a server that does not answer, so the notes on this Mac
+//! - [`LISTS`] threads list folders, [`AT_ONCE`] at once for the tree and the newest first. The folder
+//!   of the list does not wait for them: see [`Folders`]. They can wait long for a server that does not answer, so the notes on this Mac
 //!   have [`STORE`] threads of their own.
 //! - One thread takes the events of the core in their order.
 //!
-//! Every command with an answer gets one, also when its call panics or when nobody wants it any more. The text of a panic can have a
-//! path or handwriting in it, so nobody sees it: see [`quiet_panics`].
+//! Every command with an answer gets one, also when its call panics or when nobody wants it any more.
+//! The text of a panic can have a path or handwriting in it, so nobody sees it: see [`quiet_panics`].
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -37,7 +37,7 @@ use notedown_app_model::text::LINES;
 
 use crate::fonts;
 
-/// How many of the shown folders are listed at once.
+/// How many folders are listed at once before the tree has to wait.
 const AT_ONCE: usize = 4;
 /// The threads that list folders. The calls for folders that were left hold some of them until the
 /// server answers.
@@ -272,7 +272,8 @@ impl Drop for Worker {
 ///
 /// A silent server holds each call for a long time. So a call for a folder that was left does not
 /// count: another one can start at once, as long as there is a thread. And of what waits the newest
-/// goes first, because a person looks at what was opened last.
+/// goes first, because a person looks at what was opened last. The folder of the list is the one that was
+/// clicked: it starts as soon as there is a thread, however many folders of the tree are asked for.
 #[derive(Default)]
 struct Folders {
     row: Mutex<Row>,
@@ -290,6 +291,16 @@ struct Row {
 }
 
 impl Row {
+    /// Takes the ask that is next, if one can start now.
+    fn take(&mut self) -> Option<ListAsk> {
+        let of_list = self.waiting.iter().rposition(|ask| !ask.key().folders_only);
+        match of_list {
+            Some(at) => Some(self.waiting.remove(at)),
+            None if self.running.len() < AT_ONCE => self.waiting.pop(),
+            None => None,
+        }
+    }
+
     /// Forgets what is not wanted, and gives what waited of it.
     fn keep(&mut self, wanted: impl Fn(&Key) -> bool) -> Vec<ListAsk> {
         self.running.retain(|(_, key)| wanted(key));
@@ -336,9 +347,7 @@ impl Folders {
             if row.closed {
                 return None;
             }
-            if row.running.len() < AT_ONCE
-                && let Some(ask) = row.waiting.pop()
-            {
+            if let Some(ask) = row.take() {
                 row.last += 1;
                 let number = row.last;
                 row.running.push((number, ask.key().clone()));

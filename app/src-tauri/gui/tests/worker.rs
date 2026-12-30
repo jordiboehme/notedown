@@ -374,22 +374,20 @@ fn a_new_account_does_not_wait_for_the_calls_of_before() {
     );
 }
 
-/// Four folders are listed at once. The one that was asked for last is the one a person looks at.
+/// Four folders of the tree are listed at once, and the one that was asked for last goes first.
 #[test]
 fn the_newest_folder_is_listed_first() {
     let mut rig = Rig::ready();
     let mut silent = Vec::new();
-    for path in &ROOTS[..5] {
+    for path in ROOTS {
         rig.act(|library| library.toggle(path));
-        rig.call().go();
+        let shown = rig.call();
+        assert!(shown.name.starts_with("shown"), "{shown:?}");
+        shown.go();
         if silent.len() < 4 {
             silent.push(rig.call());
         }
     }
-    rig.show(ROOTS[5]);
-    let shown = rig.call();
-    assert!(shown.name.starts_with("shown"), "{shown:?}");
-    shown.go();
     // So the threads have both before one of them is free.
     rig.worker.run([Command::Seen {
         key: "after".to_owned(),
@@ -403,6 +401,31 @@ fn the_newest_folder_is_listed_first() {
         assert_eq!(next.name, format!("list {name}"));
         silent.push(next);
     }
+}
+
+/// The folder that a person clicked does not wait for the ones that are open in the tree.
+#[test]
+fn a_silent_tree_does_not_hold_the_folder_of_the_list() {
+    let mut rig = Rig::ready();
+    let mut silent = Vec::new();
+    for path in &ROOTS[..5] {
+        rig.act(|library| library.toggle(path));
+        rig.call().go();
+        if silent.len() < 4 {
+            silent.push(rig.call());
+        }
+    }
+    rig.show(ROOTS[5]);
+    let shown = rig.call();
+    assert!(shown.name.starts_with("shown"), "{shown:?}");
+    shown.go();
+    let list = rig.call();
+    assert_eq!(list.name, format!("list {}", ROOTS[5]));
+    list.go();
+    rig.until(|library| library.rows().path(0) == Some("DOCUMENT/Document/a.note"));
+    // The fifth folder of the tree still waits for one of the four.
+    silent.remove(0).go();
+    assert_eq!(rig.call().name, format!("list {}", ROOTS[4]));
 }
 
 /// A window that opens asks for all of them in one go.

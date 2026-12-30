@@ -76,6 +76,10 @@ impl Frame<'_> {
         // After the last control Tab leaves nothing focused for a frame, and then the first one is.
         let nothing = ctx.memory(|memory| memory.focused().is_none());
         let window = &mut *self.window;
+        // Something has the focus again. When that is lost later, the click has nothing to do with it.
+        if !nothing && !ctx.input(|input| input.pointer.any_down()) {
+            window.clicked = None;
+        }
         // In the frame after a question what had the focus before it gets it back by itself.
         let mut questions = window.questions.iter().chain(&window.were_questions);
         if !questions.any(|(name, _)| window.clicked == Some(name)) {

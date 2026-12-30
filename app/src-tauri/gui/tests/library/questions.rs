@@ -1076,3 +1076,41 @@ fn picture_of_the_questions() {
         asked_app(theme, metrics::LIBRARY_MIN)
     });
 }
+
+/// The focus was in the question again, or never left it. Later it is lost somewhere else, and that has
+/// nothing to do with the click.
+#[test]
+fn a_click_in_a_question_counts_only_until_the_focus_is_back() {
+    for on_answer in [false, true] {
+        let mut app = App::quick(in_document());
+        for id in [2, 3] {
+            app.hear(failed(change(id, JobState::Failed), "No."));
+        }
+        app.press("Show All");
+        app.hear(clash(upload(1, JobState::Asking), true));
+        let at = if on_answer {
+            // Too early, so it does not count.
+            app.button_of("Keep both", "file 1.pdf").center()
+        } else {
+            app.painted("file 1.pdf")[0].center()
+        };
+        app.click_at(at, PointerButton::Primary);
+        app.window.run();
+        assert_eq!(app.focused(), "Keep both");
+        assert!(app.files().is_empty());
+        app.after(REST);
+        for _ in 0..60 {
+            if app.focused() == "Clear" {
+                break;
+            }
+            app.key(Key::Tab);
+        }
+        assert_eq!(app.focused(), "Clear");
+        app.key(Key::Enter);
+        app.window.run_steps(6);
+        assert_ne!(app.focused(), "Keep both", "{on_answer}");
+        assert_ne!(app.focused(), "Clear");
+        app.key(Key::Enter);
+        assert!(app.files().is_empty());
+    }
+}

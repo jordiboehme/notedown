@@ -98,8 +98,8 @@ describe("the questions of an upload", () => {
         { id: "cancel", label: "Cancel" },
       ],
     });
-    expect(askView({ ask: "many", text: "Upload 1,234 files?" })).toEqual({
-      text: "Upload 1,234 files?",
+    expect(askView({ ask: "many", text: "Upload 1,234 files to Trip?" })).toEqual({
+      text: "Upload 1,234 files to Trip?",
       buttons: [
         { id: "yes", label: "Upload" },
         { id: "cancel", label: "Cancel" },

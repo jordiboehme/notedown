@@ -464,7 +464,7 @@ describe("drops", () => {
   it("shows the questions of the upload and answers them", async () => {
     setDropTarget(() => "INBOX");
     answerNow("library_upload", { ask: "packages", text: "Foo.app is a package. Upload what is in it too?" });
-    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files?" });
+    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files to Trip?" });
     answerNow("library_upload", null);
     applyEvent(drop(6));
     await flush();
@@ -485,7 +485,7 @@ describe("drops", () => {
 
   it("forgets the questions on a new binding: Rust forgot their drops", async () => {
     setDropTarget(() => "INBOX");
-    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files?" });
+    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files to Trip?" });
     applyEvent(drop(9));
     await flush();
     expect(library.asks).toHaveLength(1);
@@ -497,7 +497,7 @@ describe("drops", () => {
 
   it("lets the drop go when a question is cancelled or the upload fails", async () => {
     setDropTarget(() => "INBOX");
-    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files?" });
+    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files to Trip?" });
     applyEvent(drop(7));
     await flush();
     await answerUpload(7, "cancel");

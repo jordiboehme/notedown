@@ -360,8 +360,13 @@ fn thousands(n: usize) -> String {
     out
 }
 
-/// What to ask before a walk is uploaded: packages first, then a count over [`MANY`].
-pub(super) fn ask_for(walk: &Walk, many: bool, packages: Option<bool>) -> Option<UploadAsk> {
+/// What to ask before a walk goes into `folder`: packages first, then a count over [`MANY`].
+pub(super) fn ask_for(
+    walk: &Walk,
+    folder: &str,
+    many: bool,
+    packages: Option<bool>,
+) -> Option<UploadAsk> {
     if packages.is_none() && !walk.packages.is_empty() {
         let first = &walk.packages[0];
         let text = if walk.packages.len() == 1 {
@@ -377,11 +382,13 @@ pub(super) fn ask_for(walk: &Walk, many: bool, packages: Option<bool>) -> Option
             text,
         });
     }
+    let folder = folder.trim_end_matches('/');
+    let to = folder.rsplit('/').next().unwrap_or(folder);
     if walk.capped && !many {
         return Some(UploadAsk {
             ask: Ask::Many,
             text: format!(
-                "This drop holds more than {} items. Upload them all?",
+                "This drop holds more than {} items. Upload them all to {to}?",
                 thousands(WALK_CAP)
             ),
         });
@@ -389,7 +396,7 @@ pub(super) fn ask_for(walk: &Walk, many: bool, packages: Option<bool>) -> Option
     if walk.files > MANY && !many {
         return Some(UploadAsk {
             ask: Ask::Many,
-            text: format!("Upload {} files?", thousands(walk.files)),
+            text: format!("Upload {} files to {to}?", thousands(walk.files)),
         });
     }
     None
@@ -595,7 +602,7 @@ impl Library {
         if walk.cancelled {
             return Err(DROP_GONE.to_owned());
         }
-        if let Some(ask) = ask_for(&walk, many, packages) {
+        if let Some(ask) = ask_for(&walk, folder, many, packages) {
             return Ok(Some(ask));
         }
         let mut up = lock(&self.inner.uploads);

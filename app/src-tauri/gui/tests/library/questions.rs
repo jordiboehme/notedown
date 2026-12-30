@@ -366,6 +366,27 @@ fn escape_answers_the_question_where_the_focus_is() {
     assert!(app.files().is_empty());
     assert!(app.state.borrow().office.work.bin.question().is_none());
     assert!(app.asks_of_drop());
+    // The other way round.
+    app.press("Empty Recycle Bin");
+    app.files();
+    let is_in_the_drop = |app: &App| {
+        let focus = app.window.ctx.memory(|memory| memory.focused());
+        let focus = focus.map(|id| id.accesskit_id());
+        let mut nodes = app.nodes();
+        let node = nodes.find(|(id, _)| Some(*id) == focus);
+        let about = node.and_then(|(_, node)| node.description());
+        about.is_some_and(|about| about.starts_with("Upload"))
+    };
+    for _ in 0..60 {
+        if is_in_the_drop(&app) {
+            break;
+        }
+        app.key(Key::Tab);
+    }
+    assert!(is_in_the_drop(&app));
+    app.key(Key::Escape);
+    assert_eq!(app.files(), ["cancel drop 5"]);
+    assert!(app.state.borrow().office.work.bin.question().is_some());
 }
 
 /// Who hears the answers has to know of the box before them.
@@ -407,6 +428,18 @@ fn a_tick_is_for_one_answer() {
     assert_eq!(app.files(), ["replace 11"]);
 }
 
+/// The question went without an answer, and the next one of the drop is there at once.
+#[test]
+fn a_tick_goes_with_its_question() {
+    let mut app = three();
+    app.after(REST);
+    app.tick();
+    app.hear(upload(1, JobState::Done));
+    app.after(REST);
+    app.press_of("Skip", "file 2.pdf");
+    assert_eq!(app.files(), ["skip 2"]);
+}
+
 #[test]
 fn nothing_of_a_question_goes_to_the_next_account() {
     let mut app = three();
@@ -430,10 +463,18 @@ fn nothing_of_a_question_goes_to_the_next_account() {
 fn a_restore_in_the_bin_is_not_asked_twice() {
     const REASON: &str = "There is already a \u{201c}Balcony.note\u{201d} in Home.";
     let mut app = in_bin(Theme::Light, WIDE);
+    let list = |app: &App| {
+        let list = app
+            .window
+            .get_by_role_and_label(Role::ListBox, "Recycle bin");
+        list.rect()
+    };
     app.press_of("Restore", "Balcony.note");
     is_taken(&mut app);
     assert_eq!(app.painted(REASON).len(), 1);
     assert_eq!(app.count("Cancel"), 1);
+    // Nothing at the foot, also no empty room.
+    assert!(list(&app).bottom() > WIDE.y - 10.0, "{}", list(&app));
     assert!(!app.has_node(Role::Heading, "Jobs"));
     // VoiceOver still says why it asks.
     let said = app.nodes().any(|(_, node)| {
@@ -448,6 +489,26 @@ fn a_restore_in_the_bin_is_not_asked_twice() {
     app.press("New, 3");
     assert_eq!(app.painted(REASON).len(), 1);
     assert!(app.has_node(Role::Heading, "Jobs"));
+    // In no frame there are two of them.
+    let bin = app
+        .window
+        .get_by_role_and_label(Role::Button, "Recycle bin")
+        .rect()
+        .center();
+    app.window.event(Event::PointerMoved(bin));
+    for pressed in [true, false] {
+        app.window.event(Event::PointerButton {
+            pos: bin,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    for _ in 0..6 {
+        app.window.step();
+        assert_eq!(app.painted(REASON).len(), 1);
+    }
+    assert!(!app.has_node(Role::Heading, "Jobs"));
 }
 
 #[test]

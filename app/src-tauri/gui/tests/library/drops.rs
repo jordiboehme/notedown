@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use notedown_app_model::library::Library;
 
+use crate::facts::office::{clash, upload};
+
 use super::files::*;
 use super::*;
 
@@ -276,8 +278,7 @@ fn what_is_out_of_view_takes_nothing() {
     assert!(scrolled.top() < view - 4.0 && scrolled.bottom() > view);
     let hidden = Pos2::new(row.center().x, view - 10.0);
     assert!(hidden.y > scrolled.top());
-    app.hover(hidden);
-    assert!(app.marks().is_empty());
+    app.slips_to(hidden);
     app.drop(&["/tmp/a.pdf"]);
     assert!(app.files().is_empty());
 
@@ -296,8 +297,8 @@ fn what_is_out_of_view_takes_nothing() {
     let now = app.folder("Note").rect();
     let hidden = Pos2::new(place.center().x, place.top() - 9.0);
     assert!(now.contains(hidden), "{now} {hidden}");
-    app.hover(hidden);
-    assert!(app.marks().is_empty());
+    // Without a hover before, which would scroll it back into view.
+    app.slips_to(hidden);
     app.drop(&["/tmp/a.pdf"]);
     assert!(app.files().is_empty());
 }
@@ -310,6 +311,8 @@ fn a_folder_that_opens_below_a_drag_is_drawn_at_once() {
     app.drag(from, home);
     app.window.run_steps(4);
     assert_eq!(app.rests(), Duration::from_millis(700));
+    // Not only when the core has read it.
+    app.state.borrow_mut().is_slow = true;
     app.state.borrow_mut().now_ms += 700;
     app.window.run_steps(1);
     assert_eq!(app.rests(), Duration::ZERO);
@@ -346,6 +349,35 @@ fn the_next_folder_starts_at_its_top() {
     app.state.borrow_mut().model.show(DOCUMENTS);
     app.window.run_steps(4);
     assert_eq!(app.rect("Archive").top(), top);
+}
+
+/// Tab can go to a question during a drag.
+#[test]
+fn escape_during_a_drag_is_not_for_the_question() {
+    let mut app = App::light(in_document());
+    app.hear(clash(upload(1, JobState::Asking), true));
+    app.after(400);
+    let (from, to) = (
+        app.rect("City map.pdf").center(),
+        app.rect("Recipes").center(),
+    );
+    app.drag(from, to);
+    for _ in 0..40 {
+        if app.focused() == "Keep both" {
+            break;
+        }
+        app.key(Key::Tab);
+    }
+    assert_eq!(app.focused(), "Keep both");
+    assert_eq!(app.painted("City map.pdf").len(), 2);
+    let marks = app.marks().len();
+    assert_eq!(marks, 1);
+    app.key(Key::Escape);
+    assert!(app.marks().is_empty());
+    assert_eq!(app.focused(), "Keep both");
+    app.pointer(to, Some(false));
+    app.window.run_steps(2);
+    assert!(app.files().is_empty());
 }
 
 /// Escape is for the drag and not for the field that has the focus.

@@ -218,6 +218,27 @@ fn the_keys_of_the_list_rest_while_a_menu_is_open() {
     assert_eq!(app.menu().len(), 3);
 }
 
+/// A click on an entry that is off takes the focus from the menu.
+#[test]
+fn the_keys_stay_with_a_menu_after_a_click_on_what_is_off() {
+    let mut app = App::light(garden());
+    app.change(|state| {
+        let locked = ["One.pdf", "Two.pdf"].map(|name| Entry {
+            writable: false,
+            ..file(&format!("{HOME}/{name}"))
+        });
+        state.model.folder(HOME, locked.into());
+        state.model.show(HOME);
+    });
+    app.right_click("One.pdf");
+    let off = app.entry_at("Rename").center();
+    app.click_at(off, PointerButton::Primary);
+    app.window.run_steps(4);
+    app.key(Key::ArrowDown);
+    assert_eq!(app.picked().as_deref(), Some("One.pdf"));
+    assert_eq!(app.marked_entry().as_deref(), Some("Download"));
+}
+
 #[test]
 fn a_menu_ends_with_its_account() {
     let mut app = App::light(at_home());

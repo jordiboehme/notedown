@@ -124,8 +124,8 @@ pub struct LibraryUi {
     jobs: jobs_line::JobsUi,
     /// The field of the name that is typed.
     name_id: Option<Id>,
-    /// The restore whose field has the focus, and whether it is in the row of the bin.
-    restores: Option<(String, bool)>,
+    /// The restore whose field has the focus. The next frame takes it.
+    restores: Option<String>,
     /// The question of the page that has the focus.
     in_question: Option<&'static str>,
     /// When the button of the mouse went down last, and where.
@@ -199,8 +199,6 @@ impl LibraryUi {
         self.tree.leave_account();
         self.menu.leave_account();
         self.drop.leave_account();
-        self.jobs = jobs_line::JobsUi::default();
-        self.restores = None;
     }
 }
 
@@ -385,8 +383,8 @@ impl Frame<'_> {
         if is_taken || !widgets::escape(ctx) {
             return;
         }
-        if let Some((key, is_in_row)) = restores.filter(|_| !is_dragging) {
-            return self.cancel_restore(&key, is_in_row);
+        if let Some(key) = restores.filter(|_| !is_dragging) {
+            return self.cancel_restore(&key);
         }
         let focused = ctx.memory(|memory| memory.focused());
         let list_is_there = self.places(ui.max_rect()).list.is_some();

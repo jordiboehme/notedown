@@ -59,6 +59,8 @@ struct State {
     asked: Vec<Action>,
     /// What went to the core.
     log: Vec<String>,
+    /// The core does not answer.
+    is_slow: bool,
     /// The same of the jobs and the bin.
     files: Vec<String>,
 }
@@ -179,6 +181,7 @@ impl App {
             now_ms: NOW,
             asked: Vec::new(),
             log: Vec::new(),
+            is_slow: false,
             files: Vec::new(),
         }));
         let shared = state.clone();
@@ -201,6 +204,9 @@ impl App {
             state.office.held.append(&mut commands.files);
             for command in commands.core {
                 state.log.push(facts::window::said(&command));
+                if state.is_slow {
+                    continue;
+                }
                 state.model.run(vec![command]);
                 ui.ctx().request_repaint();
             }

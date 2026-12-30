@@ -369,7 +369,6 @@ fn a_page_that_is_not_asked_for_says_nothing() {
     assert_eq!(look(&w, 9), "Empty");
 }
 
-/// The lines of the pages stand below their text and need room too.
 /// Beside a text of before no page is asked for, so the button reads the note first.
 #[test]
 fn a_failed_page_beside_an_old_text_is_tried_again_with_the_note() {
@@ -399,8 +398,17 @@ fn a_failed_page_beside_an_old_text_is_tried_again_with_the_note() {
     w.act(|l| l.try_page_again(0));
     see(&mut w, 0..=0, NOW);
     assert_eq!(w.of_note(), [format!("page 0 of {PLAN}")]);
+    // The button counts once: the next read does not try the page again.
+    settle(&mut w, 0);
+    assert!(is_failed(&w));
+    reload(&mut w);
+    w.reads(Ok(many(2)));
+    see(&mut w, 0..=0, NOW);
+    assert!(is_failed(&w));
+    assert_eq!(w.of_note(), [""; 0]);
 }
 
+/// The lines of the pages stand below their text and need room too.
 #[test]
 fn another_line_below_a_text_is_another_layout() {
     let mut w = open(many(3));

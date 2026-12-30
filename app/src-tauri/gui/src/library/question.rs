@@ -194,20 +194,41 @@ impl Frame<'_> {
     /// said.
     pub(super) fn ask(&mut self, ui: &mut Ui, place: Rect, ask: &Ask<'_>) -> Option<Said> {
         let id = self.root.with((ask.name, ask.number));
-        self.window.question = Some(place);
         let came = ask.came;
+        let comes_back = self.focus_comes_back(ui.ctx(), ask.name, place);
         let said = widgets::asks_in_page(ui, id, ask.text, came.takes_focus, |ui, opening| {
-            ask.draw(ui, place, opening)
+            ask.draw(ui, place, opening || comes_back)
         });
         let ctx = ui.ctx();
         if widgets::focus_is_in(ctx, place) {
             self.window.in_question = Some(ask.name);
         }
-        let said = said.filter(|_| self.is_meant(ctx, came.at_ms));
-        said.or_else(|| {
+        let said = said.or_else(|| {
             let is_its = self.was_in_question == Some(ask.name) && !Popup::is_any_open(ctx);
             (is_its && widgets::escape(ctx)).then_some(Said::Escape)
-        })
+        });
+        said.filter(|_| self.is_meant(ctx, came.at_ms))
+    }
+
+    /// Says that the question `name` is drawn at `place`. Gives whether its marked answer takes the focus
+    /// again that a click in the question took, by the rules for a new one.
+    pub(super) fn focus_comes_back(
+        &mut self,
+        ctx: &Context,
+        name: &'static str,
+        place: Rect,
+    ) -> bool {
+        self.window.questions.push((name, place));
+        let is_free = ctx.memory(|memory| memory.focused().is_none())
+            && !ctx.input(|input| input.pointer.any_down());
+        let comes_back = is_free
+            && self.window.clicked == Some(name)
+            && self.window.wants.is_none()
+            && self.comes(ctx).takes_focus;
+        if comes_back {
+            self.window.clicked = None;
+        }
+        comes_back
     }
 
     /// Whether the press of this frame is for what is there since `since_ms`, and not for what was at its

@@ -124,16 +124,18 @@ pub struct LibraryUi {
     jobs: jobs_line::JobsUi,
     /// The field of the name that is typed.
     name_id: Option<Id>,
-    /// The restore whose field has the focus. The next frame takes it.
-    restores: Option<String>,
+    /// The restore whose field has the focus, and since when it asks. The next frame takes it.
+    restores: Option<(String, u64)>,
     /// The question of the page that has the focus.
     in_question: Option<&'static str>,
-    /// When the button of the mouse went down last, and where.
+    /// When the button of the mouse went down last.
     pressed_ms: u64,
-    pressed_at: Pos2,
-    /// Where the question of the page is that is drawn, and where one was in the frame before.
-    question: Option<Rect>,
-    was_question: Option<Rect>,
+    /// The questions of the page that are drawn, and those of the frame before.
+    questions: Vec<(&'static str, Rect)>,
+    were_questions: Vec<(&'static str, Rect)>,
+    /// The question in which the mouse was pressed last, until something has the focus again. A click
+    /// takes the focus from the answer that is marked.
+    clicked: Option<&'static str>,
 }
 
 /// Without what the user did in it, which has names.
@@ -180,9 +182,9 @@ impl LibraryUi {
             restores: None,
             in_question: None,
             pressed_ms: 0,
-            pressed_at: Pos2::ZERO,
-            question: None,
-            was_question: None,
+            questions: Vec::new(),
+            were_questions: Vec::new(),
+            clicked: None,
         }
     }
 
@@ -344,12 +346,13 @@ impl Frame<'_> {
         self.commands.files.extend(told.files);
         self.jobs_height = self.jobs_height(ui, ui.max_rect());
         self.was_in_question = std::mem::take(&mut self.window.in_question);
-        self.window.was_question = self.window.question.take();
+        self.window.were_questions = std::mem::take(&mut self.window.questions);
         let in_front = ui.input(|input| input.focused);
         if in_front && !std::mem::replace(&mut self.window.in_front, in_front) {
             self.act(Library::window_focused);
         }
         self.window.in_front = in_front;
+        let questions = &self.window.were_questions;
         ui.input(|input| {
             if input.pointer.primary_pressed() {
                 // The row below it says it again with its item.
@@ -358,7 +361,10 @@ impl Frame<'_> {
             if input.pointer.any_pressed() {
                 self.window.by_key = false;
                 self.window.pressed_ms = self.around.now_ms;
-                self.window.pressed_at = input.pointer.interact_pos().unwrap_or_default();
+                let at = input.pointer.interact_pos();
+                let is_at = |place: &Rect| at.is_some_and(|at| place.contains(at));
+                let clicked = questions.iter().find(|(_, place)| is_at(place));
+                self.window.clicked = clicked.map(|(name, _)| *name);
             } else if input.events.iter().any(is_key) {
                 self.window.by_key = true;
             }
@@ -383,8 +389,11 @@ impl Frame<'_> {
         if is_taken || !widgets::escape(ctx) {
             return;
         }
-        if let Some(key) = restores.filter(|_| !is_dragging) {
-            return self.cancel_restore(&key);
+        if let Some((key, since)) = restores.filter(|_| !is_dragging) {
+            if self.is_meant(ctx, since) {
+                self.cancel_restore(&key);
+            }
+            return;
         }
         let focused = ctx.memory(|memory| memory.focused());
         let list_is_there = self.places(ui.max_rect()).list.is_some();
@@ -613,11 +622,22 @@ impl Frame<'_> {
         }
         // After the last control Tab leaves nothing focused for a frame, and then the first one is.
         let nothing = ctx.memory(|memory| memory.focused().is_none());
-        // A press on a button of a question takes the focus from its default. It goes back by itself
-        // after the answer.
-        let question = self.window.question.or(self.window.was_question);
-        let answers = question.is_some_and(|place| place.contains(self.window.pressed_at));
-        if self.lost && nothing && !answers && self.window.wants.is_none() {
+        let is_down = ctx.input(|input| input.pointer.any_down());
+        if !nothing && !is_down {
+            self.window.clicked = None;
+        }
+        if let Some(name) = self.window.clicked {
+            let is_it = |(other, _): &(&str, Rect)| *other == name;
+            let is_drawn = self.window.questions.iter().any(is_it);
+            let was_drawn = self.window.were_questions.iter().any(is_it);
+            if !is_drawn && !was_drawn && !is_down {
+                // Nothing had the focus before the question, so nothing got it back.
+                self.window.clicked = None;
+                self.window.wants = self.window.wants.or(Some(Part::List));
+            } else if nothing && !is_down && (!is_drawn || self.comes(ctx).takes_focus) {
+                ctx.request_repaint();
+            }
+        } else if self.lost && nothing && self.window.wants.is_none() {
             self.window.wants = Some(Part::List);
         }
         // What was asked for in this frame can change which parts are there. Then the next one knows.

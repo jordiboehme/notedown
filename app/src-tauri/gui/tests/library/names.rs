@@ -71,6 +71,24 @@ fn f2_in_the_tree_renames_its_folder() {
     assert_eq!(app.focused(), "Folders");
 }
 
+/// The keys can be on another folder than the one that the list shows.
+#[test]
+fn f2_in_the_tree_is_for_the_folder_of_the_keys() {
+    let mut app = App::light(garden());
+    let home = app.folder("Home").rect();
+    app.click_at(home.center(), PointerButton::Primary);
+    app.window.run_steps(4);
+    app.key(Key::ArrowDown);
+    assert_eq!(app.at(), At::Folder("NOTE/Note/Home".to_owned()));
+    app.key(Key::F2);
+    app.writes("Office");
+    app.key(Key::Enter);
+    app.window.run_steps(2);
+    let asked = app.files();
+    let last = asked.last().map(String::as_str);
+    assert_eq!(last, Some("rename NOTE/Note/Work to Office"));
+}
+
 /// The folders of the device keep their names.
 #[test]
 fn f2_does_nothing_on_a_root() {

@@ -430,3 +430,38 @@ fn a_drag_ends_with_its_account() {
     assert!(app.files().is_empty());
     assert_eq!(app.rests(), app_rest(&app));
 }
+
+#[test]
+fn the_menu_of_new_waits_for_a_drag() {
+    let mut app = App::light(in_document());
+    let at = app
+        .window
+        .get_by_role_and_label(Role::Button, "New, 3")
+        .rect()
+        .center();
+    let from = app.rect("City map.pdf").center();
+    app.drag(from, app.rect("Recipes").center());
+    app.right_press(at);
+    assert!(app.menu().is_empty());
+    app.key(Key::Escape);
+    app.pointer(at, Some(false));
+    app.click_at(at, PointerButton::Secondary);
+    assert_eq!(app.menu(), ["Mark All as Seen"]);
+}
+
+/// Nobody has seen the folder of the other account that is below the pointer now.
+#[test]
+fn files_that_come_with_another_account_go_nowhere() {
+    let mut app = App::light(garden());
+    let at = app.folder("Inbox").rect().center();
+    app.hover(at);
+    assert_eq!(app.marks().len(), 1);
+    app.leave_account();
+    app.state.borrow_mut().office.relist(true);
+    app.drop(&["/tmp/a"]);
+    let asked = app.files();
+    assert!(
+        !asked.iter().any(|line| line.starts_with("upload")),
+        "{asked:?}"
+    );
+}

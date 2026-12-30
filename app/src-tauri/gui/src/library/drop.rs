@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Context, CursorIcon, Id, LayerId, Order, Pos2, Rect, Ui, pos2, vec2};
+use egui::{Context, CursorIcon, Id, LayerId, Order, Popup, Pos2, Rect, Ui, pos2, vec2};
 use notedown_app_model::actions::FolderAt;
 use notedown_app_model::drag::{
     self, Button, Drag, Hover, LABEL_WIDTH, Point, Released, file_target,
@@ -72,8 +72,9 @@ pub(super) struct DropUi {
 impl DropUi {
     pub(super) fn leave_account(&mut self) {
         self.drag.stop();
+        // What files were over stays until the next frame. It is of the account of before, so files that
+        // come just now go nowhere, and not into a folder that nobody saw.
         self.hover = Hover::default();
-        self.below = None;
     }
 }
 
@@ -192,7 +193,8 @@ impl Frame<'_> {
             // They go to what was marked. The pointer can be somewhere else by the time of this frame.
             let below = self.window.drop.below.take();
             let folder = below.as_ref().map_or(folder, Option::as_ref);
-            self.close_menu(ui.ctx());
+            // Then the menu of a row goes too.
+            Popup::close_all(ui.ctx());
             self.commands
                 .files
                 .extend(self.work.add_files(dropped, folder));

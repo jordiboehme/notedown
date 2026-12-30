@@ -85,7 +85,7 @@ enum Reply {
 /// The words and the answers of a question.
 fn form(asks: &Asks) -> (Reply, Ask<'_>) {
     let ask = |label, text, answers, default, for_all| Ask {
-        name: "question",
+        name: QUESTION,
         number: 0,
         label,
         text,
@@ -123,6 +123,9 @@ fn form(asks: &Asks) -> (Reply, Ask<'_>) {
         }
     }
 }
+
+/// The question about a job or a drop, whatever it asks.
+const QUESTION: &str = "question";
 
 /// The part of `place` for the jobs. Their right edge is the one of the search field and of the rows.
 fn inset(place: Rect) -> Rect {
@@ -306,10 +309,17 @@ impl Frame<'_> {
             self.name_question(&mut part, inner, &key, row, asked);
         } else {
             let (reply, ask) = form(&asking.asks);
+            // The tick goes with its box.
+            let for_all = ask.for_all.map(|_| asked.for_all);
+            let asked = Asked {
+                for_all: for_all == Some(true),
+                ..asked
+            };
+            self.window.jobs.asked = Some(asked);
             let ask = Ask {
                 number: asking.number,
                 came: asked.came,
-                for_all: ask.for_all.map(|_| asked.for_all),
+                for_all,
                 ..ask
             };
             let said = self.ask(&mut part, inner, &ask);
@@ -351,12 +361,12 @@ impl Frame<'_> {
             pos2(place.left() + WORDS_X, first.bottom()),
             vec2(place.width() - WORDS_X, metrics::CONTROL),
         );
-        let id = self.root.with(("question", asked.number));
-        self.window.question = Some(place);
+        let id = self.root.with((QUESTION, asked.number));
+        let comes_back = self.focus_comes_back(ui.ctx(), QUESTION, place);
         let takes_focus = asked.came.takes_focus;
         widgets::asks_in_page(ui, id, &row.text, takes_focus, |ui, opening| {
             words(ui, first, row.tone, &row.label, &row.text, None);
-            self.restore_field(ui, key, answers, Some((asked.came, opening)));
+            self.restore_field(ui, key, answers, Some((asked.came, opening || comes_back)));
         });
     }
 

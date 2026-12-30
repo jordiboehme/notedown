@@ -103,7 +103,7 @@ impl Frame<'_> {
 
     /// The field of a restore whose place is taken, with its buttons, in one line. In the row of the bin the
     /// reason stands beside it. The question of the job shows it itself: `asked` says how it came, and
-    /// whether it opens now.
+    /// whether the field takes the focus now.
     pub(super) fn restore_field(
         &mut self,
         ui: &mut Ui,
@@ -142,7 +142,7 @@ impl Frame<'_> {
         }
         let typed = words.with_max_x(words.left() + width);
         let typed = name_field(&mut part, typed, "Another name", field, came.takes_focus);
-        if asked.is_some_and(|(_, opening)| opening) {
+        if asked.is_some_and(|(_, takes_focus)| takes_focus) {
             part.memory_mut(|memory| memory.request_focus(typed.id));
             part.ctx().request_repaint();
         }
@@ -159,12 +159,12 @@ impl Frame<'_> {
             words.min.x += width + metrics::SPACE_12;
             sentence(&mut part, words, &why);
         }
-        if part.memory(|memory| memory.has_focus(typed.id)) {
-            self.window.restores = Some(key.to_owned());
-        }
         // In the bin the field came to the place of the button that was pressed for it.
-        let is_meant = self.is_meant(ui.ctx(), asked.map_or(0, |(came, _)| came.at_ms));
-        if !is_meant {
+        let since = asked.map_or(0, |(came, _)| came.at_ms);
+        if part.memory(|memory| memory.has_focus(typed.id)) {
+            self.window.restores = Some((key.to_owned(), since));
+        }
+        if !self.is_meant(ui.ctx(), since) {
             return;
         }
         if restore {

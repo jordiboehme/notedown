@@ -339,6 +339,373 @@ fn escape_leaves_the_question_of_a_file() {
     assert_eq!(app.focused(), "Files and folders");
 }
 
+// The mouse takes the focus from the answer that is marked, and gives it back.
+
+#[test]
+fn return_answers_after_a_tick_with_the_mouse() {
+    let mut app = three();
+    app.after(REST);
+    app.tick();
+    assert_eq!(app.focused(), "Keep both");
+    app.key(Key::Enter);
+    let all = ["keep both 1", "keep both 2", "keep both 3"];
+    assert_eq!(app.files(), all);
+    app.window.run_steps(4);
+    assert_eq!(app.focused(), "Files and folders");
+    app.key(Key::ArrowDown);
+    assert_eq!(app.picked().as_deref(), Some("Manuals"));
+}
+
+#[test]
+fn return_answers_the_question_that_came_below_a_double_click() {
+    let mut app = three();
+    app.after(REST);
+    let at = app.button_of("Skip", "file 1.pdf").center();
+    app.twice(at);
+    assert_eq!(app.files(), ["skip 1"]);
+    assert_eq!(app.focused(), "Keep both");
+    app.after(REST);
+    app.key(Key::Enter);
+    assert_eq!(app.files(), ["keep both 2"]);
+}
+
+#[test]
+fn a_click_that_answers_nothing_leaves_the_focus_in_the_question() {
+    // A press that comes too early.
+    let mut app = three();
+    let skip = app.button_of("Skip", "file 1.pdf").center();
+    app.click_at(skip, PointerButton::Primary);
+    assert_eq!(app.focused(), "Keep both");
+    // The words.
+    let words = app.painted("file 1.pdf")[0].center();
+    app.click_at(words, PointerButton::Primary);
+    assert_eq!(app.focused(), "Keep both");
+    // While the button is down, its job ends.
+    app.after(REST);
+    app.pointer(skip, Some(true));
+    app.hear(upload(1, JobState::Done));
+    app.pointer(skip, Some(false));
+    app.window.run_steps(4);
+    assert!(app.files().is_empty());
+    assert_eq!(app.focused(), "Keep both");
+    app.after(REST);
+    app.key(Key::Enter);
+    assert_eq!(app.files(), ["keep both 2"]);
+}
+
+/// The press took the focus, and then there is no question any more.
+#[test]
+fn the_list_has_the_focus_after_the_last_answer() {
+    let goes_on = |app: &mut App| {
+        app.window.run_steps(4);
+        assert_eq!(app.focused(), "Files and folders");
+        app.key(Key::ArrowDown);
+        assert_eq!(app.picked().as_deref(), Some("Manuals"));
+    };
+    // It came while somebody searched, so it never had the focus.
+    let quiet = || {
+        let mut app = App::quick(in_document());
+        app.keys(Modifiers::COMMAND, Key::F);
+        app.hear(clash(upload(1, JobState::Asking), true));
+        assert_eq!(app.focused(), "Search");
+        app.after(REST);
+        app
+    };
+    let mut app = quiet();
+    let skip = app.button_of("Skip", "file 1.pdf").center();
+    app.click_at(skip, PointerButton::Primary);
+    assert_eq!(app.files(), ["skip 1"]);
+    goes_on(&mut app);
+    // It ends below the button that is down.
+    let mut app = quiet();
+    app.pointer(skip, Some(true));
+    app.hear(upload(1, JobState::Done));
+    app.pointer(skip, Some(false));
+    assert!(app.files().is_empty());
+    goes_on(&mut app);
+}
+
+/// The rules are those for a new question.
+#[test]
+fn the_focus_does_not_come_back_during_something_else() {
+    // Files come over the window.
+    let mut app = three();
+    let words = app.painted("file 1.pdf")[0].center();
+    let button = |app: &mut App, pressed| {
+        app.window.event(Event::PointerButton {
+            pos: words,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        app.window.step();
+    };
+    app.window.event(Event::PointerMoved(words));
+    button(&mut app, true);
+    button(&mut app, false);
+    let at = app.rect("City map.pdf").center();
+    app.hover(at);
+    app.window.run_steps(6);
+    assert_eq!(app.focused(), "");
+    app.window.input_mut().hovered_files.clear();
+    app.window.run_steps(4);
+    assert_eq!(app.focused(), "Keep both");
+    // The button goes down again.
+    for pressed in [true, false, true] {
+        button(&mut app, pressed);
+    }
+    app.window.run_steps(6);
+    assert_eq!(app.focused(), "");
+    button(&mut app, false);
+    app.window.run_steps(6);
+    assert_eq!(app.focused(), "Keep both");
+    // What was clicked after it keeps the focus.
+    app.click_at(words, PointerButton::Primary);
+    app.click("City map.pdf");
+    assert_eq!(app.focused(), "Files and folders");
+}
+
+#[test]
+fn a_click_beside_the_name_of_a_restore_goes_back_into_its_field() {
+    let mut app = name_asked();
+    app.writes("Terrace");
+    let words = app.painted("Balcony.note")[0].center();
+    app.click_at(words, PointerButton::Primary);
+    assert_eq!(app.focused(), "Another name");
+    app.after(REST);
+    app.key(Key::Enter);
+    let asked = app.files();
+    assert!(
+        asked.iter().any(|line| line.contains("Terrace")),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_click_beside_the_answers_does_not_stop_return_before_the_bin_is_emptied() {
+    let mut app = in_bin(Theme::Light, WIDE);
+    app.press("Empty Recycle Bin");
+    app.files();
+    let cancel = app
+        .window
+        .get_by_role_and_label(Role::Button, "Cancel")
+        .rect();
+    let beside = cancel.left_center() - vec2(300.0, 0.0);
+    app.click_at(beside, PointerButton::Primary);
+    assert_eq!(app.focused(), "Cancel");
+    app.key(Key::Enter);
+    assert!(app.files().is_empty());
+    assert!(app.state.borrow().office.work.bin.question().is_none());
+}
+
+/// It can be for what was there before, as every other answer.
+#[test]
+fn escape_rests_as_the_answers_do() {
+    let mut app = asked_app(Theme::Light, WIDE);
+    app.after(REST - 1);
+    app.key(Key::Escape);
+    assert!(app.files().is_empty());
+    assert!(app.asks_of_drop());
+    assert_eq!(app.focused(), "Cancel");
+    app.after(1);
+    app.key(Key::Escape);
+    assert_eq!(app.files(), ["cancel drop 5"]);
+    // The question about a file gives the focus away.
+    let mut app = three();
+    app.after(REST - 1);
+    app.key(Key::Escape);
+    assert_eq!(app.focused(), "Keep both");
+    app.after(1);
+    app.key(Key::Escape);
+    assert_eq!(app.focused(), "Files and folders");
+}
+
+/// A restore that asks while the bin is not shown.
+fn name_asked() -> App {
+    let mut app = in_bin(Theme::Light, WIDE);
+    app.press_of("Restore", "Balcony.note");
+    app.press("New, 3");
+    app.files();
+    is_taken(&mut app);
+    assert_eq!(app.focused(), "Another name");
+    app
+}
+
+#[test]
+fn the_name_of_a_restore_rests_as_the_answers_do() {
+    let answers: [&dyn Fn(&mut App); 4] = [
+        &|app| app.key(Key::Enter),
+        &|app| app.key(Key::Escape),
+        &|app| app.press("Restore"),
+        &|app| app.press("Cancel"),
+    ];
+    for (at, answer) in answers.into_iter().enumerate() {
+        let mut app = name_asked();
+        app.writes("Terrace");
+        app.after(REST - 1);
+        answer(&mut app);
+        assert_eq!(app.files(), [""; 0], "{at}");
+        assert!(app.window.query_by_label("Another name").is_some(), "{at}");
+        app.after(1);
+        answer(&mut app);
+        assert!(!app.files().is_empty(), "{at}");
+    }
+}
+
+// What a new question leaves alone.
+
+#[test]
+fn a_question_waits_for_files_a_column_and_a_sort_menu() {
+    let mut app = App::light(in_document());
+    let at = app.rect("City map.pdf").center();
+    app.click("City map.pdf");
+    app.hover(at);
+    app.state
+        .borrow_mut()
+        .office
+        .hear(clash(upload(1, JobState::Asking), true));
+    app.window.run_steps(4);
+    assert_eq!(app.count("Keep both"), 1);
+    assert_eq!(app.focused(), "Files and folders");
+
+    let mut app = App::light(in_document());
+    let line = app
+        .window
+        .get_by_role_and_label(Role::Splitter, "Width of the sidebar")
+        .rect()
+        .center();
+    app.drag(line, line + vec2(30.0, 0.0));
+    app.hear(clash(upload(1, JobState::Asking), true));
+    assert_ne!(app.focused(), "Keep both");
+
+    let mut app = App::light(with_note());
+    app.press("Sort");
+    let before = app.focused();
+    app.hear(clash(upload(1, JobState::Asking), true));
+    assert_eq!(app.count("Keep both"), 1);
+    assert_eq!(app.focused(), before);
+}
+
+/// The clock of the Mac can be wrong and then set right.
+#[test]
+fn an_answer_counts_after_the_clock_was_set_back() {
+    let mut app = three();
+    app.change(|state| state.now_ms -= 60_000);
+    let at = app.button_of("Skip", "file 1.pdf").center();
+    app.click_at(at, PointerButton::Primary);
+    assert_eq!(app.files(), ["skip 1"]);
+}
+
+/// The right click opens the menu of the row, and Escape comes with the next frame.
+#[test]
+fn escape_closes_a_menu_before_it_is_for_a_question() {
+    let mut app = asked_app(Theme::Light, WIDE);
+    app.after(REST);
+    assert_eq!(app.focused(), "Cancel");
+    let at = app.rect("City map.pdf").center();
+    app.window.event(Event::PointerMoved(at));
+    for pressed in [true, false] {
+        app.window.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    app.window.step();
+    app.window.key_press(Key::Escape);
+    app.window.run_steps(4);
+    assert!(app.menu().is_empty());
+    assert!(app.files().is_empty());
+    assert!(app.asks_of_drop());
+}
+
+/// So many that the list scrolls. Then the row below comes to the place of the one that goes.
+#[test]
+fn a_double_click_in_a_long_list_is_for_one_job() {
+    let mut app = App::quick(in_document());
+    for id in 1..20 {
+        app.hear(failed(change(id, JobState::Failed), "No."));
+    }
+    app.press("Show All");
+    app.after(REST);
+    let at = app.button_of("Clear", "file 1.pdf");
+    app.twice(at.center());
+    assert!(!app.has("file 1.pdf"));
+    assert_eq!(app.button_of("Clear", "file 2.pdf"), at);
+    app.after(REST);
+    app.window.run_steps(20);
+    app.click_at(at.center(), PointerButton::Primary);
+    assert!(!app.has("file 2.pdf"));
+}
+
+/// Without the question the jobs begin where it was.
+#[test]
+fn a_double_click_on_the_last_answer_is_not_for_a_job_below() {
+    let mut app = App::with_frames_of(0.05, Theme::Light, metrics::LIBRARY_MIN, in_document());
+    for id in 11..40 {
+        app.hear(failed(change(id, JobState::Failed), "No."));
+    }
+    // Who opened the list has it open after the answer.
+    app.press("Show All");
+    app.hear(clash(upload(1, JobState::Asking), true));
+    app.after(REST);
+    let cancel = app.button_of("Cancel", "file 1.pdf");
+    let mut other = App::with_frames_of(0.05, Theme::Light, metrics::LIBRARY_MIN, in_document());
+    for id in 11..40 {
+        other.hear(failed(change(id, JobState::Failed), "No."));
+    }
+    other.press("Show All");
+    let is_over = |id: &i32| {
+        let place = other.button_of("Clear", &format!("file {id}.pdf"));
+        place.x_range().intersects(cancel.x_range()) && place.y_range().intersects(cancel.y_range())
+    };
+    let below = (11..14).find(is_over).expect("a button at its place");
+    let place = other.button_of("Clear", &format!("file {below}.pdf"));
+    app.twice(place.intersect(cancel).center());
+    assert_eq!(app.files(), ["cancel 1"]);
+    assert!(app.has(&format!("file {below}.pdf")));
+}
+
+// The box for all files.
+
+/// The others of the drop failed, so there is nothing to tick any more.
+#[test]
+fn a_tick_goes_with_its_box() {
+    let mut app = three();
+    app.after(REST);
+    app.tick();
+    for id in [2, 3] {
+        app.hear(failed(upload(id, JobState::Failed), "No."));
+    }
+    assert!(app.window.query_by_role(Role::CheckBox).is_none());
+    // It comes back without the tick.
+    app.hear(upload(2, JobState::Queued));
+    assert!(app.window.query_by_role(Role::CheckBox).is_some());
+    app.press("Replace");
+    assert_eq!(app.files(), ["replace 1"]);
+    app.hear(clash(upload(2, JobState::Asking), true));
+    assert!(app.files().is_empty(), "nobody ticked it for this one");
+    assert_eq!(app.count("Keep both"), 1);
+}
+
+#[test]
+fn no_tick_counts_without_its_box() {
+    let mut app = three();
+    app.after(REST);
+    app.tick();
+    for id in [2, 3] {
+        app.hear(failed(upload(id, JobState::Failed), "No."));
+    }
+    app.press("Replace");
+    assert_eq!(app.files(), ["replace 1"]);
+    app.press("Show All");
+    app.press_of("Retry", "file 2.pdf");
+    app.hear(clash(upload(2, JobState::Asking), true));
+    assert_eq!(app.files(), ["retry 2"]);
+    assert_eq!(app.count("Keep both"), 1);
+}
+
 #[test]
 fn escape_elsewhere_is_not_for_the_question_of_a_drop() {
     let mut app = asked_app(Theme::Light, WIDE);
@@ -350,6 +717,7 @@ fn escape_elsewhere_is_not_for_the_question_of_a_drop() {
     assert!(app.asks_of_drop());
     // With the focus in it, it says no.
     let mut app = asked_app(Theme::Light, WIDE);
+    app.after(REST);
     app.key(Key::Escape);
     assert_eq!(app.files(), ["cancel drop 5"]);
 }
@@ -358,6 +726,7 @@ fn escape_elsewhere_is_not_for_the_question_of_a_drop() {
 #[test]
 fn escape_answers_the_question_where_the_focus_is() {
     let mut app = asked_app(Theme::Light, WIDE);
+    app.after(REST);
     app.change(|state| state.model.act(|library| library.show(At::Bin)));
     app.bin_has(&trash());
     app.press("Empty Recycle Bin");

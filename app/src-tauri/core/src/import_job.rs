@@ -46,6 +46,9 @@ pub const SETUP_JOB_PAUSED_EVENT: &str = "setup-job-paused";
 
 /// What a second step hears while one runs.
 pub const ANOTHER_RUNS: &str = "Another step is running.";
+/// What an import hears while the children start or a command uses the server.
+pub const SERVER_IN_USE: &str =
+    "Notedown is still starting or changing the server. Try again in a moment.";
 /// What the commands that touch the server or the login hear while an import runs.
 pub const WAIT_FOR_IMPORT: &str = "Wait until the import is done.";
 /// A backup folder with files that are not the app's backup.
@@ -219,7 +222,7 @@ impl ServerUse {
     /// Holds the server as an import does; `None` while a command uses it.
     #[cfg(test)]
     pub(crate) fn hold_for_test(&self) -> Option<HoldGuard> {
-        self.try_hold()
+        self.try_hold().ok()
     }
 
     /// An import holds the server.
@@ -227,14 +230,18 @@ impl ServerUse {
         lock(&self.0.users).held
     }
 
-    /// `None` while a command uses the server or another import holds it.
-    fn try_hold(&self) -> Option<HoldGuard> {
+    /// Refused with [`ANOTHER_RUNS`] while another import holds the server, and with
+    /// [`SERVER_IN_USE`] while a command or the first start of the children uses it.
+    fn try_hold(&self) -> Result<HoldGuard, String> {
         let mut users = lock(&self.0.users);
-        if users.held || users.using > 0 {
-            return None;
+        if users.held {
+            return Err(ANOTHER_RUNS.to_owned());
+        }
+        if users.using > 0 {
+            return Err(SERVER_IN_USE.to_owned());
         }
         users.held = true;
-        Some(HoldGuard(self.clone()))
+        Ok(HoldGuard(self.clone()))
     }
 }
 
@@ -929,11 +936,7 @@ impl Inner {
                 return Err(ANOTHER_RUNS.to_owned());
             }
             let hold = if holds {
-                Some(
-                    self.server
-                        .try_hold()
-                        .ok_or_else(|| ANOTHER_RUNS.to_owned())?,
-                )
+                Some(self.server.try_hold()?)
             } else {
                 None
             };

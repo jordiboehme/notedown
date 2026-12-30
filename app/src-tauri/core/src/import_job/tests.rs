@@ -770,9 +770,9 @@ esac"#;
         let _command = jobs.use_server().unwrap();
         assert_eq!(
             jobs.import(&backup, false, false),
-            Err(ANOTHER_RUNS.to_owned())
+            Err(SERVER_IN_USE.to_owned())
         );
-        assert_eq!(jobs.app_data(None, false), Err(ANOTHER_RUNS.to_owned()));
+        assert_eq!(jobs.app_data(None, false), Err(SERVER_IN_USE.to_owned()));
         assert!(!jobs.busy());
         // The steps that leave the server alone may run meanwhile.
         jobs.import_dry_run(&backup, false, false).unwrap();
@@ -1151,4 +1151,16 @@ fn the_mark_keeps_the_newest_device_sync_on_disk() {
     fs::write(devices.join("SN4.json"), "{").unwrap();
     assert_eq!(newest_device_sync(dir.path(), "me"), Some(900));
     assert_eq!(newest_device_sync(dir.path(), "anna"), None);
+}
+
+/// Each time the text says what is in the way.
+#[test]
+fn who_is_in_the_way_of_an_import() {
+    let server = ServerUse::default();
+    let command = server.try_use().unwrap();
+    assert_eq!(server.try_hold().err(), Some(SERVER_IN_USE.to_owned()));
+    drop(command);
+    let import = server.try_hold();
+    assert!(import.is_ok());
+    assert_eq!(server.try_hold().err(), Some(ANOTHER_RUNS.to_owned()));
 }

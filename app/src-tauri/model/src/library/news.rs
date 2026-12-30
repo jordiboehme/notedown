@@ -39,7 +39,7 @@ impl News {
     pub fn of(event: LibraryEvent, account: Option<&str>, order: NameOrder<'_>) -> Self {
         match event {
             LibraryEvent::State(state) => Self::State(state),
-            LibraryEvent::Relist { leave } => Self::Relist {
+            LibraryEvent::Relist { leave, .. } => Self::Relist {
                 leave,
                 account: account.map(str::to_owned),
             },

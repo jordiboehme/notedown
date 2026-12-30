@@ -60,7 +60,7 @@ impl Heard {
         Some(match event {
             LibraryEvent::Job { job } => Self::Job(job),
             LibraryEvent::Recycle => Self::Recycle,
-            LibraryEvent::Relist { leave } => Self::Relist {
+            LibraryEvent::Relist { leave, .. } => Self::Relist {
                 leave,
                 account: account.map(str::to_owned),
             },

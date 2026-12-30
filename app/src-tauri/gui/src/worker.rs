@@ -758,7 +758,7 @@ impl Desk {
                 let state = attempt(|| self.core.state()).or_else(|| attempt(|| self.core.state()));
                 Some(Finding::State(state.unwrap_or_else(|| Some(no_state()))))
             }
-            Told::Library(LibraryEvent::Relist { leave }) => {
+            Told::Library(LibraryEvent::Relist { leave, .. }) => {
                 // Without an account the window is of nobody, and it saves no place for the next one.
                 let account = attempt(|| self.core.account()).flatten();
                 Some(Finding::News(News::Relist { leave, account }))

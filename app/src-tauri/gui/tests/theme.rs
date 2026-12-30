@@ -2,6 +2,8 @@
 
 mod common;
 
+use common::contrast;
+
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -90,23 +92,6 @@ fn the_text_sizes_are_the_ones_of_design_md() {
     })
     .collect();
     assert_eq!(table, code);
-}
-
-fn luminance(colour: Color32) -> f32 {
-    let [r, g, b, _] = colour.to_array().map(|c| {
-        let c = f32::from(c) / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-fn contrast(a: Color32, b: Color32) -> f32 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 #[test]

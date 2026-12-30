@@ -78,14 +78,12 @@ const fn rgb(hex: u32) -> Color32 {
 /// The share of the text colour in second text on a filled row.
 const SECOND: f32 = 0.82;
 
-/// How far a filled control goes towards the colour of its text, under the pointer and pressed.
+/// How far a filled control goes towards the colour of its text, under the pointer and pressed. The mark
+/// of a drop is as strong as the first.
 const HOVER: f32 = 0.14;
 const PRESSED: f32 = 0.24;
 /// The same for a chosen row, which is filled already.
 const HOVER_CHOSEN: f32 = 0.06;
-
-/// How strong the mark of a drop is over the row.
-const DROP: f32 = 0.12;
 
 impl Palette {
     /// The names of `DESIGN.md` with their colours.
@@ -118,7 +116,7 @@ impl Palette {
 
     /// What lies over a folder that takes what is dragged onto it.
     pub fn drop_mark(&self) -> Color32 {
-        self.ink.gamma_multiply(DROP)
+        self.ink.gamma_multiply(HOVER)
     }
 
     /// The edge of a control that stands on `ground`. On `side` and `tint` it is `muted`, because

@@ -26,7 +26,12 @@ pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<St
     let (when, _) = put(
         ui,
         &painter,
-        &row.when,
+        // A note that a search found by its text says where it is.
+        if row.marks.is_some() {
+            &row.pages
+        } else {
+            &row.when
+        },
         metrics::small(),
         look.second,
         head,
@@ -46,9 +51,12 @@ pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<St
         metrics::CARD_FOLDER_Y
     };
     if let Some(text) = &row.text {
-        let text = bidi::some_lines(
+        let places = row.marks.as_deref().unwrap_or_default();
+        let marks = bidi::Marks::new(text.as_str(), places, look.first);
+        let text = bidi::some_lines_with(
             ui,
             text.as_str(),
+            &marks,
             bidi::Start::AsWritten,
             metrics::secondary(),
             look.second,

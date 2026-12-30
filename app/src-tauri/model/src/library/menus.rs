@@ -12,8 +12,13 @@ impl Library {
     /// The actions whose buttons are on. New Folder and Add Files are for the shown folder, the rest
     /// for the picked row. A note of the lists has no entry here: look it up by its path when the
     /// action runs.
+    ///
+    /// None while a search is on: the picked row and the folder are behind the results.
     pub fn can(&self) -> Vec<Action> {
         let mut can = Vec::new();
+        if self.search.is_on() {
+            return can;
+        }
         if let At::Folder(path) = self.place.at()
             && self.is_ready()
             && takes_files(path)
@@ -62,9 +67,10 @@ impl Library {
         path.is_some_and(|path| self.lists.is_shared(path))
     }
 
-    /// The menu of the picked row. A right click picks it first.
+    /// The menu of the picked row. A right click picks it first. The results of a search have none yet.
     pub fn row_menu(&self) -> Vec<MenuItem> {
-        let Some(row) = self.rows.picked().filter(|_| self.shows_rows()) else {
+        let row = self.rows.picked().filter(|_| self.shows_rows());
+        let Some(row) = row.filter(|_| !self.search.is_on()) else {
             return Vec::new();
         };
         let can = self.can_with_row(row);
@@ -93,7 +99,7 @@ impl Library {
     /// The menu of the empty part of the list.
     pub fn list_menu(&self) -> Vec<MenuItem> {
         match self.place.at() {
-            At::Folder(_) => {
+            At::Folder(_) if !self.search.is_on() => {
                 let can = self.can();
                 menu(&[Action::NewFolder, Action::AddFiles], |action| {
                     can.contains(&action)

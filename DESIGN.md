@@ -177,6 +177,21 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - VoiceOver reads a row as one sentence: its name, what it is, and its columns. By itself it reads only
   what went wrong.
 
+### Search
+
+- As soon as the field holds a word the results stand in the place of the list, as a table or as cards.
+  An open note stays open beside them. Escape brings the list back with its picked row and its place.
+- "This folder" and "Everywhere" stand in a bar of 44 points above the results, and only then. The heads
+  and Sort are gone, because the results have their own order: first the names, then the notes with the
+  text, each with a small heading in `muted`.
+- A found name is one line in the table with its folder on the right. A note that was found by its text
+  has two lines: its title, its folder and the page, and below them the line with the words. Beside a
+  note it is a card with the page in the place of the time.
+- The found words are in ink with a line of 1 point below them, so they are not known by colour alone.
+- "Searching..." stands at the right in the bar, beside a note in the line of the title. The rows of
+  before stay until the new ones are there. What is not found says so below its heading.
+- Beside a note the list shows also below 900 points while a search is on.
+
 ## Motion
 
 Short and rare: a tenth of a second when a control changes. No blinking text cursor and nothing that

@@ -188,7 +188,7 @@ fn l7_another_account_leaves_nothing_of_the_old_one() {
         }
     }
     assert_eq!(reads, 2);
-    assert_eq!(w.library.rows_in_view(NOW, &Utc).rows[0].name, "mine");
+    assert_eq!(w.library.rows_in_view(NOW, &Utc)[0].name, "mine");
 }
 
 #[test]
@@ -411,7 +411,7 @@ fn l25_cards_show_the_first_lines() {
     w.click("b.note");
     assert_eq!(w.asked(), ["lines INBOX/b.note"]);
     let seen = w.library.rows_in_view(NOW, &Utc);
-    let card = seen.rows.iter().find(|row| row.name == "b").unwrap();
+    let card = seen.iter().find(|row| row.name == "b").unwrap();
     assert_eq!(card.text.as_ref().unwrap().as_str(), "text of INBOX/b.note");
     // New text of this note, and of another one.
     let changed = |path: &str| NotesChanged {
@@ -676,7 +676,7 @@ fn l40_seen_notes_stay_in_new_until_you_leave_it() {
     assert_eq!(w.names(), ["Plan.note", "b.note"]);
     let seen = w.library.rows_in_view(NOW, &Utc);
     assert_eq!(
-        seen.rows.iter().map(|row| row.new).collect::<Vec<_>>(),
+        seen.iter().map(|row| row.new).collect::<Vec<_>>(),
         [false, true]
     );
     assert_eq!(w.library.sidebar().new.count.as_deref(), Some("1"));
@@ -1142,7 +1142,7 @@ fn a_card_knows_whether_its_text_is_still_to_come() {
     w.holding = true;
     w.click("Plan.note");
     let card = |w: &mut Window| {
-        let row = &w.library.rows_in_view(NOW, &Utc).rows[0];
+        let row = &w.library.rows_in_view(NOW, &Utc)[0];
         (row.text.is_some(), row.text_is_known)
     };
     assert_eq!(card(&mut w), (false, false));
@@ -1162,15 +1162,12 @@ fn a_card_knows_whether_its_text_is_still_to_come() {
 fn the_text_of_a_card_is_not_of_another_account() {
     let mut w = Window::ready();
     w.click("Plan.note");
-    assert!(w.library.rows_in_view(NOW, &Utc).rows[0].text.is_some());
+    assert!(w.library.rows_in_view(NOW, &Utc)[0].text.is_some());
     w.act(|l| l.news(relist(true)));
     w.holding = true;
     w.click("Plan.note");
     let seen = w.library.rows_in_view(NOW, &Utc);
-    assert_eq!(
-        (seen.rows[0].name.as_str(), &seen.rows[0].text),
-        ("Plan", &None)
-    );
+    assert_eq!((seen[0].name.as_str(), &seen[0].text), ("Plan", &None));
 }
 
 /// In the bin something with the path of a note can lie.
@@ -1228,8 +1225,8 @@ fn cards_that_come_into_view_by_a_sort_get_their_text() {
     // Not the ones at the top, which never were in view.
     assert!(!w.asked().contains(&"lines INBOX/n499.note".to_owned()));
     let seen = w.library.rows_in_view(NOW, &Utc);
-    assert_eq!(seen.rows.last().unwrap().name, "n0");
-    assert!(seen.rows.iter().all(|row| row.text.is_some()));
+    assert_eq!(seen.last().unwrap().name, "n0");
+    assert!(seen.iter().all(|row| row.text.is_some()));
 }
 
 /// With 10,000 notes a frame asks for the rows in view, and nothing else.
@@ -1258,9 +1255,9 @@ fn a_large_account() {
             lines += 1;
         }
         let seen = w.library.rows_in_view(NOW, &Utc);
-        assert!(seen.rows.len() < 30);
+        assert!(seen.len() < 30);
         // The rows of this frame, not the ones of the first.
-        assert!(seen.above <= top && top < seen.above + 96.0 * 10.0);
+        assert!(seen[0].top <= top && top < seen[0].top + 96.0 * 10.0);
         assert_eq!(w.library.sidebar().all.count.as_deref(), Some("10,000"));
         w.library.list();
         w.library.can();
@@ -1286,7 +1283,7 @@ fn a_large_account() {
     for frame in 0..100 {
         w.library.scrolled(frame as f32 * 900.0, 480.0);
         let seen = w.library.rows_in_view(NOW, &Utc);
-        assert!(seen.rows[0].path.starts_with("INBOX/Note/"));
+        assert!(seen[0].path.starts_with("INBOX/Note/"));
     }
     let per_frame = start.elapsed() / 100;
     println!("a frame after it takes {per_frame:?}");
@@ -1336,7 +1333,7 @@ fn a_list_that_is_not_drawn_does_not_wake_the_window_again_and_again() {
     // Drawn again, the words are right.
     let later = NOW + common::DAY;
     assert_eq!(
-        w.library.rows_in_view(later, &Utc).rows[0].when,
+        w.library.rows_in_view(later, &Utc)[0].when,
         "Yesterday, 14:05"
     );
 }
@@ -1752,7 +1749,7 @@ fn the_first_lines_of_a_note_change_only_its_card() {
     w.holding = true;
     w.click("Plan.note");
     let texts = |w: &mut Window| -> Vec<Option<String>> {
-        let rows = w.library.rows_in_view(NOW, &local).rows.iter();
+        let rows = w.library.rows_in_view(NOW, &local).iter();
         rows.map(|row| row.text.as_ref().map(|text| text.as_str().to_owned()))
             .collect()
     };
@@ -1841,6 +1838,6 @@ fn every_ask_has_an_answer_for_a_call_that_ended_without_one() {
     failed(&mut w, "seen all");
     assert_eq!(w.library.notice(), Some(SEEN_NOT_SAVED));
     failed(&mut w, "lines");
-    let rows = w.library.rows_in_view(NOW, &Utc).rows;
+    let rows = w.library.rows_in_view(NOW, &Utc);
     assert!(rows.iter().any(|row| row.text.is_none()));
 }

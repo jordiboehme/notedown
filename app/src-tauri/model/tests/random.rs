@@ -180,7 +180,7 @@ fn run(seed: u64) {
     for step in 0..120 {
         asks.extend(listings_of(&mut w));
         w.log.clear();
-        match random.below(10) {
+        match random.below(12) {
             0 | 1 if !asks.is_empty() => {
                 let ask = asks.remove(random.below(asks.len()));
                 let fails = random.below(4) == 0;
@@ -206,9 +206,12 @@ fn run(seed: u64) {
                 let id = w.library.rows().id(row).unwrap();
                 w.act(|l| l.click(&id));
             }
+            10 => w.act(|l| l.search_for(["1", "new", "7."][step % 3])),
+            11 => w.act(|l| l.tick(step as u64 * 150)),
             _ => {}
         }
     }
+    w.act(|l| l.end_search());
     // The server works again and the window gets the focus. After that no call fails.
     for _ in 0..3 {
         w.act(|l| l.window_focused());

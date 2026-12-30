@@ -12,6 +12,7 @@ use crate::listings::FolderRead;
 use crate::notes_lists::NotesRead;
 use crate::place::{At, Change};
 use crate::rows::BinRead;
+use crate::search::Shown;
 use crate::sort::ListKind;
 use crate::text::{ERROR, one_line};
 
@@ -86,6 +87,9 @@ impl Library {
                     self.listings.try_failed_again();
                 }
                 self.dirty = ALL;
+                if !was_ready && self.is_ready() {
+                    return self.search_again(false, None);
+                }
                 self.settle(None)
             }
             News::Folder { folders_only, read } => {
@@ -107,7 +111,9 @@ impl Library {
         self.binding = Binding(Run::next());
         self.account = account;
         self.bin = None;
+        let mut ended = Vec::new();
         if leave {
+            ended = self.leave_search();
             self.accounts_left += 1;
             self.lists.forget();
             self.lines.forget();
@@ -120,7 +126,9 @@ impl Library {
         }
         self.dirty = ALL;
         let read = self.lists.read();
-        self.settle(read)
+        // The binding ended the calls of a search that runs.
+        ended.extend(self.search_again(true, read));
+        ended
     }
 
     /// The answer to [`Command::List`].
@@ -234,7 +242,14 @@ impl Library {
             self.opened_place();
         }
         self.dirty = ALL;
-        self.settle(read)
+        let mut commands = Vec::new();
+        if self.search.is_on() {
+            // What was found can have another name now.
+            let shown = Shown::new(&self.place, &self.lists);
+            commands = self.search.again(&shown);
+        }
+        commands.extend(self.settle(read));
+        commands
     }
 
     /// Something from the recycle bin that was deleted at `from` is at `to` now. The lists can have

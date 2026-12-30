@@ -8,6 +8,9 @@
 //! - [`LISTS`] threads list folders, [`AT_ONCE`] at once for the tree and the newest first. The folder
 //!   of the list does not wait for them: see [`Folders`]. They can wait long for a server that does not
 //!   answer, so the notes on this Mac have [`STORE`] threads of their own.
+//! - [`SEARCHES`] threads look for names and as many look through the text of the notes. Each search has
+//!   its number when the user asks, so an older one ends by itself, and of those that wait for a thread
+//!   only the newest is left: see [`Newest`].
 //! - One thread takes the events of the core in their order.
 //!
 //! Every command with an answer gets one, also when its call panics or when nobody wants it any more.
@@ -24,15 +27,19 @@ use egui::{Context, ViewportId};
 use notedown_app_core::actions::ShownListing;
 use notedown_app_core::app::AppCore;
 use notedown_app_core::library::{
-    Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
+    Found, Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
 };
 use notedown_app_core::name_order::places;
 use notedown_app_core::notes::{NotesChanged, ReadLists};
+use notedown_app_core::search::ContentHit;
 use notedown_app_core::token::token_key;
-use notedown_app_model::command::{Command, LinesAsk, ListAsk, NotesAsk, SeenAllAsk};
+use notedown_app_model::command::{
+    Command, FindAsk, LinesAsk, ListAsk, NotesAsk, SeenAllAsk, TextAsk,
+};
 use notedown_app_model::library::{Library, News};
 use notedown_app_model::listings::FolderRead;
 use notedown_app_model::notes_lists::NotesRead;
+use notedown_app_model::search::{NamesRead, TextRead};
 use notedown_app_model::text::LINES;
 
 use crate::fonts;
@@ -44,8 +51,11 @@ const AT_ONCE: usize = 4;
 pub const LISTS: usize = 3 * AT_ONCE;
 /// How many calls read the notes on this Mac at once.
 const STORE: usize = 2;
+/// The threads that look for names, and as many that look through the text. An older search ends by
+/// itself, but the call that it is in can hold its thread until the server or the program answers.
+pub const SEARCHES: usize = 4;
 /// All threads of a worker.
-pub const THREADS: usize = 1 + LISTS + STORE + 1;
+pub const THREADS: usize = 1 + LISTS + STORE + 2 * SEARCHES + 1;
 
 /// What the window needs of the core. Every call can block, and none is made on the thread that
 /// draws.
@@ -59,6 +69,24 @@ pub trait Core: Send + Sync + 'static {
     fn seen(&self, key: &str) -> Result<(), String>;
     fn seen_all(&self) -> Result<(), String>;
     fn first_lines(&self, path: &str) -> Option<String>;
+    /// A new search begins, and the walk of the one before ends. Only this and
+    /// [`end_search`](Self::end_search) run on the thread that draws: they count and wait for
+    /// nothing.
+    fn begin_search(&self) -> u64;
+    /// Nobody waits for this search any more. A newer one goes on.
+    fn end_search(&self, number: u64);
+    fn find_names(
+        &self,
+        number: u64,
+        text: &str,
+        under: Option<&str>,
+    ) -> Result<Found, LibraryError>;
+    fn find_text(
+        &self,
+        number: u64,
+        query: &str,
+        under: Option<&str>,
+    ) -> Result<Vec<ContentHit>, String>;
 }
 
 impl Core for AppCore {
@@ -93,13 +121,41 @@ impl Core for AppCore {
     fn first_lines(&self, path: &str) -> Option<String> {
         self.notes.first_lines(path, LINES)
     }
+
+    fn begin_search(&self) -> u64 {
+        self.searches.begin()
+    }
+
+    fn end_search(&self, number: u64) {
+        if self.searches.is_current(number) {
+            self.searches.begin();
+        }
+    }
+
+    fn find_names(
+        &self,
+        number: u64,
+        text: &str,
+        under: Option<&str>,
+    ) -> Result<Found, LibraryError> {
+        self.find_names(number, text, under)
+    }
+
+    fn find_text(
+        &self,
+        number: u64,
+        query: &str,
+        under: Option<&str>,
+    ) -> Result<Vec<ContentHit>, String> {
+        self.notes_search(number, query, under)
+    }
 }
 
 /// What a worker found out, ready for the model.
 #[derive(Debug)]
-pub struct Answer(Found);
+pub struct Answer(Finding);
 
-enum Found {
+enum Finding {
     State(Option<StateView>),
     News(News),
     Notes(NotesChanged),
@@ -107,10 +163,12 @@ enum Found {
     Read(NotesAsk, Result<NotesRead, String>),
     SeenAll(SeenAllAsk, Result<(), String>),
     Lines(LinesAsk, Option<String>),
+    Names(FindAsk, Result<NamesRead, LibraryError>),
+    Text(TextAsk, Result<TextRead, String>),
 }
 
-/// Without the texts: the first lines are handwriting.
-impl std::fmt::Debug for Found {
+/// Without the texts: the first lines and what a search found are private.
+impl std::fmt::Debug for Finding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::State(_) => "State",
@@ -120,6 +178,8 @@ impl std::fmt::Debug for Found {
             Self::Read(..) => "Read",
             Self::SeenAll(..) => "SeenAll",
             Self::Lines(..) => "Lines",
+            Self::Names(..) => "Names",
+            Self::Text(..) => "Text",
         })
     }
 }
@@ -129,13 +189,15 @@ impl Answer {
     #[must_use = "the next commands"]
     pub fn tell(self, library: &mut Library) -> Vec<Command> {
         match self.0 {
-            Found::State(state) => library.first_state(state),
-            Found::News(news) => library.news(news),
-            Found::Notes(changed) => library.notes_changed(&changed),
-            Found::Listed(ask, answer) => library.listed(ask, answer),
-            Found::Read(ask, answer) => library.notes_read(ask, answer),
-            Found::SeenAll(ask, answer) => library.seen_all(ask, answer),
-            Found::Lines(ask, text) => library.first_lines(ask, text.as_deref()),
+            Finding::State(state) => library.first_state(state),
+            Finding::News(news) => library.news(news),
+            Finding::Notes(changed) => library.notes_changed(&changed),
+            Finding::Listed(ask, answer) => library.listed(ask, answer),
+            Finding::Read(ask, answer) => library.notes_read(ask, answer),
+            Finding::SeenAll(ask, answer) => library.seen_all(ask, answer),
+            Finding::Lines(ask, text) => library.first_lines(ask, text.as_deref()),
+            Finding::Names(ask, answer) => library.found_names(ask, answer),
+            Finding::Text(ask, answer) => library.found_text(ask, answer),
         }
     }
 }
@@ -192,6 +254,7 @@ pub struct Worker {
     ear: Ear,
     /// Ends the threads that list folders.
     _folders: Lister,
+    searches: Searches,
 }
 
 impl Worker {
@@ -215,6 +278,7 @@ impl Worker {
         };
         let folders = desk.listers()?;
         let store = desk.pool("store", STORE)?;
+        let searches = Searches::start(desk.clone())?;
         let (commands, asked) = mpsc::channel::<Vec<Command>>();
         let (order, lists) = (desk.clone(), folders.0.clone());
         spawn("order", move || {
@@ -241,12 +305,13 @@ impl Worker {
             events: events.clone(),
             ear,
             _folders: folders,
+            searches,
         })
     }
 
     /// Runs the commands in their order. It waits for nothing.
     pub fn run(&self, commands: impl IntoIterator<Item = Command>) {
-        let commands: Vec<_> = commands.into_iter().collect();
+        let commands = self.searches.take(commands);
         if !commands.is_empty() {
             let _ = self.commands.send(commands);
         }
@@ -376,6 +441,151 @@ impl Drop for Lister {
     }
 }
 
+/// The newest thing that waits for a thread.
+struct Newest<T> {
+    /// The number of its search, and `true` when nothing comes any more.
+    waiting: Mutex<(Option<(u64, T)>, bool)>,
+    changed: Condvar,
+}
+
+impl<T> Default for Newest<T> {
+    fn default() -> Self {
+        Self {
+            waiting: Mutex::new((None, false)),
+            changed: Condvar::new(),
+        }
+    }
+}
+
+impl<T> Newest<T> {
+    fn lock(&self) -> MutexGuard<'_, (Option<(u64, T)>, bool)> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives the one that waited until now.
+    #[must_use = "it needs its answer"]
+    fn put(&self, next: Option<(u64, T)>) -> Option<T> {
+        let before = std::mem::replace(&mut self.lock().0, next);
+        self.changed.notify_one();
+        before.map(|(_, ask)| ask)
+    }
+
+    /// Waits for the next one. `None` when the window is closed.
+    fn next(&self) -> Option<(u64, T)> {
+        let mut waiting = self.lock();
+        loop {
+            if waiting.1 {
+                return None;
+            }
+            if let Some(next) = waiting.0.take() {
+                return Some(next);
+            }
+            waiting = self
+                .changed
+                .wait(waiting)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn close(&self) {
+        self.lock().1 = true;
+        self.changed.notify_all();
+    }
+}
+
+/// The searches of a window. Its threads end with it, and so does the search that still runs.
+struct Searches {
+    desk: Desk,
+    /// The number of the last search.
+    last: Cell<Option<u64>>,
+    names: Arc<Newest<FindAsk>>,
+    text: Arc<Newest<TextAsk>>,
+}
+
+impl Searches {
+    fn start(desk: Desk) -> Result<Self, String> {
+        // Made first, so that an error below ends the threads that are there.
+        let searches = Self {
+            desk,
+            last: Cell::new(None),
+            names: Arc::default(),
+            text: Arc::default(),
+        };
+        for _ in 0..SEARCHES {
+            let (desk, names) = (searches.desk.clone(), searches.names.clone());
+            spawn("names", move || {
+                while let Some((number, ask)) = names.next() {
+                    desk.find_names(number, ask);
+                }
+            })?;
+            let (desk, text) = (searches.desk.clone(), searches.text.clone());
+            spawn("text", move || {
+                while let Some((number, ask)) = text.next() {
+                    desk.find_text(number, ask);
+                }
+            })?;
+        }
+        Ok(searches)
+    }
+
+    /// Takes the commands of a search, on the thread that draws, and gives back all others. The
+    /// commands that come together are of one search.
+    fn take(&self, commands: impl IntoIterator<Item = Command>) -> Vec<Command> {
+        let of_now = Cell::new(None);
+        let begin = || {
+            let number = of_now.get();
+            let number = number.unwrap_or_else(|| self.desk.core.begin_search());
+            of_now.set(Some(number));
+            self.last.set(Some(number));
+            number
+        };
+        let mut others = Vec::new();
+        for command in commands {
+            match command {
+                Command::FindNames(ask) => self.drop_names(self.names.put(Some((begin(), ask)))),
+                Command::FindText(ask) => self.drop_text(self.text.put(Some((begin(), ask)))),
+                Command::EndSearch => {
+                    self.end();
+                    of_now.set(None);
+                    self.drop_names(self.names.put(None));
+                    self.drop_text(self.text.put(None));
+                }
+                other => others.push(other),
+            }
+        }
+        others
+    }
+
+    fn end(&self) {
+        if let Some(number) = self.last.take() {
+            self.desk.core.end_search(number);
+        }
+    }
+
+    /// Answers an ask that nobody waits for any more, as [`Desk::drop_asks`] does.
+    fn drop_names(&self, ask: Option<FindAsk>) {
+        if let Some(ask) = ask {
+            let answer = Err(ask.failed());
+            self.desk.say(Finding::Names(ask, answer));
+        }
+    }
+
+    fn drop_text(&self, ask: Option<TextAsk>) {
+        if let Some(ask) = ask {
+            let answer = Err(ask.failed());
+            self.desk.say(Finding::Text(ask, answer));
+        }
+    }
+}
+
+impl Drop for Searches {
+    fn drop(&mut self) {
+        self.names.close();
+        self.text.close();
+        self.end();
+    }
+}
+
 /// What every thread has.
 #[derive(Clone)]
 struct Desk {
@@ -414,7 +624,7 @@ impl Desk {
     fn drop_asks(&self, asks: Vec<ListAsk>) {
         for ask in asks {
             let answer = Err(ask.failed());
-            self.say(Found::Listed(ask, answer));
+            self.say(Finding::Listed(ask, answer));
         }
     }
 
@@ -450,7 +660,7 @@ impl Desk {
         Ok(send)
     }
 
-    fn say(&self, found: Found) {
+    fn say(&self, found: Finding) {
         if self.answer.send(Answer(found)).is_ok() {
             self.ctx.request_repaint_of(self.viewport);
         }
@@ -470,7 +680,7 @@ impl Desk {
                     Ok(read)
                 });
                 let answer = answer.unwrap_or_else(|| Err(ask.failed()));
-                self.say(Found::Listed(ask, answer));
+                self.say(Finding::Listed(ask, answer));
             }
             Command::ReadNotes(ask) => {
                 let answer = attempt(|| {
@@ -479,7 +689,7 @@ impl Desk {
                     Ok(read)
                 });
                 let answer = answer.unwrap_or_else(|| Err(ask.failed()));
-                self.say(Found::Read(ask, answer));
+                self.say(Finding::Read(ask, answer));
             }
             Command::Seen { key } => {
                 if let Some(Err(why)) = attempt(|| core.seen(&key)) {
@@ -489,7 +699,7 @@ impl Desk {
             Command::SeenAll(ask) => {
                 let answer = attempt(|| core.seen_all());
                 let answer = answer.unwrap_or_else(|| Err(ask.failed()));
-                self.say(Found::SeenAll(ask, answer));
+                self.say(Finding::SeenAll(ask, answer));
             }
             Command::FirstLines(ask) => {
                 let answer = attempt(|| {
@@ -498,9 +708,32 @@ impl Desk {
                     text
                 });
                 let answer = answer.unwrap_or_else(|| ask.failed().map(str::to_owned));
-                self.say(Found::Lines(ask, answer));
+                self.say(Finding::Lines(ask, answer));
             }
+            // `Worker::run` keeps them for the threads of the search.
+            Command::FindNames(_) | Command::FindText(_) | Command::EndSearch => {}
         }
+    }
+
+    fn find_names(&self, number: u64, ask: FindAsk) {
+        let answer = attempt(|| {
+            let read = NamesRead::new(self.core.find_names(number, ask.text(), ask.under())?);
+            self.fonts(read.texts());
+            Ok(read)
+        });
+        let answer = answer.unwrap_or_else(|| Err(ask.failed()));
+        self.say(Finding::Names(ask, answer));
+    }
+
+    fn find_text(&self, number: u64, ask: TextAsk) {
+        let answer = attempt(|| {
+            let hits = self.core.find_text(number, ask.text(), ask.under())?;
+            let read = TextRead::new(hits, ask.text());
+            self.fonts(read.texts());
+            Ok(read)
+        });
+        let answer = answer.unwrap_or_else(|| Err(ask.failed()));
+        self.say(Finding::Text(ask, answer));
     }
 
     /// Tells the model what the core says.
@@ -512,21 +745,21 @@ impl Desk {
         let found = match told {
             Told::FirstState => {
                 let state = attempt(|| self.core.state()).or_else(|| attempt(|| self.core.state()));
-                Some(Found::State(state.unwrap_or_else(|| Some(no_state()))))
+                Some(Finding::State(state.unwrap_or_else(|| Some(no_state()))))
             }
             Told::Library(LibraryEvent::Relist { leave }) => {
                 // Without an account the window is of nobody, and it saves no place for the next one.
                 let account = attempt(|| self.core.account()).flatten();
-                Some(Found::News(News::Relist { leave, account }))
+                Some(Finding::News(News::Relist { leave, account }))
             }
             Told::Library(event) => attempt(|| {
                 let news = News::of(event, None, &places);
                 if let News::Folder { read, .. } = &news {
                     self.fonts(read.texts());
                 }
-                Found::News(news)
+                Finding::News(news)
             }),
-            Told::Notes(changed) => Some(Found::Notes(changed)),
+            Told::Notes(changed) => Some(Finding::Notes(changed)),
             Told::End => None,
         };
         if let Some(found) = found {
@@ -638,6 +871,32 @@ mod tests {
         fn first_lines(&self, _path: &str) -> Option<String> {
             unreachable!()
         }
+
+        fn begin_search(&self) -> u64 {
+            unreachable!()
+        }
+
+        fn end_search(&self, _number: u64) {
+            unreachable!()
+        }
+
+        fn find_names(
+            &self,
+            _number: u64,
+            _text: &str,
+            _under: Option<&str>,
+        ) -> Result<Found, LibraryError> {
+            unreachable!()
+        }
+
+        fn find_text(
+            &self,
+            _number: u64,
+            _query: &str,
+            _under: Option<&str>,
+        ) -> Result<Vec<ContentHit>, String> {
+            unreachable!()
+        }
     }
 
     #[test]
@@ -674,6 +933,6 @@ mod tests {
             revision: 1,
         }));
         let news = answers.try_iter().next().map(|answer| answer.0);
-        assert!(matches!(news, Some(Found::News(News::Folder { .. }))));
+        assert!(matches!(news, Some(Finding::News(News::Folder { .. }))));
     }
 }

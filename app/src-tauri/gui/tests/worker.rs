@@ -21,16 +21,18 @@ use egui::{Context, ViewportId};
 use facts::window::ACCOUNT;
 use notedown_app_core::actions::ShownListing;
 use notedown_app_core::library::{
-    Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
+    Found, Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
 };
 use notedown_app_core::notes::{NotesChanged, ReadLists};
+use notedown_app_core::search::{ContentHit, Searches};
 use notedown_app_model::command::Command;
 use notedown_app_model::library::{Library, Memory};
 use notedown_app_model::panel::{Known, NewNotes, view};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::Heights;
+use notedown_app_model::search::WAIT_MS;
 use notedown_gui::library::{Around, Saved, Window};
-use notedown_gui::worker::{Answer, Core, Events, LISTS, THREADS, Worker};
+use notedown_gui::worker::{Answer, Core, Events, LISTS, SEARCHES, THREADS, Worker};
 
 /// Folders that the tree and the list show without another one above them.
 const ROOTS: [&str; 6] = [
@@ -56,6 +58,7 @@ struct Call {
 /// A core whose calls wait until the test lets them go.
 struct Held {
     calls: Mutex<Sender<Call>>,
+    searches: Arc<Searches>,
 }
 
 impl Held {
@@ -118,6 +121,65 @@ impl Core for Held {
         self.call(format!("lines {path}"));
         Some("Buy soil".to_owned())
     }
+
+    fn begin_search(&self) -> u64 {
+        assert!(!is_worker(), "the number is taken when the user asks");
+        self.searches.begin()
+    }
+
+    fn end_search(&self, number: u64) {
+        if self.searches.is_current(number) {
+            self.searches.begin();
+        }
+    }
+
+    fn find_names(
+        &self,
+        number: u64,
+        text: &str,
+        _under: Option<&str>,
+    ) -> Result<Found, LibraryError> {
+        self.call(format!("names {text}"));
+        if !self.searches.is_current(number) {
+            return Err(LibraryError::Changed);
+        }
+        Ok(Found {
+            entries: vec![facts::file(&format!("INBOX/{text}.pdf"))],
+            more: false,
+        })
+    }
+
+    fn find_text(
+        &self,
+        number: u64,
+        query: &str,
+        _under: Option<&str>,
+    ) -> Result<Vec<ContentHit>, String> {
+        self.call(format!("text {query}"));
+        if !self.searches.is_current(number) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![hit(query)])
+    }
+}
+
+fn is_worker() -> bool {
+    let thread = std::thread::current();
+    thread
+        .name()
+        .is_some_and(|name| name.starts_with("library"))
+}
+
+fn hit(query: &str) -> ContentHit {
+    ContentHit {
+        key: "key of Plan".to_owned(),
+        path: "INBOX/Plan.note".to_owned(),
+        title: "Plan".to_owned(),
+        page: 1,
+        page_id: "P1".to_owned(),
+        block_id: "b1".to_owned(),
+        context: format!("a line with {query}"),
+    }
 }
 
 /// The library with a worker, as the window has them.
@@ -126,7 +188,9 @@ struct Rig {
     worker: Worker,
     events: Events,
     calls: Receiver<Call>,
+    searches: Arc<Searches>,
     frames: Frames,
+    now_ms: u64,
 }
 
 impl Rig {
@@ -137,8 +201,10 @@ impl Rig {
 
     fn with(memory: Memory) -> Self {
         let (send, calls) = mpsc::channel();
+        let searches = Arc::new(Searches::default());
         let core = Arc::new(Held {
             calls: Mutex::new(send),
+            searches: searches.clone(),
         });
         let events = Events::default();
         let (ctx, frames) = context();
@@ -148,6 +214,7 @@ impl Rig {
             row: 36.0,
             card: 100.0,
             line: 32.0,
+            double: 44.0,
         });
         worker.run(first);
         Self {
@@ -155,7 +222,9 @@ impl Rig {
             worker,
             events,
             calls,
+            searches,
             frames,
+            now_ms: facts::NOW,
         }
     }
 
@@ -195,6 +264,26 @@ impl Rig {
 
     fn show(&mut self, path: &str) {
         self.act(|library| library.show(At::Folder(path.to_owned())));
+    }
+
+    /// Types a text into the search field and waits as long as the search does.
+    fn search(&mut self, text: &str) {
+        self.act(|library| library.search_for(text));
+        for _ in 0..2 {
+            let now_ms = self.now_ms;
+            self.act(|library| library.tick(now_ms));
+            self.now_ms += WAIT_MS;
+        }
+    }
+
+    /// The two calls of a search: the names and the text.
+    fn searching(&mut self, text: &str) -> [Call; 2] {
+        self.search(text);
+        let mut calls = [self.call(), self.call()];
+        calls.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(calls[0].name, format!("names {text}"));
+        assert_eq!(calls[1].name, format!("text {text}"));
+        calls
     }
 
     /// Shows a folder. Gives the call that lists it.
@@ -331,7 +420,7 @@ fn a_server_that_is_silent_does_not_hold_the_notes() {
         .map(|call| format!("{:?}", call.thread))
         .collect();
     assert_eq!(threads.len(), LISTS + 1);
-    const { assert!(THREADS <= 16) };
+    const { assert!(THREADS <= 24) };
 }
 
 /// Nobody waits any more for a folder that was left, so its call does not keep the next one back.
@@ -475,6 +564,145 @@ fn a_folder_that_was_left_before_its_turn_is_not_listed() {
     // The folder that lost its ask is asked for again when it is shown again.
     rig.listing("INBOX").go();
     rig.until(|library| library.rows().path(0) == Some("INBOX/a.note"));
+}
+
+#[test]
+fn a_search_has_one_number_and_brings_both_answers() {
+    let mut rig = Rig::ready();
+    rig.searching("plan").into_iter().for_each(Call::go);
+    rig.until(|library| !library.search().is_busy);
+    let rows = rig.library.rows();
+    assert_eq!((rows.len(), rows.path(0)), (2, Some("INBOX/plan.pdf")));
+    assert_eq!(rows.path(1), Some("INBOX/Plan.note"));
+}
+
+/// Neither an older walk nor an older read of the text holds the next search, and a silent server
+/// holds nothing else.
+#[test]
+fn a_silent_search_holds_nothing() {
+    let mut rig = Rig::ready();
+    let mut silent: Vec<_> = rig.searching("a1").into();
+    silent.extend(rig.searching("a2"));
+    silent.extend(rig.searching("a3"));
+    // The notes, a folder and the newest search.
+    rig.events.notes(NotesChanged::default());
+    rig.step();
+    let notes = rig.call();
+    assert_eq!(notes.name, "notes");
+    notes.go();
+    rig.searching("plan").into_iter().for_each(Call::go);
+    rig.until(|library| !library.search().is_busy);
+    assert_eq!(rig.library.rows().path(0), Some("INBOX/plan.pdf"));
+    // The old ones end now, and nothing changes.
+    silent.into_iter().for_each(Call::go);
+    let mut late = 0;
+    while late < 6 {
+        for answer in rig.frames.answers(&rig.worker) {
+            late +=
+                usize::from(["Answer(Names)", "Answer(Text)"].contains(&&*format!("{answer:?}")));
+            rig.act(|library| answer.tell(library));
+        }
+    }
+    assert_eq!(rig.library.rows().path(0), Some("INBOX/plan.pdf"));
+    assert_eq!(rig.library.list().error, None);
+    rig.act(Library::end_search);
+    rig.listing("INBOX").go();
+    rig.until(|library| library.rows().path(0) == Some("INBOX/a.note"));
+}
+
+/// So many calls wait that no thread is left. Only the newest search waits for one, and the others
+/// have their answers.
+#[test]
+fn of_the_searches_that_wait_only_the_newest_runs() {
+    let mut rig = Rig::ready();
+    let mut silent: Vec<_> = (0..SEARCHES)
+        .flat_map(|n| rig.searching(&format!("a{n}")))
+        .collect();
+    for text in ["b1", "b2", "b3"] {
+        rig.search(text);
+    }
+    let mut dropped = 0;
+    while dropped < 4 {
+        for answer in rig.frames.answers(&rig.worker) {
+            dropped += 1;
+            rig.act(|library| answer.tell(library));
+        }
+    }
+    assert!(rig.calls.try_recv().is_err());
+    assert!(rig.library.search().is_busy && rig.library.list().error.is_none());
+    silent.drain(..2).for_each(Call::go);
+    let mut next = [rig.call(), rig.call()];
+    next.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!((&*next[0].name, &*next[1].name), ("names b3", "text b3"));
+    next.into_iter().for_each(Call::go);
+    rig.until(|library| !library.search().is_busy);
+}
+
+#[test]
+fn an_ended_search_has_no_number_any_more() {
+    let mut rig = Rig::ready();
+    let _silent = rig.searching("plan");
+    let number = 1;
+    assert!(rig.searches.is_current(number));
+    rig.act(Library::end_search);
+    assert!(!rig.searches.is_current(number));
+    // The window closes while it searches.
+    let _silent = rig.searching("plans");
+    let number = 3;
+    assert!(rig.searches.is_current(number));
+    let Rig { worker, .. } = rig;
+    drop(worker);
+    assert!(!rig.searches.is_current(number));
+}
+
+#[test]
+fn a_closed_window_leaves_the_search_of_a_newer_one() {
+    let mut rig = Rig::ready();
+    rig.searching("plan").into_iter().for_each(Call::go);
+    let newer = rig.searches.begin();
+    let Rig { worker, .. } = rig;
+    drop(worker);
+    assert!(rig.searches.is_current(newer));
+}
+
+#[test]
+fn a_search_has_its_answers_after_a_panic() {
+    let mut rig = Rig::ready();
+    for _ in 0..=SEARCHES {
+        rig.searching("plan").into_iter().for_each(Call::panic);
+        rig.until(|library| !library.search().is_busy);
+        let words = rig.library.list().error.unwrap();
+        assert!(
+            !words.contains(SECRET) && !words.contains("plan"),
+            "{words}"
+        );
+        rig.act(Library::end_search);
+    }
+    rig.searching("plan").into_iter().for_each(Call::go);
+    rig.until(|library| !library.search().is_busy);
+    assert_eq!(rig.library.list().error, None);
+}
+
+#[test]
+fn a_late_answer_of_another_account_changes_nothing() {
+    let mut rig = Rig::ready();
+    let late = rig.searching("plan");
+    rig.events.library(LibraryEvent::Relist { leave: true });
+    rig.call().go();
+    rig.until(|library| !library.search().is_on);
+    late.into_iter().for_each(Call::go);
+    let mut answers = 0;
+    while answers < 2 {
+        for answer in rig.frames.answers(&rig.worker) {
+            answers +=
+                usize::from(["Answer(Names)", "Answer(Text)"].contains(&&*format!("{answer:?}")));
+            rig.act(|library| answer.tell(library));
+        }
+        // What else is asked of the new account.
+        rig.calls.try_iter().for_each(Call::go);
+    }
+    let search = rig.library.search();
+    assert!(!search.is_on && search.text.is_empty() && rig.library.list().error.is_none());
 }
 
 #[test]
@@ -706,6 +934,7 @@ fn a_closed_window_ends_its_threads_and_leaves_the_core() {
     let (send, calls) = mpsc::channel();
     let core: Arc<dyn Core> = Arc::new(Held {
         calls: Mutex::new(send),
+        searches: Arc::default(),
     });
     let gone = Arc::downgrade(&core);
     let events = Events::default();
@@ -786,6 +1015,32 @@ impl Core for Open {
     fn first_lines(&self, _path: &str) -> Option<String> {
         self.call("lines");
         Some("Buy soil".to_owned())
+    }
+
+    fn begin_search(&self) -> u64 {
+        1
+    }
+
+    fn end_search(&self, _number: u64) {}
+
+    fn find_names(
+        &self,
+        _number: u64,
+        _text: &str,
+        _under: Option<&str>,
+    ) -> Result<Found, LibraryError> {
+        self.call("names");
+        Ok(Found::default())
+    }
+
+    fn find_text(
+        &self,
+        _number: u64,
+        query: &str,
+        _under: Option<&str>,
+    ) -> Result<Vec<ContentHit>, String> {
+        self.call("text");
+        Ok(vec![hit(query)])
     }
 }
 

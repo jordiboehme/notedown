@@ -8,7 +8,6 @@ use crate::SettingsPage;
 use crate::notes_lists::List;
 use crate::paths::parts;
 use crate::place::{At, LIBRARY};
-use crate::rows::RowView;
 use crate::text::{ERROR, grouped, one_line};
 use crate::tree::TreeRow;
 
@@ -22,7 +21,8 @@ pub struct Instead {
     pub settings: Option<SettingsPage>,
 }
 
-/// The list without its rows.
+/// The list without its rows. While a search is on it is about the results, and only the title is
+/// still the one of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListView {
     pub title: String,
@@ -54,14 +54,6 @@ pub struct Sidebar<'a> {
     pub bin: Option<SidebarRow>,
     /// Why they are not.
     pub state: Option<Instead>,
-}
-
-/// The rows to draw, with the empty space around them.
-#[derive(Clone, Copy, Debug)]
-pub struct RowsInView<'a> {
-    pub rows: &'a [RowView],
-    pub above: f32,
-    pub below: f32,
 }
 
 impl Library {
@@ -99,6 +91,15 @@ impl Library {
                 .pop()
                 .map_or_else(String::new, |part| part.label),
         };
+        if self.search.is_on() {
+            return ListView {
+                title,
+                mark_all: None,
+                error: self.search.error().map(str::to_owned),
+                instead: None,
+                below: None,
+            };
+        }
         let error = self.error();
         let instead = self.instead(error.is_some());
         let more = self

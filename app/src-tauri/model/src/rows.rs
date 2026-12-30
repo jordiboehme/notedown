@@ -13,7 +13,9 @@ use crate::NameOrder;
 use crate::format::{moment, size};
 use crate::listings::FolderRead;
 use crate::notes_lists::{NoteRow, NotesRead};
-use crate::paths::{folder_label, is_note, note_title, short_folder_label};
+use crate::paths::{folder_label, is_note, name_of, note_title, short_folder_label};
+use crate::place::Block;
+use crate::search::{Found, Line, Step};
 use crate::sort::{Sort, order_bin, order_folder, order_notes};
 use crate::text::{Handwriting, NAME, count, grouped, one_line};
 use crate::time::{LocalTime, ago, day};
@@ -90,11 +92,13 @@ pub enum Source {
         which: Vec<(u32, bool)>,
     },
     Bin(Arc<BinRead>),
+    /// The results of a search.
+    Found(Found),
 }
 
 /// One row, whatever its place in the list is. Actions take this and not an index, because the rows
 /// can change between the frame and the click.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum RowId {
     /// The key of a note in New or All notes.
     Note(String),
@@ -102,6 +106,23 @@ pub enum RowId {
     Entry(u64),
     /// The key of an item of the recycle bin.
     Bin(String),
+    /// A result of a search by its name: the key of a note or a path.
+    Name(String),
+    /// A result of a search by its text: the key of the note.
+    Text(String),
+}
+
+/// Without what is in it: a result of a search can have its path there.
+impl std::fmt::Debug for RowId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Note(_) => "Note(..)",
+            Self::Entry(_) => "Entry(..)",
+            Self::Bin(_) => "Bin(..)",
+            Self::Name(_) => "Name(..)",
+            Self::Text(_) => "Text(..)",
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,10 +151,12 @@ pub struct Heights {
     pub card: f32,
     /// A folder or another file between the cards.
     pub line: f32,
+    /// A row with two lines: a note found by its text in the table, a name among the cards.
+    pub double: f32,
 }
 
-/// The rows to build in this frame, with the empty space above and below them. All three together
-/// are as high as the whole list.
+/// The rows to build in this frame, with the space above and below them. All three together are as
+/// high as the whole list. Between the results of a search stand other lines, see [`Rows::lines`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Visible {
     pub rows: Range<usize>,
@@ -153,7 +176,7 @@ pub enum Move {
 }
 
 /// One row in words. Each text is one line. What the row does not have is empty.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct RowView {
     pub id: RowId,
     pub kind: RowKind,
@@ -170,13 +193,29 @@ pub struct RowView {
     pub when: String,
     /// The whole path in words, for the tooltip.
     pub place: String,
-    /// The first lines of the note, on a card.
+    /// The first lines of the note, on a card. The found line of a note that was found by its text.
     pub text: Option<Handwriting>,
     /// Whether a card without a text has none, and not only none yet.
     pub text_is_known: bool,
     /// A note that was not seen yet. Its dot needs a word for VoiceOver.
     pub new: bool,
+    /// The found words in `text`, for a note that was found by its text. Its page is in `pages`.
+    pub marks: Option<Vec<Range<usize>>>,
+    /// Where the row begins in the list.
+    pub top: f32,
     pub height: f32,
+}
+
+/// Without the names and the text.
+impl std::fmt::Debug for RowView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RowView")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("top", &self.top)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The rows of one list.
@@ -190,6 +229,8 @@ pub struct Rows {
     heights: Heights,
     /// How many cards stand above each row. Empty for the table.
     cards: Vec<u32>,
+    /// Where the results of a search stand. Empty for all other lists.
+    stand: Stand,
     top: f32,
     /// The height of the view. `None` until the first frame said it.
     view: Option<f32>,
@@ -205,6 +246,53 @@ pub struct Rows {
     built_at_ms: u64,
 }
 
+/// The places of results, with the lines between them.
+#[derive(Clone, Debug, Default)]
+struct Stand {
+    /// Where each row begins and ends.
+    rows: Vec<(f32, f32)>,
+    lines: Vec<(f32, Line)>,
+    height: f32,
+}
+
+impl Stand {
+    fn new(found: &Found, form: Form, heights: &Heights) -> Self {
+        let (name, note) = match form {
+            Form::Table => (heights.row, heights.double),
+            Form::Cards => (heights.double, heights.card),
+        };
+        let mut stand = Self::default();
+        for step in found.steps() {
+            let from = stand.height;
+            stand.height += match step {
+                Step::Line(line) => {
+                    stand.lines.push((from, line));
+                    heights.line
+                }
+                Step::Name => name,
+                Step::Note => note,
+            };
+            if matches!(step, Step::Name | Step::Note) {
+                stand.rows.push((from, stand.height));
+            }
+        }
+        stand
+    }
+
+    /// The top of the row, or of the heading directly above it. The first one comes with all that
+    /// stands above it.
+    fn from(&self, index: usize) -> Option<f32> {
+        let (top, _) = *self.rows.get(index)?;
+        let Some(above) = index.checked_sub(1).map(|above| self.rows[above].1) else {
+            return Some(0.0);
+        };
+        let headings = self.lines.iter().rev();
+        let mut headings = headings.filter(|(_, line)| matches!(line, Line::Heading(_)));
+        let heading = headings.find(|(from, _)| (above..top).contains(from));
+        Some(heading.map_or(top, |(from, _)| *from))
+    }
+}
+
 impl Default for Rows {
     fn default() -> Self {
         Self {
@@ -217,8 +305,10 @@ impl Default for Rows {
                 row: 24.0,
                 card: 96.0,
                 line: 36.0,
+                double: 44.0,
             },
             cards: Vec::new(),
+            stand: Stand::default(),
             top: 0.0,
             view: None,
             jump: None,
@@ -275,6 +365,23 @@ impl Rows {
         }
     }
 
+    /// The place in the text of a note that was found by its text.
+    pub fn block(&self, index: usize) -> Option<&Block> {
+        match &self.source {
+            Source::Found(found) => Some(&found.note(index)?.block),
+            _ => None,
+        }
+    }
+
+    /// Whether the path of the row is the one of the server, and not the one of the lists.
+    pub fn is_from_server(&self, index: usize) -> bool {
+        match &self.source {
+            Source::Folder(_) => true,
+            Source::Found(found) => found.name(index).is_some_and(|name| name.from_server),
+            _ => false,
+        }
+    }
+
     pub fn picked(&self) -> Option<usize> {
         self.picked
     }
@@ -299,11 +406,12 @@ impl Rows {
             row: real(heights.row),
             card: real(heights.card),
             line: real(heights.line),
+            double: real(heights.double),
         };
         if heights != self.heights {
             let place = self.place();
             self.heights = heights;
-            self.words_changed();
+            self.count_cards();
             self.back_to(place);
         }
     }
@@ -318,6 +426,24 @@ impl Rows {
             jump: Some(0.0),
             ..Self::default()
         };
+    }
+
+    /// The rows for another list in the same place of the window. They start at the top.
+    pub fn beside(&self) -> Self {
+        let mut other = Self {
+            form: self.form,
+            heights: self.heights,
+            view: self.view,
+            ..Self::default()
+        };
+        other.open();
+        other
+    }
+
+    /// The list is shown again, after another one stood in its place.
+    pub fn come_back(&mut self) {
+        self.jump = Some(self.top());
+        self.words_changed();
     }
 
     /// Another content of the same list. The picked row stays picked, and what is in view stays
@@ -337,6 +463,8 @@ impl Rows {
                 order_notes(read, &which, sort)
             }
             Source::Bin(read) => order_bin(read, sort),
+            // They have their own order.
+            Source::Found(found) => (0..).take(found.len()).collect(),
         };
         self.source = source;
         self.sort = Some(sort);
@@ -357,7 +485,11 @@ impl Rows {
     fn count_cards(&mut self) {
         self.words_changed();
         self.cards.clear();
-        if self.form == Form::Table {
+        self.stand = match &self.source {
+            Source::Found(found) => Stand::new(found, self.form, &self.heights),
+            _ => Stand::default(),
+        };
+        if self.form == Form::Table || matches!(self.source, Source::Found(_)) {
             return;
         }
         let mut cards = 0;
@@ -369,8 +501,12 @@ impl Rows {
     }
 
     /// Where row `index` begins. The end of the list for one behind the last.
-    fn offset(&self, index: usize) -> f32 {
+    pub fn offset(&self, index: usize) -> f32 {
         let index = index.min(self.len());
+        if matches!(self.source, Source::Found(_)) {
+            let row = self.stand.rows.get(index);
+            return row.map_or(self.stand.height, |(top, _)| *top);
+        }
         match self.form {
             Form::Table => index as f32 * self.heights.row,
             Form::Cards => {
@@ -379,6 +515,17 @@ impl Rows {
                 cards as f32 * self.heights.card + lines * self.heights.line
             }
         }
+    }
+
+    /// Where row `index` ends. A line can stand between it and the next one.
+    fn end(&self, index: usize) -> f32 {
+        let row = self.stand.rows.get(index);
+        row.map_or_else(|| self.offset(index + 1), |(_, end)| *end)
+    }
+
+    /// The lines between the results of a search, each with its top.
+    pub fn lines(&self) -> &[(f32, Line)] {
+        &self.stand.lines
     }
 
     /// The height of the whole list.
@@ -483,7 +630,10 @@ impl Rows {
     }
 
     fn show(&mut self, index: usize, view: f32) {
-        let (from, to) = (self.offset(index), self.offset(index + 1));
+        // The first result comes with its heading.
+        let from = self.stand.from(index);
+        let from = from.unwrap_or_else(|| self.offset(index));
+        let to = self.end(index);
         let top = self.top();
         // The top of a row that is higher than the view.
         if from < top || to - from > view {
@@ -562,11 +712,11 @@ impl Rows {
             // This row and the next one picked are both in view.
             Move::PageDown => {
                 let end = self.offset(picked) + view;
-                let rows = (picked + 1..=last).take_while(|row| self.offset(row + 1) <= end);
+                let rows = (picked + 1..=last).take_while(|row| self.end(*row) <= end);
                 rows.last().unwrap_or(picked + 1).min(last)
             }
             Move::PageUp => {
-                let from = self.offset(picked + 1) - view;
+                let from = self.end(picked) - view;
                 let rows = (0..picked)
                     .rev()
                     .take_while(|row| self.offset(*row) >= from);
@@ -605,20 +755,20 @@ impl Rows {
         &self.built
     }
 
-    /// The picked row in words, with its index and where it begins, when it is not one of
+    /// The picked row in words, with its index, when it is not one of
     /// [`Rows::visible`].
     pub fn picked_out_of_view(
         &self,
         now_ms: u64,
         local: &dyn LocalTime,
         lines: &dyn Fn(&str) -> Option<Option<Handwriting>>,
-    ) -> Option<(usize, f32, RowView)> {
+    ) -> Option<(usize, RowView)> {
         let index = self.picked?;
         if self.view.is_none() || self.visible().rows.contains(&index) {
             return None;
         }
         let (view, _) = self.build(index, now_ms, local, lines)?;
-        Some((index, self.offset(index), view))
+        Some((index, view))
     }
 
     /// When the words of a row in view change.
@@ -661,7 +811,7 @@ impl Rows {
                     let note = read.notes().get(*index as usize)?.summary();
                     Some((note.path.as_str(), note.changed_ms))
                 }
-                Source::Nothing | Source::Bin(_) => None,
+                Source::Nothing | Source::Bin(_) | Source::Found(_) => None,
             })
     }
 
@@ -701,7 +851,9 @@ impl Rows {
             text: None,
             text_is_known: false,
             new: false,
-            height: self.offset(row + 1) - self.offset(row),
+            marks: None,
+            top: self.offset(row),
+            height: self.end(row) - self.offset(row),
         };
         let until_ms = match &self.source {
             Source::Nothing => return None,
@@ -732,6 +884,22 @@ impl Rows {
                 view.when = said.text;
                 said.until_ms
             }
+            Source::Found(found) => {
+                let index = index as usize;
+                if let Some(name) = found.name(index) {
+                    view.name = one_line(name_of(&name.path), NAME);
+                    view.folder.clone_from(&name.folder);
+                } else {
+                    let note = found.note(index)?;
+                    view.name.clone_from(&note.title);
+                    view.folder.clone_from(&note.folder);
+                    view.pages = format!("Page {}", grouped(note.page as u64));
+                    view.text = Some(note.line.clone());
+                    view.text_is_known = true;
+                    view.marks = Some(note.marks.clone());
+                }
+                None
+            }
             Source::Bin(read) => {
                 let item = read.items.get(index as usize)?;
                 view.name = one_line(&item.name, NAME);
@@ -752,7 +920,8 @@ impl Rows {
             .collect::<Vec<_>>()
             .join(" / ");
         view.place = one_line(&view.place, NAME);
-        if cards && kind == RowKind::Note {
+        let has_first_lines = !matches!(self.source, Source::Found(_));
+        if cards && kind == RowKind::Note && has_first_lines {
             let text = lines(path);
             view.text_is_known = text.is_some();
             view.text = text.flatten();
@@ -779,6 +948,10 @@ fn id_in(source: &Source, index: u32) -> Option<RowId> {
         Source::Folder(read) => RowId::Entry(read.entry(index)?.id),
         Source::Notes { read, .. } => RowId::Note(note_in(read, index)?.summary().key.clone()),
         Source::Bin(read) => RowId::Bin(read.items.get(index as usize)?.key.clone()),
+        Source::Found(found) => match found.name(index as usize) {
+            Some(name) => RowId::Name(name.id.clone()),
+            None => RowId::Text(found.note(index as usize)?.key.clone()),
+        },
     })
 }
 
@@ -788,6 +961,10 @@ fn path_in(source: &Source, index: u32) -> Option<&str> {
         Source::Folder(read) => &read.entry(index)?.path,
         Source::Notes { read, .. } => &note_in(read, index)?.summary().path,
         Source::Bin(read) => &read.items.get(index as usize)?.path,
+        Source::Found(found) => match found.name(index as usize) {
+            Some(name) => &name.path,
+            None => &found.note(index as usize)?.path,
+        },
     })
 }
 
@@ -808,5 +985,9 @@ fn kind_in(source: &Source, index: u32) -> Option<RowKind> {
             let item = read.items.get(index as usize)?;
             kind(item.kind, &item.name)
         }
+        Source::Found(found) => match found.name(index as usize) {
+            Some(name) => kind(EntryKind::File, &name.path),
+            None => RowKind::Note,
+        },
     })
 }

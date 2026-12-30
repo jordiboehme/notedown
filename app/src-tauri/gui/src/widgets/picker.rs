@@ -7,6 +7,7 @@ use egui::{
 
 use super::focus::{bring_into_view, id_of};
 use super::{Button, Kind, focus_ring, one_line, place, press_area, room, whole_text, width_of};
+use crate::bidi::{Start, tooltip};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
@@ -448,6 +449,18 @@ pub(super) fn entry(
 /// `chosen` can be beyond `options`, for a value that this version does not know. Then nothing is
 /// shown as chosen, Tab goes to the first one, and Space or an arrow chooses it.
 pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) -> Response {
+    segmented_without(ui, name, chosen, options, None)
+}
+
+/// The same, where one option can be off: `off` has its index and says why.
+pub fn segmented_without(
+    ui: &mut Ui,
+    name: &str,
+    chosen: &mut usize,
+    options: &[&str],
+    off: Option<(usize, &str)>,
+) -> Response {
+    let why_off = |i: usize| off.filter(|(at, _)| *at == i).map(|(_, why)| why);
     let widest = options
         .iter()
         .map(|option| width_of(ui, option, metrics::button()))
@@ -476,7 +489,9 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
     let stop = if known { *chosen } else { 0 };
     let mut parts: Vec<Response> = (0..options.len())
         .map(|i| {
-            let sense = if i == stop {
+            let sense = if why_off(i).is_some() {
+                Sense::hover()
+            } else if i == stop {
                 Sense::click()
             } else {
                 Sense::CLICK
@@ -502,11 +517,13 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
                 (true, true) => stop.saturating_sub(1),
                 (true, false) => (stop + 1).min(options.len() - 1),
             };
-            choice = Some(to);
-            ui.memory_mut(|memory| {
-                memory.move_focus(FocusDirection::None);
-                memory.request_focus(id.with(to));
-            });
+            if why_off(to).is_none() {
+                choice = Some(to);
+                ui.memory_mut(|memory| {
+                    memory.move_focus(FocusDirection::None);
+                    memory.request_focus(id.with(to));
+                });
+            }
         }
     }
     if let Some(choice) = choice
@@ -528,10 +545,11 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
         .rect(rect, radius, ground, line, StrokeKind::Inside);
     for (i, text) in options.iter().enumerate() {
         let is_chosen = i == *chosen;
+        let is_on = enabled && why_off(i).is_none();
         let space = place(i).shrink(metrics::SPACE_2);
         let pressed = parts[i].is_pointer_button_down_on();
         let hovered = parts[i].hovered();
-        let (ground, colour) = match (enabled, is_chosen) {
+        let (ground, colour) = match (is_on, is_chosen) {
             (true, true) if pressed => (p.ink_pressed(), p.background),
             (true, true) if hovered => (p.ink_hover(), p.background),
             (true, true) => (p.ink, p.background),
@@ -547,10 +565,16 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
         let line = one_line(ui, text, metrics::button(), colour, free);
         let at = Align2::CENTER_CENTER.align_size_within_rect(line.size(), space);
         ui.painter().galley(at.min, line.clone(), colour);
-        parts[i].widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, is_chosen, text));
+        parts[i].widget_info(|| WidgetInfo::selected(Role::RadioButton, is_on, is_chosen, text));
         // The ring goes around the whole choice, not around one part of it.
         focus_ring(ui, &parts[i], rect, metrics::RADIUS);
-        whole_text(parts[i].clone(), &line, text);
+        if let Some(why) = why_off(i) {
+            ui.ctx()
+                .accesskit_node_builder(parts[i].id, |node| node.set_description(why));
+            tooltip(parts[i].clone(), why, Start::Left);
+        } else {
+            whole_text(parts[i].clone(), &line, text);
+        }
     }
     let shown = if *chosen < options.len() { *chosen } else { 0 };
     if shown < parts.len() {

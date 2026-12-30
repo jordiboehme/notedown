@@ -9,6 +9,7 @@
 
 mod cards;
 mod list;
+mod results;
 mod sidebar;
 mod status_line;
 mod table;
@@ -80,8 +81,6 @@ impl Default for Columns {
 #[derive(Debug)]
 pub struct LibraryUi {
     columns: Columns,
-    /// What is typed in the search field.
-    search: String,
     /// No frame was drawn yet.
     opening: bool,
     /// The folded columns were brought back beside the open note.
@@ -118,7 +117,6 @@ impl LibraryUi {
     pub fn new(columns: Columns) -> Self {
         Self {
             columns,
-            search: String::new(),
             opening: true,
             unfolded: false,
             by_key: false,
@@ -138,7 +136,6 @@ impl LibraryUi {
 
     /// Forgets what can have a name of the account of before.
     fn leave_account(&mut self, ctx: &Context) {
-        self.search.clear();
         if let Some(id) = self.search_id {
             widgets::forget_typing(ctx, id);
         }
@@ -211,6 +208,9 @@ impl Frame<'_> {
         }
         match (places.list, places.note) {
             (list, Some(note)) => {
+                // Before the results, so that Tab goes from it to them.
+                let bar = note.with_max_y(note.top() + metrics::TOP_BAR);
+                self.search_field(ui, self.search_place(bar));
                 if let Some(list) = list {
                     self.narrow_list(ui, list, places.sidebar.is_none());
                 }
@@ -239,6 +239,7 @@ impl Frame<'_> {
                 row: metrics::TABLE_ROW + metrics::ROW_GAP,
                 card: metrics::CARD + metrics::SPACE_4,
                 line: metrics::TABLE_ROW + metrics::ROW_GAP,
+                double: metrics::DOUBLE_ROW + metrics::SPACE_4 + metrics::ROW_GAP,
             });
         }
         let left = self.library.accounts_left();
@@ -293,9 +294,10 @@ impl Frame<'_> {
             dragging: self.window.dragged.is_some(),
             typed: focused.is_some()
                 && focused == self.window.search_id
-                && !self.window.search.is_empty(),
+                && !self.library.search().text.is_empty(),
             in_note: focused == Some(self.note_id()) && list_is_there,
             note: self.library.place().note().is_some(),
+            searching: self.is_searching(),
             ..On::default()
         };
         match escape(&on) {
@@ -305,7 +307,7 @@ impl Frame<'_> {
                 }
                 ctx.stop_dragging();
             }
-            Some(Ends::SearchText) => self.window.search.clear(),
+            Some(Ends::SearchText | Ends::Search) => self.act(Library::end_search),
             Some(Ends::NoteFocus) => self.window.wants = Some(Part::List),
             Some(Ends::Note) => self.act(Library::close_note),
             _ => {}
@@ -328,7 +330,8 @@ impl Frame<'_> {
             (!folds(metrics::SIDEBAR_FOLDS)).then(|| take(metrics::SIDEBAR_MIN, sidebar, others));
         // The foot is below the list and the note.
         let foot_top = all.bottom() - metrics::FOOT_BAR;
-        let list = (note && !folds(metrics::LIST_FOLDS))
+        // Else nobody would see what a search finds.
+        let list = (note && (self.is_searching() || !folds(metrics::LIST_FOLDS)))
             .then(|| take(metrics::LIST_MIN, list, metrics::NOTE_MIN));
         let mut foot = None;
         let mut above = |part: Rect| {
@@ -498,7 +501,7 @@ impl Frame<'_> {
                 Some(Part::Note) => Some(self.note_id()),
                 Some(Part::Search) => {
                     if let Some(id) = self.window.search_id {
-                        widgets::select_all(ui, id, &self.window.search);
+                        widgets::select_all(ui, id, self.library.search().text);
                         ctx.request_repaint();
                     }
                     None
@@ -673,13 +676,12 @@ mod tests {
     #[test]
     fn nothing_stays_of_the_account_of_before() {
         let mut ui = LibraryUi::new(Columns::default());
-        let as_new = format!("{:?}", (&ui.search, &ui.list.clicked, &ui.tree.at));
-        ui.search = "Garden".to_owned();
+        let as_new = format!("{:?}", (&ui.list.clicked, &ui.tree.at));
         let row = notedown_app_model::rows::RowId::Note("Garden".to_owned());
         ui.list.clicked = Some(row);
         ui.tree.at = Some("NOTE/Note/Garden".to_owned());
         ui.leave_account(&Context::default());
-        let now = format!("{:?}", (&ui.search, &ui.list.clicked, &ui.tree.at));
+        let now = format!("{:?}", (&ui.list.clicked, &ui.tree.at));
         assert_eq!(now, as_new);
     }
 }

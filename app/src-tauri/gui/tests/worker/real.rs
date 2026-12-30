@@ -20,6 +20,7 @@ use notedown_app_core::token::{MemoryStore, Token, TokenStore, token_key};
 use notedown_app_model::library::{Library, Memory};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::Heights;
+use notedown_app_model::search::WAIT_MS;
 use notedown_gui::worker::{Events, Worker};
 
 use super::{Frames, GUARD, context};
@@ -27,6 +28,9 @@ use super::{Frames, GUARD, context};
 const SIDECAR: &str = r#"#!/bin/sh
 case "$1 $2" in
   "serve --data" | "pipeline --data") exec "${0%/*}/sleep" 333 ;;
+  "pipeline search")
+    echo '[{"anchor":"notedown://ada/key-ada-4/P1#b1","note":"x","page":1,"context":"Two raised beds"}]'
+    exit 0 ;;
 esac
 echo "error: not in this test" >&2
 exit 1
@@ -201,6 +205,7 @@ impl Real {
             row: 36.0,
             card: 100.0,
             line: 32.0,
+            double: 44.0,
         });
         worker.run(commands);
         Self {
@@ -279,9 +284,7 @@ fn the_library_shows_what_the_real_core_has() {
     real.act(|library| library.click(&id));
     real.act(|library| library.scrolled(0.0, 700.0));
     let text = |library: &mut Library| {
-        let rows = library
-            .rows_in_view(super::facts::NOW, &super::facts::Utc)
-            .rows;
+        let rows = library.rows_in_view(super::facts::NOW, &super::facts::Utc);
         rows[0].text.as_ref().map(|text| text.as_str().to_owned())
     };
     while text(&mut real.library).is_none() {
@@ -301,6 +304,33 @@ fn the_library_shows_what_the_real_core_has() {
     assert_eq!(real.names(), ["Bread basics of ada.note"]);
     real.act(Library::mark_all_seen);
     real.until(|library| library.sidebar().new.count.is_none() && library.rows().is_empty());
+}
+
+/// The names come from the server and the text from the program, both with one number.
+#[test]
+fn a_search_in_the_real_core() {
+    let mut real = Real::start();
+    real.until(|library| library.sidebar().tree.is_some());
+    // What the server says of the whole library.
+    real.server.folder("", &["Raised beds.pdf", "Other.pdf"]);
+    let search = |real: &mut Real, text: &str| {
+        real.act(|library| library.search_for(text));
+        real.act(|library| library.tick(super::facts::NOW));
+        real.act(|library| library.tick(super::facts::NOW + WAIT_MS));
+    };
+    // Nobody waits for the first one.
+    search(&mut real, "other");
+    search(&mut real, "raised");
+    real.until(|library| !library.search().is_busy);
+    assert_eq!(real.library.list().error, None);
+    assert_eq!(real.names(), ["Raised beds.pdf", "Garden plan of ada.note"]);
+    let id = real.library.rows().id(1).unwrap();
+    real.act(|library| library.click(&id));
+    let note = real.library.place().note().unwrap();
+    assert_eq!(note.block.as_ref().unwrap().block, "b1");
+    assert_eq!(real.names().len(), 2);
+    real.act(Library::end_search);
+    assert!(!real.library.search().is_on);
 }
 
 #[test]

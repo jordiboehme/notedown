@@ -4,6 +4,7 @@ use egui::accesskit::Role;
 use egui::{Align2, CornerRadius, FontId, Id, Rect, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use notedown_app_model::library::Library;
 use notedown_app_model::place::{At, PathView};
+use notedown_app_model::search::LONGEST;
 use notedown_app_model::sort::sort_menu;
 
 use super::{Frame, Places, put};
@@ -38,7 +39,11 @@ impl Frame<'_> {
         self.search_field(ui, search);
         self.under(ui, bar);
         let mut below = place.with_min_y(bar.bottom());
-        if self.library.list().instead.is_none() {
+        if self.is_searching() {
+            let line = below.with_max_y(below.top() + metrics::SCOPE_BAR);
+            self.busy(ui, line.with_max_x(line.right() - metrics::SPACE_20));
+            below.min.y = self.scope_bar(ui, below, metrics::SPACE_20);
+        } else if self.library.list().instead.is_none() {
             let heads = below.with_max_y(below.top() + metrics::TABLE_HEAD);
             self.heads(ui, heads);
             below.min.y = heads.bottom();
@@ -63,7 +68,8 @@ impl Frame<'_> {
             let quiet = |text| Button::new(text, Kind::Quiet).width(ui);
             let seen = view.mark_all.map_or(0.0, |_| quiet(MARK_ALL));
             let title = widgets::width_of(ui, &view.title, metrics::title());
-            if left + title + metrics::SPACE_8 + seen + quiet(SORT) > end {
+            let wide = left + title + metrics::SPACE_8 + seen + quiet(SORT);
+            if !self.is_searching() && wide > end {
                 buttons = Rect::from_x_y_ranges(
                     bar.x_range(),
                     bar.bottom()..=bar.bottom() + metrics::CONTROL + metrics::SPACE_4,
@@ -71,9 +77,13 @@ impl Frame<'_> {
             }
         }
         let is_below = buttons != bar;
-        let mut right = end;
-        let mut part = self.part(ui, "sort", buttons.with_max_x(right));
-        right = self.sort_button(&mut part);
+        // The results have their own order.
+        let mut right = if self.is_searching() {
+            self.busy(ui, bar.with_max_x(end - metrics::SPACE_8))
+        } else {
+            let mut part = self.part(ui, "sort", buttons.with_max_x(end));
+            self.sort_button(&mut part)
+        };
         if let Some(on) = view.mark_all {
             let mut part = self.part(ui, "seen", buttons.with_max_x(right));
             right = self.mark_all(&mut part, on);
@@ -88,6 +98,10 @@ impl Frame<'_> {
             self.root.with("list title"),
         );
         let mut below = place.with_min_y(buttons.bottom());
+        if self.is_searching() {
+            self.under(ui, bar);
+            below.min.y = self.scope_bar(ui, below, metrics::SPACE_16);
+        }
         below.min.y = self.list_error(ui, below);
         self.list(ui, below);
     }
@@ -120,24 +134,28 @@ impl Frame<'_> {
         if icon_button(&mut part, Icon::Close, "Close").clicked() {
             self.act(Library::close_note);
         }
-        self.search_field(ui, search);
     }
 
-    fn search_place(&self, bar: Rect) -> Rect {
+    pub(super) fn search_place(&self, bar: Rect) -> Rect {
         let size = vec2(metrics::search_width(bar.width()), metrics::CONTROL);
         let right = pos2(bar.right() - metrics::SPACE_16, bar.center().y);
         Align2::RIGHT_CENTER.anchor_size(right, size)
     }
 
-    fn search_field(&mut self, ui: &mut Ui, place: Rect) {
+    pub(super) fn search_field(&mut self, ui: &mut Ui, place: Rect) {
         let mut part = self.part(ui, "search", place);
         // The ring of the focus is around the field.
         part.set_clip_rect(place.expand(metrics::SPACE_6));
-        let field = TextField::new("Search", &mut self.window.search)
+        let mut text = self.library.search().text.to_owned();
+        let field = TextField::new("Search", &mut text)
             .hint("Search")
             .icon(Icon::Search)
+            .longest(LONGEST)
             .width(place.width());
         let response = field.show(&mut part);
+        if response.changed() {
+            self.act(|library| library.search_for(&text));
+        }
         self.window.search_id = Some(response.id);
         part.ctx()
             .accesskit_node_builder(response.id, |node| node.set_role(Role::SearchInput));

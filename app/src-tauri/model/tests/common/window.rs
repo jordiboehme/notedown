@@ -2,13 +2,17 @@
 
 use std::collections::BTreeMap;
 
-use notedown_app_core::library::{Entry, EntryKind, Key, LibraryError, LibraryState, StateView};
+use notedown_app_core::library::{
+    Entry, EntryKind, Found, Key, LibraryError, LibraryState, StateView, name_matches,
+};
 use notedown_app_core::notes::{NoteSummary, NotesChanged};
+use notedown_app_core::search::ContentHit;
 use notedown_app_model::command::{Command, ListAsk};
 use notedown_app_model::library::{Library, Memory, News};
 use notedown_app_model::listings::FolderRead;
 use notedown_app_model::place::At;
 use notedown_app_model::rows::{Heights, RowId};
+use notedown_app_model::search::{NamesRead, TextRead};
 
 use super::{MINUTE, NOW, dir, file, folder_read, listed, note, notes_read_with, places};
 
@@ -36,6 +40,10 @@ pub struct Window {
     pub failure: LibraryError,
     /// The first lines of the notes by their path. The others say which note they are of.
     pub texts: BTreeMap<String, String>,
+    /// What a search of the text finds, whatever its query is.
+    pub hits: Vec<ContentHit>,
+    /// Whether the server has more names than it gives.
+    pub more_names: bool,
 }
 
 impl Window {
@@ -55,6 +63,8 @@ impl Window {
             answers_first: false,
             failure: LibraryError::NotReady(LibraryState::Unreachable),
             texts: BTreeMap::new(),
+            hits: Vec::new(),
+            more_names: false,
         };
         w.folder(
             "INBOX",
@@ -73,6 +83,7 @@ impl Window {
             row: 24.0,
             card: 96.0,
             line: 36.0,
+            double: 44.0,
         });
         w.run(first);
         w.act(|l| l.scrolled(0.0, 480.0));
@@ -156,7 +167,15 @@ impl Window {
 
     pub fn answer(&mut self, command: Command) -> Vec<Command> {
         match command {
-            Command::Shown { .. } | Command::Seen { .. } => Vec::new(),
+            Command::Shown { .. } | Command::Seen { .. } | Command::EndSearch => Vec::new(),
+            Command::FindNames(ask) => {
+                let found = self.find(ask.text(), ask.under().unwrap_or_default());
+                self.library.found_names(ask, Ok(NamesRead::new(found)))
+            }
+            Command::FindText(ask) => {
+                let read = TextRead::new(self.hits.clone(), ask.text());
+                self.library.found_text(ask, Ok(read))
+            }
             Command::List(ask) => self.list(ask),
             Command::ReadNotes(ask) => {
                 let new: Vec<_> = self
@@ -176,6 +195,18 @@ impl Window {
                 let text = known.unwrap_or_else(|| format!("text of {}", ask.path()));
                 self.library.first_lines(ask, Some(&text))
             }
+        }
+    }
+
+    fn find(&self, text: &str, under: &str) -> Found {
+        let folders = self.folders.iter();
+        let folders = folders.filter(|(path, _)| path.starts_with(under));
+        let entries = folders.flat_map(|(_, entries)| entries);
+        let is_found =
+            |entry: &&Entry| entry.kind == EntryKind::File && name_matches(&entry.name, text);
+        Found {
+            entries: entries.filter(is_found).cloned().collect(),
+            more: self.more_names,
         }
     }
 
@@ -321,7 +352,16 @@ pub fn said(command: &Command) -> String {
         Command::SeenAll(_) => "seen all".to_owned(),
         Command::Seen { key } => format!("seen {key}"),
         Command::FirstLines(ask) => format!("lines {}", ask.path()),
+        Command::FindNames(ask) => format!("names {}{}", ask.text(), below(ask.under())),
+        Command::FindText(ask) => format!("text {}{}", ask.text(), below(ask.under())),
+        Command::EndSearch => "end".to_owned(),
     }
+}
+
+fn below(under: Option<&str>) -> String {
+    under
+        .map(|path| format!(" below {path}"))
+        .unwrap_or_default()
 }
 
 pub fn folder(path: &str) -> At {

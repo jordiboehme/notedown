@@ -16,6 +16,7 @@ const HEIGHTS: Heights = Heights {
     row: 24.0,
     card: 96.0,
     line: 36.0,
+    double: 44.0,
 };
 
 fn by_name() -> Sort {
@@ -77,7 +78,7 @@ fn a_picked_row_out_of_view_has_its_words() {
     let mut rows = table(200, 0.0, 240.0);
     let away = |rows: &Rows| {
         let away = rows.picked_out_of_view(NOW, &Utc, &|_| None);
-        away.map(|(index, from, row)| (index, from, row.name))
+        away.map(|(index, row)| (index, row.top, row.name))
     };
     assert_eq!(away(&rows), None);
     rows.pick(Some(3), false);

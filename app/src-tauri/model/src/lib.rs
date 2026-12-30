@@ -16,6 +16,7 @@ pub mod panel;
 pub mod paths;
 pub mod place;
 pub mod rows;
+pub mod search;
 pub mod seen;
 pub mod sort;
 pub mod text;

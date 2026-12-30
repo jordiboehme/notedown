@@ -5,6 +5,8 @@ mod common;
 /// The library with a small core, the same as in the tests of the model.
 #[path = "../../model/tests/common/mod.rs"]
 mod facts;
+#[path = "library/search.rs"]
+mod searching;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1006,9 +1008,12 @@ fn escape_ends_one_thing_in_its_order() {
     assert_eq!(search(&app).as_deref(), Some("beds"));
 
     // A menu goes before the text.
-    app.press("Sort");
+    let field = app.window.get_by_role(Role::SearchInput).rect().center();
+    app.click_at(field, PointerButton::Secondary);
+    let menu = |app: &App| app.window.query_all(by().role(Role::MenuItem)).count();
+    assert!(menu(&app) > 0);
     app.key(Key::Escape);
-    assert!(app.window.query_by_role(Role::MenuItemRadio).is_none());
+    assert_eq!(menu(&app), 0);
     assert_eq!(search(&app).as_deref(), Some("beds"));
     assert!(app.note().is_some());
 
@@ -1037,7 +1042,8 @@ fn cmd_f_selects_the_text_from_everywhere() {
         app.window.run();
         // The second text takes the place of the first one.
         assert_eq!(search(&app).as_deref(), Some(text));
-        app.click("Garden plan");
+        app.window.get_by_role(Role::ListBox).focus();
+        app.window.run();
         cmd(&mut app.window, Key::F);
     }
 }
@@ -1905,10 +1911,14 @@ fn what_a_frame_costs() {
         model.act(|library| library.open_note(path, None));
         model
     };
-    let kinds: [(&str, &dyn Fn() -> Model); 3] = [
+    let results = || searching::large(false);
+    let results_beside = || searching::large(true);
+    let kinds: [(&str, &dyn Fn() -> Model); 5] = [
         ("5,000 files, table", &files),
         ("10,000 notes, table", &notes),
         ("10,000 notes, cards", &cards),
+        ("200 names and 1,000 texts, table", &results),
+        ("200 names and 1,000 texts, cards", &results_beside),
     ];
     for (name, model) in kinds {
         for scrolls in [false, true] {

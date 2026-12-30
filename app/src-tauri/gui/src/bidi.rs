@@ -10,12 +10,15 @@
 //! What was laid out is only for the eye. VoiceOver gets the text as it is: give that to
 //! `widget_info`, or draw with [`label`].
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat, TextWrapping};
-use egui::{Color32, FontId, Galley, Label, Response, RichText, TextStyle, Ui};
+use egui::{Color32, FontId, Galley, Label, Response, RichText, Stroke, TextStyle, Ui};
 use unicode_bidi::{BidiClass, Level, ParagraphBidiInfo, bidi_class};
 use unicode_segmentation::UnicodeSegmentation as _;
+
+use crate::metrics;
 
 /// Where a line starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +27,76 @@ pub(crate) enum Start {
     AsWritten,
     /// On the left: for a sentence of ours with a name in it, also when the name stands first.
     Left,
+}
+
+/// Words of a text that have a line below them and a colour of their own.
+pub(crate) struct Marks {
+    /// In their order and whole signs: no letter is without its accent.
+    places: Vec<Range<usize>>,
+    colour: Color32,
+}
+
+impl Marks {
+    const NONE: Self = Self {
+        places: Vec::new(),
+        colour: Color32::PLACEHOLDER,
+    };
+
+    /// `places` are the words in `text`, in their order.
+    pub fn new(text: &str, places: &[Range<usize>], colour: Color32) -> Self {
+        let mut edges: Vec<usize> = text.grapheme_indices(true).map(|(at, _)| at).collect();
+        edges.push(text.len());
+        let whole = |place: &Range<usize>| {
+            let from = edges.partition_point(|edge| *edge <= place.start);
+            let to = edges.partition_point(|edge| *edge < place.end);
+            edges[from.saturating_sub(1)]..edges[to.min(edges.len() - 1)]
+        };
+        Self {
+            places: places.iter().map(whole).collect(),
+            colour,
+        }
+    }
+
+    fn has(&self, at: usize) -> bool {
+        self.places.iter().any(|place| place.contains(&at))
+    }
+
+    /// Whether a word begins or ends at `at`.
+    fn is_edge(&self, at: usize) -> bool {
+        let mut places = self.places.iter();
+        places.any(|place| place.start == at || place.end == at)
+    }
+
+    fn format(&self, format: &TextFormat, is_marked: bool) -> TextFormat {
+        let mut format = format.clone();
+        if is_marked {
+            format.color = self.colour;
+            format.underline = Stroke::new(metrics::LINE, self.colour);
+        }
+        format
+    }
+
+    /// Splits the one section of a job at the words.
+    fn split(&self, job: &mut LayoutJob) {
+        let [whole] = &*job.sections else { return };
+        if self.places.is_empty() {
+            return;
+        }
+        let whole = whole.format.clone();
+        let mut edges = vec![0, job.text.len()];
+        edges.extend(
+            self.places
+                .iter()
+                .flat_map(|place| [place.start, place.end]),
+        );
+        edges.sort_unstable();
+        edges.dedup();
+        let sections = edges.windows(2).map(|edge| {
+            let range = ByteIndex(edge[0])..ByteIndex(edge[1]);
+            LayoutSection::new(range, self.format(&whole, self.has(edge[0])))
+        });
+        job.sections = sections.collect();
+    }
 }
 
 const CUT: char = '\u{2026}';
@@ -36,9 +109,22 @@ pub(crate) fn one_line(
     colour: Color32,
     width: f32,
 ) -> Arc<Galley> {
+    one_line_with(ui, text, &Marks::NONE, font, colour, width)
+}
+
+/// The same with some words marked.
+pub(crate) fn one_line_with(
+    ui: &Ui,
+    text: &str,
+    marks: &Marks,
+    font: FontId,
+    colour: Color32,
+    width: f32,
+) -> Arc<Galley> {
     let width = width.max(0.0);
     if !goes_left(text) {
         let mut job = LayoutJob::simple_singleline(text.to_owned(), font, colour);
+        marks.split(&mut job);
         job.wrap = TextWrapping::truncate_at_width(width);
         return lay_out(ui, job);
     }
@@ -46,6 +132,7 @@ pub(crate) fn one_line(
     let lines = Lines {
         ui,
         format: TextFormat::simple(font, colour),
+        marks,
         width,
     };
     lines.lay_out(&text, Start::AsWritten, 1)
@@ -61,14 +148,32 @@ pub(crate) fn some_lines(
     width: f32,
     most: usize,
 ) -> Arc<Galley> {
+    let marks = &Marks::NONE;
+    some_lines_with(ui, text, marks, start, font, colour, width, most)
+}
+
+/// The same with some words marked.
+#[expect(clippy::too_many_arguments, reason = "all of them say how it looks")]
+pub(crate) fn some_lines_with(
+    ui: &Ui,
+    text: &str,
+    marks: &Marks,
+    start: Start,
+    font: FontId,
+    colour: Color32,
+    width: f32,
+    most: usize,
+) -> Arc<Galley> {
     if !goes_left(text) {
         let mut job = LayoutJob::simple(text.to_owned(), font, colour, width);
+        marks.split(&mut job);
         job.wrap.max_rows = most;
         return lay_out(ui, job);
     }
     let lines = Lines {
         ui,
         format: TextFormat::simple(font, colour),
+        marks,
         width,
     };
     lines.lay_out(text, start, most)
@@ -148,9 +253,12 @@ fn steers(c: char) -> bool {
     matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+/// A piece of a line, and where it stands in the text.
+type Part = (usize, String);
+
 /// The parts of a line from left to right. egui has to lay out each one on its own: it draws the
-/// letters inside a part in the right order.
-fn in_order(line: &str, base: Level) -> Vec<String> {
+/// letters inside a part in the right order. The line begins at `at` in the text of the marks.
+fn in_order(line: &str, at: usize, marks: &Marks, base: Level) -> Vec<Part> {
     if line.is_empty() {
         return Vec::new();
     }
@@ -158,10 +266,11 @@ fn in_order(line: &str, base: Level) -> Vec<String> {
     let (levels, runs) = info.visual_runs(0..line.len());
     let mut all = Vec::new();
     for run in runs {
+        let from = at + run.start;
         let parts = if levels[run.start].is_rtl() {
-            from_right(&line[run])
+            from_right(&line[run], from)
         } else {
-            from_left(&line[run])
+            from_left(&line[run], from, marks)
         };
         all.extend(parts);
     }
@@ -169,16 +278,19 @@ fn in_order(line: &str, base: Level) -> Vec<String> {
 }
 
 /// A text from left to right in the middle of others. What egui would turn around, like the digits
-/// of Arabic, is a part for each character. A mark stays on what it belongs to.
-fn from_left(run: &str) -> Vec<String> {
-    let mut parts: Vec<String> = Vec::new();
+/// of Arabic, is a part for each character, and so is each marked word. An accent stays on its letter.
+fn from_left(run: &str, from: usize, marks: &Marks) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
     let mut alone = true;
-    for c in run.chars().filter(|c| !steers(*c)) {
+    for (at, c) in run.char_indices().filter(|(_, c)| !steers(*c)) {
+        let at = from + at;
         let is_mark = bidi_class(c) == BidiClass::NSM;
         let is_turned = is_of_left_script(c) && !is_mark;
         match parts.last_mut() {
-            Some(part) if is_mark || !alone && !is_turned => part.push(c),
-            _ => parts.push(c.into()),
+            Some((_, part)) if is_mark || !alone && !is_turned && !marks.is_edge(at) => {
+                part.push(c);
+            }
+            _ => parts.push((at, c.into())),
         }
         alone = is_turned || is_mark && alone;
     }
@@ -186,18 +298,18 @@ fn from_left(run: &str) -> Vec<String> {
 }
 
 /// A text from right to left: each word is a part, and so is each sign between the words.
-fn from_right(run: &str) -> Vec<String> {
-    let mut parts: Vec<String> = Vec::new();
+fn from_right(run: &str, from: usize) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
     let mut last = None;
-    for sign in run.graphemes(true) {
+    for (at, sign) in run.grapheme_indices(true) {
         let Some(first) = sign.chars().next().filter(|c| !steers(*c)) else {
             continue;
         };
         let script = Some(bidi_class(first)).filter(|c| matches!(c, BidiClass::R | BidiClass::AL));
         match parts.last_mut() {
-            Some(word) if script.is_some() && script == last => word.push_str(sign),
-            _ if sign.len() == first.len_utf8() => parts.push(mirrored(first).into()),
-            _ => parts.push(sign.to_owned()),
+            Some((_, word)) if script.is_some() && script == last => word.push_str(sign),
+            _ if sign.len() == first.len_utf8() => parts.push((from + at, mirrored(first).into())),
+            _ => parts.push((from + at, sign.to_owned())),
         }
         last = script;
     }
@@ -236,6 +348,7 @@ fn mirrored(c: char) -> char {
 struct Lines<'a> {
     ui: &'a Ui,
     format: TextFormat,
+    marks: &'a Marks,
     width: f32,
 }
 
@@ -251,21 +364,23 @@ impl Lines<'_> {
             };
             let mut rest = part;
             loop {
+                // A part of the text knows where it stands in it.
+                let at = rest.as_ptr() as usize - text.as_ptr() as usize;
                 if count == most {
                     cut = true;
                     break 'all;
                 }
                 let more = text.split('\n').nth(i + 1).is_some();
-                let fits = self.fits(rest, base, None);
+                let fits = self.fits(rest, at, base, None);
                 if count + 1 == most && (more || fits < rest.len()) {
-                    let end = self.fits(rest, base, Some(CUT));
+                    let end = self.fits(rest, at, base, Some(CUT));
                     let line = format!("{}{CUT}", rest[..end].trim_end());
-                    self.append(&mut job, &line, base, count > 0);
+                    self.append(&mut job, &line, at, base, count > 0);
                     cut = true;
                     break 'all;
                 }
                 let end = word_end(rest, fits);
-                self.append(&mut job, rest[..end].trim_end(), base, count > 0);
+                self.append(&mut job, rest[..end].trim_end(), at, base, count > 0);
                 count += 1;
                 rest = &rest[end..];
                 if rest.is_empty() {
@@ -280,21 +395,23 @@ impl Lines<'_> {
         lines
     }
 
-    fn append(&self, job: &mut LayoutJob, line: &str, base: Level, below: bool) {
-        let below = below.then(|| "\n".to_owned());
-        for part in below.into_iter().chain(in_order(line, base)) {
+    fn append(&self, job: &mut LayoutJob, line: &str, at: usize, base: Level, below: bool) {
+        let below = below.then(|| (usize::MAX, "\n".to_owned()));
+        let parts = in_order(line, at, self.marks, base);
+        for (at, part) in below.into_iter().chain(parts) {
             // Not with `append`, which makes one part of all that look the same.
             let start = ByteIndex(job.text.len());
             job.text += &part;
             let range = start..ByteIndex(job.text.len());
-            let section = LayoutSection::new(range, self.format.clone());
+            let format = self.marks.format(&self.format, self.marks.has(at));
+            let section = LayoutSection::new(range, format);
             job.sections.push(section);
         }
     }
 
     /// How many bytes of `text` have room in one line, with `end` behind them. At least one sign,
     /// unless there is an `end`.
-    fn fits(&self, text: &str, base: Level, end: Option<char>) -> usize {
+    fn fits(&self, text: &str, at: usize, base: Level, end: Option<char>) -> usize {
         // No sign is narrower than a point, so the rest does not have to be tried.
         let most = (self.width.max(0.0) as usize).saturating_add(1);
         let mut ends = vec![0];
@@ -307,7 +424,7 @@ impl Lines<'_> {
             let mut line = text[..bytes].to_owned();
             line.extend(end);
             let mut job = LayoutJob::default();
-            self.append(&mut job, &line, base, false);
+            self.append(&mut job, &line, at, base, false);
             lay_out(self.ui, job).size().x > self.width
         };
         let last = ends.len() - 1;
@@ -341,7 +458,12 @@ mod tests {
     use unicode_bidi::BidiInfo;
 
     use super::*;
-    use crate::metrics;
+
+    /// Only the texts of the parts.
+    fn in_order(line: &str, base: Level) -> Vec<String> {
+        let parts = super::in_order(line, 0, &Marks::NONE, base);
+        parts.into_iter().map(|(_, text)| text).collect()
+    }
 
     const LIST: &str = "רשימת קניות";
     const MEETING: &str = "محضر اجتماع";
@@ -390,6 +512,73 @@ mod tests {
         let info = BidiInfo::new(text, None);
         let line = &info.paragraphs[0];
         info.reorder_line(line, line.range.clone()).into_owned()
+    }
+
+    /// The marked words from left to right, as they stand in the job.
+    fn marked(lines: &Galley) -> Vec<String> {
+        let sections = lines.job.sections.iter();
+        let sections = sections.filter(|section| section.format.underline.width > 0.0);
+        let text = |section: &LayoutSection| {
+            let range = &section.byte_range;
+            lines.job.text[range.start.0..range.end.0].to_owned()
+        };
+        sections.map(text).collect()
+    }
+
+    #[test]
+    fn the_marked_words_are_the_right_ones() {
+        for (text, words, seen_marks) in [
+            ("a plan, a plan", vec!["plan"], vec!["plan"]),
+            (
+                "Plan של היום 2026",
+                vec!["Plan", "היום"],
+                vec!["Plan", "היום"],
+            ),
+            (LIST, vec!["קניות"], vec!["קניות"]),
+            // Among others from left to right in a line that goes from right to left.
+            (
+                "חלב, two plan words לשבת",
+                vec!["plan", "לשבת"],
+                vec!["לשבת", "plan"],
+            ),
+            // The digits of Arabic are parts of their own.
+            ("خبز ٢٠٢٦", vec!["٢٠٢٦"], vec!["٢", "٠", "٢", "٦"]),
+            // The accent comes along.
+            ("Gemu\u{308}se", vec!["Gemu"], vec!["Gemu\u{308}"]),
+        ] {
+            let places: Vec<_> = words
+                .iter()
+                .map(|word| {
+                    let at = text.find(word).unwrap();
+                    at..at + word.len()
+                })
+                .collect();
+            let lines = drawn(|ui| {
+                let marks = Marks::new(text, &places, Color32::RED);
+                let (font, colour) = (metrics::body(), Color32::PLACEHOLDER);
+                let one = one_line_with(ui, text, &marks, font.clone(), colour, f32::INFINITY);
+                let start = Start::AsWritten;
+                let some = some_lines_with(ui, text, &marks, start, font, colour, 900.0, 2);
+                [one, some]
+            });
+            for lines in lines {
+                assert_eq!(marked(&lines), seen_marks, "{text}");
+                // They stand where they stand without marks.
+                assert_eq!(seen(&lines), seen(&one(text, f32::INFINITY)), "{text}");
+            }
+        }
+        // In the second line too.
+        let text = "קניות לשבת וגם חלב ולחם וביצים";
+        let at = text.find("חלב").unwrap();
+        let lines = drawn(|ui| {
+            let found = at..at + "חלב".len();
+            let marks = Marks::new(text, std::slice::from_ref(&found), Color32::RED);
+            let (font, colour) = (metrics::body(), Color32::PLACEHOLDER);
+            let start = Start::AsWritten;
+            some_lines_with(ui, text, &marks, start, font, colour, 70.0, 9)
+        });
+        assert!(lines.rows.len() > 1);
+        assert_eq!(marked(&lines), ["חלב"]);
     }
 
     #[test]

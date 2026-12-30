@@ -9,7 +9,7 @@ use notedown_app_model::library::Library;
 use notedown_app_model::rows::{Form, Move, RowId, RowKind, RowView};
 use notedown_app_model::sort::ListKind;
 
-use super::{Frame, alone, cards, put, table};
+use super::{Frame, alone, cards, put, results, table};
 use crate::{bidi, metrics, theme, widgets};
 
 #[derive(Debug)]
@@ -111,9 +111,12 @@ impl Frame<'_> {
         if response.clicked_by(PointerButton::Primary) {
             response.request_focus();
         }
+        let is_searching = self.is_searching();
         let is_folder = self.library.kind() == ListKind::Folder;
         response.widget_info(|| {
-            let name = if is_folder {
+            let name = if is_searching {
+                "Search results"
+            } else if is_folder {
                 "Files and folders"
             } else {
                 view.title.as_str()
@@ -195,7 +198,13 @@ impl Frame<'_> {
         let (count, form) = (rows.len(), rows.form());
         let first = rows.visible().rows.start;
         let picked = rows.picked();
-        let kind = self.library.kind();
+        let is_searching = self.is_searching();
+        // Results have a folder, whatever the list behind them is.
+        let kind = if is_searching {
+            ListKind::Notes
+        } else {
+            self.library.kind()
+        };
         let whole =
             Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), rows.height()));
         let end = if below.is_some() {
@@ -205,19 +214,19 @@ impl Frame<'_> {
         };
         ui.expand_to_include_rect(whole.with_max_y(whole.bottom() + end));
 
+        self.lines(ui, whole);
+
         let list = self.list_id();
         let view = self
             .library
             .rows_in_view(self.around.now_ms, self.around.local);
-        let mut top = whole.top() + view.above;
+        let slot_of = |row: &RowView| {
+            let at = pos2(whole.left(), whole.top() + row.top);
+            Rect::from_min_size(at, vec2(whole.width(), row.height))
+        };
         let mut did = None;
-        let last = first + view.rows.len();
-        for (index, row) in (first..last).zip(view.rows) {
-            let slot = Rect::from_min_max(
-                pos2(whole.left(), top),
-                pos2(whole.right(), top + row.height),
-            );
-            top = slot.bottom();
+        for (index, row) in (first..).zip(view) {
+            let slot = slot_of(row);
             let is_picked = picked == Some(index);
             let response = row_response(ui, list, slot, row, index, is_picked, kind);
             did = did_with(&response, &row.id).or(did);
@@ -226,12 +235,14 @@ impl Frame<'_> {
             }
             let look = ground(ui, &response, is_picked);
             let whole_text = match (form, row.kind) {
+                _ if is_searching => results::row(ui, response.rect, row, form, look),
                 (Form::Table, _) => table::row(ui, response.rect, row, kind, look),
                 (Form::Cards, RowKind::Note) => cards::card(ui, response.rect, row, look),
                 (Form::Cards, _) => cards::line(ui, response.rect, row, look),
             };
+            let is_card = row.kind == RowKind::Note && (!is_searching || row.marks.is_some());
             if form == Form::Cards
-                && row.kind == RowKind::Note
+                && is_card
                 && index + 1 < count
                 && !is_picked
                 && picked != Some(index + 1)
@@ -252,10 +263,8 @@ impl Frame<'_> {
         let away = self
             .library
             .picked_out_of_view(self.around.now_ms, self.around.local);
-        if let Some((index, from, row)) = away {
-            let at = pos2(whole.left(), whole.top() + from);
-            let slot = Rect::from_min_size(at, vec2(whole.width(), row.height));
-            let response = row_response(ui, list, slot, &row, index, true, kind);
+        if let Some((index, row)) = away {
+            let response = row_response(ui, list, slot_of(&row), &row, index, true, kind);
             did = did_with(&response, &row.id).or(did);
         }
         if ring && picked.is_none() {
@@ -338,6 +347,8 @@ fn spoken(row: &RowView, list: ListKind) -> String {
     };
     let pages = match row.pages.as_str() {
         "" => String::new(),
+        // It has its word already.
+        page if row.marks.is_some() => page.to_owned(),
         "1" => "1 page".to_owned(),
         pages => format!("{pages} pages"),
     };

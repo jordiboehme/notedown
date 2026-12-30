@@ -250,7 +250,7 @@ fn a_renamed_row_has_its_new_words_and_place() {
     assert_eq!(w.names(), ["b.note", "List.note", "Plan.note"]);
     w.act(|l| l.follow(&change("INBOX/b.note", Some("NOTE/Note/Work/Max.note"))));
     assert_eq!(w.names(), ["List.note", "Max.note", "Plan.note"]);
-    let rows = w.library.rows_in_view(NOW, &Utc).rows;
+    let rows = w.library.rows_in_view(NOW, &Utc);
     assert_eq!(
         (rows[1].name.as_str(), rows[1].folder.as_str()),
         ("Max", "Note / Work")
@@ -341,7 +341,7 @@ fn a_moved_note_keeps_its_title() {
     ] {
         let (from, to) = (format!("{from}.note"), format!("{to}.note"));
         w.act(|l| l.follow(&change(&from, Some(&to))));
-        let rows = w.library.rows_in_view(NOW, &Utc).rows;
+        let rows = w.library.rows_in_view(NOW, &Utc);
         assert_eq!(
             (rows[1].name.as_str(), rows[1].folder.as_str()),
             (name, "Export")
@@ -355,7 +355,7 @@ fn the_card_of_a_renamed_note_keeps_its_first_lines() {
     let mut w = Window::ready();
     w.click("b.note");
     let text = |w: &mut Window| {
-        let rows = w.library.rows_in_view(NOW, &Utc).rows;
+        let rows = w.library.rows_in_view(NOW, &Utc);
         let row = rows
             .iter()
             .find(|row| row.id == RowId::Note("key of b".to_owned()));
@@ -404,7 +404,7 @@ fn the_card_of_a_renamed_note_keeps_its_first_lines() {
     // The same note in its folder.
     w.folder("INBOX", vec![file("INBOX/n.note"), dir("INBOX/a")]);
     w.show("INBOX");
-    let rows = w.library.rows_in_view(NOW, &Utc).rows;
+    let rows = w.library.rows_in_view(NOW, &Utc);
     let row = rows.iter().find(|row| row.path == "INBOX/n.note").unwrap();
     assert_eq!(row.text.as_ref().map(|t| t.as_str().to_owned()), first);
     // Once the lists have the new path, it is the path of the text, too.
@@ -793,7 +793,7 @@ fn a_new_note_with_an_old_name_does_not_get_the_text_of_the_other() {
         w.show("INBOX");
         w.asked();
         w.click("b.note");
-        let rows = w.library.rows_in_view(NOW, &Utc).rows;
+        let rows = w.library.rows_in_view(NOW, &Utc);
         // Nobody asks for a text that the store does not have yet, so no card waits for it.
         let mut notes = rows.iter().filter(|row| row.kind == RowKind::Note);
         assert!(notes.all(|row| row.text_is_known));

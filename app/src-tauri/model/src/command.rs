@@ -20,6 +20,7 @@ use notedown_app_core::actions::ShownListing;
 use notedown_app_core::library::{Key, LibraryError};
 use notedown_app_core::notes::{NOTES_NOT_READ, SEEN_NOT_SAVED};
 use notedown_app_core::rest::RestError;
+use notedown_app_core::search::NOT_SEARCHED;
 
 /// One call of the core.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,6 +42,19 @@ pub enum Command {
     SeenAll(SeenAllAsk),
     /// `Notes::first_lines` with [`crate::text::LINES`]. The answer goes to `Library::first_lines`.
     FirstLines(LinesAsk),
+    /// The names of the files on the server, `AppCore::find_names`. Make a
+    /// [`crate::search::NamesRead`] of it on the worker and give it to `Library::found_names`.
+    ///
+    /// The commands of one search come together and have one number of `Searches::begin`. Take it
+    /// when they come, on the thread that runs them, so that a newer search ends the walk of an
+    /// older one.
+    FindNames(FindAsk),
+    /// The text of the notes, `AppCore::notes_search`. Make a [`crate::search::TextRead`] of it on
+    /// the worker and give it to `Library::found_text`.
+    FindText(TextAsk),
+    /// Nobody waits for the search of before any more. Take a new number, so that its walk ends.
+    /// Without an answer.
+    EndSearch,
 }
 
 /// Which binding of the library something was read for. Take it from `Library::binding` before the
@@ -58,6 +72,10 @@ impl Run {
         static LAST: AtomicU64 = AtomicU64::new(0);
         Self(LAST.fetch_add(1, Ordering::Relaxed))
     }
+}
+
+fn no_answer() -> LibraryError {
+    LibraryError::Rest(RestError::Failed("an error in Notedown".to_owned()))
 }
 
 /// Asks for the first page of a listing, or for the one at the cursor.
@@ -80,7 +98,7 @@ impl ListAsk {
 
     /// The answer when the call ended without one.
     pub fn failed(&self) -> LibraryError {
-        LibraryError::Rest(RestError::Failed("an error in Notedown".to_owned()))
+        no_answer()
     }
 }
 
@@ -135,5 +153,69 @@ impl LinesAsk {
     /// The answer when the call ended without one: a card without a text.
     pub fn failed(&self) -> Option<&'static str> {
         None
+    }
+}
+
+/// Asks for the files whose names hold a text.
+#[derive(PartialEq, Eq)]
+#[must_use = "the search goes on until this is answered"]
+pub struct FindAsk {
+    pub(crate) run: Run,
+    pub(crate) text: String,
+    pub(crate) under: Option<String>,
+}
+
+impl FindAsk {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Only below this folder.
+    pub fn under(&self) -> Option<&str> {
+        self.under.as_deref()
+    }
+
+    /// The answer when the call ended without one.
+    pub fn failed(&self) -> LibraryError {
+        no_answer()
+    }
+}
+
+/// Asks for the notes whose text holds all words of a query.
+#[derive(PartialEq, Eq)]
+#[must_use = "the search goes on until this is answered"]
+pub struct TextAsk {
+    pub(crate) run: Run,
+    pub(crate) text: String,
+    pub(crate) under: Option<String>,
+}
+
+impl TextAsk {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Only below this folder.
+    pub fn under(&self) -> Option<&str> {
+        self.under.as_deref()
+    }
+
+    /// The answer when the call ended without one.
+    pub fn failed(&self) -> String {
+        NOT_SEARCHED.to_owned()
+    }
+}
+
+/// Without what was typed.
+impl std::fmt::Debug for FindAsk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FindAsk(..)")
+    }
+}
+
+/// Without what was typed.
+impl std::fmt::Debug for TextAsk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TextAsk(..)")
     }
 }

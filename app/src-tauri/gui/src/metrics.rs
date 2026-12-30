@@ -28,7 +28,9 @@ pub const ROW_GAP: f32 = SPACE_2;
 pub const TABLE_ROW: f32 = 34.0;
 /// The heads of the wide table.
 pub const TABLE_HEAD: f32 = 36.0;
-/// A row with two lines: a new note in the small window.
+/// The bar above the results of a search, with the switch for where it looks.
+pub const SCOPE_BAR: f32 = 44.0;
+/// A row with two lines: a new note in the small window, a result of a search.
 pub const DOUBLE_ROW: f32 = 42.0;
 /// The card of a note in the narrow list.
 pub const CARD: f32 = 96.0;

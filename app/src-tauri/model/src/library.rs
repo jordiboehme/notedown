@@ -11,17 +11,18 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use notedown_app_core::library::{Key, LibraryState, StateView};
+use notedown_app_core::library::{Key, LibraryError, LibraryState, StateView};
 use notedown_app_core::notify::LibraryAt;
 
 use crate::actions::Action;
-use crate::command::{Binding, Command, Run};
+use crate::command::{Binding, Command, FindAsk, Run, TextAsk};
 use crate::first_lines::FirstLines;
 use crate::listings::Listings;
 use crate::notes_lists::{List, NotesLists};
 use crate::paths::{is_in_tree, parent_of};
 use crate::place::{At, Block, Opening, Place};
 use crate::rows::{BinRead, Form, Heights, Move, RowId, RowKind, RowView, Rows, Source};
+use crate::search::{NamesRead, Scope, Search, SearchView, Shown, TextRead};
 use crate::seen::SeenTimer;
 use crate::sort::{Column, ListKind, Sort, Sorts};
 use crate::text::Handwriting;
@@ -36,7 +37,7 @@ mod news;
 mod view;
 
 pub use news::News;
-pub use view::{Instead, ListView, RowsInView, Sidebar, SidebarRow};
+pub use view::{Instead, ListView, Sidebar, SidebarRow};
 
 /// What the window knows from before, and what to save when it closes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,11 +70,13 @@ struct Rest {
 struct Dirty {
     tree: bool,
     rows: bool,
+    found: bool,
 }
 
 const ALL: Dirty = Dirty {
     tree: true,
     rows: true,
+    found: true,
 };
 
 /// The text for the card of the note at `path`, as [`FirstLines::known`] gives it. A note that is not in
@@ -97,12 +100,16 @@ pub struct Library {
     place: Place,
     lists: NotesLists,
     bin: Option<Arc<BinRead>>,
+    /// The shown list. While a search is on it waits behind the results, as it was.
     rows: Rows,
+    search: Search,
+    /// The results of the search.
+    found: Rows,
     lines: FirstLines,
     seen: SeenTimer,
     sorts: Sorts,
-    /// A head was clicked since the list opened, so all its pages are loaded.
-    sorted_here: bool,
+    /// All pages of the list are loaded: a head was clicked since it opened, or a file is looked for.
+    loads_all: bool,
     rest: Option<Rest>,
     focus: Option<Focus>,
     notice: Option<String>,
@@ -136,10 +143,12 @@ impl Library {
             lists: NotesLists::default(),
             bin: None,
             rows: Rows::default(),
+            search: Search::default(),
+            found: Rows::default(),
             lines: FirstLines::default(),
             seen: SeenTimer::default(),
             sorts: memory.sorts,
-            sorted_here: false,
+            loads_all: false,
             rest: None,
             focus: None,
             notice: None,
@@ -214,15 +223,32 @@ impl Library {
         &self.tree
     }
 
+    /// The rows on the screen: the list, or the results of a search.
     pub fn rows(&self) -> &Rows {
-        &self.rows
+        if self.search.is_on() {
+            &self.found
+        } else {
+            &self.rows
+        }
+    }
+
+    fn rows_mut(&mut self) -> &mut Rows {
+        if self.search.is_on() {
+            &mut self.found
+        } else {
+            &mut self.rows
+        }
+    }
+
+    pub fn search(&self) -> SearchView<'_> {
+        self.search.view(&Shown::new(&self.place, &self.lists))
     }
 
     pub fn sort(&self) -> Sort {
         self.sorts.get(self.kind())
     }
 
-    /// The kind of the shown list, for its columns and its Sort menu.
+    /// The kind of the list, for its columns and its Sort menu. The results of a search have neither.
     pub fn kind(&self) -> ListKind {
         match self.place.at() {
             At::New | At::All => ListKind::Notes,
@@ -232,31 +258,30 @@ impl Library {
     }
 
     /// The rows for this frame in words.
-    pub fn rows_in_view(&mut self, now_ms: u64, local: &dyn LocalTime) -> RowsInView<'_> {
-        let visible = self.rows.visible();
-        let (lines, lists) = (&self.lines, &self.lists);
-        let text = |path: &str| text_of(lines, lists, path);
-        RowsInView {
-            rows: self.rows.views(now_ms, local, &text),
-            above: visible.above,
-            below: visible.below,
-        }
+    pub fn rows_in_view(&mut self, now_ms: u64, local: &dyn LocalTime) -> &[RowView] {
+        let rows = if self.search.is_on() {
+            &mut self.found
+        } else {
+            &mut self.rows
+        };
+        let text = |path: &str| text_of(&self.lines, &self.lists, path);
+        rows.views(now_ms, local, &text)
     }
 
-    /// The picked row in words, with its index and where it begins, when it is not in
+    /// The picked row in words, with its index, when it is not in
     /// [`Library::rows_in_view`]. VoiceOver names it also then.
     pub fn picked_out_of_view(
         &self,
         now_ms: u64,
         local: &dyn LocalTime,
-    ) -> Option<(usize, f32, RowView)> {
+    ) -> Option<(usize, RowView)> {
         let text = |path: &str| text_of(&self.lines, &self.lists, path);
-        self.rows.picked_out_of_view(now_ms, local, &text)
+        self.rows().picked_out_of_view(now_ms, local, &text)
     }
 
     /// Where the list must scroll to, once.
     pub fn take_jump(&mut self) -> Option<f32> {
-        self.rows.take_jump()
+        self.rows_mut().take_jump()
     }
 
     /// The row of the tree that must come into view, once.
@@ -299,12 +324,13 @@ impl Library {
 
     pub fn set_heights(&mut self, heights: Heights) {
         self.rows.set_heights(heights);
+        self.found.set_heights(heights);
     }
 
     /// Where the list is scrolled to and how high its view is, in each frame. It costs nothing while
     /// both stay.
     pub fn scrolled(&mut self, top: f32, height: f32) -> Vec<Command> {
-        if !self.rows.scrolled(top, height) {
+        if !self.rows_mut().scrolled(top, height) || self.search.is_on() {
             return Vec::new();
         }
         // A scroll near the end asks again after an error.
@@ -334,7 +360,7 @@ impl Library {
             .iter()
             .any(|list| self.lists.error(*list).is_some());
         let read = if failed { self.lists.read() } else { None };
-        self.settle(read)
+        self.search_again(false, read)
     }
 
     /// When the window must be drawn again and [`Library::tick`] called, if nothing else happens.
@@ -343,7 +369,12 @@ impl Library {
             return None;
         }
         let rest = self.rest.map(|rest| rest.due_ms);
-        let times = [rest, self.seen.due_ms(), self.rows.next_change_ms()];
+        let times = [
+            rest,
+            self.seen.due_ms(),
+            self.search.due_ms(),
+            self.rows().next_change_ms(),
+        ];
         times.into_iter().flatten().min()
     }
 
@@ -352,6 +383,15 @@ impl Library {
         if let Some(key) = self.seen.tick(now_ms) {
             commands.extend(self.lists.mark_seen(key));
         }
+        if self.search.due_ms().is_some() {
+            let shown = Shown::new(&self.place, &self.lists);
+            commands.extend(self.search.tick(now_ms, &shown));
+            // It runs now, and that changes the lines between the rows.
+            if self.search.due_ms().is_none() {
+                self.dirty.found = true;
+                commands.extend(self.settle(None));
+            }
+        }
         // Too far away when the clock was set back.
         let waits = now_ms.saturating_add(1)..=now_ms.saturating_add(OPEN_AFTER_MS);
         if self
@@ -359,12 +399,16 @@ impl Library {
             .take_if(|rest| !waits.contains(&rest.due_ms))
             .is_some()
         {
-            self.open_picked();
+            self.open_picked(false);
             commands.extend(self.settle(None));
         }
         // Rows that are not drawn now would ask for the next frame again and again.
-        if self.rows.next_change_ms().is_some_and(|due| due <= now_ms) {
-            self.rows.words_changed();
+        if self
+            .rows()
+            .next_change_ms()
+            .is_some_and(|due| due <= now_ms)
+        {
+            self.rows_mut().words_changed();
         }
         commands
     }
@@ -416,11 +460,13 @@ impl Library {
 
     // The sidebar and the path.
 
-    /// A click in the sidebar. The note stays open, but the bin needs the whole width.
+    /// A click in the sidebar. It ends a search. The note stays open, but the bin needs the whole
+    /// width.
     pub fn show(&mut self, at: At) -> Vec<Command> {
+        let ended = self.leave_search();
         self.place.show(at);
         self.opened_place();
-        self.settle(None)
+        self.settle_after(ended)
     }
 
     fn opened_place(&mut self) {
@@ -433,7 +479,7 @@ impl Library {
             At::New | At::All => {}
         }
         self.lists.enter(*self.place.at() == At::New);
-        self.sorted_here = false;
+        self.loads_all = false;
         self.rest = None;
         self.rows.open();
         self.dirty = ALL;
@@ -448,6 +494,7 @@ impl Library {
 
     /// A click on a folder of the path. In the folder of the open note its row is picked.
     pub fn open_part(&mut self, path: &str) -> Vec<Command> {
+        let ended = self.leave_search();
         self.place.show(At::Folder(path.to_owned()));
         self.opened_place();
         self.tree.show_once(path);
@@ -455,7 +502,22 @@ impl Library {
         if let Some(note) = note.filter(|note| parent_of(note) == Some(path)) {
             self.place.pick(&note);
         }
-        self.settle(None)
+        self.settle_after(ended)
+    }
+
+    /// Ends a search, shows the folder that a file is in and picks the file there.
+    pub fn show_in_folder(&mut self, path: &str) -> Vec<Command> {
+        let Some(folder) = parent_of(path) else {
+            return Vec::new();
+        };
+        let ended = self.leave_search();
+        self.place.show(At::Folder(folder.to_owned()));
+        self.opened_place();
+        self.tree.show_once(folder);
+        self.place.pick(path);
+        // It can be on any of them.
+        self.loads_all = true;
+        self.settle_after(ended)
     }
 
     /// Another part of the app opens the window. Without a place it stays as it is. A note shows
@@ -471,6 +533,7 @@ impl Library {
         if path.is_empty() {
             return Vec::new();
         }
+        let ended = self.leave_search();
         let is_here = self.shows_rows() && self.rows.index_of_path(&path).is_some();
         let stays = is_here && *self.place.at() != At::Bin;
         if !stays && *self.place.at() != At::New {
@@ -482,7 +545,7 @@ impl Library {
         self.place.pick(&path);
         self.rows.pick(None, false);
         self.start_note(&path, None);
-        self.settle(None)
+        self.settle_after(ended)
     }
 
     // The list.
@@ -492,17 +555,27 @@ impl Library {
         let Some(row) = self.pick(id) else {
             return Vec::new();
         };
-        if self.rows.kind(row) == Some(RowKind::Note) {
-            self.open_picked();
+        if self.rows().kind(row) == Some(RowKind::Note) {
+            // A click on the same place in the text goes there again.
+            let block = self.rows().block(row).cloned();
+            self.open_picked(block.is_some());
         }
         self.settle(None)
     }
 
-    /// The second click of two: a folder opens.
+    /// The second click of two: a folder opens. A file that a search found shows in its folder.
     pub fn double_click(&mut self, id: &RowId) -> Vec<Command> {
         let Some(row) = self.pick(id) else {
             return Vec::new();
         };
+        if self.search.is_on() {
+            let is_file = self.found.kind(row) == Some(RowKind::File);
+            let path = self.found.path(row).filter(|_| is_file);
+            return match path.map(str::to_owned) {
+                Some(path) => self.show_in_folder(&path),
+                None => self.settle(None),
+            };
+        }
         match (self.rows.kind(row), self.rows.path(row)) {
             (Some(RowKind::Folder), Some(path)) if self.kind() == ListKind::Folder => {
                 self.show(At::Folder(path.to_owned()))
@@ -519,11 +592,11 @@ impl Library {
 
     /// A key that moves the picked row. Beside a note the note under it opens after a rest.
     pub fn key(&mut self, by: Move, now_ms: u64) -> Vec<Command> {
-        let Some(row) = self.rows.step(by).filter(|_| self.shows_rows()) else {
+        let Some(row) = self.rows().step(by).filter(|_| self.shows_rows()) else {
             return Vec::new();
         };
         self.pick_row(row);
-        if self.rows.form() == Form::Cards && self.picked_note_to_open().is_some() {
+        if self.rows().form() == Form::Cards && self.picked_note_to_open(false).is_some() {
             self.rest = Some(Rest {
                 due_ms: now_ms.saturating_add(OPEN_AFTER_MS),
             });
@@ -531,24 +604,24 @@ impl Library {
         self.settle(None)
     }
 
-    /// Return: opens a folder or a note, and beside a note goes on into its text.
+    /// Return: opens a folder or a note, and beside a note goes on into its text. A file that a search
+    /// found shows in its folder.
     pub fn enter(&mut self) -> Vec<Command> {
-        let Some(row) = self.rows.picked().filter(|_| self.shows_rows()) else {
+        let Some(row) = self.rows().picked().filter(|_| self.shows_rows()) else {
             return Vec::new();
         };
-        if self.kind() == ListKind::Bin {
+        if self.is_bin() {
             return Vec::new();
         }
-        match self.rows.kind(row) {
-            Some(RowKind::Folder) => {
-                let path = self.rows.path(row).unwrap_or_default().to_owned();
-                self.show(At::Folder(path))
-            }
+        let path = self.rows().path(row).unwrap_or_default().to_owned();
+        match self.rows().kind(row) {
+            Some(RowKind::Folder) => self.show(At::Folder(path)),
+            Some(RowKind::File) if self.search.is_on() => self.show_in_folder(&path),
             Some(RowKind::Note) => {
-                if self.rows.form() == Form::Cards {
+                if self.rows().form() == Form::Cards {
                     self.focus = Some(Focus::Note);
                 }
-                self.open_picked();
+                self.open_picked(false);
                 self.settle(None)
             }
             _ => Vec::new(),
@@ -556,42 +629,133 @@ impl Library {
     }
 
     fn pick(&mut self, id: &RowId) -> Option<usize> {
-        let row = self.rows.index_of(id).filter(|_| self.shows_rows())?;
+        let row = self.rows().index_of(id).filter(|_| self.shows_rows())?;
         self.pick_row(row);
         Some(row)
     }
 
     fn pick_row(&mut self, row: usize) {
         self.rest = None;
-        self.rows.pick(Some(row), true);
+        self.rows_mut().pick(Some(row), true);
+        // The list behind the results keeps its own.
+        if self.search.is_on() {
+            return;
+        }
         if let Some(path) = self.rows.path(row) {
             self.place.pick(path);
         }
     }
 
-    /// The path of the picked note, unless it is the open one.
-    fn picked_note_to_open(&self) -> Option<String> {
-        let row = self
-            .rows
-            .picked()
-            .filter(|_| self.kind() != ListKind::Bin)?;
-        let path = self
-            .rows
+    /// The picked note and its place in the text, unless it is open there already. With `again` that
+    /// does not count.
+    fn picked_note_to_open(&self, again: bool) -> Option<(String, Option<Block>)> {
+        let rows = self.rows();
+        let row = rows.picked().filter(|_| !self.is_bin())?;
+        let path = rows
             .path(row)
-            .filter(|_| self.rows.kind(row) == Some(RowKind::Note))?;
-        let open = self.place.note().map(|note| note.path.as_str());
-        (open != Some(path)).then(|| path.to_owned())
+            .filter(|_| rows.kind(row) == Some(RowKind::Note))?;
+        let block = rows.block(row);
+        let is_open = self.place.note().is_some_and(|note| {
+            note.path == path && (block.is_none() || note.block.as_ref() == block)
+        });
+        (again || !is_open).then(|| (path.to_owned(), block.cloned()))
     }
 
-    fn open_picked(&mut self) {
+    fn open_picked(&mut self, again: bool) {
         self.rest = None;
-        if let Some(path) = self.picked_note_to_open() {
-            self.start_note(&path, None);
-            let is_from_folder = self.kind() == ListKind::Folder;
+        if let Some((path, block)) = self.picked_note_to_open(again) {
+            let rows = self.rows();
+            let is_from_server = rows.picked().is_some_and(|row| rows.is_from_server(row));
+            self.start_note(&path, block);
             if let Some(note) = self.place.note_mut() {
-                note.from_folder = is_from_folder;
+                note.from_folder = is_from_server;
             }
         }
+    }
+
+    // The search.
+
+    /// What stands in the search field now.
+    pub fn search_for(&mut self, text: &str) -> Vec<Command> {
+        self.ask_search(|search, shown| search.set_text(text, shown))
+    }
+
+    /// A click on "This folder" or "Everywhere".
+    pub fn set_scope(&mut self, scope: Scope) -> Vec<Command> {
+        self.ask_search(|search, shown| search.set_scope(scope, shown))
+    }
+
+    /// The field gets empty, and the list is back with its picked row and its place.
+    pub fn end_search(&mut self) -> Vec<Command> {
+        let ended = self.leave_search();
+        self.settle_after(ended)
+    }
+
+    /// Changes the search. The results and the list take turns with it.
+    fn ask_search(
+        &mut self,
+        ask: impl FnOnce(&mut Search, &Shown<'_>) -> Vec<Command>,
+    ) -> Vec<Command> {
+        let was_on = self.search.is_on();
+        let commands = ask(&mut self.search, &Shown::new(&self.place, &self.lists));
+        match (was_on, self.search.is_on()) {
+            (false, true) => {
+                self.found = self.rows.beside();
+                self.rest = None;
+            }
+            (true, false) => self.list_is_back(),
+            _ => {}
+        }
+        self.dirty.found = true;
+        self.settle_after(commands)
+    }
+
+    /// Ends the search before something else is shown.
+    fn leave_search(&mut self) -> Vec<Command> {
+        let was_on = self.search.is_on();
+        let ended = self.search.clear();
+        if was_on {
+            self.list_is_back();
+        }
+        ended
+    }
+
+    fn list_is_back(&mut self) {
+        self.rest = None;
+        self.found = Rows::default();
+        self.rows.come_back();
+        // The bin takes the whole width, so the open note has New beside it.
+        if *self.place.at() == At::Bin && self.place.note().is_some() {
+            self.place.show(At::New);
+            self.opened_place();
+        }
+    }
+
+    /// The names that the server found.
+    pub fn found_names(
+        &mut self,
+        ask: FindAsk,
+        answer: Result<NamesRead, LibraryError>,
+    ) -> Vec<Command> {
+        self.dirty.found |= self.search.found_names(&ask, answer);
+        self.settle(None)
+    }
+
+    /// The notes with the text.
+    pub fn found_text(&mut self, ask: TextAsk, answer: Result<TextRead, String>) -> Vec<Command> {
+        let shown = Shown::new(&self.place, &self.lists);
+        let changed = self.search.found_text(&ask, answer, &shown, &self.lists);
+        self.dirty.found |= changed;
+        self.settle(None)
+    }
+
+    /// The search runs again when it failed, and with `all` also when it still runs.
+    fn search_again(&mut self, all: bool, first: Option<Command>) -> Vec<Command> {
+        let shown = Shown::new(&self.place, &self.lists);
+        let mut commands = self.search.try_again(all, &shown);
+        self.dirty.found = true;
+        commands.extend(self.settle(first));
+        commands
     }
 
     // The open note.
@@ -682,7 +846,7 @@ impl Library {
             return Vec::new();
         }
         self.sorts.set(kind, sort);
-        self.sorted_here = true;
+        self.loads_all = true;
         if let Some(key) = self.list_key() {
             self.listings.try_again(&key);
         }
@@ -700,6 +864,13 @@ impl Library {
 
     /// The button "Try Again" beside an error.
     pub fn try_again(&mut self) -> Vec<Command> {
+        if self.search.is_on() {
+            // The list that a search looks through can be what failed.
+            let has_error = [List::New, List::All].map(|list| self.lists.error(list).is_some());
+            let reads = self.kind() == ListKind::Notes && has_error.contains(&true);
+            let read = reads.then(|| self.lists.try_again()).flatten();
+            return self.search_again(false, read);
+        }
         let read = match self.list_key() {
             Some(key) => {
                 self.listings.try_again(&key);
@@ -713,13 +884,18 @@ impl Library {
 
     // How it all fits together.
 
+    /// Whether the rows on the screen are those of the bin.
+    fn is_bin(&self) -> bool {
+        self.kind() == ListKind::Bin && !self.search.is_on()
+    }
+
     fn needs_server(&self) -> bool {
         matches!(self.kind(), ListKind::Folder | ListKind::Bin)
     }
 
     /// Whether the rows are on the screen, and not a text in their place.
     fn shows_rows(&self) -> bool {
-        !self.needs_server() || self.is_ready()
+        self.search.is_on() || !self.needs_server() || self.is_ready()
     }
 
     fn list_key(&self) -> Option<Key> {
@@ -740,6 +916,11 @@ impl Library {
                 read.is_some_and(|read| read.folder().complete)
             }
         }
+    }
+
+    fn settle_after(&mut self, mut commands: Vec<Command>) -> Vec<Command> {
+        commands.extend(self.settle(None));
+        commands
     }
 
     /// Brings everything in line after a change, and collects what the core must do. `first` comes
@@ -764,12 +945,16 @@ impl Library {
         }
         commands.extend(first);
         let form = match self.place.note() {
-            Some(_) if self.kind() != ListKind::Bin => Form::Cards,
+            Some(_) if !self.is_bin() => Form::Cards,
             _ => Form::Table,
         };
         self.rows.set_form(form);
         if self.dirty.rows {
             self.rows.set(self.source(), self.sort());
+        }
+        if self.search.is_on() {
+            self.settle_search(&mut commands);
+            self.found.set_form(form);
         }
         self.find_picked();
         self.dirty = Dirty::default();
@@ -791,6 +976,24 @@ impl Library {
         commands
     }
 
+    /// The search looks through what is shown now, and its rows are what it found.
+    fn settle_search(&mut self, commands: &mut Vec<Command>) {
+        if self.dirty.rows || self.dirty.tree {
+            let shown = Shown::new(&self.place, &self.lists);
+            commands.extend(self.search.follow(&shown));
+            self.dirty.found = true;
+        }
+        if self.search.take_restart() {
+            self.found.open();
+            self.rest = None;
+        }
+        if self.dirty.found {
+            let found = Source::Found(self.search.found());
+            // Its order is its own.
+            self.found.set(found, ListKind::Notes.first_sort());
+        }
+    }
+
     fn ask_for_list(&mut self, key: &Key) -> Option<Command> {
         if self.listings.is_missing(key) {
             return self.listings.list(key);
@@ -799,7 +1002,7 @@ impl Library {
         if self.listings.error(key).is_some() {
             return None;
         }
-        let all = self.sorted_here || self.sort() != self.kind().first_sort();
+        let all = self.loads_all || self.sort() != self.kind().first_sort();
         if all || self.rows.near_end() {
             self.listings.next(key)
         } else {

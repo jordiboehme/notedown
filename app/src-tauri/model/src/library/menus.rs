@@ -78,7 +78,9 @@ impl Library {
         let (kind, path) = (item.kind, item.path.as_str());
         let mut actions = of_row(kind).to_vec();
         if self.search.is_on() {
-            actions.push(Action::ShowInFolder);
+            // "Delete" stays the last one, below its line.
+            let delete = actions.iter().position(|one| *one == Action::Delete);
+            actions.insert(delete.unwrap_or(actions.len()), Action::ShowInFolder);
         }
         let items = menu(&actions, |action| match action {
             // This is for the folder of the row, not for the shown one.

@@ -79,7 +79,7 @@ fn l43_the_menu_of_a_hit() {
     search(&mut w, "plan");
     assert_eq!(
         hit_menu(&mut w, "INBOX/plan.pdf"),
-        "Rename, Download, Delete, Show in Folder"
+        "Rename, Download, Show in Folder, Delete"
     );
     assert_eq!(
         w.library.can(),
@@ -93,12 +93,12 @@ fn l43_the_menu_of_a_hit() {
     // One by its text.
     assert_eq!(
         hit_menu(&mut w, "INBOX/b.note"),
-        "Open, Save Markdown..., Rename, Download, Delete, Show in Folder"
+        "Open, Save Markdown..., Rename, Download, Show in Folder, Delete"
     );
     // The folder behind the results takes nothing now.
     assert!(w.library.list_menu().is_empty());
     w.state(LibraryState::Unreachable);
-    let off = "Open, Save Markdown..., (Rename), (Download), (Delete), (Show in Folder)";
+    let off = "Open, Save Markdown..., (Rename), (Download), (Show in Folder), (Delete)";
     assert_eq!(hit_menu(&mut w, "INBOX/b.note"), off);
 }
 

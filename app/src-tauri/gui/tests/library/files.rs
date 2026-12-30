@@ -430,7 +430,7 @@ fn a_hit_of_a_search_shows_where_it_is() {
     app.change(|state| state.model.act(|library| library.search_for("Seeds")));
     app.change(|state| state.now_ms += 1_000);
     app.right_click("Seeds.pdf");
-    let menu = ["Rename", "Download", "Delete", "Show in Folder"];
+    let menu = ["Rename", "Download", "Show in Folder", "Delete"];
     assert_eq!(app.menu(), menu);
     app.choose_entry("Show in Folder");
     assert_eq!(app.at(), At::Folder(HOME.to_owned()));

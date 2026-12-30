@@ -798,3 +798,23 @@ fn before_the_first_binding_the_state_is_not_known() {
     library.refresh();
     assert_eq!(library.state(), Some(StateView::of(LibraryState::NotSetUp)));
 }
+
+#[test]
+fn only_the_server_can_say_that_there_is_no_folder() {
+    let conflict = |code: &str| {
+        LibraryError::Rest(RestError::Server {
+            status: 409,
+            code: Some(code.to_owned()),
+        })
+    };
+    assert!(LibraryError::Rest(RestError::NotFound).is_no_folder());
+    assert!(conflict("not_a_folder").is_no_folder());
+    for other in [
+        conflict("name_taken"),
+        LibraryError::Rest(RestError::Unreachable),
+        LibraryError::NotReady(LibraryState::Unreachable),
+        LibraryError::Changed,
+    ] {
+        assert!(!other.is_no_folder(), "{other}");
+    }
+}

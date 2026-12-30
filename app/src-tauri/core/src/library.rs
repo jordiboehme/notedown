@@ -272,6 +272,13 @@ impl fmt::Display for LibraryError {
 
 impl std::error::Error for LibraryError {}
 
+impl LibraryError {
+    /// Whether the server says that there is no folder at the path of a listing.
+    pub fn is_no_folder(&self) -> bool {
+        matches!(self, Self::Rest(e) if listing::not_there(e))
+    }
+}
+
 /// One binding's client, for calls made outside the library's lock. Cancelled when the library
 /// binds again or the token is dropped: a job or the follower that holds it then ends.
 #[derive(Clone)]

@@ -83,7 +83,7 @@ fn starts_again(e: &RestError) -> bool {
 }
 
 /// A first page that finds no folder there.
-fn not_there(e: &RestError) -> bool {
+pub(super) fn not_there(e: &RestError) -> bool {
     matches!(e, RestError::NotFound)
         || matches!(e, RestError::Server { status: 409, code } if code.as_deref() == Some("not_a_folder"))
 }

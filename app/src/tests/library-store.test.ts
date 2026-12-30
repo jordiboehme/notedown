@@ -849,6 +849,23 @@ describe("the recycle bin", () => {
     await emptyBin();
     expect(calls.at(-1)).toEqual({ command: "library_recycle", args: { cursor: null } });
   });
+
+  it("says why when a Supernote syncs, and Empty can be used again", async () => {
+    answerNow("library_recycle", page([B], null));
+    await listBin();
+    const text = "The Supernote is syncing. Try again in a moment.";
+    answerNow("library_empty", changeJob(16, "failed", { label: "Empty the recycle bin", text }));
+    answerNow("library_recycle", page([B, C], null));
+    askEmpty();
+    await confirmEmpty();
+    const rows = jobRows(library.jobs, {}, 0).flatMap((group) => group.rows);
+    expect(rows).toMatchObject([
+      { label: "Empty the recycle bin", text, failed: true, actions: [{ id: "clear", label: "Clear" }] },
+    ]);
+    // The new question counts what came meanwhile.
+    askEmpty();
+    expect(emptyConfirm(library.bin, library.emptyAsked)).toBe("Delete 2 items for good? This cannot be undone.");
+  });
 });
 
 describe("Empty with the confirm", () => {

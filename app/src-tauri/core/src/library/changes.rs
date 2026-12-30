@@ -20,6 +20,9 @@
 //! at most a quarter second: a new binding or a cancel ends the wait (the job is cancelled)
 //! within a step. A change that is sent again after its wait can no longer be cancelled.
 //!
+//! Empty does not wait: it fails with the text about the sync. What comes into the bin during a
+//! sync was not in the question of the window, and Empty would remove it for good.
+//!
 //! A change has one session, taken before its first event: whatever binding comes later, no request
 //! of the change reaches it. A change for a window that knows its binding starts only in that one, see
 //! `within.rs`.
@@ -524,7 +527,8 @@ impl Library {
         job
     }
 
-    /// Removes every deleted item from the bin for good. Blocking.
+    /// Removes every deleted item from the bin for good. It is sent once and never waits for a sync.
+    /// Blocking.
     pub fn empty_bin(&self) -> Job {
         self.empty_bin_in(None)
     }
@@ -534,11 +538,16 @@ impl Library {
             of,
             "Empty the recycle bin".to_owned(),
             None,
-            |run, session| {
+            |_, session| {
                 let session = session?;
-                self.write(run, &session, |rest| {
-                    rest.post_empty_once::<IgnoredAny>("/recycle/empty")
-                })?;
+                if session.is_cancelled() {
+                    return Err(Stop::Cancelled);
+                }
+                let emptied = session
+                    .rest()
+                    .post_empty_once::<IgnoredAny>("/recycle/empty");
+                self.settle(&session, &emptied);
+                emptied.map_err(Stop::Rest)?;
                 Ok(Ended {
                     result: None,
                     recycle: true,

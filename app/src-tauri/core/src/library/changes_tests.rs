@@ -359,10 +359,9 @@ fn a_waiting_change_that_is_cancelled_is_not_sent_after_the_sync() {
             created(json!({"id": 7, "path": "NOTE/Note/projects", "seqs": [20]})),
         ]
     };
-    let changes: [fn(&Library) -> Job; 3] = [
+    let changes: [fn(&Library) -> Job; 2] = [
         |library| library.new_folder(NOTE, "projects"),
         |library| library.restore(KEY, None),
-        |library| library.empty_bin(),
     ];
     for change in changes {
         let s = setup_watched(answers(), |_, _, _| {}, cancel_at(JobState::Waiting));
@@ -659,6 +658,23 @@ fn the_bin_lists_again_after_a_change() {
             "/entries/5",
         ]
     );
+}
+
+/// After a wait it would remove what came into the bin since the question.
+#[test]
+fn empty_does_not_wait_for_a_sync() {
+    let emptied = || ok(json!({"removed": 1, "bytes": 5, "kept": 0}));
+    let s = setup(vec![syncing("5"), emptied()]);
+    take(&s);
+    let start = (s.time.clock())();
+    let job = s.library.empty_bin();
+    failed(&job, "The Supernote is syncing. Try again in a moment.");
+    assert_eq!(states(&jobs(&s)), [JobState::Running, JobState::Failed]);
+    assert_eq!(s.server.received().len(), 1);
+    assert_eq!((s.time.clock())(), start);
+    assert!(lock(&s.library.inner.waiting).is_empty());
+    // The user tries again.
+    assert_eq!(s.library.empty_bin().state, JobState::Done);
 }
 
 #[test]

@@ -2208,12 +2208,11 @@ fn a_wake_before_the_wait_is_not_lost() {
     ];
     for (what, wake) in wakes {
         // Nothing is due: without the wake it would sleep.
-        rig.settle();
-        assert!(
-            Inner::turn(&rig.poller.inner) > Duration::from_secs(4),
-            "{what}"
-        );
-        assert!(!rig.poller.inner.wake.is_woken(), "{what}");
+        // The polls of the wake before start in a turn, and their end is a wake too.
+        wait_until(what, || {
+            let sleeps_long = Inner::turn(&rig.poller.inner) > Duration::from_secs(4);
+            sleeps_long && rig.poller.idle() && !rig.poller.inner.wake.is_woken()
+        });
         wake();
         ends_at_once(what);
     }

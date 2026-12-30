@@ -38,7 +38,7 @@ impl App {
                 ui.label("Written by hand. Read by machine.");
                 ui.add_space(metrics::SPACE_16);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     for icon in icons::Icon::ALL {
                         let (rect, _) = ui.allocate_exact_size(
                             egui::Vec2::splat(metrics::CONTROL),

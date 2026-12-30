@@ -1,8 +1,7 @@
 //! Where the window is: what the list shows, which row is picked and which note is open next to it.
 
 use crate::command::Run;
-use crate::names::NameField;
-use crate::paths::{Part, is_in, joined, moved, name_of, note_title, parent_of, parts};
+use crate::paths::{Part, is_in, joined, moved, note_title, parent_of, parts};
 use crate::text::silent;
 
 /// What the sidebar selects.
@@ -66,40 +65,20 @@ pub struct PathView {
     pub full: String,
 }
 
-/// Where a name is typed.
+/// The picked row.
 #[derive(Clone, PartialEq, Eq)]
-pub enum NameAt {
-    /// Above the first row of the list.
-    NewFolder,
-    /// In the row with this path, on a card in the place of its title.
-    Row(String),
-    /// In the row of the tree with this path.
-    TreeRow(String),
+struct Picked {
+    path: String,
+    /// The id of the server, once a row of a folder had it.
+    id: Option<u64>,
 }
 
-impl std::fmt::Debug for NameAt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::NewFolder => "NewFolder",
-            Self::Row(_) => "Row(..)",
-            Self::TreeRow(_) => "TreeRow(..)",
-        })
-    }
-}
-
-#[derive(Clone, Debug)]
-struct Naming {
-    at: NameAt,
-    field: NameField,
-}
-
-/// The place, the picked row, the open note and the name that is typed.
+/// The place, the picked row and the open note.
 #[derive(Clone, Default)]
 pub struct Place {
     at: At,
-    picked: Option<String>,
+    picked: Option<Picked>,
     note: Option<OpenNote>,
-    naming: Option<Naming>,
     /// The account changed, and the shown folder is still the one of the old account.
     of_other_account: bool,
 }
@@ -118,7 +97,6 @@ impl Place {
     pub fn show(&mut self, at: At) {
         self.at = at;
         self.picked = None;
-        self.naming = None;
         self.of_other_account = false;
     }
 
@@ -126,7 +104,6 @@ impl Place {
     /// name says something about the old one and does not show.
     pub(crate) fn leave_account(&mut self) {
         self.picked = None;
-        self.naming = None;
         self.of_other_account = matches!(self.at, At::Folder(_));
     }
 
@@ -141,26 +118,27 @@ impl Place {
 
     /// The path of the picked row.
     pub fn picked(&self) -> Option<&str> {
-        self.picked.as_deref()
+        self.picked.as_ref().map(|picked| picked.path.as_str())
     }
 
-    /// Picks another row. A name that is typed in the row of before ends.
+    /// The id of the picked row, when it is known.
+    pub(crate) fn picked_id(&self) -> Option<u64> {
+        self.picked.as_ref()?.id
+    }
+
+    /// Picks what is at this path, whatever it is.
     pub fn pick(&mut self, path: &str) {
-        if self.picked.as_deref() != Some(path) {
-            self.picked = Some(path.to_owned());
-            self.naming = None;
-        }
+        self.pick_row(path, None);
     }
 
-    /// The picked row is at another path, or gone.
-    pub(crate) fn picked_is_at(&mut self, path: Option<&str>) {
-        if self.picked.as_deref() == path {
-            return;
-        }
-        if self.renaming().is_some() {
-            self.naming = None;
-        }
-        self.picked = path.map(str::to_owned);
+    pub(crate) fn pick_row(&mut self, path: &str, id: Option<u64>) {
+        let path = path.to_owned();
+        self.picked = Some(Picked { path, id });
+    }
+
+    /// Nothing is picked any more.
+    pub(crate) fn unpick(&mut self) {
+        self.picked = None;
     }
 
     pub fn note(&self) -> Option<&OpenNote> {
@@ -186,50 +164,6 @@ impl Place {
         self.note = None;
     }
 
-    /// The path of the row whose new name is typed.
-    pub fn renaming(&self) -> Option<&str> {
-        match &self.naming.as_ref()?.at {
-            NameAt::Row(path) => Some(path),
-            _ => None,
-        }
-    }
-
-    /// Whether the name of a new folder is typed.
-    pub fn is_naming(&self) -> bool {
-        let naming = self.naming.as_ref();
-        naming.is_some_and(|naming| naming.at == NameAt::NewFolder)
-    }
-
-    pub(crate) fn name_field(&mut self) -> Option<(NameAt, &mut NameField)> {
-        let naming = self.naming.as_mut()?;
-        Some((naming.at.clone(), &mut naming.field))
-    }
-
-    pub fn begin_rename(&mut self, path: &str) {
-        self.begin(
-            NameAt::Row(path.to_owned()),
-            NameField::rename(name_of(path)),
-        );
-    }
-
-    pub(crate) fn begin_rename_in_tree(&mut self, path: &str) {
-        let at = NameAt::TreeRow(path.to_owned());
-        self.begin(at, NameField::rename(name_of(path)));
-    }
-
-    pub fn begin_new_folder(&mut self) {
-        self.begin(NameAt::NewFolder, NameField::new_folder());
-    }
-
-    fn begin(&mut self, at: NameAt, field: NameField) {
-        self.naming = Some(Naming { at, field });
-    }
-
-    /// The name that was typed until now.
-    pub fn end_name(&mut self) -> Option<(NameAt, NameField)> {
-        self.naming.take().map(|naming| (naming.at, naming.field))
-    }
-
     /// Follows a change that was made here. A deleted note closes, and in place of a deleted folder
     /// the one above it shows.
     pub fn follow(&mut self, change: &Change) {
@@ -241,9 +175,9 @@ impl Place {
             let to = after(folder).or_else(|| parent_of(from).map(str::to_owned));
             self.show(to.map_or(At::New, At::Folder));
         }
-        if let Some(path) = self.picked.take_if(|path| is_in(path, from)) {
-            self.naming = None;
-            self.picked = after(&path).filter(|path| self.can_hold(path));
+        if let Some(Picked { path, id }) = self.picked.take_if(|one| is_in(&one.path, from)) {
+            let path = after(&path).filter(|path| self.can_hold(path));
+            self.picked = path.map(|path| Picked { path, id });
         }
         if let Some(note) = &mut self.note
             && is_in(&note.path, from)

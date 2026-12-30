@@ -18,10 +18,10 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use egui::{Context, ViewportId};
-use facts::window::ACCOUNT;
+use facts::window::{ACCOUNT, binding};
 use notedown_app_core::actions::ShownListing;
 use notedown_app_core::library::{
-    Found, Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
+    Binding, Found, Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
 };
 use notedown_app_core::notes::{NotesChanged, ReadLists};
 use notedown_app_core::search::{ContentHit, Searches};
@@ -75,9 +75,8 @@ impl Held {
 }
 
 impl Core for Held {
-    fn account(&self) -> Option<String> {
-        self.call("account".to_owned());
-        Some(ACCOUNT.to_owned())
+    fn binding(&self) -> Binding {
+        binding(1, ACCOUNT)
     }
 
     fn state(&self) -> Option<StateView> {
@@ -264,6 +263,14 @@ impl Rig {
         }
     }
 
+    /// The core bound the library for this account.
+    fn binds(&self, account: &str) {
+        self.events.library(LibraryEvent::Relist {
+            leave: true,
+            binding: binding(2, account),
+        });
+    }
+
     fn show(&mut self, path: &str) {
         self.act(|library| library.show(At::Folder(path.to_owned())));
     }
@@ -447,8 +454,7 @@ fn a_new_account_does_not_wait_for_the_calls_of_before() {
         })
         .collect();
     assert!(silent.iter().all(|call| call.name.starts_with("list")));
-    rig.events.library(LibraryEvent::Relist { leave: true });
-    rig.call().go();
+    rig.binds("another account");
     rig.until(|library| library.rows().is_empty());
     // The folders of the device are still open in the tree.
     let mut listed = BTreeSet::new();
@@ -701,8 +707,7 @@ fn search_errors(library: &Library) -> Vec<String> {
 fn a_late_answer_of_another_account_changes_nothing() {
     let mut rig = Rig::ready();
     let late = rig.searching("plan");
-    rig.events.library(LibraryEvent::Relist { leave: true });
-    rig.call().go();
+    rig.binds("another account");
     rig.until(|library| !library.search().is_on);
     late.into_iter().for_each(Call::go);
     let mut answers = 0;
@@ -856,31 +861,14 @@ fn the_events_come_in_their_order_from_one_thread() {
     list.go();
 }
 
+/// The event says whose library it is now, so nothing is asked and nothing can go wrong with that.
 #[test]
-fn the_account_is_asked_when_the_library_binds() {
+fn the_rows_go_with_their_account_without_a_call() {
     let mut rig = Rig::ready();
-    rig.events.library(LibraryEvent::Relist { leave: true });
-    let call = rig.call();
-    assert_eq!(call.name, "account");
-    // The sink of the core goes on while the worker is busy.
-    for _ in 0..1_000 {
-        rig.events.notes(NotesChanged::default());
-    }
-    call.go();
+    rig.binds("another account");
     rig.until(|library| library.rows().is_empty());
-}
-
-/// The rows of the old account must go, also when nobody can say whose library it is now.
-#[test]
-fn the_old_account_goes_also_after_a_panic() {
-    let mut rig = Rig::ready();
-    rig.events.library(LibraryEvent::Relist { leave: true });
-    let call = rig.call();
-    assert_eq!(call.name, "account");
-    call.panic();
-    rig.until(|library| library.rows().is_empty());
-    // The next window opens without a place of somebody else.
-    assert_eq!(rig.library.memory().account, None);
+    let account = rig.library.memory().account;
+    assert_eq!(account.as_deref(), Some("another account"));
 }
 
 #[test]
@@ -987,9 +975,8 @@ impl Open {
 }
 
 impl Core for Open {
-    fn account(&self) -> Option<String> {
-        self.call("account");
-        Some(ACCOUNT.to_owned())
+    fn binding(&self) -> Binding {
+        binding(1, ACCOUNT)
     }
 
     fn state(&self) -> Option<StateView> {

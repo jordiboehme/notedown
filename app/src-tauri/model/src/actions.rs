@@ -1,8 +1,10 @@
 //! What can be done with a row, a folder or a list, for the buttons and the menus.
 
+use notedown_app_core::library::{EntryKind, Which};
 use notedown_app_core::save_markdown;
 
 use crate::rows::RowKind;
+use crate::text::silent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -35,7 +37,8 @@ impl Action {
     }
 }
 
-/// A file or a folder that something is done with.
+/// A file or a folder that something is done with, as the window showed it. Take it when a menu or a
+/// field opens and keep it: what is at its path can be another file later.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Item {
     /// The id of the server. The lists of notes do not have it, then the path counts.
@@ -44,7 +47,36 @@ pub struct Item {
     pub kind: RowKind,
     /// It can be renamed, moved and deleted.
     pub writable: bool,
+    /// The binding of the library that it was shown in. Nothing is done with it in another one.
+    pub generation: u64,
 }
+
+impl Item {
+    /// For `Library::within` of the core. Without an id only the kind can say that it is not another
+    /// one by now.
+    pub fn which(&self) -> Which {
+        match self.id {
+            Some(id) => Which::Id(id),
+            None => Which::At {
+                path: self.path.clone(),
+                kind: match self.kind {
+                    RowKind::Folder => EntryKind::Folder,
+                    RowKind::Note | RowKind::File => EntryKind::File,
+                },
+            },
+        }
+    }
+}
+
+/// A folder that something goes into, as the window showed it. Take it when the dialog opens.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FolderAt {
+    pub path: String,
+    /// As in [`Item`].
+    pub generation: u64,
+}
+
+silent!(FolderAt, Menu);
 
 /// Without its path.
 impl std::fmt::Debug for Item {
@@ -61,6 +93,15 @@ pub struct MenuItem {
     pub action: Action,
     pub text: &'static str,
     pub enabled: bool,
+}
+
+/// A menu and what it is about. Its actions are for this item, whatever the list shows by the time
+/// that one is clicked.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Menu {
+    pub items: Vec<MenuItem>,
+    /// `None` for an item of the recycle bin.
+    pub item: Option<Item>,
 }
 
 /// The menu with these actions, of which `can` holds the ones that are on.

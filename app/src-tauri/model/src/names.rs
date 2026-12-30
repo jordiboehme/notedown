@@ -33,7 +33,6 @@ pub struct NameField {
     old: String,
     /// In characters.
     select: Option<Range<usize>>,
-    ended: bool,
 }
 
 /// Without the name.
@@ -52,7 +51,6 @@ impl NameField {
             text: name.to_owned(),
             old: name.to_owned(),
             select: Some(0..name[..end].chars().count()),
-            ended: false,
         }
     }
 
@@ -70,14 +68,10 @@ impl NameField {
         self.select.take()
     }
 
-    /// The field ends: `Some` once, with the name that was typed or without one. The loss of the
-    /// focus that follows Return gives `None`.
-    pub fn end(&mut self, how: End) -> Option<Option<String>> {
-        if std::mem::replace(&mut self.ended, true) {
-            return None;
-        }
+    /// The field ends: the name that was typed, when there is a new one.
+    pub fn end(&self, how: End) -> Option<String> {
         let is_new = how != End::Escape && self.text != self.old;
-        Some(is_new.then(|| new_name(&self.text, &self.old)).flatten())
+        is_new.then(|| new_name(&self.text, &self.old)).flatten()
     }
 }
 

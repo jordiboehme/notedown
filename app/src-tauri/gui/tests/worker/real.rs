@@ -7,12 +7,14 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use egui::ViewportId;
 use notedown_app_core::app::{AppCore, Event, Outside, Paths};
 use notedown_app_core::config::{self, AppConfig, Mode};
+use notedown_app_core::library::{Choice, EntryKind, Which};
 use notedown_app_core::notify::deliver::FakeDeliver;
 use notedown_app_core::supervisor::system_clock;
 use notedown_app_core::test_procs::{kill_in, tagged_sleep};
@@ -23,7 +25,7 @@ use notedown_app_model::place::At;
 use notedown_app_model::rows::Heights;
 use notedown_app_model::search::WAIT_MS;
 use notedown_app_model::work::Work;
-use notedown_gui::files::FileWorker;
+use notedown_gui::files::{FileCore, FileWorker};
 use notedown_gui::worker::{Events, Worker};
 
 use super::{Frames, GUARD, context};
@@ -43,6 +45,8 @@ exit 1
 struct Server {
     at: SocketAddr,
     folders: Arc<Mutex<Vec<(&'static str, String)>>>,
+    /// What came for the files and the bin, as method, target and body.
+    requests: Receiver<String>,
     ends: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -54,19 +58,21 @@ impl Server {
         let folders: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
         let ends = Arc::new(AtomicBool::new(false));
         let (known, end) = (folders.clone(), ends.clone());
+        let (send, requests) = channel();
         let thread = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if end.load(Ordering::SeqCst) {
                     break;
                 }
                 if let Ok(stream) = stream {
-                    let _ = serve(stream, &known.lock().unwrap());
+                    let _ = serve(stream, &known.lock().unwrap(), &send);
                 }
             }
         });
         Self {
             at,
             folders,
+            requests,
             ends,
             thread: Some(thread),
         }
@@ -99,7 +105,32 @@ impl Drop for Server {
     }
 }
 
-fn serve(mut stream: TcpStream, folders: &[(&'static str, String)]) -> std::io::Result<()> {
+/// The answer about the files and the bin. Nothing can be loaded.
+fn office(method: &str, target: &str) -> Option<String> {
+    let at = |path: &str| {
+        format!(
+            r#"{{"id":5,"path":"{path}","name":"b.pdf","kind":"file","size":5,"md5":"5d41402abc4b2a76b9719d911017c592","mtimeMs":1000,"writable":true,"seqs":[],"removed":[]}}"#
+        )
+    };
+    Some(match (method, target) {
+        ("GET", "/entries/5" | "/entries?path=INBOX%2Fb.pdf") => at("INBOX/b.pdf"),
+        ("GET", "/recycle") => r#"{"items":[{"key":"9/INBOX/b.pdf","path":"INBOX/b.pdf","name":"b.pdf","kind":"file","deletedAt":9,"size":5,"files":null}],"next":null}"#.to_owned(),
+        ("GET", target) if target.starts_with("/recycle") => {
+            r#"{"items":[],"next":null}"#.to_owned()
+        }
+        ("DELETE" | "POST", "/entries/5" | "/folders" | "/move" | "/recycle/restore") => {
+            at("INBOX/b.pdf")
+        }
+        ("POST", "/recycle/empty") => "{}".to_owned(),
+        _ => return None,
+    })
+}
+
+fn serve(
+    mut stream: TcpStream,
+    folders: &[(&'static str, String)],
+    requests: &Sender<String>,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(GUARD))?;
     let mut request = Vec::new();
     let mut byte = [0];
@@ -124,7 +155,27 @@ fn serve(mut stream: TcpStream, folders: &[(&'static str, String)]) -> std::io::
             ),
         }
     } else {
-        ("404 Not Found", "{}".to_owned())
+        let mut words = request.split(' ');
+        let method = words.next().unwrap_or_default();
+        let target = target.trim_start_matches("/rest/v1");
+        let length = request.lines().find_map(|line| {
+            let (name, value) = line.split_once(": ")?;
+            let is_length = name.eq_ignore_ascii_case("content-length");
+            value.parse().ok().filter(|_| is_length)
+        });
+        let mut body = vec![0; length.unwrap_or(0)];
+        stream.read_exact(&mut body)?;
+        let body = String::from_utf8_lossy(&body);
+        if target != "/account" {
+            let _ = requests.send(format!("{method} {target} {body}").trim_end().to_owned());
+        }
+        match office(method, target) {
+            Some(answer) => ("200 OK", answer),
+            None if method == "PUT" && target.ends_with("there.txt") => {
+                ("409 Conflict", r#"{"error":"is_a_folder"}"#.to_owned())
+            }
+            None => ("404 Not Found", r#"{"error":"not_found"}"#.to_owned()),
+        }
     };
     write!(
         stream,
@@ -156,6 +207,7 @@ impl Real {
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name);
         tagged_sleep(dir.path());
+        std::fs::create_dir(path("downloads")).unwrap();
         std::fs::write(path("notedown"), SIDECAR).unwrap();
         std::fs::set_permissions(path("notedown"), std::fs::Permissions::from_mode(0o755)).unwrap();
         for account in ["ada", "bob"] {
@@ -187,7 +239,7 @@ impl Real {
                 config_dir: path("config"),
                 data_dir: path("support"),
                 cache_dir: path("cache"),
-                downloads: None,
+                downloads: Some(path("downloads")),
                 sidecar: path("notedown"),
             },
             Outside {
@@ -383,7 +435,7 @@ fn the_jobs_of_the_real_core_go_with_its_account() {
     let ctx = real.frames.0.clone();
     let files = FileWorker::start(real.core.clone(), &real.events, ctx, ViewportId::ROOT).unwrap();
     let mut work = Work::new(real.library.memory().account.as_deref());
-    files.run(work.new_folder("INBOX", "Manuals"));
+    files.run(work.new_folder(&real.library.folder("INBOX"), "Manuals"));
     let mut until_rows = |real: &Real, wanted: usize| loop {
         for answer in files.answers() {
             files.run(answer.tell(&mut work, 0));
@@ -398,10 +450,123 @@ fn the_jobs_of_the_real_core_go_with_its_account() {
     };
     // This server makes no folders.
     until_rows(&real, 1);
-    real.log_in_bob();
+    let bob = real.log_in_bob();
     until_rows(&real, 0);
-    // The window heard it too.
+    // The window hears it too.
     real.act(|library| library.show(At::All));
-    real.until(|library| library.rows().len() == 1);
+    real.until(|library| {
+        library.memory().account.as_ref() == Some(&bob) && library.rows().len() == 1
+    });
     assert_eq!(real.names(), ["Garden plan of bob.note"]);
+}
+
+/// Each call of the jobs asks the server for what its name says, with all that it was given.
+#[test]
+fn the_real_core_does_what_the_jobs_ask_for() {
+    let mut real = Real::start();
+    real.until(|library| library.sidebar().tree.is_some());
+    let core: &dyn FileCore = &*real.core;
+    let of = core.binding().generation;
+    assert_eq!(of, real.library.folder("INBOX").generation);
+    let asked = |wanted: &[&str]| {
+        for line in wanted {
+            let request = real.server.requests.recv_timeout(GUARD).unwrap();
+            assert_eq!(&request, line);
+        }
+    };
+    let b = Which::Id(5);
+    let (read, bin) = ("GET /entries/5", "GET /recycle");
+
+    core.new_folder(of, "INBOX", "n");
+    asked(&[r#"POST /folders {"path":"INBOX/n"}"#]);
+    core.rename(of, &b, "c.pdf");
+    asked(&[read, r#"POST /move {"id":5,"to":"INBOX/c.pdf"}"#]);
+    core.move_to(of, &b, "EXPORT");
+    asked(&[read, r#"POST /move {"id":5,"to":"EXPORT/b.pdf"}"#]);
+    // The bin had it before, so it is not clear which one it is.
+    let (job, find) = core.delete(of, &b);
+    asked(&[read, bin, "DELETE /entries/5"]);
+    assert_eq!(job.result.as_deref(), Some("INBOX/b.pdf"));
+    assert_eq!(find.unwrap()(), None);
+    asked(&[bin]);
+    let key = "9/INBOX/b.pdf";
+    core.restore(of, key, None);
+    asked(&[r#"POST /recycle/restore {"key":"9/INBOX/b.pdf"}"#]);
+    core.restore(of, key, Some("INBOX/d.pdf"));
+    asked(&[r#"POST /recycle/restore {"key":"9/INBOX/b.pdf","path":"INBOX/d.pdf"}"#]);
+    core.empty_bin(of);
+    asked(&["POST /recycle/empty"]);
+    assert_eq!(core.recycle(of, None).unwrap().items.len(), 1);
+    asked(&[bin]);
+    assert_eq!(core.recycle(of, Some("n1")).unwrap().items.len(), 0);
+    asked(&["GET /recycle?cursor=n1"]);
+
+    // A load that fails, once more, and given up.
+    let load = core.download(of, &b).unwrap();
+    asked(&[read]);
+    let until = |done: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < GUARD, "it does not come");
+            std::thread::yield_now();
+        }
+    };
+    let loads = |wanted: usize| {
+        let mut left = wanted;
+        while left > 0 {
+            let request = real.server.requests.recv_timeout(GUARD).unwrap();
+            left -= usize::from(request.starts_with("GET /files/5"));
+        }
+    };
+    loads(1);
+    until(&|| core.retry(load).is_ok());
+    loads(1);
+    core.cancel(load);
+    until(&|| core.retry(load).is_err());
+
+    // Uploads: one is new, and one is there already.
+    let file = |name: &str| {
+        let path = real.dir.path().join(name);
+        std::fs::write(&path, "text").unwrap();
+        vec![path]
+    };
+    let drop = core.add_files(of, file("up.txt")).unwrap();
+    assert!(
+        core.upload(of, drop, "INBOX", false, None)
+            .unwrap()
+            .is_none()
+    );
+    let comes = |wanted: &str| {
+        let start = real.server.requests.recv_timeout(GUARD).unwrap();
+        assert!(start.starts_with(wanted), "{start}");
+    };
+    comes("GET /entries?path=INBOX%2Fup.txt");
+    comes("PUT /files?path=INBOX%2Fup.txt");
+    core.cancel_drop(drop);
+    let drop = core.add_files(of, file("there.txt")).unwrap();
+    let _ = core.upload(of, drop, "INBOX", false, None);
+    comes("GET /entries?path=INBOX%2Fthere.txt");
+    comes("PUT /files?path=INBOX%2Fthere.txt");
+    // The numbers of the jobs only grow.
+    let next = (load..load + 20).collect::<Vec<_>>();
+    until(&|| {
+        next.iter()
+            .any(|job| core.answer(*job, Choice::Skip).is_ok())
+    });
+    assert!(
+        next.iter()
+            .all(|job| core.answer(*job, Choice::Skip).is_err())
+    );
+    // A drop that was cancelled is gone.
+    let drop = core.add_files(of, file("no.txt")).unwrap();
+    core.cancel_drop(drop);
+    assert!(core.upload(of, drop, "INBOX", false, None).is_err());
+    // Something else than the user saw.
+    let folder = Which::At {
+        path: "INBOX/b.pdf".to_owned(),
+        kind: EntryKind::Folder,
+    };
+    let why = core.download(of, &folder).unwrap_err();
+    assert_eq!(why, "This folder is not there anymore.");
+    assert!(core.reveal("/not/ours.pdf").is_err());
 }

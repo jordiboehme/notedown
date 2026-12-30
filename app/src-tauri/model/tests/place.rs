@@ -210,24 +210,3 @@ fn what_is_shown_follows_a_change() {
     assert_eq!(after("INBOX/a/b/x", None), same);
     assert_eq!(after("INBOX/a/bc", Some("INBOX/q")), same);
 }
-
-#[test]
-fn another_place_ends_a_name_that_is_typed() {
-    let mut place = Place::default();
-    place.show(at("INBOX"));
-    place.pick("INBOX/a.pdf");
-    place.begin_rename("INBOX/a.pdf");
-    assert_eq!(place.renaming(), Some("INBOX/a.pdf"));
-    // One name at a time.
-    place.begin_new_folder();
-    assert_eq!((place.renaming(), place.is_naming()), (None, true));
-    // The place it is at already counts: a click on it clears too.
-    place.show(at("INBOX"));
-    assert_eq!(
-        (place.picked(), place.renaming(), place.is_naming()),
-        (None, None, false)
-    );
-    place.begin_rename("INBOX/a.pdf");
-    place.end_name();
-    assert_eq!(place.renaming(), None);
-}

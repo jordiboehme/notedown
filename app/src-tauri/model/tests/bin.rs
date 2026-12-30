@@ -8,9 +8,8 @@ use common::window::{SILENT, Window};
 use notedown_app_core::library::{JobState, LibraryError, LibraryState, RecycleItem};
 use notedown_app_core::rest::RestError;
 use notedown_app_model::actions::Action;
-use notedown_app_model::bin::found_in_bin;
 use notedown_app_model::file_command::FileCommand;
-use notedown_app_model::jobs::JobAction;
+use notedown_app_model::jobs::{AskChoice, JobAction};
 use notedown_app_model::names::{ANOTHER, OWN_FOLDER};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::RowId;
@@ -195,25 +194,14 @@ fn a_new_binding_lists_it_anew() {
 fn another_account_shows_nothing_of_the_old_bin() {
     let mut b = Both::with(&items([1]));
     b.o.act(|w| w.delete(&item("INBOX/a.pdf")));
-    let account = Some("somebody else".to_owned());
-    b.w.act(|l| {
-        l.news(notedown_app_model::library::News::Relist {
-            leave: true,
-            account: account.clone(),
-        })
-    });
+    b.w.leave_for("somebody else");
     b.answer(done(9, None), None);
     b.tell();
     assert_eq!(b.w.names(), NONE);
     assert_eq!(b.asked(), NONE);
-    let now = b.o.now;
-    let leave = true;
-    b.act(|w| {
-        w.heard(
-            notedown_app_model::work::Heard::Relist { leave, account },
-            now,
-        )
-    });
+    let asked = b.o.binds(2, true, "somebody else");
+    assert_eq!(asked, NONE);
+    b.tell();
     assert_eq!(b.asked(), ["bin first"]);
     assert_eq!(b.w.names(), NONE);
 }
@@ -246,7 +234,9 @@ impl Both {
 /// The menu entry of the picked row.
 fn can_restore(b: &mut Both, n: i64) -> bool {
     b.w.act(|l| l.right_click(&RowId::Bin(key(n))));
-    let menu = b.w.library.row_menu();
+    let menu = b.w.library.row_menu().unwrap();
+    assert_eq!(menu.item, None);
+    let menu = menu.items;
     assert_eq!((menu.len(), menu[0].action), (1, Action::Restore));
     let can = menu[0].enabled;
     assert_eq!(b.w.library.can().contains(&Action::Restore), can);
@@ -409,41 +399,47 @@ fn a_restore_outlives_the_bin_but_not_its_account() {
     b.relist(true);
     assert!(b.o.work.bin.restoring(&key(1)).is_none());
     let (now, job) = (b.o.now, taken());
-    let ended = notedown_app_model::file_command::Ended { job, in_bin: None };
+    let ended = notedown_app_model::file_command::Ended { job, looks: false };
     b.act(|w| w.changed(ask, Ok(ended), now));
     assert!(b.o.work.bin.restoring(&key(2)).is_none());
 }
 
 // Empty.
 
+/// The text of the question before Empty.
+fn question(b: &Both) -> Option<String> {
+    b.question().map(|question| question.text)
+}
+
+const ONE: &str = "Delete 1\u{a0}item for good? This cannot be undone.";
+
 #[test]
 fn l79_empty_asks_first() {
-    let question = |b: &Both| b.o.work.bin.question();
     let mut b = Both::in_bin();
     b.o.work.ask_empty();
     assert_eq!((question(&b), b.o.work.bin.can_empty()), (None, false));
     b.page(&items([1]), None);
     assert_eq!(question(&b), None, "asked too early");
     b.o.work.ask_empty();
-    let one = "Delete 1\u{a0}item for good? This cannot be undone.";
-    assert_eq!(question(&b).as_deref(), Some(one));
-    b.recycle();
-    b.page(&items((1..=1_200).rev()), None);
+    assert_eq!(question(&b).as_deref(), Some(ONE));
     let many = "Delete 1,200\u{a0}items for good? This cannot be undone.";
-    assert_eq!(question(&b).as_deref(), Some(many));
-    b.recycle();
-    b.page(&items((1..=1_200).rev()), Some("n1"));
     let all = "Delete all items for good? This cannot be undone.";
-    assert_eq!(question(&b).as_deref(), Some(all));
+    for (next, text) in [(None, many), (Some("n1"), all)] {
+        b.recycle();
+        b.page(&items((1..=1_200).rev()), next);
+        b.o.work.ask_empty();
+        assert_eq!(question(&b).as_deref(), Some(text));
+    }
+    let asked = b.question().unwrap();
+    assert_eq!(asked.default, AskChoice::Cancel);
+    let buttons = [(AskChoice::Yes, "Empty"), (AskChoice::Cancel, "Cancel")];
+    assert_eq!(asked.buttons, buttons);
     b.asked();
-    b.act(|w| w.answer_empty(false));
-    assert_eq!((b.asked(), question(&b)), (Vec::new(), None));
-    // Without the question nothing is lost.
-    b.act(|w| w.answer_empty(true));
-    assert_eq!(b.asked(), NONE);
-    b.o.work.ask_empty();
-    b.act(|w| w.answer_empty(true));
-    b.act(|w| w.answer_empty(true));
+    for no in [AskChoice::Cancel, AskChoice::No] {
+        b.empties(no);
+        assert_eq!((b.asked(), question(&b)), (Vec::new(), None));
+    }
+    b.empties(AskChoice::Yes);
     assert_eq!(b.asked(), ["empty"]);
     // While it runs nothing else can be done with the bin.
     let bin = &b.o.work.bin;
@@ -458,6 +454,27 @@ fn l79_empty_asks_first() {
     assert!(!b.o.work.bin.is_emptying());
 }
 
+/// The answer names its question. A click that was on its way when the question ended does nothing.
+#[test]
+fn an_answer_is_for_the_question_that_was_read() {
+    let mut b = Both::with(&items([1]));
+    b.o.work.ask_empty();
+    let first = b.question().unwrap();
+    b.recycle();
+    b.page(&items((1..=1_200).rev()), None);
+    b.asked();
+    b.act(|w| w.answer_empty(&first, AskChoice::Yes));
+    b.o.work.ask_empty();
+    b.act(|w| w.answer_empty(&first, AskChoice::Yes));
+    assert_eq!(b.asked(), NONE);
+    assert!(b.question().is_some(), "the one of now is still asked");
+    // Twice.
+    let now = b.question().unwrap();
+    b.act(|w| w.answer_empty(&now, AskChoice::Yes));
+    b.act(|w| w.answer_empty(&now, AskChoice::Yes));
+    assert_eq!(b.asked(), ["empty"]);
+}
+
 #[test]
 fn an_empty_that_fails_lists_the_bin_again() {
     for answer in [
@@ -466,75 +483,107 @@ fn an_empty_that_fails_lists_the_bin_again() {
         Err("no".to_owned()),
     ] {
         let mut b = Both::with(&items([1]));
-        b.o.work.ask_empty();
-        b.act(|w| w.answer_empty(true));
+        b.empties(AskChoice::Yes);
         b.asked();
         let (ask, now) = (b.o.change(), b.o.now);
-        let ended = |job| notedown_app_model::file_command::Ended { job, in_bin: None };
+        let ended = |job| notedown_app_model::file_command::Ended { job, looks: false };
         b.act(|w| w.changed(ask, answer.map(ended), now));
         assert_eq!(b.asked(), ["bin first"]);
         assert!(!b.o.work.bin.is_emptying());
     }
 }
 
+/// Empty takes all that is in the bin. So it can be asked and answered only while the window shows
+/// what that is.
 #[test]
-fn l79_the_question_goes_with_its_reason() {
+fn l79_the_question_goes_when_the_bin_is_another_one() {
+    let can = |b: &Both| b.o.work.bin.can_empty();
     let ask = || {
         let mut b = Both::with(&items([1]));
         b.o.work.ask_empty();
-        assert!(b.o.work.bin.question().is_some());
+        assert!(b.question().is_some());
+        b.asked();
         b
     };
-    // The bin is empty.
+    // Something changed. The button is there again with the page.
+    let mut b = ask();
+    b.recycle();
+    assert_eq!((b.question(), can(&b)), (None, false));
+    b.page(&items([2, 1]), None);
+    assert_eq!((b.question(), can(&b)), (None, true));
+    assert_eq!(b.w.library.notice(), None);
+    // It changed again while the page was on its way, and nobody looks at it now.
+    let mut b = ask();
+    b.recycle();
+    b.w.act(|l| l.show(At::All));
+    b.tell();
+    b.recycle();
+    b.page(&items([1]), None);
+    assert!(!can(&b));
+    // The bin is empty, or it cannot be read.
     let mut b = ask();
     b.recycle();
     b.page(&[], None);
-    b.recycle();
-    b.page(&items([1]), None);
-    assert_eq!(b.o.work.bin.question(), None);
-    // It cannot be read. The question comes back with it.
+    assert!(!can(&b));
     let mut b = ask();
     b.recycle();
     b.page_fails(silent());
-    assert_eq!(b.o.work.bin.question(), None);
-    b.act(|w| w.answer_empty(true));
-    assert!(!b.asked().contains(&"empty".to_owned()));
+    assert!(!can(&b));
     b.recycle();
     b.page(&items([1]), None);
-    assert!(b.o.work.bin.question().is_some());
-    // The window closes, or shows something else.
-    let mut b = ask();
-    let _ = b.o.work.tell(None);
-    assert!(b.o.work.bin.question().is_some());
+    assert!(can(&b) && b.question().is_none());
+    // A later page changes nothing of what the text says, but its failure does.
+    let mut b = Both::in_bin();
+    b.page(&items([1]), Some("n1"));
+    b.o.work.ask_empty();
+    b.page_fails(silent());
+    assert_eq!((b.question(), can(&b)), (None, false));
     // A new binding.
     for leave in [false, true] {
         let mut b = ask();
         b.relist(leave);
         b.page(&items([1]), None);
-        assert_eq!(b.o.work.bin.question(), None);
+        assert_eq!(b.question(), None);
     }
 }
 
-// Which item it is.
-
+/// What is deleted now comes into the bin at a time that nobody knows.
 #[test]
-fn l66_what_was_deleted_is_found_only_when_it_is_sure() {
-    let path = "INBOX/a.pdf";
-    let a = |at| deleted(path, at);
-    let other = |at| deleted("INBOX/b.pdf", at);
-    let find = |before: &[RecycleItem], after: &[RecycleItem]| found_in_bin(before, after, path);
-    let key = Some("9/INBOX/a.pdf".to_owned());
-    assert_eq!(find(&[], &[a(9)]), key);
-    assert_eq!(find(&[a(3)], &[a(9), a(3)]), key);
-    assert_eq!(find(&[other(3)], &[other(10), a(9), other(3)]), key);
-    // At the same time as another one.
-    assert_eq!(find(&[other(9)], &[a(9), other(9)]), key);
-    // None or two of them.
-    assert_eq!(find(&[a(3)], &[a(3)]), None);
-    assert_eq!(find(&[], &[a(9), a(8)]), None);
-    assert_eq!(find(&[], &[deleted("INBOX/a.pdf/x", 9)]), None);
-    // Older than what was the newest: it came in from a page that was not looked at.
-    assert_eq!(find(&[other(9)], &[other(9), a(3)]), None);
+fn l79_nothing_is_emptied_while_a_delete_runs() {
+    let mut b = Both::with(&items([1]));
+    b.o.work.ask_empty();
+    b.act(|w| w.delete(&item("INBOX/c.pdf")));
+    assert_eq!(b.question(), None);
+    b.hear(change(1, JobState::Waiting));
+    b.o.work.ask_empty();
+    assert_eq!((b.question(), b.o.work.bin.can_empty()), (None, false));
+    b.asked();
+    // The event about the bin can come late.
+    b.ends(done(1, Some("INBOX/c.pdf")), None);
+    assert!(!b.o.work.bin.can_empty());
+    assert_eq!(b.asked(), ["bin first"]);
+    b.page(&items([2, 1]), None);
+    assert!(b.o.work.bin.can_empty());
+    // One that did not work changed nothing.
+    b.act(|w| w.delete(&item("INBOX/c.pdf")));
+    b.ends(failed(change(2, JobState::Failed), "no"), None);
+    assert!(b.o.work.bin.can_empty());
+}
+
+/// Without a window nobody lists the bin, so nobody knows whether it is still the same.
+#[test]
+fn the_question_goes_with_the_bin_on_the_screen() {
+    for closes in [true, false] {
+        let mut b = Both::with(&items([1]));
+        b.o.work.ask_empty();
+        if closes {
+            let _ = b.o.work.tell(None);
+        } else {
+            b.w.act(|l| l.show(At::All));
+            b.tell();
+        }
+        assert_eq!((b.question(), b.o.work.bin.can_empty()), (None, false));
+    }
 }
 
 // Cost and privacy.

@@ -11,7 +11,7 @@ use notedown_app_core::notes::{
 use notedown_app_core::notify::LibraryAt;
 use notedown_app_model::actions::Action;
 use notedown_app_model::command::Command;
-use notedown_app_model::library::{Library, Memory};
+use notedown_app_model::library::{Library, Memory, NameAt};
 use notedown_app_model::notes_lists::NotesRead;
 use notedown_app_model::place::{At, Change};
 use notedown_app_model::rows::{RowId, RowKind};
@@ -264,10 +264,8 @@ fn a_renamed_row_has_its_new_words_and_place() {
     w.act(|l| l.right_click(&RowId::Note("key of b".to_owned())));
     assert_eq!(w.library.place().picked(), Some("NOTE/Note/Work/Max.note"));
     w.act(Library::begin_rename);
-    assert_eq!(
-        w.library.place().renaming(),
-        Some("NOTE/Note/Work/Max.note")
-    );
+    let at = NameAt::Row("NOTE/Note/Work/Max.note".to_owned());
+    assert_eq!(w.name_at(), Some(at));
 }
 
 #[test]
@@ -887,15 +885,16 @@ fn two_rows_with_the_same_path_can_only_be_opened() {
     for title in ["a", "b"] {
         w.act(|l| l.right_click(&key(title)));
         assert_eq!(w.library.can(), [Action::Open]);
-        let menu = w.library.row_menu();
+        let menu = w.library.row_menu().unwrap();
         let on: Vec<_> = menu
+            .items
             .iter()
             .filter(|item| item.enabled)
             .map(|item| item.action)
             .collect();
         assert_eq!(on, [Action::Open]);
         w.act(Library::begin_rename);
-        assert_eq!(w.library.place().renaming(), None);
+        assert_eq!(w.name_at(), None);
     }
     // New does not have the other row, but it is the same path.
     w.act(|l| l.show(At::New));

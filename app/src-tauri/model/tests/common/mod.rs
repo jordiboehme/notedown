@@ -291,6 +291,7 @@ pub fn listed(path: &str, entries: Vec<LibraryEntry>, next: Option<&str>, revisi
             complete: next.is_none(),
             loading: false,
             error: None,
+            generation: 1,
         },
         next: next.map(str::to_owned),
         revision,

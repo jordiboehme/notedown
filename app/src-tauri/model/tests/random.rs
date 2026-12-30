@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::VecDeque;
 
-use common::window::{Window, folder, relist};
+use common::window::{ACCOUNT, Window, binding, folder};
 use common::{dir, file, folder_read, listed, places};
 use notedown_app_core::library::{Entry, EntryKind, LibraryError, LibraryState, StateView};
 use notedown_app_core::notes::NotesChanged;
@@ -149,7 +149,10 @@ impl Core {
         self.loaded = [None, None];
         let ready = StateView::of(LibraryState::Ready);
         self.events.push_back(News::State(ready));
-        self.events.push_back(relist(leave));
+        self.events.push_back(News::Relist {
+            leave,
+            binding: binding(self.binding, ACCOUNT),
+        });
     }
 }
 

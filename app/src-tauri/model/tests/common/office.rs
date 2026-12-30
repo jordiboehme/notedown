@@ -1,29 +1,34 @@
 //! The jobs and the bin, with a test in the place of the core.
 
 use notedown_app_core::library::{Choice, Clash, EntryKind, Job, JobKind, JobState, RecycleItem};
-use notedown_app_model::actions::Item;
+use notedown_app_model::actions::{FolderAt, Item};
 use notedown_app_model::file_command::{ChangeAsk, Doing, Ended, FileCommand, Files};
 use notedown_app_model::jobs::{JobAction, JobLine, JobRow};
 use notedown_app_model::rows::RowKind;
 use notedown_app_model::work::{Heard, Work};
 
 use super::NOW;
-use super::window::ACCOUNT;
+use super::window::{ACCOUNT, binding};
 
 pub struct Office {
     pub work: Work,
     pub now: u64,
+    /// The number of the binding that the core has now.
+    pub generation: u64,
     /// What was asked and not answered.
     pub held: Vec<FileCommand>,
 }
 
 impl Office {
     pub fn new() -> Self {
-        Self {
+        let mut office = Self {
             work: Work::new(Some(ACCOUNT)),
             now: NOW,
+            generation: 0,
             held: Vec::new(),
-        }
+        };
+        office.relist(false);
+        office
     }
 
     /// Does something and gives what the core is asked for, in words.
@@ -34,15 +39,27 @@ impl Office {
         said
     }
 
+    /// The core tells a job of the binding that it has now.
     pub fn hear(&mut self, job: Job) -> Vec<String> {
+        let generation = self.generation;
+        self.hear_of(generation, job)
+    }
+
+    pub fn hear_of(&mut self, generation: u64, job: Job) -> Vec<String> {
+        let job = Job { generation, ..job };
         let now = self.now;
         self.act(|w| w.heard(Heard::Job(job), now))
     }
 
     pub fn relist(&mut self, leave: bool) -> Vec<String> {
-        let now = self.now;
-        let account = Some(ACCOUNT.to_owned());
-        self.act(|w| w.heard(Heard::Relist { leave, account }, now))
+        self.generation += 1;
+        self.binds(self.generation, leave, ACCOUNT)
+    }
+
+    /// This binding of the core.
+    pub fn binds(&mut self, generation: u64, leave: bool, account: &str) -> Vec<String> {
+        let (now, binding) = (self.now, binding(generation, account));
+        self.act(|w| w.heard(Heard::Relist { leave, binding }, now))
     }
 
     /// Time goes by.
@@ -79,12 +96,24 @@ impl Office {
         }
     }
 
-    /// The core answers the oldest change.
+    /// The core answers the oldest change. What was deleted is looked for in the bin after that, with
+    /// this key as the answer.
     pub fn answer(&mut self, job: Job, in_bin: Option<&str>) -> Vec<String> {
         let ask = self.change();
-        let now = self.now;
-        let in_bin = in_bin.map(str::to_owned);
-        self.act(|w| w.changed(ask, Ok(Ended { job, in_bin }), now))
+        let generation = ask.generation();
+        let mut job = Job { generation, ..job };
+        let is_delete = matches!(ask.what(), Doing::Delete { .. });
+        let looks = is_delete && job.state == JobState::Done;
+        if let (true, Doing::Delete { item }) = (looks, ask.what()) {
+            job.result.get_or_insert_with(|| item.path.clone());
+        }
+        let (now, look) = (self.now, ask.look(&job));
+        let mut asked = self.act(|w| w.changed(ask, Ok(Ended { job, looks }), now));
+        if looks {
+            let key = in_bin.map(str::to_owned);
+            asked.extend(self.act(|w| w.looked(look, key, now)));
+        }
+        asked
     }
 
     /// The change ended: its event and then its answer.
@@ -110,6 +139,7 @@ pub fn job(id: u64, kind: JobKind, state: JobState) -> Job {
         question: None,
         result: None,
         drop_id: None,
+        generation: 1,
     }
 }
 
@@ -159,6 +189,15 @@ pub fn item(path: &str) -> Item {
         path: path.to_owned(),
         kind: RowKind::File,
         writable: true,
+        generation: 1,
+    }
+}
+
+/// A folder of the first binding, for what goes into it.
+pub fn into(path: &str) -> FolderAt {
+    FolderAt {
+        path: path.to_owned(),
+        generation: 1,
     }
 }
 

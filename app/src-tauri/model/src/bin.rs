@@ -7,11 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use notedown_app_core::library::{Job, LibraryError, RecycleItem, RecyclePage};
+use notedown_app_core::library::{Job, LibraryError, RecyclePage};
 
 use crate::NameOrder;
 use crate::command::Run;
 use crate::file_command::BinAsk;
+use crate::jobs::AskChoice;
 use crate::names::{NameField, restore_target};
 use crate::rows::BinRead;
 use crate::text::{ERROR, count, one_line, silent};
@@ -42,24 +43,6 @@ impl BinPage {
     pub fn texts(&self) -> impl Iterator<Item = &str> {
         self.read.texts()
     }
-}
-
-/// The key of what was deleted at `path` just now. `before` and `after` are the first pages of the bin
-/// before and after the delete. The answer of the server does not say it.
-///
-/// It is sure only when one item with this path is new. A file that was deleted twice in between, or
-/// that the Supernote wrote anew, gives two. One that is older than all before is not new: it came in
-/// from the next page.
-pub fn found_in_bin(before: &[RecycleItem], after: &[RecycleItem], path: &str) -> Option<String> {
-    let known: HashSet<&str> = before.iter().map(|item| item.key.as_str()).collect();
-    let newest = before.iter().map(|item| item.deleted_at).max();
-    let mut new = after.iter().filter(|item| {
-        item.path == path
-            && !known.contains(item.key.as_str())
-            && newest.is_none_or(|newest| item.deleted_at >= newest)
-    });
-    let found = new.next()?;
-    new.next().is_none().then(|| found.key.clone())
 }
 
 /// Something that is restored.
@@ -104,6 +87,16 @@ impl From<BinRead> for BinNow {
     }
 }
 
+/// The question before Empty, with its buttons.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Question {
+    run: Run,
+    pub text: String,
+    pub buttons: [(AskChoice, &'static str); 2],
+    /// The answer that Return and Escape give.
+    pub default: AskChoice,
+}
+
 /// The bin of the app. What the user does with it goes through [`crate::work::Work`].
 #[derive(Default)]
 pub struct Bin {
@@ -111,21 +104,27 @@ pub struct Bin {
     next: Option<String>,
     /// The call that counts.
     run: Option<Run>,
+    /// The binding of the library whose bin it is.
+    generation: u64,
     /// The first page was asked for since the bin is shown and since it changed.
     is_fresh: bool,
+    /// And it came. Only then the user sees what Empty deletes.
+    is_current: bool,
+    /// Something is deleted now, and nobody knows when it is in the bin.
+    is_filling: bool,
     restores: BTreeMap<String, Restoring>,
-    is_asked: bool,
+    question: Option<Question>,
     /// Another number when something of [`BinNow`] is another.
     version: u64,
 }
 
-silent!(BinPage, Restoring, BinNow, Bin);
+silent!(BinPage, Restoring, BinNow, Bin, Question);
 
 /// Says while a restore runs.
 pub const RESTORING: &str = "Restoring...";
 /// The button above the list.
 pub const EMPTY_BIN: &str = "Empty Recycle Bin";
-/// The button that empties the bin. Its question has [`crate::jobs::JobAction::Cancel`] as default.
+/// The button that empties the bin.
 pub const EMPTY: &str = "Empty";
 
 impl Bin {
@@ -155,9 +154,20 @@ impl Bin {
         self.version += 1;
     }
 
-    /// The bin changed, or nobody looks at it any more. It is listed anew when somebody does.
+    /// The bin changed, or nobody looks at it any more. It is listed anew when somebody does. What is
+    /// asked ends: the user saw another bin.
     pub(crate) fn is_old(&mut self) {
         self.is_fresh = false;
+        self.is_current = false;
+        self.question = None;
+    }
+
+    /// Whether something is deleted now.
+    pub(crate) fn fills(&mut self, is_filling: bool) {
+        self.is_filling = is_filling;
+        if is_filling {
+            self.question = None;
+        }
     }
 
     /// The first page, when the one that is there is old. Ask only while the bin is shown.
@@ -184,6 +194,7 @@ impl Bin {
         let run = Run::next();
         self.run = Some(run);
         BinAsk {
+            generation: self.generation,
             run,
             cursor,
             before,
@@ -197,33 +208,36 @@ impl Bin {
         };
         match answer {
             Ok(page) => {
-                if page.read.items().is_empty() && page.next.is_none() {
-                    self.is_asked = false;
-                }
+                // It changed again since this page was asked for.
+                self.is_current = self.is_fresh;
                 self.now.read = Some(Arc::new(page.read));
                 self.next = page.next;
             }
             // The library bound again. That is told too, and then the bin is listed anew.
             Err(LibraryError::Changed) => {}
-            Err(why) => self.now.error = Some(one_line(&why.to_string(), ERROR)),
+            Err(why) => {
+                self.now.error = Some(one_line(&why.to_string(), ERROR));
+                self.question = None;
+            }
         }
         self.changed();
     }
 
     /// The library bound again.
-    pub(crate) fn relist(&mut self) {
+    pub(crate) fn relist(&mut self, generation: u64) {
+        self.generation = generation;
+        self.is_old();
         self.now.read = None;
         self.now.error = None;
         self.next = None;
         self.run = None;
-        self.is_fresh = false;
-        self.is_asked = false;
         self.changed();
     }
 
     /// Another account.
-    pub(crate) fn leave(&mut self) {
+    pub(crate) fn leave(&mut self, generation: u64) {
         *self = Self {
+            generation,
             version: self.version + 1,
             ..Self::default()
         };
@@ -307,10 +321,12 @@ impl Bin {
 
     // Empty.
 
-    /// Whether the button is on: the bin is read and has something in it.
+    /// Whether the button is on: the list is the bin as it is now, and has something in it.
     pub fn can_empty(&self) -> bool {
         let is_empty = |read: &Arc<BinRead>| read.items().is_empty() && self.next.is_none();
-        self.now.error.is_none()
+        self.is_current
+            && !self.is_filling
+            && self.now.error.is_none()
             && !self.now.is_emptying
             && self.read().is_some_and(|read| !is_empty(read))
     }
@@ -320,32 +336,40 @@ impl Bin {
     }
 
     pub(crate) fn ask_empty(&mut self) {
-        self.is_asked |= self.can_empty();
-    }
-
-    /// The question before Empty, while it is asked and there is something to empty. Return and Escape
-    /// say no.
-    pub fn question(&self) -> Option<String> {
-        let read = self.read().filter(|_| self.is_asked && self.can_empty())?;
+        let Some(read) = self.read().filter(|_| self.can_empty()) else {
+            return;
+        };
         let what = if self.next.is_none() {
             count(read.items().len() as u64, "item", "items")
         } else {
             "all items".to_owned()
         };
-        Some(format!("Delete {what} for good? This cannot be undone."))
+        self.question = Some(Question {
+            run: Run::next(),
+            text: format!("Delete {what} for good? This cannot be undone."),
+            buttons: [(AskChoice::Yes, EMPTY), (AskChoice::Cancel, "Cancel")],
+            default: AskChoice::Cancel,
+        });
     }
 
-    /// The answer to the question that shows. True when the bin must be emptied now.
-    pub(crate) fn answer_empty(&mut self, yes: bool) -> bool {
-        if self.question().is_none() {
+    /// The question before Empty. It ends when the bin changes, and then the button is there again.
+    pub fn question(&self) -> Option<&Question> {
+        self.question.as_ref()
+    }
+
+    /// The answer to this question. True when the bin must be emptied now: never for a question that
+    /// ended, also when there is another one.
+    pub(crate) fn answer_empty(&mut self, question: &Question, choice: AskChoice) -> bool {
+        if self.question.as_ref().map(|asked| asked.run) != Some(question.run) {
             return false;
         }
-        self.is_asked = false;
-        if yes {
+        self.question = None;
+        let is_yes = choice == AskChoice::Yes && self.can_empty();
+        if is_yes {
             self.now.is_emptying = true;
             self.changed();
         }
-        yes
+        is_yes
     }
 
     pub(crate) fn emptied(&mut self) {

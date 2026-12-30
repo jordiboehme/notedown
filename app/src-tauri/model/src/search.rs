@@ -450,7 +450,7 @@ impl Search {
         !self.text.trim().is_empty()
     }
 
-    fn is_busy(&self) -> bool {
+    pub fn is_busy(&self) -> bool {
         self.wait.is_some() || self.asked.is_some() || self.waits_for_list
     }
 

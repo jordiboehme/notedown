@@ -6,7 +6,7 @@ use notedown_app_model::names::{ANOTHER, End, NameField, OWN_FOLDER, UNTITLED, r
 fn typed(old: &str, typed: &str, how: End) -> Option<String> {
     let mut field = NameField::rename(old);
     typed.clone_into(&mut field.text);
-    field.end(how).expect("it ends")
+    field.end(how)
 }
 
 #[test]
@@ -34,10 +34,10 @@ fn l64_a_new_folder_has_a_name_to_type_over() {
     assert_eq!(field.text, "untitled folder");
     assert_eq!(field.take_selection(), Some(0..15));
     // It can stay as it is.
-    assert_eq!(field.end(End::Return), Some(Some(UNTITLED.to_owned())));
+    assert_eq!(field.end(End::Return), Some(UNTITLED.to_owned()));
     let mut field = NameField::new_folder();
     "  ".clone_into(&mut field.text);
-    assert_eq!(field.end(End::Return), Some(None));
+    assert_eq!(field.end(End::Return), None);
 }
 
 #[test]
@@ -46,19 +46,6 @@ fn return_and_leaving_take_the_name_and_escape_does_not() {
     assert_eq!(typed("a.note", "b.note", End::Return), new);
     assert_eq!(typed("a.note", "b.note", End::Left), new);
     assert_eq!(typed("a.note", "b.note", End::Escape), None);
-}
-
-/// Return takes the focus away too.
-#[test]
-fn a_field_ends_once() {
-    for first in [End::Return, End::Left, End::Escape] {
-        let mut field = NameField::rename("a.note");
-        "b.note".clone_into(&mut field.text);
-        assert!(field.end(first).is_some());
-        for then in [End::Return, End::Left, End::Escape] {
-            assert_eq!(field.end(then), None);
-        }
-    }
 }
 
 #[test]

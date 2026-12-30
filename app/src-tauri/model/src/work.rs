@@ -10,19 +10,26 @@
 //!
 //! Another account ends all of it. What was asked for the old one is still answered, and that answer
 //! says nothing: names are private.
+//!
+//! Everything belongs to a binding of the library, by its number: what is done is done in the binding
+//! that the user saw, and the core does nothing in another one. The numbers only grow, so what has a
+//! lower one than the first of this account is of another account, in whatever order things come.
+//!
+//! Of the changes of one thing, or of a folder above it, one runs at a time. The next ones wait here,
+//! with a row.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use notedown_app_core::library::{Ask, Job, JobKind, JobState, LibraryError, LibraryEvent};
+use notedown_app_core::library::{self as core, Ask, Job, JobState, LibraryError, LibraryEvent};
 
-use crate::actions::Item;
-use crate::bin::{Bin, BinPage};
+use crate::actions::{FolderAt, Item};
+use crate::bin::{Bin, BinPage, Question};
 use crate::command::{Binding, Command, Run};
 use crate::drag::file_target;
 use crate::file_command::{
-    BinAsk, ChangeAsk, Doing, DownloadAsk, Ended, FileCommand, Files, Of, PressAsk, RevealAsk,
-    SendAsk, Sent,
+    BinAsk, CHANGED, ChangeAsk, Doing, DownloadAsk, Ended, FileCommand, Files, GONE, LookAsk,
+    PressAsk, RevealAsk, SendAsk, Sent,
 };
 use crate::jobs::{AskChoice, InBin, JobAction, Jobs, Press, Waiting};
 use crate::library::{Library, Named};
@@ -38,8 +45,7 @@ pub enum Heard {
     Relist {
         /// The account changed.
         leave: bool,
-        /// Whose library it is now, as for [`Work::new`].
-        account: Option<String>,
+        binding: core::Binding,
     },
 }
 
@@ -55,14 +61,15 @@ impl std::fmt::Debug for Heard {
 }
 
 impl Heard {
-    /// `None` for what is not about files. `account` is the one of the config now.
-    pub fn of(event: LibraryEvent, account: Option<&str>) -> Option<Self> {
+    /// `None` for what is not about files. It copies nothing else: a folder can have thousands of
+    /// entries.
+    pub fn of(event: &LibraryEvent) -> Option<Self> {
         Some(match event {
-            LibraryEvent::Job { job } => Self::Job(job),
+            LibraryEvent::Job { job } => Self::Job(job.clone()),
             LibraryEvent::Recycle => Self::Recycle,
-            LibraryEvent::Relist { leave, .. } => Self::Relist {
-                leave,
-                account: account.map(str::to_owned),
+            LibraryEvent::Relist { leave, binding } => Self::Relist {
+                leave: *leave,
+                binding: binding.clone(),
             },
             // The window has the paths of a drop itself.
             LibraryEvent::Drop { .. } | LibraryEvent::State(_) | LibraryEvent::Folder { .. } => {
@@ -86,18 +93,39 @@ pub struct Told {
 pub struct Work {
     /// Whose library it is.
     account: Option<String>,
-    of: Of,
+    /// The binding of the library, and the first one of this account.
+    generation: u64,
+    since: u64,
     pub jobs: Jobs,
     pub bin: Bin,
     /// The changes that run, so that no key or click starts one twice.
-    running: HashMap<Run, Doing>,
-    /// The changes of the account of before that still run.
-    left: HashSet<Run>,
+    running: HashMap<Run, Asked>,
+    /// Those that wait for one that runs or that waits longer.
+    waiting: Vec<Queued>,
+    downloads: Vec<Loading>,
     notice: Option<String>,
     /// What the window does not know yet.
     news: Vec<News>,
     /// The bin that the window has.
     told_bin: Option<(Binding, u64)>,
+}
+
+/// A change, with the binding that it is for.
+struct Asked {
+    generation: u64,
+    what: Doing,
+}
+
+struct Queued {
+    /// The number of its row.
+    row: u64,
+    asked: Asked,
+}
+
+struct Loading {
+    item: Item,
+    /// `None` until the core gave it a number.
+    job: Option<u64>,
 }
 
 /// What a change means for the window.
@@ -118,11 +146,13 @@ impl Work {
     pub fn new(account: Option<&str>) -> Self {
         Self {
             account: account.map(str::to_owned),
-            of: Of::new(),
+            generation: 0,
+            since: 0,
             jobs: Jobs::default(),
             bin: Bin::default(),
             running: HashMap::new(),
-            left: HashSet::new(),
+            waiting: Vec::new(),
+            downloads: Vec::new(),
             notice: None,
             news: Vec::new(),
             told_bin: None,
@@ -131,6 +161,7 @@ impl Work {
 
     // The core tells something.
 
+    #[must_use = "run them"]
     pub fn heard(&mut self, heard: Heard, now_ms: u64) -> Vec<FileCommand> {
         match heard {
             Heard::Job(job) => self.heard_job(job, now_ms),
@@ -138,34 +169,59 @@ impl Work {
                 self.bin.is_old();
                 Vec::new()
             }
-            Heard::Relist { leave, account } => {
-                self.account = account;
-                self.of.binding = Run::next();
-                if leave {
-                    self.leave();
-                } else {
-                    self.jobs.relist();
-                    self.bin.relist();
-                }
-                Vec::new()
-            }
+            Heard::Relist { leave, binding } => self.relist(leave, binding),
         }
     }
 
+    fn relist(&mut self, leave: bool, binding: core::Binding) -> Vec<FileCommand> {
+        if binding.generation < self.generation {
+            return Vec::new();
+        }
+        // After a binding that failed the core does not know that the account is another one.
+        let leave = leave || binding.account != self.account;
+        self.generation = binding.generation;
+        self.account = binding.account;
+        if leave {
+            self.leave();
+            return Vec::new();
+        }
+        self.jobs.relist(self.generation);
+        self.bin.relist(self.generation);
+        let is_late = |one: &mut Queued| one.asked.generation < binding.generation;
+        for one in self.waiting.extract_if(.., is_late).collect::<Vec<_>>() {
+            self.give_up(one, JobState::Cancelled, Some(CHANGED));
+        }
+        self.start_waiting()
+    }
+
     fn leave(&mut self) {
-        self.of = Of::new();
-        self.left.extend(self.running.drain().map(|(run, _)| run));
-        self.jobs.leave();
-        self.bin.leave();
+        let since = self.generation;
+        self.since = since;
+        self.running.retain(|_, one| one.generation >= since);
+        self.waiting.retain(|one| one.asked.generation >= since);
+        self.downloads.retain(|one| one.item.generation >= since);
+        self.jobs.leave(since);
+        self.bin.leave(since);
         self.news.clear();
         self.notice = None;
+        self.bin_fills();
+    }
+
+    /// Whether something of this binding may be done. Says it when not.
+    fn is_in_time(&mut self, generation: u64) -> bool {
+        let is_it = generation >= self.generation;
+        if !is_it {
+            self.say(CHANGED);
+        }
+        is_it
     }
 
     fn heard_job(&mut self, job: Job, now_ms: u64) -> Vec<FileCommand> {
-        // The first word of a change can come after the word about the new account.
-        let is_unsure = !self.left.is_empty() && job.kind == JobKind::Change;
+        if job.generation < self.since {
+            return Vec::new();
+        }
         let (id, state) = (job.id, job.state);
-        let answer = self.jobs.heard(job, is_unsure, now_ms);
+        let answer = self.jobs.heard(job, now_ms);
         if (state == JobState::Failed || self.jobs.is_over(id))
             && let Some(key) = self.bin.asked_by(id).map(str::to_owned)
         {
@@ -198,7 +254,7 @@ impl Work {
     /// and in each frame.
     ///
     /// The library and this hear of another account one after the other. In between nothing goes from
-    /// one to the other.
+    /// one to the other. The names that were typed in the window come in here.
     pub fn tell(&mut self, library: Option<&mut Library>) -> Told {
         let mut told = Told::default();
         let Some(library) = library else {
@@ -219,6 +275,11 @@ impl Work {
                 News::Restored { from, to } => library.restored(&from, &to),
                 News::Made(path) => library.made_folder(&path),
             });
+        }
+        if library.generation() >= self.generation {
+            for named in library.take_named() {
+                told.files.extend(self.name(named));
+            }
         }
         let is_shown = library.shows_bin();
         if !is_shown || library.take_bin_again() {
@@ -242,100 +303,175 @@ impl Work {
 
     // Changes.
 
-    fn change(&mut self, what: Doing) -> Vec<FileCommand> {
-        if self.running.values().any(|running| *running == what) {
+    fn change(&mut self, generation: u64, what: Doing) -> Vec<FileCommand> {
+        if !self.is_in_time(generation) || self.changes().any(|one| *one == what) {
             return Vec::new();
         }
-        let run = Run::next();
-        self.running.insert(run, what.clone());
-        let of = self.of;
-        vec![FileCommand::Change(ChangeAsk { of, run, what })]
+        let asked = Asked { generation, what };
+        if self.changes().any(|one| one.meets(&asked.what)) {
+            let row = self.jobs.waits(asked.what.label(), generation);
+            self.waiting.push(Queued { row, asked });
+            self.bin_fills();
+            return Vec::new();
+        }
+        vec![self.start(asked)]
     }
 
-    /// What `Library::end_name` gave.
-    pub fn name(&mut self, named: Named) -> Vec<FileCommand> {
+    /// The changes that run and those that wait.
+    fn changes(&self) -> impl Iterator<Item = &Doing> {
+        let running = self.running.values();
+        let waiting = self.waiting.iter().map(|one| &one.asked);
+        running.chain(waiting).map(|one| &one.what)
+    }
+
+    fn start(&mut self, Asked { generation, what }: Asked) -> FileCommand {
+        let run = Run::next();
+        let asked = Asked {
+            generation,
+            what: what.clone(),
+        };
+        self.running.insert(run, asked);
+        self.bin_fills();
+        FileCommand::Change(ChangeAsk {
+            generation,
+            run,
+            what,
+        })
+    }
+
+    /// Starts what has nothing to wait for any more.
+    fn start_waiting(&mut self) -> Vec<FileCommand> {
+        let mut commands = Vec::new();
+        for one in std::mem::take(&mut self.waiting) {
+            if self.changes().any(|before| before.meets(&one.asked.what)) {
+                self.waiting.push(one);
+            } else {
+                // The core gives it a row of its own.
+                self.jobs.forget(one.row);
+                commands.push(self.start(one.asked));
+            }
+        }
+        self.bin_fills();
+        commands
+    }
+
+    /// A change that waited and is not made. It is not in the row of those that wait any more.
+    fn give_up(&mut self, one: Queued, state: JobState, why: Option<&str>) {
+        self.jobs.gave_up(one.row, state, why);
+        self.frees_bin(&one.asked.what);
+    }
+
+    /// What waits follows a change that is made.
+    fn waiting_follows(&mut self, change: &Change) {
+        for mut one in std::mem::take(&mut self.waiting) {
+            if one.asked.what.follow(change) {
+                self.waiting.push(one);
+            } else {
+                self.give_up(one, JobState::Failed, Some(GONE));
+            }
+        }
+    }
+
+    fn bin_fills(&mut self) {
+        let is_delete = |what: &Doing| matches!(what, Doing::Delete { .. });
+        let fills = self.changes().any(is_delete);
+        self.bin.fills(fills);
+    }
+
+    /// A name that was typed in the window.
+    fn name(&mut self, named: Named) -> Vec<FileCommand> {
         match named {
             Named::Rename { item, name } => self.rename(&item, &name),
             Named::NewFolder { parent, name } => self.new_folder(&parent, &name),
         }
     }
 
-    pub fn new_folder(&mut self, parent: &str, name: &str) -> Vec<FileCommand> {
-        self.change(Doing::NewFolder {
-            parent: parent.to_owned(),
+    #[must_use = "run them"]
+    pub fn new_folder(&mut self, parent: &FolderAt, name: &str) -> Vec<FileCommand> {
+        let what = Doing::NewFolder {
+            parent: parent.path.clone(),
             name: name.to_owned(),
-        })
+        };
+        self.change(parent.generation, what)
     }
 
+    #[must_use = "run them"]
     pub fn rename(&mut self, item: &Item, name: &str) -> Vec<FileCommand> {
-        self.change(Doing::Rename {
+        let what = Doing::Rename {
             item: item.clone(),
             name: name.to_owned(),
-        })
+        };
+        self.change(item.generation, what)
     }
 
+    #[must_use = "run them"]
     pub fn move_to(&mut self, item: &Item, to: &str) -> Vec<FileCommand> {
-        self.change(Doing::Move {
+        let what = Doing::Move {
             item: item.clone(),
             to: to.to_owned(),
-        })
+        };
+        self.change(item.generation, what)
     }
 
     /// Moves something to the bin. No question: its row has an "Undo" when the bin can say which item
     /// it is.
+    #[must_use = "run them"]
     pub fn delete(&mut self, item: &Item) -> Vec<FileCommand> {
-        self.change(Doing::Delete { item: item.clone() })
+        self.change(item.generation, Doing::Delete { item: item.clone() })
     }
 
     /// The answer to [`FileCommand::Change`].
+    #[must_use = "run them"]
     pub fn changed(
         &mut self,
         ask: ChangeAsk,
         answer: Result<Ended, String>,
         now_ms: u64,
     ) -> Vec<FileCommand> {
-        if self.left.remove(&ask.run) {
-            if let Ok(ended) = &answer {
-                self.jobs.forget(ended.job.id);
-            }
-            if self.left.is_empty() {
-                self.jobs.is_sure(|_| true);
-            }
+        let Some(Asked { what, .. }) = self.running.remove(&ask.run) else {
             return Vec::new();
-        }
-        self.running.remove(&ask.run);
-        let (job, in_bin) = match answer {
-            Ok(Ended { job, in_bin }) => (job, in_bin),
+        };
+        match answer {
+            Ok(ended) => self.ended(what, ended, now_ms),
             Err(why) => {
                 self.say(&why);
-                self.did_not_work(&ask.what);
-                return Vec::new();
+                self.did_not_work(&what);
             }
-        };
-        self.jobs.heard(job.clone(), false, now_ms);
-        self.jobs.is_sure(|other| other == job.id);
+        }
+        self.start_waiting()
+    }
+
+    fn ended(&mut self, what: Doing, Ended { job, looks }: Ended, now_ms: u64) {
+        self.jobs.heard(job.clone(), now_ms);
         match job.state {
-            JobState::Done => self.did(ask.what, job, in_bin),
+            JobState::Done => {
+                if looks {
+                    self.jobs.looks(job.id);
+                }
+                self.did(what, job);
+            }
             // It can be over already: its end can come before this.
             JobState::Asking if !self.jobs.is_over(job.id) => {
-                if let Doing::Restore { key, .. } = &ask.what {
+                if let Doing::Restore { key, .. } = &what {
                     self.bin.asks(key, &job);
                 }
             }
-            JobState::Failed => self.did_not_work(&ask.what),
-            _ => match &ask.what {
-                Doing::Restore { key, .. } => {
-                    self.bin.end(key);
-                }
-                Doing::EmptyBin => self.did_not_work(&ask.what),
-                _ => {}
-            },
+            _ => self.did_not_work(&what),
+        }
+    }
+
+    /// The answer to a [`LookAsk`]: the key of what was deleted, when it is sure.
+    #[must_use = "run them"]
+    pub fn looked(&mut self, ask: LookAsk, key: Option<String>, now_ms: u64) -> Vec<FileCommand> {
+        let in_bin = key.zip(ask.path).map(|(key, path)| InBin { key, path });
+        if ask.generation >= self.since {
+            self.jobs.looked(ask.job, in_bin, now_ms);
         }
         Vec::new()
     }
 
     /// A change is made: the window follows it.
-    fn did(&mut self, what: Doing, job: Job, in_bin: Option<String>) {
+    fn did(&mut self, what: Doing, job: Job) {
         let news = match (what, job.result) {
             (Doing::NewFolder { .. }, Some(path)) => News::Made(path),
             (Doing::Rename { item, .. } | Doing::Move { item, .. }, Some(to)) => {
@@ -345,10 +481,8 @@ impl Work {
                 })
             }
             (Doing::Delete { item }, _) => {
-                if let Some(key) = in_bin {
-                    let path = item.path.clone();
-                    self.jobs.can_undo(job.id, InBin { key, path });
-                }
+                // The core tells it too, but maybe later than this.
+                self.bin.is_old();
                 News::Follow(Change {
                     from: item.path,
                     to: None,
@@ -363,59 +497,98 @@ impl Work {
             // Without the new path nobody can follow it. The events of the core bring it.
             _ => return,
         };
+        if let News::Follow(change) = &news {
+            self.waiting_follows(change);
+        }
         self.news.push(news);
     }
 
     /// The bin can be another one than it seems.
     fn did_not_work(&mut self, what: &Doing) {
+        if self.frees_bin(what) {
+            self.bin.is_old();
+        }
+    }
+
+    /// What the change holds in the bin can be used again. False when it is not about the bin.
+    fn frees_bin(&mut self, what: &Doing) -> bool {
         match what {
             Doing::Restore { key, .. } => {
                 self.bin.end(key);
             }
             Doing::EmptyBin => self.bin.emptied(),
-            _ => return,
+            _ => return false,
         }
-        self.bin.is_old();
+        true
     }
 
     // Uploads and downloads.
 
+    /// Loads a file. It is loaded once at a time, also after a double click.
+    #[must_use = "run them"]
     pub fn download(&mut self, item: &Item) -> Vec<FileCommand> {
-        let (of, item) = (self.of, item.clone());
-        vec![FileCommand::Download(DownloadAsk { of, item })]
+        if !self.is_in_time(item.generation) {
+            return Vec::new();
+        }
+        let jobs = &self.jobs;
+        self.downloads
+            .retain(|one| one.job.is_none_or(|job| jobs.is_loading(job)));
+        if self.downloads.iter().any(|one| one.item == *item) {
+            return Vec::new();
+        }
+        let item = item.clone();
+        self.downloads.push(Loading {
+            item: item.clone(),
+            job: None,
+        });
+        vec![FileCommand::Download(DownloadAsk { item })]
     }
 
-    /// The answer to [`FileCommand::Download`]. The job itself comes as an event.
-    pub fn downloaded(&mut self, ask: DownloadAsk, answer: Result<(), String>) -> Vec<FileCommand> {
-        self.failed(ask.of, answer)
+    /// The answer to [`FileCommand::Download`]: the number of its job. The job itself comes as an
+    /// event.
+    #[must_use = "run them"]
+    pub fn downloaded(
+        &mut self,
+        ask: DownloadAsk,
+        answer: Result<u64, String>,
+    ) -> Vec<FileCommand> {
+        let mut downloads = self.downloads.iter_mut();
+        if let Some(one) = downloads.find(|one| one.job.is_none() && one.item == ask.item) {
+            one.job = answer.as_ref().ok().copied();
+        }
+        if answer.is_err() {
+            self.downloads.retain(|one| one.item != ask.item);
+        }
+        self.failed(ask.item.generation, answer.map(|_| ()))
     }
 
     /// Files from a drop or from the dialog for the folder `over`. `None` when none is below them.
-    pub fn add_files(&mut self, paths: Vec<PathBuf>, over: Option<&str>) -> Vec<FileCommand> {
+    #[must_use = "run them"]
+    pub fn add_files(&mut self, paths: Vec<PathBuf>, over: Option<&FolderAt>) -> Vec<FileCommand> {
         if paths.is_empty() {
             return Vec::new();
         }
-        match file_target(over) {
-            Ok(folder) => {
-                let folder = folder.to_owned();
-                self.send(Files::Paths(paths), folder, false, None)
+        let path = over.map(|folder| folder.path.as_str());
+        match (file_target(path), over) {
+            (Ok(_), Some(folder)) if self.is_in_time(folder.generation) => {
+                self.send(Files::Paths(paths), folder.clone(), false, None)
             }
-            Err(why) => {
+            (Err(why), _) => {
                 self.say(why);
                 Vec::new()
             }
+            _ => Vec::new(),
         }
     }
 
     fn send(
         &self,
         files: Files,
-        folder: String,
+        folder: FolderAt,
         many: bool,
         packages: Option<bool>,
     ) -> Vec<FileCommand> {
         vec![FileCommand::Upload(SendAsk {
-            of: self.of,
             files,
             folder,
             many,
@@ -424,10 +597,11 @@ impl Work {
     }
 
     /// The answer to [`FileCommand::Upload`].
+    #[must_use = "run them"]
     pub fn uploaded(&mut self, ask: SendAsk, answer: Result<Sent, String>) -> Vec<FileCommand> {
         match answer {
             // A new binding forgot the drop, so nobody can answer its question.
-            Ok(sent) if ask.of == self.of => {
+            Ok(sent) if ask.folder.generation >= self.generation => {
                 if let Some(question) = sent.ask {
                     self.jobs.asks(Waiting {
                         drop: sent.drop,
@@ -440,11 +614,12 @@ impl Work {
                 Vec::new()
             }
             Ok(_) => Vec::new(),
-            Err(why) => self.failed(ask.of, Err(why)),
+            Err(why) => self.failed(ask.folder.generation, Err(why)),
         }
     }
 
     /// The answer to [`Jobs::question`].
+    #[must_use = "run them"]
     pub fn answer_upload(&mut self, drop: u64, choice: AskChoice) -> Vec<FileCommand> {
         let Some(asked) = self.jobs.answer_drop(drop) else {
             return Vec::new();
@@ -462,18 +637,21 @@ impl Work {
     // The buttons of the jobs.
 
     /// A button of a job. `for_all` is the box [`crate::jobs::FOR_ALL`].
+    #[must_use = "run them"]
     pub fn press(&mut self, job: u64, action: JobAction, for_all: bool) -> Vec<FileCommand> {
         let pressed = self.jobs.press(job, action, for_all);
         self.pressed_all(pressed)
     }
 
     /// "Retry all" of a drop.
+    #[must_use = "run them"]
     pub fn retry_all(&mut self, drop: u64) -> Vec<FileCommand> {
         let pressed = self.jobs.retry_all(drop);
         self.pressed_all(pressed)
     }
 
     /// "Cancel all" of a drop.
+    #[must_use = "run them"]
     pub fn cancel_all(&mut self, drop: u64) -> Vec<FileCommand> {
         let has = self.jobs.has_drop(drop);
         has.then_some(FileCommand::CancelDrop { drop })
@@ -482,14 +660,26 @@ impl Work {
     }
 
     fn pressed_all(&mut self, pressed: impl IntoIterator<Item = Press>) -> Vec<FileCommand> {
-        let of = self.of;
+        let generation = self.generation;
         let mut commands = Vec::new();
         for press in pressed {
             commands.push(match press {
-                Press::Answer(job, choice) => FileCommand::Answer(PressAsk { of, job }, choice),
-                Press::Retry(job) => FileCommand::Retry(PressAsk { of, job }),
-                Press::Cancel(job) => FileCommand::Cancel { job },
-                Press::Reveal(path) => FileCommand::Reveal(RevealAsk { of, path }),
+                Press::Answer(job, choice) => {
+                    FileCommand::Answer(PressAsk { generation, job }, choice)
+                }
+                Press::Retry(job) => FileCommand::Retry(PressAsk { generation, job }),
+                Press::Cancel(job) => {
+                    let Some(at) = self.waiting.iter().position(|one| one.row == job) else {
+                        commands.push(FileCommand::Cancel { job });
+                        continue;
+                    };
+                    let one = self.waiting.remove(at);
+                    self.give_up(one, JobState::Cancelled, None);
+                    // Something else can have waited for it.
+                    commands.extend(self.start_waiting());
+                    continue;
+                }
+                Press::Reveal(path) => FileCommand::Reveal(RevealAsk { generation, path }),
                 Press::Restore(in_bin) => {
                     commands.extend(self.restore_from(in_bin.key, in_bin.path));
                     continue;
@@ -500,24 +690,27 @@ impl Work {
     }
 
     /// The answer to [`FileCommand::Answer`] and [`FileCommand::Retry`].
+    #[must_use = "run them"]
     pub fn pressed(&mut self, ask: PressAsk, answer: Result<(), String>) -> Vec<FileCommand> {
         if let Err(why) = &answer
-            && ask.of.account == self.of.account
+            && ask.generation >= self.since
+            && self.jobs.refused(ask.job, why)
         {
-            self.jobs.refused(ask.job, why);
+            return Vec::new();
         }
-        self.failed(ask.of, answer)
+        self.failed(ask.generation, answer)
     }
 
     /// The answer to [`FileCommand::Reveal`].
+    #[must_use = "run them"]
     pub fn revealed(&mut self, ask: RevealAsk, answer: Result<(), String>) -> Vec<FileCommand> {
-        self.failed(ask.of, answer)
+        self.failed(ask.generation, answer)
     }
 
     /// Tells why something failed, unless it was for the account of before.
-    fn failed(&mut self, of: Of, answer: Result<(), String>) -> Vec<FileCommand> {
+    fn failed(&mut self, generation: u64, answer: Result<(), String>) -> Vec<FileCommand> {
         if let Err(why) = answer
-            && of.account == self.of.account
+            && generation >= self.since
         {
             self.say(&why);
         }
@@ -527,6 +720,7 @@ impl Work {
     // The recycle bin.
 
     /// "Restore" of an item of the bin.
+    #[must_use = "run them"]
     pub fn restore(&mut self, key: &str) -> Vec<FileCommand> {
         let path = self.bin.path_of(key).map(str::to_owned);
         match path.filter(|_| !self.bin.is_emptying()) {
@@ -540,22 +734,27 @@ impl Work {
             return Vec::new();
         }
         let to = None;
-        self.change(Doing::Restore { key, from, to })
+        self.change(self.generation, Doing::Restore { key, from, to })
     }
 
     /// "Restore" or Return in the field of a restore that asks for another name.
+    #[must_use = "run them"]
     pub fn name_restored(&mut self, key: &str) -> Vec<FileCommand> {
         match self.bin.named(key) {
-            Some((from, to)) => self.change(Doing::Restore {
-                key: key.to_owned(),
-                from,
-                to: Some(to),
-            }),
+            Some((from, to)) => {
+                let what = Doing::Restore {
+                    key: key.to_owned(),
+                    from,
+                    to: Some(to),
+                };
+                self.change(self.generation, what)
+            }
             None => Vec::new(),
         }
     }
 
     /// "Cancel" or Escape there.
+    #[must_use = "run them"]
     pub fn cancel_restore(&mut self, key: &str) -> Vec<FileCommand> {
         if self.bin.restoring(key).is_none_or(|one| one.is_busy()) {
             return Vec::new();
@@ -571,16 +770,18 @@ impl Work {
         self.bin.ask_empty();
     }
 
-    /// The answer to the question. It counts once.
-    pub fn answer_empty(&mut self, yes: bool) -> Vec<FileCommand> {
-        if self.bin.answer_empty(yes) {
-            self.change(Doing::EmptyBin)
+    /// The answer to this question, once. A question that ended has none any more.
+    #[must_use = "run them"]
+    pub fn answer_empty(&mut self, question: &Question, choice: AskChoice) -> Vec<FileCommand> {
+        if self.bin.answer_empty(question, choice) {
+            self.change(self.generation, Doing::EmptyBin)
         } else {
             Vec::new()
         }
     }
 
     /// The answer to [`FileCommand::ListBin`].
+    #[must_use = "run them"]
     pub fn bin_listed(
         &mut self,
         ask: BinAsk,

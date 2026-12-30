@@ -5,8 +5,8 @@ mod common;
 use common::NOW;
 use notedown_app_model::actions::Item;
 use notedown_app_model::drag::{
-    Drag, EDGE, FASTEST, Hover, NO_FOLDER, NOT_WRITABLE, OPEN_AFTER_MS, Over, Point, Released,
-    edge_scroll, file_target, move_target,
+    Button, Drag, EDGE, FASTEST, Hover, NO_FOLDER, NOT_WRITABLE, OPEN_AFTER_MS, Over, Point,
+    Released, edge_scroll, file_target, move_target,
 };
 use notedown_app_model::rows::RowKind;
 
@@ -16,6 +16,7 @@ fn item(path: &str, kind: RowKind) -> Item {
         path: path.to_owned(),
         kind,
         writable: true,
+        generation: 1,
     }
 }
 
@@ -44,56 +45,85 @@ fn pressed() -> Drag {
 /// The note over the inbox.
 fn dragged() -> Drag {
     let mut drag = pressed();
-    drag.moved(at(200.0, 100.0), on("INBOX"), true, NOW);
+    drag.frame(at(200.0, 100.0), on("INBOX"), Button::Down, NOW);
     assert!(drag.is_on());
     drag
+}
+
+/// The button goes up where the pointer is.
+fn let_go(drag: &mut Drag) -> Released {
+    let_go_at(drag, at(200.0, 100.0))
+}
+
+fn let_go_at(drag: &mut Drag, point: Point) -> Released {
+    let target = drag.target().map(str::to_owned);
+    let over = target.as_deref().map(on).unwrap_or_default();
+    let released = drag.frame(point, over, Button::Released, NOW);
+    released.expect("it was let go")
 }
 
 #[test]
 fn l63_a_press_becomes_a_drag_after_four_points() {
     let mut drag = pressed();
     assert!(!drag.is_on());
-    drag.moved(at(103.9, 100.0), on("INBOX"), true, NOW);
+    drag.frame(at(103.9, 100.0), on("INBOX"), Button::Down, NOW);
     assert_eq!((drag.is_on(), drag.target()), (false, None));
     // The way counts and not one side of it.
-    drag.moved(at(97.0, 103.0), on("INBOX"), true, NOW);
+    drag.frame(at(97.0, 103.0), on("INBOX"), Button::Down, NOW);
     assert_eq!((drag.is_on(), drag.target()), (true, Some("INBOX")));
     // It stays one when the pointer comes back.
-    drag.moved(at(100.0, 100.0), on("INBOX"), true, NOW);
+    drag.frame(at(100.0, 100.0), on("INBOX"), Button::Down, NOW);
     assert!(drag.is_on());
     let mut drag = pressed();
-    drag.moved(at(104.0, 100.0), Over::default(), true, NOW);
+    drag.frame(at(104.0, 100.0), Over::default(), Button::Down, NOW);
     assert_eq!((drag.is_on(), drag.target()), (true, None));
 }
 
 #[test]
 fn l63_a_card_opens_when_nothing_was_dragged() {
-    assert_eq!(pressed().release(), Released::Click);
+    assert_eq!(let_go_at(&mut pressed(), at(100.0, 100.0)), Released::Click);
     let mut drag = pressed();
-    drag.moved(at(102.0, 101.0), on("INBOX"), true, NOW);
-    assert_eq!(drag.release(), Released::Click);
+    drag.frame(at(102.0, 101.0), on("INBOX"), Button::Down, NOW);
+    assert_eq!(let_go_at(&mut drag, at(102.0, 101.0)), Released::Click);
     // What cannot be dragged can be clicked.
     let mut drag = Drag::default();
     drag.press(None, at(100.0, 100.0), true);
-    drag.moved(at(200.0, 100.0), on("INBOX"), true, NOW);
+    drag.frame(at(200.0, 100.0), on("INBOX"), Button::Down, NOW);
     assert!(!drag.is_on());
-    assert_eq!(drag.release(), Released::Click);
+    assert_eq!(let_go(&mut drag), Released::Click);
 }
 
 #[test]
 fn it_moves_only_onto_a_folder() {
     let mut drag = dragged();
     let to = "INBOX".to_owned();
-    assert_eq!(drag.release(), Released::Move { item: note(), to });
+    assert_eq!(let_go(&mut drag), Released::Move { item: note(), to });
     // The click after it is the next press.
     assert!(!drag.is_on());
     drag.press(Some(note()), at(1.0, 1.0), true);
-    assert_eq!(drag.release(), Released::Click);
+    assert_eq!(let_go_at(&mut drag, at(1.0, 1.0)), Released::Click);
     // Away from the folder again.
     let mut drag = dragged();
-    drag.moved(at(300.0, 100.0), Over::default(), true, NOW);
+    drag.frame(at(300.0, 100.0), Over::default(), Button::Down, NOW);
     assert_eq!(drag.target(), None);
-    assert_eq!(drag.release(), Released::Nothing);
+    assert_eq!(let_go(&mut drag), Released::Nothing);
+}
+
+/// The pointer can be over another folder in the frame in which the button goes up, and all of the
+/// drag can be in that one frame.
+#[test]
+fn the_folder_below_the_pointer_when_it_is_let_go_counts() {
+    let there = at(200.0, 100.0);
+    for mut drag in [pressed(), dragged()] {
+        let released = drag.frame(there, on("EXPORT"), Button::Released, NOW);
+        let to = "EXPORT".to_owned();
+        assert_eq!(released, Some(Released::Move { item: note(), to }));
+        // The frames after it.
+        assert_eq!(drag.frame(there, on("EXPORT"), Button::Up, NOW), None);
+        assert!(!drag.is_on());
+    }
+    let released = dragged().frame(there, Over::default(), Button::Released, NOW);
+    assert_eq!(released, Some(Released::Nothing));
 }
 
 #[test]
@@ -103,9 +133,9 @@ fn what_cannot_be_changed_and_a_press_with_a_key_are_no_drag() {
     for (item, plain) in [(fixed, true), (note(), false)] {
         let mut drag = Drag::default();
         drag.press(Some(item), at(100.0, 100.0), plain);
-        drag.moved(at(200.0, 100.0), on("INBOX"), true, NOW);
+        drag.frame(at(200.0, 100.0), on("INBOX"), Button::Down, NOW);
         assert!(!drag.is_on());
-        assert_eq!(drag.release(), Released::Click);
+        assert_eq!(let_go(&mut drag), Released::Click);
     }
 }
 
@@ -116,24 +146,24 @@ fn a_stopped_drag_swallows_the_click() {
     assert_eq!((drag.is_on(), drag.target()), (false, None));
     assert!(drag.label().is_none() && drag.next_change_ms().is_none());
     // The button is still down.
-    drag.moved(at(250.0, 100.0), on("INBOX"), true, NOW);
+    drag.frame(at(250.0, 100.0), on("INBOX"), Button::Down, NOW);
     assert!(!drag.is_on());
-    assert_eq!(drag.release(), Released::Nothing);
+    assert_eq!(let_go(&mut drag), Released::Nothing);
     // The next press is a new one.
     drag.press(Some(note()), at(1.0, 1.0), true);
-    assert_eq!(drag.release(), Released::Click);
+    assert_eq!(let_go_at(&mut drag, at(1.0, 1.0)), Released::Click);
     // Nothing was pressed, so there is nothing to swallow.
     let mut drag = Drag::default();
     drag.stop();
-    assert_eq!(drag.release(), Released::Click);
+    assert_eq!(let_go(&mut drag), Released::Click);
 }
 
 #[test]
 fn a_button_that_was_let_go_outside_moves_nothing() {
     let mut drag = dragged();
-    drag.moved(at(200.0, 100.0), on("INBOX"), false, NOW);
+    drag.frame(at(200.0, 100.0), on("INBOX"), Button::Up, NOW);
     assert!(!drag.is_on());
-    assert_eq!(drag.release(), Released::Nothing);
+    assert_eq!(let_go(&mut drag), Released::Nothing);
 }
 
 #[test]
@@ -186,7 +216,7 @@ fn l63_a_closed_folder_opens_after_a_rest() {
     };
     let mut drag = pressed();
     let go = |drag: &mut Drag, over, ms| {
-        drag.moved(at(200.0, 100.0), over, true, NOW + ms);
+        drag.frame(at(200.0, 100.0), over, Button::Down, NOW + ms);
         drag.take_open(NOW + ms)
     };
     assert_eq!(go(&mut drag, closed("INBOX"), 0), None);
@@ -208,7 +238,7 @@ fn l63_a_closed_folder_opens_after_a_rest() {
     assert_eq!(drag.next_change_ms(), Some(NOW + 9_200 + OPEN_AFTER_MS));
     // A press that is no drag opens nothing.
     let mut drag = pressed();
-    drag.moved(at(100.0, 100.0), closed("INBOX"), true, NOW);
+    drag.frame(at(100.0, 100.0), closed("INBOX"), Button::Down, NOW);
     assert_eq!(drag.next_change_ms(), None);
 }
 
@@ -220,7 +250,7 @@ fn a_dragged_folder_does_not_open_itself() {
         folder: Some("INBOX/a"),
         is_closed: true,
     };
-    drag.moved(at(50.0, 0.0), over, true, NOW);
+    drag.frame(at(50.0, 0.0), over, Button::Down, NOW);
     assert_eq!(drag.next_change_ms(), None);
 }
 
@@ -259,7 +289,7 @@ fn no_log_has_a_path() {
     let said = format!(
         "{:?} {:?} {:?}",
         dragged(),
-        dragged().release(),
+        let_go(&mut dragged()),
         on("INBOX")
     );
     assert!(!said.contains("Plan") && !said.contains("INBOX"), "{said}");

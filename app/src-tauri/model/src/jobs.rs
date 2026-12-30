@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use notedown_app_core::library::{Ask, Choice, Job, JobKind, JobState, UploadAsk};
 
+use crate::actions::FolderAt;
 use crate::format::size;
 use crate::text::{ERROR, NAME, grouped, one_line, silent};
 
@@ -19,6 +20,10 @@ pub const CLEAR_AFTER_MS: u64 = 6_000;
 pub const DOWNLOAD_CLEAR_AFTER_MS: u64 = 60_000;
 /// How many waiting jobs of a drop have a row.
 const QUEUED_SHOWN: usize = 3;
+/// The numbers from here on are not of the core: changes that wait for another one.
+const WAITS: u64 = 1 << 63;
+/// How long after its end a download still counts as running, so that a double click loads once.
+const CLICKS_MS: u64 = 1_000;
 /// The box in the question about a file that is there.
 pub const FOR_ALL: &str = "Do this for all files of this drop";
 
@@ -137,8 +142,8 @@ struct Kept {
     is_answered: bool,
     /// The core refused to go on with it.
     is_stuck: bool,
-    /// It can be of the account of before. It does not show until that is clear.
-    is_unsure: bool,
+    /// Its item is looked for in the bin. The row stays until that is known.
+    looks: bool,
     undo: Option<InBin>,
 }
 
@@ -161,7 +166,7 @@ pub(crate) enum Press {
 /// A drop that asks something before its upload.
 pub(crate) struct Waiting {
     pub drop: u64,
-    pub folder: String,
+    pub folder: FolderAt,
     pub many: bool,
     pub packages: Option<bool>,
     pub ask: UploadAsk,
@@ -181,8 +186,6 @@ enum Open {
 struct Built {
     lines: Vec<JobLine>,
     summary: Option<Summary>,
-    /// When the next row goes.
-    due_ms: Option<u64>,
 }
 
 /// All jobs, and the questions before an upload. They live as long as the app.
@@ -191,9 +194,8 @@ pub struct Jobs {
     jobs: BTreeMap<u64, Kept>,
     /// The jobs that are over, also when their rows are gone.
     over: HashSet<u64>,
-    /// The highest number so far, and the highest of the account of before.
-    last: u64,
-    left: u64,
+    /// The number of the last change that waited.
+    last_waits: u64,
     /// How many jobs each drop had.
     totals: HashMap<u64, u64>,
     /// The answers for all files of a drop.
@@ -203,6 +205,8 @@ pub struct Jobs {
     open: Open,
     now_ms: u64,
     built: Option<Built>,
+    /// When the next row goes. The outer `None` when that must be looked up again.
+    due_ms: Option<Option<u64>>,
 }
 
 silent!(Jobs);
@@ -229,7 +233,8 @@ impl Kept {
         } else {
             CLEAR_AFTER_MS
         };
-        Some(self.ended_ms?.saturating_add(stays))
+        let ended = self.ended_ms.filter(|_| !self.looks)?;
+        Some(ended.saturating_add(stays))
     }
 
     fn actions(&self) -> Vec<JobAction> {
@@ -245,6 +250,7 @@ impl Kept {
             (JobState::Failed, _) => vec![JobAction::Retry, JobAction::Cancel],
             (JobState::Asking | JobState::Waiting, _) => vec![JobAction::Cancel],
             (JobState::Queued | JobState::Running, _) if !is_change => vec![JobAction::Cancel],
+            (JobState::Queued, _) if job.id >= WAITS => vec![JobAction::Cancel],
             (JobState::Done, _) if job.kind == JobKind::Download && job.result.is_some() => {
                 vec![JobAction::ShowInFinder]
             }
@@ -325,14 +331,13 @@ impl Jobs {
     // What the core says.
 
     /// A job as the core has it now. Gives the answer when there is one for all files of its drop.
-    pub(crate) fn heard(&mut self, job: Job, is_unsure: bool, now_ms: u64) -> Option<Press> {
-        self.now_ms = now_ms;
+    pub(crate) fn heard(&mut self, job: Job, now_ms: u64) -> Option<Press> {
+        self.is_now(now_ms);
         let id = job.id;
-        if id <= self.left || self.over.contains(&id) {
+        if self.over.contains(&id) {
             return None;
         }
-        self.built = None;
-        self.last = self.last.max(id);
+        self.changed();
         let is_over = tone(job.state) == Tone::Done;
         if is_over {
             self.over.insert(id);
@@ -346,7 +351,7 @@ impl Jobs {
             ended_ms: is_over.then_some(now_ms),
             is_answered: before.is_some_and(|kept| kept.is_answered),
             is_stuck: false,
-            is_unsure: before.map_or(is_unsure, |kept| kept.is_unsure),
+            looks: false,
             undo: None,
             job,
         };
@@ -355,23 +360,61 @@ impl Jobs {
             let for_all = kept.job.drop_id.and_then(|drop| self.answers.get(&drop));
             answer = for_all.and_then(|choice| answer_with(&mut kept, *choice));
         }
-        let asks = kept.job.state == JobState::Asking && !kept.is_unsure;
+        let asks = kept.job.state == JobState::Asking;
         self.jobs.insert(id, kept);
         self.settle_open(asks && !was_asking);
         answer
     }
 
-    /// It is not of the account of before.
-    pub(crate) fn is_sure(&mut self, is_it: impl Fn(u64) -> bool) {
-        let mut asks = false;
-        for (id, kept) in &mut self.jobs {
-            if kept.is_unsure && is_it(*id) {
-                kept.is_unsure = false;
-                asks |= kept.job.state == JobState::Asking;
-            }
-        }
+    /// What shows is another now.
+    fn changed(&mut self) {
         self.built = None;
-        self.settle_open(asks);
+        self.due_ms = None;
+    }
+
+    /// A row for a change that waits for another one. Gives its number.
+    pub(crate) fn waits(&mut self, label: String, generation: u64) -> u64 {
+        self.last_waits += 1;
+        let id = WAITS + self.last_waits;
+        let job = Job {
+            id,
+            kind: JobKind::Change,
+            label,
+            done: 0,
+            total: None,
+            state: JobState::Queued,
+            text: None,
+            question: None,
+            result: None,
+            drop_id: None,
+            generation,
+        };
+        self.heard(job, self.now_ms);
+        id
+    }
+
+    /// A change that waited is not made.
+    pub(crate) fn gave_up(&mut self, id: u64, state: JobState, why: Option<&str>) {
+        if let Some(kept) = self.jobs.get(&id) {
+            let text = why.map(str::to_owned);
+            let job = Job {
+                state,
+                text,
+                ..kept.job.clone()
+            };
+            self.heard(job, self.now_ms);
+        }
+    }
+
+    /// Whether this download runs, or did until just now. One that the core did not tell yet does.
+    pub(crate) fn is_loading(&self, id: u64) -> bool {
+        match self.jobs.get(&id) {
+            Some(kept) => match (kept.tone(), kept.ended_ms) {
+                (Tone::Done, Some(ended)) => self.now_ms < ended.saturating_add(CLICKS_MS),
+                (tone, _) => tone == Tone::Running,
+            },
+            None => !self.over.contains(&id),
+        }
     }
 
     /// Forgets a job for good.
@@ -384,48 +427,71 @@ impl Jobs {
         self.over.contains(&id)
     }
 
-    /// What was deleted by this job can be restored while its row stays.
-    pub(crate) fn can_undo(&mut self, id: u64, in_bin: InBin) {
+    fn deleted(&mut self, id: u64) -> Option<&mut Kept> {
         let kept = self.jobs.get_mut(&id);
-        if let Some(kept) = kept.filter(|kept| kept.job.state == JobState::Done) {
-            kept.undo = Some(in_bin);
-            self.built = None;
+        kept.filter(|kept| kept.job.state == JobState::Done)
+    }
+
+    /// What was deleted by this job is looked for in the bin.
+    pub(crate) fn looks(&mut self, id: u64) {
+        if let Some(kept) = self.deleted(id) {
+            kept.looks = true;
+            self.changed();
         }
     }
 
-    /// The core could not go on with a job. Without this its row would wait for ever.
-    pub(crate) fn refused(&mut self, id: u64, why: &str) {
-        let kept = self.jobs.get_mut(&id);
-        if let Some(kept) = kept.filter(|kept| kept.tone() != Tone::Done) {
-            kept.job.state = JobState::Failed;
-            kept.job.text = Some(why.to_owned());
-            kept.job.question = None;
-            kept.is_stuck = true;
-            self.built = None;
-            self.settle_open(false);
+    /// It was looked for. When it was found it can be restored while the row stays, and the row stays
+    /// as long as if it ended now.
+    pub(crate) fn looked(&mut self, id: u64, in_bin: Option<InBin>, now_ms: u64) {
+        self.is_now(now_ms);
+        if let Some(kept) = self.deleted(id).filter(|kept| kept.looks) {
+            kept.looks = false;
+            kept.undo = in_bin;
+            if kept.undo.is_some() {
+                kept.ended_ms = Some(now_ms);
+            }
+            self.changed();
         }
+    }
+
+    /// The core could not go on with a job. Without this its row would wait for ever. False when there
+    /// is no row that says it.
+    pub(crate) fn refused(&mut self, id: u64, why: &str) -> bool {
+        let kept = self.jobs.get_mut(&id);
+        let Some(kept) = kept.filter(|kept| kept.tone() != Tone::Done) else {
+            return false;
+        };
+        kept.job.state = JobState::Failed;
+        kept.job.text = Some(why.to_owned());
+        kept.job.question = None;
+        kept.is_stuck = true;
+        self.changed();
+        self.settle_open(false);
+        true
     }
 
     pub(crate) fn asks(&mut self, waiting: Waiting) {
         self.waiting.push_back(waiting);
-        self.built = None;
+        self.changed();
         self.settle_open(true);
     }
 
-    /// The core forgot the drops, and says of each job that it ends.
-    pub(crate) fn relist(&mut self) {
-        self.waiting.clear();
-        self.built = None;
+    /// The core forgot the drops before this binding, and says of each job that it ends.
+    pub(crate) fn relist(&mut self, generation: u64) {
+        let waiting = &mut self.waiting;
+        waiting.retain(|one| one.folder.generation >= generation);
+        self.changed();
         self.settle_open(false);
     }
 
-    /// Another account: nothing stays, and nothing of before comes back.
-    pub(crate) fn leave(&mut self) {
-        *self = Self {
-            left: self.last,
-            last: self.last,
-            ..Self::default()
-        };
+    /// Another account since this binding: nothing of before stays. The answers to its changes come
+    /// one way and this another, so something of the new one can be here already.
+    pub(crate) fn leave(&mut self, since: u64) {
+        self.remove(|kept| kept.job.generation < since);
+        self.relist(since);
+        if self.open == Open::ByUser {
+            self.open = Open::Closed;
+        }
     }
 
     // What the user does.
@@ -442,7 +508,7 @@ impl Jobs {
     pub(crate) fn answer_drop(&mut self, drop: u64) -> Option<Waiting> {
         let at = self.waiting.iter().position(|one| one.drop == drop)?;
         let waiting = self.waiting.remove(at);
-        self.built = None;
+        self.changed();
         self.settle_open(false);
         waiting
     }
@@ -454,6 +520,7 @@ impl Jobs {
             return Vec::new();
         };
         self.built = None;
+        self.due_ms = None;
         let choice = match action {
             JobAction::Replace => Choice::Replace,
             JobAction::KeepBoth => Choice::KeepBoth,
@@ -515,21 +582,29 @@ impl Jobs {
 
     /// Takes the rows away that are over for long enough.
     pub(crate) fn tick(&mut self, now_ms: u64) {
-        if now_ms < self.now_ms {
-            // The clock was set back.
-            for kept in self.jobs.values_mut() {
-                kept.ended_ms = kept.ended_ms.map(|ended| ended.min(now_ms));
-            }
-            self.built = None;
-        }
-        self.now_ms = now_ms;
+        self.is_now(now_ms);
         if self.next_change_ms().is_some_and(|due| due <= now_ms) {
             self.remove(|kept| kept.due_ms().is_some_and(|due| due <= now_ms));
         }
     }
 
+    fn is_now(&mut self, now_ms: u64) {
+        if now_ms < self.now_ms {
+            // The clock was set back.
+            for kept in self.jobs.values_mut() {
+                kept.ended_ms = kept.ended_ms.map(|ended| ended.min(now_ms));
+            }
+            self.changed();
+        }
+        self.now_ms = now_ms;
+    }
+
+    /// It builds no rows: without a window nobody looks at them.
     pub(crate) fn next_change_ms(&mut self) -> Option<u64> {
-        self.built().due_ms
+        let jobs = self.jobs.values();
+        *self
+            .due_ms
+            .get_or_insert_with(|| jobs.filter_map(Kept::due_ms).min())
     }
 
     fn remove(&mut self, is_it: impl Fn(&Kept) -> bool) {
@@ -537,7 +612,7 @@ impl Jobs {
         let drops: HashSet<u64> = self.jobs.values().filter_map(|k| k.job.drop_id).collect();
         self.totals.retain(|drop, _| drops.contains(drop));
         self.answers.retain(|drop, _| drops.contains(drop));
-        self.built = None;
+        self.changed();
         self.settle_open(false);
     }
 
@@ -555,8 +630,7 @@ impl Jobs {
 
     fn has_question(&self) -> bool {
         let mut jobs = self.jobs.values();
-        !self.waiting.is_empty()
-            || jobs.any(|kept| !kept.is_unsure && kept.job.state == JobState::Asking)
+        !self.waiting.is_empty() || jobs.any(|kept| kept.job.state == JobState::Asking)
     }
 
     /// Whether the list is open and not only its line.
@@ -598,18 +672,13 @@ impl Jobs {
         let built = self.built.take().unwrap_or_else(|| Built {
             lines: self.build_lines(),
             summary: self.build_summary(),
-            due_ms: self.jobs.values().filter_map(Kept::due_ms).min(),
         });
         self.built.insert(built)
     }
 
-    fn shown(&self) -> impl Iterator<Item = &Kept> {
-        self.jobs.values().filter(|kept| !kept.is_unsure)
-    }
-
     fn build_lines(&self) -> Vec<JobLine> {
         let mut drops: HashMap<u64, OfDrop> = HashMap::new();
-        for kept in self.shown() {
+        for kept in self.jobs.values() {
             let Some(drop) = kept.job.drop_id else {
                 continue;
             };
@@ -626,7 +695,7 @@ impl Jobs {
             drop.can_ask += usize::from(can_ask);
         }
         let mut lines = Vec::new();
-        for kept in self.shown() {
+        for kept in self.jobs.values() {
             let Some(id) = kept.job.drop_id else {
                 lines.push(JobLine::Job(kept.row(false)));
                 continue;
@@ -667,7 +736,7 @@ impl Jobs {
     }
 
     fn build_summary(&self) -> Option<Summary> {
-        let of = |tone| self.shown().filter(move |kept| kept.tone() == tone);
+        let of = |tone| self.jobs.values().filter(move |kept| kept.tone() == tone);
         let asking = self.waiting.len() + of(Tone::Question).count();
         if let Some(question) = self.question() {
             return Some(Summary {
@@ -683,7 +752,7 @@ impl Jobs {
         let moves = |kept: &&Kept| kept.job.state != JobState::Queued;
         let kept = of(Tone::Question)
             .next()
-            .or_else(|| of(Tone::Failed).last())
+            .or_else(|| of(Tone::Failed).next_back())
             .or_else(|| of(Tone::Running).find(moves))
             .or_else(|| of(Tone::Running).next())
             .or_else(|| of(Tone::Done).max_by_key(|kept| (kept.ended_ms, kept.job.id)))?;

@@ -5,8 +5,9 @@ mod common;
 use JobAction::{Cancel, Clear, KeepBoth, Replace, Retry, ShowInFinder, Skip, Undo};
 use common::office::*;
 use notedown_app_core::library::{Ask, Job, JobKind, JobState, UploadAsk};
+use notedown_app_model::actions::FolderAt;
 use notedown_app_model::drag::{NO_FOLDER, NOT_WRITABLE};
-use notedown_app_model::file_command::{FileCommand, Sent};
+use notedown_app_model::file_command::{CHANGED, FileCommand, Sent};
 use notedown_app_model::jobs::{
     AskChoice, CLEAR_AFTER_MS, DOWNLOAD_CLEAR_AFTER_MS, JobAction, JobLine, Tone,
 };
@@ -214,9 +215,11 @@ fn a_press_that_fails_says_why_and_can_be_cleared() {
             panic!()
         };
         o.act(|w| w.pressed(ask, Err("This upload is not there anymore.".to_owned())));
-        assert_eq!(o.work.notice(), Some("This upload is not there anymore."));
+        // The row says it, and nothing else does.
+        assert_eq!(o.work.notice(), None);
         let row = o.row(1).unwrap();
         assert_eq!((row.tone, row.actions), (Tone::Failed, vec![Clear]));
+        assert_eq!(row.text, "This upload is not there anymore.");
         // The core knows better.
         o.hear(upload(1, JobState::Running));
         assert_eq!(o.row(1).unwrap().actions, [Cancel]);
@@ -417,7 +420,11 @@ fn the_answer_for_all_ends_with_the_drop() {
 
 fn send(o: &mut Office, over: Option<&str>) -> Vec<String> {
     let paths = vec!["/tmp/a.pdf".into(), "/tmp/b".into()];
-    o.act(|w| w.add_files(paths, over))
+    let over = over.map(|path| FolderAt {
+        path: path.to_owned(),
+        generation: o.generation,
+    });
+    o.act(|w| w.add_files(paths, over.as_ref()))
 }
 
 /// The core answers the upload that was asked for last.
@@ -450,7 +457,10 @@ fn l58_a_drop_goes_to_the_folder_below_it() {
     assert_eq!(send(&mut o, Some("INBOX/a")), ["upload 2 paths to INBOX/a"]);
     assert_eq!(sent(&mut o, Ok(Sent { drop: 5, ask: None })), NONE);
     assert_eq!(o.work.jobs.question(), None);
-    assert_eq!(o.act(|w| w.add_files(Vec::new(), Some("INBOX"))), NONE);
+    assert_eq!(
+        o.act(|w| w.add_files(Vec::new(), Some(&into("INBOX")))),
+        NONE
+    );
 }
 
 #[test]
@@ -543,15 +553,7 @@ fn a_change_goes_to_the_core_once() {
     // A key that is held down.
     assert_eq!(o.act(|w| w.delete(&a)), NONE);
     assert_eq!(
-        o.act(|w| w.rename(&a, "b.pdf")),
-        ["rename INBOX/a.pdf to b.pdf"]
-    );
-    assert_eq!(
-        o.act(|w| w.move_to(&a, "EXPORT")),
-        ["move INBOX/a.pdf to EXPORT"]
-    );
-    assert_eq!(
-        o.act(|w| w.new_folder("INBOX", "x")),
+        o.act(|w| w.new_folder(&into("INBOX"), "x")),
         ["new folder x in INBOX"]
     );
     o.ends(failed(change(1, JobState::Failed), "no"), None);
@@ -597,7 +599,7 @@ fn l66_a_delete_can_be_undone_while_its_row_stays() {
     o.hear(done(1, None));
     o.after(CLEAR_AFTER_MS);
     o.answer(done(1, None), Some(key));
-    assert!(o.ids().is_empty());
+    assert!(o.ids().is_empty(), "the answer always comes at once");
     // A delete that did not end well has nothing in the bin.
     let mut o = Office::new();
     o.act(|w| w.delete(&item("INBOX/a.pdf")));
@@ -752,14 +754,14 @@ fn nothing_of_another_account_stays() {
     };
     is_clean(&mut o);
     // What still comes of it: events and answers.
-    o.hear(upload(3, JobState::Cancelled));
-    o.hear(upload(2, JobState::Failed));
+    o.hear_of(1, upload(3, JobState::Cancelled));
+    o.hear_of(1, upload(2, JobState::Failed));
     for call in calls {
-        let why = Err("INBOX/a.pdf".to_owned());
+        let why = "INBOX/a.pdf".to_owned();
         match call {
             FileCommand::Upload(ask) => o.act(|w| w.uploaded(ask, Err("a.pdf".to_owned()))),
-            FileCommand::Download(ask) => o.act(|w| w.downloaded(ask, why)),
-            FileCommand::Answer(ask, _) => o.act(|w| w.pressed(ask, why)),
+            FileCommand::Download(ask) => o.act(|w| w.downloaded(ask, Err(why))),
+            FileCommand::Answer(ask, _) => o.act(|w| w.pressed(ask, Err(why))),
             _ => panic!(),
         };
     }
@@ -769,40 +771,33 @@ fn nothing_of_another_account_stays() {
     assert_eq!(o.ids(), [5]);
 }
 
-/// A change waits for the Supernote on a thread of its own. It hears of the new account within a
-/// quarter of a second, and its events come after that.
+/// A change waits for the Supernote on a thread of its own, and hears of the new account later. Each
+/// event says which binding it is of, so nothing has to wait until that is clear.
 #[test]
 fn a_change_of_another_account_shows_no_name() {
-    let start = || {
-        let mut o = Office::new();
-        o.act(|w| w.delete(&item("INBOX/a.pdf")));
-        o.relist(true);
-        // Its first event comes only now.
-        o.hear(change(1, JobState::Running));
-        assert!(o.ids().is_empty());
-        assert!(o.work.jobs.line().is_none());
-        o
+    let mut o = Office::new();
+    o.act(|w| w.delete(&item("INBOX/a.pdf")));
+    o.relist(true);
+    // Its first event comes only now.
+    o.hear_of(1, change(1, JobState::Running));
+    assert!(o.ids().is_empty() && o.work.jobs.line().is_none());
+    // One of the new account shows at once.
+    let mine = FolderAt {
+        path: "INBOX".to_owned(),
+        generation: 2,
     };
-    let mut o = start();
-    o.ends(change(1, JobState::Cancelled), None);
-    assert!(o.ids().is_empty());
-    // One of the new account starts meanwhile. It shows as soon as it is clear whose it is.
-    let mut o = start();
-    o.act(|w| w.delete(&item("INBOX/b.pdf")));
-    o.hear(change(2, JobState::Running));
-    o.ends(change(1, JobState::Cancelled), None);
+    assert_eq!(
+        o.act(|w| w.new_folder(&mine, "mine")),
+        ["new folder mine in INBOX"]
+    );
+    o.hear(change(2, JobState::Waiting));
     assert_eq!(o.ids(), [2]);
-    o.ends(done(2, None), None);
+    o.hear_of(1, change(1, JobState::Cancelled));
+    o.answer(change(1, JobState::Cancelled), None);
     assert_eq!(o.ids(), [2]);
-    // Or when it ends first.
-    let mut o = start();
-    o.act(|w| w.delete(&item("INBOX/b.pdf")));
-    let old = o.held.remove(0);
-    o.ends(done(2, None), None);
-    assert_eq!(o.ids(), [2]);
-    o.held.push(old);
-    o.ends(change(1, JobState::Cancelled), None);
-    assert_eq!(o.ids(), [2]);
+    // Nor does an item of the old one go to the new one.
+    assert_eq!(o.act(|w| w.delete(&item("INBOX/b.pdf"))), NONE);
+    assert_eq!(o.work.notice(), Some(CHANGED));
 }
 
 // Cost and privacy.

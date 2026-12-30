@@ -3,18 +3,19 @@
 use std::collections::BTreeMap;
 
 use notedown_app_core::library::{
-    Entry, EntryKind, Found, Key, LibraryError, LibraryState, StateView, name_matches,
+    Binding, Entry, EntryKind, Found, Key, LibraryError, LibraryState, StateView, name_matches,
 };
 use notedown_app_core::notes::{NoteSummary, NotesChanged};
 use notedown_app_core::search::ContentHit;
 use notedown_app_model::command::{Command, ListAsk};
-use notedown_app_model::library::{Library, Memory, News};
+use notedown_app_model::library::{Library, Memory, NameAt, Named, News};
 use notedown_app_model::listings::FolderRead;
+use notedown_app_model::names::End;
 use notedown_app_model::place::At;
 use notedown_app_model::rows::{Heights, RowId};
 use notedown_app_model::search::{NamesRead, TextRead};
 
-use super::{MINUTE, NOW, dir, file, folder_read, listed, note, notes_read_with, places};
+use super::{MINUTE, NOW, dir, file, listed, note, notes_read_with, places};
 
 pub const PAGE: usize = 100;
 
@@ -30,6 +31,8 @@ pub struct Window {
     /// What was asked, for the tests.
     pub log: Vec<String>,
     pub revision: u64,
+    /// The number of the binding that the core has now.
+    pub generation: u64,
     pub held: Vec<Command>,
     pub holding: bool,
     /// What the core has of each listing: its entries and the cursor of the next page.
@@ -57,6 +60,7 @@ impl Window {
             new: Vec::new(),
             log: Vec::new(),
             revision: 0,
+            generation: 0,
             held: Vec::new(),
             holding: false,
             loaded: BTreeMap::new(),
@@ -117,7 +121,24 @@ impl Window {
     /// What the core sends when it binds.
     pub fn bind(&mut self, leave: bool) {
         self.state(LibraryState::Ready);
-        self.act(|l| l.news(relist(leave)));
+        self.relist(leave);
+    }
+
+    pub fn relist(&mut self, leave: bool) {
+        self.generation += 1;
+        self.hears(self.generation, leave, ACCOUNT);
+    }
+
+    /// The core bound for another account.
+    pub fn leave_for(&mut self, account: &str) {
+        self.generation += 1;
+        self.hears(self.generation, true, account);
+    }
+
+    /// This binding of the core.
+    pub fn hears(&mut self, generation: u64, leave: bool, account: &str) {
+        let binding = binding(generation, account);
+        self.act(|l| l.news(News::Relist { leave, binding }));
     }
 
     pub fn state(&mut self, state: LibraryState) {
@@ -236,7 +257,7 @@ impl Window {
                 let next = (to < all.len()).then(|| to.to_string());
                 let entries = all[..to].to_vec();
                 events.push(self.event(&key, &entries, next.as_deref(), None));
-                let read = folder_read(&key.path, entries.clone(), next.as_deref(), self.revision);
+                let read = self.read(&key.path, &entries, next.as_deref(), None);
                 self.loaded.insert(key, (entries, next));
                 Ok(read)
             }
@@ -258,12 +279,67 @@ impl Window {
 
     fn event(&mut self, key: &Key, entries: &[Entry], next: Option<&str>, e: Option<&str>) -> News {
         self.revision += 1;
-        let mut listed = listed(&key.path, entries.to_vec(), next, self.revision);
-        listed.folder.error = e.map(str::to_owned);
         News::Folder {
             folders_only: key.folders_only,
-            read: FolderRead::new(listed, &places),
+            read: self.read(&key.path, entries, next, e),
         }
+    }
+
+    fn read(
+        &self,
+        path: &str,
+        entries: &[Entry],
+        next: Option<&str>,
+        e: Option<&str>,
+    ) -> FolderRead {
+        let mut listed = listed(path, entries.to_vec(), next, self.revision);
+        listed.folder.error = e.map(str::to_owned);
+        listed.folder.generation = self.generation;
+        FolderRead::new(listed, &places)
+    }
+
+    /// The core tells the folder anew, for the list and for the tree.
+    pub fn show_again(&mut self, path: &str) {
+        for folders_only in [false, true] {
+            let key = Key::new(path, folders_only);
+            let entries = self.folders[path].clone();
+            let entries = entries
+                .into_iter()
+                .filter(|e| !folders_only || e.kind == EntryKind::Folder);
+            let entries: Vec<_> = entries.collect();
+            self.revision += 100;
+            let event = self.event(&key, &entries, None, None);
+            self.act(|l| l.news(event));
+        }
+    }
+
+    // Names.
+
+    pub fn name_at(&mut self) -> Option<NameAt> {
+        self.library.name_field().map(|(at, _)| at)
+    }
+
+    pub fn types(&mut self, name: &str) {
+        let (_, field) = self.library.name_field().expect("a field");
+        name.clone_into(&mut field.text);
+    }
+
+    /// What is in the field.
+    pub fn typed(&mut self) -> Option<String> {
+        let (_, field) = self.library.name_field()?;
+        Some(field.text.clone())
+    }
+
+    /// The field ends so, and this is the name that goes to the jobs.
+    pub fn ends(&mut self, how: End) -> Option<Named> {
+        self.library.end_name(how);
+        self.named()
+    }
+
+    pub fn named(&mut self) -> Option<Named> {
+        let mut named = self.library.take_named();
+        assert!(named.len() < 2, "one at a time");
+        named.pop()
     }
 
     /// The core marked `key` and tells it.
@@ -323,9 +399,11 @@ impl Window {
     }
 }
 
-pub fn relist(leave: bool) -> News {
-    let account = Some(ACCOUNT.to_owned());
-    News::Relist { leave, account }
+pub fn binding(generation: u64, account: &str) -> Binding {
+    Binding {
+        generation,
+        account: Some(account.to_owned()),
+    }
 }
 
 pub fn said(command: &Command) -> String {

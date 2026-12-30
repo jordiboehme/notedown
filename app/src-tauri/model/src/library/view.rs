@@ -159,7 +159,7 @@ impl Library {
         };
         match (is_loaded, failed) {
             // The field of a new folder stands there.
-            (true, _) if self.place.is_naming() => None,
+            (true, _) if self.is_naming_folder() => None,
             (true, _) => say(empty),
             (false, false) => say(LOADING),
             (false, true) => None,

@@ -134,7 +134,7 @@ fn l7_a_new_binding_lists_again_in_one_step() {
     w.click("b.note");
     w.log.clear();
     // The same account at a new address: the note stays open.
-    w.act(|l| l.news(relist(false)));
+    w.relist(false);
     let shown = "shown list:INBOX tree:NOTE/Note";
     assert_eq!(w.log[0], shown);
     let mut asked = w.asked();
@@ -166,7 +166,7 @@ fn l7_another_account_leaves_nothing_of_the_old_one() {
             paths: vec!["INBOX/b.note".to_owned()],
         })
     });
-    w.act(|l| l.news(relist(true)));
+    w.relist(true);
     assert_eq!(w.note(), None);
     assert_eq!(w.library.place().at(), &folder("INBOX"));
     assert_eq!(w.library.rows().len(), 0);
@@ -196,11 +196,21 @@ fn l7_another_account_leaves_nothing_of_the_old_one() {
 fn l9_an_event_wins_over_the_first_answer() {
     let mut w = Window::new();
     w.state(LibraryState::LoggedOut);
-    w.act(|l| l.first_state(Some(StateView::of(LibraryState::Ready))));
+    w.act(|l| {
+        l.first_state(
+            Some(StateView::of(LibraryState::Ready)),
+            &binding(1, ACCOUNT),
+        )
+    });
     assert!(w.library.sidebar().tree.is_none());
     let mut w = Window::new();
-    w.act(|l| l.first_state(None));
-    w.act(|l| l.first_state(Some(StateView::of(LibraryState::Ready))));
+    w.act(|l| l.first_state(None, &binding(1, ACCOUNT)));
+    w.act(|l| {
+        l.first_state(
+            Some(StateView::of(LibraryState::Ready)),
+            &binding(1, ACCOUNT),
+        )
+    });
     assert!(w.library.sidebar().tree.is_some());
 }
 
@@ -298,10 +308,10 @@ fn l15_a_click_in_the_sidebar_keeps_the_note() {
     let mut w = Window::at("INBOX");
     w.click("b.note");
     w.act(|l| l.begin_rename());
-    assert!(w.library.place().renaming().is_some());
+    assert!(w.name_at().is_some());
     w.act(|l| l.show(folder("NOTE/Note/Work")));
     assert_eq!(w.note(), Some("INBOX/b.note"));
-    assert_eq!((w.picked(), w.library.place().renaming()), (None, None));
+    assert_eq!((w.name_at(), w.picked()), (None, None));
     // The folders above it open, itself does not.
     let tree = w.library.tree();
     assert_eq!(tree.opened().collect::<Vec<_>>(), ["NOTE/Note"]);
@@ -539,7 +549,7 @@ fn l33_events_change_the_shown_folder() {
         next: None,
         revision: 1_000,
     };
-    w.act(|l| l.news(News::of(event, None, &common::places)));
+    w.act(|l| l.news(News::of(event, &common::places)));
     assert_eq!(w.names(), ["n.pdf", "z.pdf"]);
     // The picked row is still the same file.
     assert_eq!(w.picked(), Some("z.pdf"));
@@ -935,7 +945,7 @@ fn the_bin_in_the_same_rows() {
     assert_eq!((w.picked(), w.note()), (Some("a"), None));
     // A page of the old account that comes too late.
     for leave in [true, false] {
-        w.act(|l| l.news(relist(leave)));
+        w.relist(leave);
         assert_eq!(w.library.rows().len(), 0);
         w.act(|l| l.bin_changed(binding, read.clone().into()));
         assert_eq!(w.library.rows().len(), 0);
@@ -1010,7 +1020,7 @@ fn l43_the_menus() {
     let menu = |w: &mut Window, name: &str| {
         let id = w.id(name);
         w.act(|l| l.right_click(&id));
-        enabled(&w.library.row_menu())
+        enabled(&w.library.row_menu().unwrap().items)
     };
     assert_eq!(
         menu(&mut w, "b.note"),
@@ -1037,7 +1047,7 @@ fn l43_the_menus() {
     w.show("INBOX");
     assert_eq!(enabled(&w.library.list_menu()), "New Folder, Add Files...");
     // The tree: a folder of the device takes files and is never changed.
-    let tree = |w: &Window, path: &str| enabled(&w.library.tree_menu(path));
+    let tree = |w: &Window, path: &str| enabled(&w.library.tree_menu(path).items);
     assert_eq!(tree(&w, "INBOX"), "New Folder, Add Files...");
     assert_eq!(
         tree(&w, "INBOX/a"),
@@ -1161,7 +1171,7 @@ fn the_text_of_a_card_is_not_of_another_account() {
     let mut w = Window::ready();
     w.click("Plan.note");
     assert!(w.library.rows_in_view(NOW, &Utc)[0].text.is_some());
-    w.act(|l| l.news(relist(true)));
+    w.relist(true);
     w.holding = true;
     w.click("Plan.note");
     let seen = w.library.rows_in_view(NOW, &Utc);
@@ -1202,7 +1212,7 @@ fn a_failure_of_another_account_is_not_told() {
     let Some(Command::SeenAll(ask)) = w.held.pop() else {
         panic!()
     };
-    w.act(|l| l.news(relist(true)));
+    w.relist(true);
     w.act(|l| l.seen_all(ask, Err(SEEN_NOT_SAVED.to_owned())));
     assert_eq!(w.library.notice(), None);
 }
@@ -1290,15 +1300,17 @@ fn a_large_account() {
 
 #[test]
 fn an_event_of_another_part_is_handed_on() {
-    let news = News::of(LibraryEvent::Recycle, None, &common::places);
+    let news = News::of(LibraryEvent::Recycle, &common::places);
     assert!(matches!(news, News::Other(LibraryEvent::Recycle)));
     assert!(matches!(
         News::of(
-            LibraryEvent::Relist { leave: true },
-            Some(ACCOUNT),
+            LibraryEvent::Relist {
+                leave: true,
+                binding: binding(3, ACCOUNT)
+            },
             &common::places
         ),
-        News::Relist { leave: true, account: Some(account) } if account == ACCOUNT
+        News::Relist { leave: true, binding: of } if of == binding(3, ACCOUNT)
     ));
     let read = FolderRead::new(
         listed("INBOX", vec![file("INBOX/a.pdf")], None, 1),
@@ -1539,7 +1551,7 @@ fn l7_a_folder_that_the_new_account_does_not_have() {
         w.folders.remove("INBOX/a");
         w.failure = LibraryError::Rest(RestError::NotFound);
         w.holding = true;
-        w.act(|l| l.news(relist(true)));
+        w.relist(true);
         assert_eq!(w.library.place().at(), &folder("INBOX/a"));
         if is_told {
             let mut gone = listed("INBOX/a", vec![], None, 900);
@@ -1561,7 +1573,7 @@ fn l7_a_folder_that_the_new_account_does_not_have() {
     // For the same account it says so.
     let mut w = Window::at("INBOX/a");
     w.folders.remove("INBOX/a");
-    w.act(|l| l.news(relist(false)));
+    w.relist(false);
     assert_eq!(w.library.place().at(), &folder("INBOX/a"));
     assert!(w.library.list().error.is_some());
 }
@@ -1570,7 +1582,7 @@ fn l7_a_folder_that_the_new_account_does_not_have() {
 #[test]
 fn l7_a_folder_that_the_new_account_has_is_like_all_others() {
     let mut w = Window::at("INBOX/a");
-    w.act(|l| l.news(relist(true)));
+    w.relist(true);
     assert_eq!(w.names(), ["x.note"]);
     let mut gone = listed("INBOX/a", vec![], None, 900);
     gone.folder.complete = false;
@@ -1594,13 +1606,13 @@ fn l7_the_new_account_leaves_only_the_folder_that_is_not_there() {
         "INBOX/a",
         (0..150).map(|i| file(&format!("INBOX/a/{i}"))).collect(),
     );
-    w.act(|l| l.news(relist(true)));
+    w.relist(true);
     assert_eq!(w.library.place().at(), &folder("INBOX/a"));
     assert_eq!(w.library.rows().len(), 100);
 
     w.failure = LibraryError::Rest(RestError::NotFound);
     w.holding = true;
-    w.act(|l| l.news(relist(true)));
+    w.relist(true);
     w.show("INBOX/not here");
     w.release();
     assert_eq!(w.library.place().at(), &folder("INBOX/not here"));
@@ -1693,17 +1705,13 @@ fn what_is_remembered_of_another_account_is_dropped() {
     }
     // The account changes while the window is open.
     let mut w = Window::at("INBOX/a");
-    w.act(|l| l.news(relist(false)));
+    w.relist(false);
     assert_eq!(w.library.memory().account.as_deref(), Some(ACCOUNT));
     w.act(|l| l.toggle("INBOX/a"));
     assert_eq!(w.library.memory().open, ["INBOX", "INBOX/a"]);
     // Until the new account answers, nothing of the old one is saved under its name.
     w.holding = true;
-    let leave = News::Relist {
-        leave: true,
-        account: Some("you".to_owned()),
-    };
-    w.act(|l| l.news(leave));
+    w.leave_for("you");
     let you = Memory {
         account: Some("you".to_owned()),
         open: vec!["INBOX".to_owned()],
@@ -1714,7 +1722,7 @@ fn what_is_remembered_of_another_account_is_dropped() {
     assert_eq!(w.library.memory().at, folder("INBOX/a"));
     // All notes says nothing about an account.
     w.act(|l| l.show(At::All));
-    w.act(|l| l.news(relist(true)));
+    w.relist(true);
     assert_eq!(w.library.memory().at, At::All);
 }
 

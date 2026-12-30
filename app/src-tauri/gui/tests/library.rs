@@ -24,7 +24,7 @@ use notedown_app_core::library::{Entry, LibraryState};
 use notedown_app_core::status::Status;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::command::Command;
-use notedown_app_model::library::{Memory, News};
+use notedown_app_model::library::Memory;
 use notedown_app_model::panel::{Known, NewNotes, PanelView, view};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::Form;
@@ -305,12 +305,7 @@ impl App {
 
     /// The core bound the library for somebody else.
     fn leave_account(&mut self) {
-        let state = &mut *self.state.borrow_mut();
-        let relist = News::Relist {
-            leave: true,
-            account: Some("somebody else".to_owned()),
-        };
-        state.model.act(|library| library.news(relist));
+        self.state.borrow_mut().model.leave_for("somebody else");
     }
 
     /// Where a text is painted.

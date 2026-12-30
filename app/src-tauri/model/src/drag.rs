@@ -37,6 +37,16 @@ pub struct Over<'a> {
     pub is_closed: bool,
 }
 
+/// The main button in this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Down,
+    /// It was let go in this frame.
+    Released,
+    /// It is up since before.
+    Up,
+}
+
 /// What the button did when it was let go.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Released {
@@ -134,9 +144,9 @@ enum State {
 
 /// A row that is dragged onto a folder.
 ///
-/// The window says [`Drag::press`] for each press in the list, [`Drag::moved`] in each frame while the
-/// button is down and [`Drag::release`] in the frame where it is let go. It says [`Drag::stop`] on
-/// Escape, when it loses the focus, when macOS takes the pointer and when the account changes.
+/// The window says [`Drag::press`] for each press in the list, and then once in each frame
+/// [`Drag::frame`]. It says [`Drag::stop`] on Escape, when it loses the focus and when macOS takes the
+/// pointer.
 #[derive(Clone, Default)]
 pub struct Drag {
     state: State,
@@ -163,13 +173,28 @@ impl Drag {
         };
     }
 
-    /// Where the pointer is. When it comes back into the window without its button, the row was let
-    /// go outside.
-    pub fn moved(&mut self, at: Point, over: Over<'_>, is_down: bool, now_ms: u64) {
-        if !is_down {
-            self.stop();
-            return;
+    /// Where the pointer is in this frame, what is below it now, and the button. Gives what the button
+    /// did in the frame in which it is let go. When it is up without that, the row was let go outside of
+    /// the window.
+    pub fn frame(
+        &mut self,
+        at: Point,
+        over: Over<'_>,
+        button: Button,
+        now_ms: u64,
+    ) -> Option<Released> {
+        match button {
+            Button::Down => self.moved(at, over, now_ms),
+            Button::Released => {
+                self.moved(at, over, now_ms);
+                return Some(self.release());
+            }
+            Button::Up => self.stop(),
         }
+        None
+    }
+
+    fn moved(&mut self, at: Point, over: Over<'_>, now_ms: u64) {
         let item = match std::mem::take(&mut self.state) {
             State::Pressed { item, from } => {
                 let way = (at.x - from.x).hypot(at.y - from.y);
@@ -225,7 +250,7 @@ impl Drag {
         }
     }
 
-    pub fn release(&mut self) -> Released {
+    fn release(&mut self) -> Released {
         self.hover = Hover::default();
         match std::mem::take(&mut self.state) {
             State::Idle | State::Pressed { .. } => Released::Click,

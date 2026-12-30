@@ -1,14 +1,17 @@
 //! The jobs and the bin together with an open window.
 
 use notedown_app_core::library::{Job, LibraryError, RecycleItem, RecyclePage};
-use notedown_app_model::bin::BinPage;
+use notedown_app_model::bin::{BinPage, Question};
 use notedown_app_model::file_command::{BinAsk, FileCommand};
+use notedown_app_model::jobs::AskChoice;
+use notedown_app_model::library::Library;
+use notedown_app_model::names::End;
 use notedown_app_model::place::At;
 use notedown_app_model::work::{Heard, Work};
 
 use super::office::{Office, said};
 use super::places;
-use super::window::{ACCOUNT, Window, relist};
+use super::window::{ACCOUNT, Window};
 
 pub struct Both {
     pub o: Office,
@@ -68,16 +71,45 @@ impl Both {
     }
 
     pub fn hear(&mut self, job: Job) {
-        let now = self.o.now;
-        self.act(|w| w.heard(Heard::Job(job), now));
+        let asked = self.o.hear(job);
+        self.log.extend(asked);
+        self.tell();
     }
 
     /// The library binds again, for the window and for the app.
     pub fn relist(&mut self, leave: bool) {
-        self.w.act(|l| l.news(relist(leave)));
+        self.binds(leave, ACCOUNT);
+    }
+
+    pub fn binds(&mut self, leave: bool, account: &str) {
+        let generation = self.o.generation.max(self.w.generation) + 1;
+        self.w.generation = generation;
+        self.w.hears(generation, leave, account);
         self.tell();
-        let (now, account) = (self.o.now, Some(ACCOUNT.to_owned()));
-        self.act(|w| w.heard(Heard::Relist { leave, account }, now));
+        self.o.generation = generation;
+        let asked = self.o.binds(generation, leave, account);
+        self.log.extend(asked);
+        self.tell();
+    }
+
+    /// Types this name for a new folder in the shown one.
+    pub fn makes(&mut self, name: &str) {
+        self.w.act(Library::begin_new_folder);
+        self.w.types(name);
+        self.w.library.end_name(End::Return);
+        self.tell();
+    }
+
+    /// The question before Empty.
+    pub fn question(&self) -> Option<Question> {
+        self.o.work.bin.question().cloned()
+    }
+
+    /// Empty, and this answer to its question.
+    pub fn empties(&mut self, choice: AskChoice) {
+        self.o.work.ask_empty();
+        let question = self.question().expect("a question");
+        self.act(|w| w.answer_empty(&question, choice));
     }
 
     /// The change that waits longest ends: its event, and then its answer.

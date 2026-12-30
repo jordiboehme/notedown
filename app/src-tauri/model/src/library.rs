@@ -36,6 +36,7 @@ mod naming;
 mod news;
 mod view;
 
+use naming::Naming;
 pub use naming::{NameAt, Named};
 pub use news::News;
 pub use view::{Instead, ListView, Sidebar, SidebarRow};
@@ -94,6 +95,9 @@ fn text_of(lines: &FirstLines, lists: &NotesLists, path: &str) -> Option<Option<
 #[derive(Clone, Debug)]
 pub struct Library {
     account: Option<String>,
+    /// The number of the binding of the core, and the first one of this account.
+    generation: u64,
+    since: u64,
     binding: Binding,
     state: Option<StateView>,
     listings: Listings,
@@ -105,6 +109,13 @@ pub struct Library {
     bin_again: bool,
     /// The path of a folder that was made here and has no row yet.
     made: Option<String>,
+    /// The row that was picked when the name of the last new folder was typed. The folder is picked
+    /// only while that is still so. The outer `None` after the user went on.
+    made_beside: Option<Option<RowId>>,
+    /// The name that is typed.
+    naming: Option<Naming>,
+    /// Names that were typed, until `Work::tell` takes them.
+    named: Vec<Named>,
     /// The shown list. While a search is on it waits behind the results, as it was.
     rows: Rows,
     search: Search,
@@ -140,6 +151,8 @@ impl Library {
         };
         let mut library = Self {
             account: account.map(str::to_owned),
+            generation: 0,
+            since: 0,
             binding: Binding(Run::next()),
             state: None,
             listings: Listings::default(),
@@ -149,6 +162,9 @@ impl Library {
             bin: BinNow::default(),
             bin_again: false,
             made: None,
+            made_beside: None,
+            naming: None,
+            named: Vec::new(),
             rows: Rows::default(),
             search: Search::default(),
             found: Rows::default(),
@@ -326,6 +342,10 @@ impl Library {
         self.account.as_deref()
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(crate) fn shows_bin(&self) -> bool {
         *self.place.at() == At::Bin && self.is_ready()
     }
@@ -499,6 +519,7 @@ impl Library {
     /// A click in the sidebar. It ends a search. The note stays open, but the bin needs the whole
     /// width.
     pub fn show(&mut self, at: At) -> Vec<Command> {
+        self.leave_name();
         let ended = self.leave_search();
         self.place.show(at);
         self.opened_place();
@@ -517,6 +538,7 @@ impl Library {
         self.lists.enter(*self.place.at() == At::New);
         self.loads_all = false;
         self.made = None;
+        self.made_beside = None;
         self.rest = None;
         self.rows.open();
         self.dirty = ALL;
@@ -524,6 +546,7 @@ impl Library {
 
     /// Opens or closes a folder of the tree.
     pub fn toggle(&mut self, path: &str) -> Vec<Command> {
+        self.leave_name_below(path);
         self.tree.toggle(path);
         self.dirty.tree = true;
         self.settle(None)
@@ -531,6 +554,7 @@ impl Library {
 
     /// A click on a folder of the path. In the folder of the open note its row is picked.
     pub fn open_part(&mut self, path: &str) -> Vec<Command> {
+        self.leave_name();
         let ended = self.leave_search();
         self.place.show(At::Folder(path.to_owned()));
         self.opened_place();
@@ -547,6 +571,7 @@ impl Library {
         let Some(folder) = parent_of(path) else {
             return Vec::new();
         };
+        self.leave_name();
         let ended = self.leave_search();
         self.place.show(At::Folder(folder.to_owned()));
         self.opened_place();
@@ -570,6 +595,7 @@ impl Library {
         if path.is_empty() {
             return Vec::new();
         }
+        self.leave_name();
         let ended = self.leave_search();
         let is_here = self.shows_rows() && self.rows.index_of_path(&path).is_some();
         let stays = is_here && *self.place.at() != At::Bin;
@@ -578,7 +604,6 @@ impl Library {
             self.opened_place();
         }
         self.rest = None;
-        self.place.end_name();
         self.place.pick(&path);
         self.rows.pick(None, false);
         self.start_note(&path, None);
@@ -672,6 +697,9 @@ impl Library {
     }
 
     fn pick_row(&mut self, row: usize) {
+        if !self.is_named_in(row) {
+            self.leave_name();
+        }
         self.rest = None;
         self.made = None;
         self.rows_mut().pick(Some(row), true);
@@ -679,8 +707,13 @@ impl Library {
         if self.search.is_on() {
             return;
         }
+        self.place_picks(row);
+    }
+
+    fn place_picks(&mut self, row: usize) {
+        let id = self.rows.entry(row).map(|entry| entry.id);
         if let Some(path) = self.rows.path(row) {
-            self.place.pick(path);
+            self.place.pick_row(path, id);
         }
     }
 
@@ -725,6 +758,7 @@ impl Library {
 
     /// The field gets empty, and the list is back with its picked row and its place.
     pub fn end_search(&mut self) -> Vec<Command> {
+        self.leave_name();
         let ended = self.leave_search();
         self.settle_after(ended)
     }
@@ -734,6 +768,7 @@ impl Library {
         &mut self,
         ask: impl FnOnce(&mut Search, &Shown<'_>) -> Vec<Command>,
     ) -> Vec<Command> {
+        self.leave_name();
         let was_on = self.search.is_on();
         let commands = ask(&mut self.search, &Shown::new(&self.place, &self.lists));
         match (was_on, self.search.is_on()) {
@@ -741,7 +776,6 @@ impl Library {
                 self.found = self.rows.beside();
                 self.rest = None;
                 self.made = None;
-                self.place.end_name();
             }
             (true, false) => self.list_is_back(),
             _ => {}
@@ -762,7 +796,6 @@ impl Library {
 
     fn list_is_back(&mut self) {
         self.rest = None;
-        self.place.end_name();
         self.found = Rows::default();
         self.rows.come_back();
         // The bin takes the whole width, so the open note has New beside it.
@@ -1073,19 +1106,26 @@ impl Library {
     }
 
     /// The picked row and the picked path are the same thing. The row wins, because it follows a
-    /// rename. A path without a row waits until the list is complete.
+    /// rename. One without a row waits until the list is complete.
     fn find_picked(&mut self) {
         if let Some(row) = self.rows.picked() {
-            let path = self.rows.path(row).map(str::to_owned);
-            self.place.picked_is_at(path.as_deref());
+            self.place_picks(row);
             return;
         }
         let Some(path) = self.place.picked() else {
             return;
         };
-        match self.rows.index_of_path(path) {
-            Some(row) => self.rows.pick(Some(row), true),
-            None if self.is_complete() => self.place.picked_is_at(None),
+        // Another file can have the path by now.
+        let row = match self.place.picked_id() {
+            Some(id) => self.rows.index_of(&RowId::Entry(id)),
+            None => self.rows.index_of_path(path),
+        };
+        match row {
+            Some(row) => {
+                self.rows.pick(Some(row), true);
+                self.place_picks(row);
+            }
+            None if self.is_complete() => self.place.unpick(),
             None => {}
         }
     }

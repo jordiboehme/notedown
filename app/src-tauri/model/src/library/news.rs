@@ -1,6 +1,8 @@
 //! What the core says: its events and its answers.
 
-use notedown_app_core::library::{Key, LibraryError, LibraryEvent, Listed, StateView};
+use notedown_app_core::library::{
+    self as core, Key, LibraryError, LibraryEvent, Listed, StateView,
+};
 use notedown_app_core::notes::NotesChanged;
 
 use super::{ALL, Library};
@@ -27,22 +29,17 @@ pub enum News {
     Relist {
         /// The account changed.
         leave: bool,
-        /// Whose library it is now, as for `Library::new`.
-        account: Option<String>,
+        binding: core::Binding,
     },
     /// The jobs, the drops and the news of the bin are not for this model.
     Other(LibraryEvent),
 }
 
 impl News {
-    /// `account` is the one of the config now, as for `Library::new`.
-    pub fn of(event: LibraryEvent, account: Option<&str>, order: NameOrder<'_>) -> Self {
+    pub fn of(event: LibraryEvent, order: NameOrder<'_>) -> Self {
         match event {
             LibraryEvent::State(state) => Self::State(state),
-            LibraryEvent::Relist { leave, .. } => Self::Relist {
-                leave,
-                account: account.map(str::to_owned),
-            },
+            LibraryEvent::Relist { leave, binding } => Self::Relist { leave, binding },
             LibraryEvent::Folder {
                 folder,
                 folders_only,
@@ -65,9 +62,17 @@ impl News {
 }
 
 impl Library {
-    /// The state that was asked for once after the events were subscribed. An event that came before
-    /// it is newer.
-    pub fn first_state(&mut self, state: Option<StateView>) -> Vec<Command> {
+    /// The state and the binding that were asked for once after the events were subscribed. An event
+    /// that came before them is newer. A binding of another account than the one of the window is
+    /// about to end or was just made, and its [`News::Relist`] is on its way.
+    pub fn first_state(
+        &mut self,
+        state: Option<StateView>,
+        binding: &core::Binding,
+    ) -> Vec<Command> {
+        if binding.account == self.account {
+            self.generation = self.generation.max(binding.generation);
+        }
         match state {
             Some(state) if self.state.is_none() => self.news(News::State(state)),
             _ => Vec::new(),
@@ -100,16 +105,22 @@ impl Library {
                 }
                 self.settle(None)
             }
-            News::Relist { leave, account } => self.relist(leave, account),
+            News::Relist { leave, binding } => self.relist(leave, binding),
             News::Other(_) => Vec::new(),
         }
     }
 
-    fn relist(&mut self, leave: bool, account: Option<String>) -> Vec<Command> {
+    fn relist(&mut self, leave: bool, binding: core::Binding) -> Vec<Command> {
+        if binding.generation < self.generation {
+            return Vec::new();
+        }
+        // After a binding that failed the core does not know that the account is another one.
+        let leave = leave || binding.account != self.account;
+        self.generation = binding.generation;
         self.listings.relist();
         self.tree.relist();
         self.binding = Binding(Run::next());
-        self.account = account;
+        self.account = binding.account;
         self.bin = BinNow::default();
         let mut ended = Vec::new();
         if leave {
@@ -118,6 +129,8 @@ impl Library {
             // Names can be in it.
             self.notice = None;
             self.made = None;
+            self.since = self.generation;
+            self.forget_names();
             self.lists.forget();
             self.lines.forget();
             self.end_note();
@@ -125,6 +138,7 @@ impl Library {
             self.tree.leave_account();
             self.rest = None;
         } else {
+            self.keep_names();
             self.lines.all_changed();
         }
         self.dirty = ALL;
@@ -238,6 +252,7 @@ impl Library {
     pub fn follow(&mut self, change: &Change) -> Vec<Command> {
         let (at, was_open) = (self.place.at().clone(), self.place.note().is_some());
         self.place.follow(change);
+        self.names_follow(change);
         let read = self.lists.follow(change);
         self.tree.follow(&change.from, change.to.as_deref());
         if was_open && self.place.note().is_none() {

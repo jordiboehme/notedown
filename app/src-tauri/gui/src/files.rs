@@ -11,43 +11,50 @@
 //! call panics or the system gives no thread.
 
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use egui::{Context, ViewportId};
 use notedown_app_core::app::AppCore;
 use notedown_app_core::library::{
-    Choice, Entry, Job, JobState, LibraryError, LibraryEvent, RecyclePage, UploadAsk,
+    Binding, Choice, Job, LibraryError, RecyclePage, UploadAsk, Which,
 };
 use notedown_app_core::name_order::places;
-use notedown_app_core::token::token_key;
-use notedown_app_model::actions::Item;
-use notedown_app_model::bin::{BinPage, found_in_bin};
+use notedown_app_model::bin::BinPage;
 use notedown_app_model::file_command::{
-    BinAsk, ChangeAsk, Doing, DownloadAsk, Ended, FileCommand, Files, PressAsk, RevealAsk, SendAsk,
-    Sent,
+    BinAsk, ChangeAsk, Doing, DownloadAsk, Ended, FileCommand, Files, LookAsk, PressAsk, RevealAsk,
+    SendAsk, Sent,
 };
 use notedown_app_model::work::{Heard, Work};
 
 use crate::fonts;
 use crate::worker::{Events, attempt, quiet_panics, spawn};
 
+/// Looks for something in the bin that was just deleted, and gives its key when that is sure. It can
+/// block.
+pub type FindInBin = Box<dyn FnOnce() -> Option<String> + Send>;
+
 /// What the jobs and the bin need of the core. None of it is called on the thread that draws.
+///
+/// `of` is the binding of the library that the window showed: nothing is done in another one.
 pub trait FileCore: Send + Sync + 'static {
-    /// The key of the account now, as `token_key` makes it.
-    fn account(&self) -> Option<String>;
-    fn entry_at(&self, path: &str) -> Result<Entry, String>;
-    fn new_folder(&self, parent: &str, name: &str) -> Job;
-    fn rename(&self, id: u64, name: &str) -> Job;
-    fn move_to(&self, id: u64, folder: &str) -> Job;
-    fn delete(&self, id: u64) -> Job;
-    fn restore(&self, key: &str, to: Option<&str>) -> Job;
-    fn empty_bin(&self) -> Job;
-    fn recycle(&self, cursor: Option<&str>) -> Result<RecyclePage, LibraryError>;
-    fn download(&self, id: u64) -> Result<(), String>;
-    fn add_files(&self, paths: Vec<PathBuf>) -> Option<u64>;
+    /// The binding now.
+    fn binding(&self) -> Binding;
+    fn new_folder(&self, of: u64, parent: &str, name: &str) -> Job;
+    fn rename(&self, of: u64, which: &Which, name: &str) -> Job;
+    fn move_to(&self, of: u64, which: &Which, folder: &str) -> Job;
+    fn delete(&self, of: u64, which: &Which) -> (Job, Option<FindInBin>);
+    fn restore(&self, of: u64, key: &str, to: Option<&str>) -> Job;
+    fn empty_bin(&self, of: u64) -> Job;
+    fn recycle(&self, of: u64, cursor: Option<&str>) -> Result<RecyclePage, LibraryError>;
+    /// Gives the number of the job.
+    fn download(&self, of: u64, which: &Which) -> Result<u64, String>;
+    /// Gives the number of the drop.
+    fn add_files(&self, of: u64, paths: Vec<PathBuf>) -> Result<u64, String>;
     fn upload(
         &self,
+        of: u64,
         drop: u64,
         folder: &str,
         many: bool,
@@ -62,68 +69,63 @@ pub trait FileCore: Send + Sync + 'static {
 }
 
 impl FileCore for AppCore {
-    fn account(&self) -> Option<String> {
-        token_key(&self.config.current())
+    fn binding(&self) -> Binding {
+        self.library.binding()
     }
 
-    fn entry_at(&self, path: &str) -> Result<Entry, String> {
-        AppCore::entry_at(self, path)
+    fn new_folder(&self, of: u64, parent: &str, name: &str) -> Job {
+        self.library.within(of).new_folder(parent, name)
     }
 
-    fn new_folder(&self, parent: &str, name: &str) -> Job {
-        self.library.new_folder(parent, name)
+    fn rename(&self, of: u64, which: &Which, name: &str) -> Job {
+        self.library.within(of).rename(which, name)
     }
 
-    fn rename(&self, id: u64, name: &str) -> Job {
-        self.library.rename(id, name)
+    fn move_to(&self, of: u64, which: &Which, folder: &str) -> Job {
+        self.library.within(of).move_to(which, folder)
     }
 
-    fn move_to(&self, id: u64, folder: &str) -> Job {
-        self.library.move_to(id, folder)
+    fn delete(&self, of: u64, which: &Which) -> (Job, Option<FindInBin>) {
+        let (job, look) = self.library.within(of).delete(which);
+        (
+            job,
+            look.map(|look| Box::new(move || look.key()) as FindInBin),
+        )
     }
 
-    fn delete(&self, id: u64) -> Job {
-        self.library.delete(id)
+    fn restore(&self, of: u64, key: &str, to: Option<&str>) -> Job {
+        self.library.within(of).restore(key, to)
     }
 
-    fn restore(&self, key: &str, to: Option<&str>) -> Job {
-        self.library.restore(key, to)
+    fn empty_bin(&self, of: u64) -> Job {
+        self.library.within(of).empty_bin()
     }
 
-    fn empty_bin(&self) -> Job {
-        self.library.empty_bin()
+    fn recycle(&self, of: u64, cursor: Option<&str>) -> Result<RecyclePage, LibraryError> {
+        self.library.within(of).recycle(cursor)
     }
 
-    fn recycle(&self, cursor: Option<&str>) -> Result<RecyclePage, LibraryError> {
-        self.library.recycle(cursor)
+    fn download(&self, of: u64, which: &Which) -> Result<u64, String> {
+        self.library.within(of).download(which).map(|job| job.id)
     }
 
-    fn download(&self, id: u64) -> Result<(), String> {
-        self.library.download(id).map(|_| ())
-    }
-
-    fn add_files(&self, paths: Vec<PathBuf>) -> Option<u64> {
-        self.library.add_files(paths)
+    fn add_files(&self, of: u64, paths: Vec<PathBuf>) -> Result<u64, String> {
+        self.library.within(of).add_files(paths)
     }
 
     fn upload(
         &self,
+        of: u64,
         drop: u64,
         folder: &str,
         many: bool,
         packages: Option<bool>,
     ) -> Result<Option<UploadAsk>, String> {
-        self.library.upload(drop, folder, many, packages)
+        self.library.within(of).upload(drop, folder, many, packages)
     }
 
     fn reveal(&self, path: &str) -> Result<(), String> {
-        let mut command = self.library.reveal_command(path)?;
-        let status = command.status().map_err(|why| why.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("The Finder did not open.".to_owned())
-        }
+        run(self.library.reveal_command(path)?)
     }
 
     fn answer(&self, job: u64, choice: Choice) -> Result<(), String> {
@@ -143,6 +145,15 @@ impl FileCore for AppCore {
     }
 }
 
+fn run(mut command: Command) -> Result<(), String> {
+    let status = command.status().map_err(|why| why.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("The Finder did not open.".to_owned())
+    }
+}
+
 /// Something for [`Work`]: an event of the core or the answer to a command.
 #[must_use = "a command waits for it"]
 pub struct FileAnswer(Finding);
@@ -150,7 +161,8 @@ pub struct FileAnswer(Finding);
 enum Finding {
     Heard(Heard),
     Changed(ChangeAsk, Result<Ended, String>),
-    Downloaded(DownloadAsk, Result<(), String>),
+    Looked(LookAsk, Option<String>),
+    Downloaded(DownloadAsk, Result<u64, String>),
     Uploaded(SendAsk, Result<Sent, String>),
     Pressed(PressAsk, Result<(), String>),
     Revealed(RevealAsk, Result<(), String>),
@@ -170,6 +182,7 @@ impl FileAnswer {
         match self.0 {
             Finding::Heard(heard) => work.heard(heard, now_ms),
             Finding::Changed(ask, answer) => work.changed(ask, answer, now_ms),
+            Finding::Looked(ask, key) => work.looked(ask, key, now_ms),
             Finding::Downloaded(ask, answer) => work.downloaded(ask, answer),
             Finding::Uploaded(ask, answer) => work.uploaded(ask, answer),
             Finding::Pressed(ask, answer) => work.pressed(ask, answer),
@@ -187,7 +200,7 @@ pub struct FileWorker {
 
 impl FileWorker {
     /// Each answer and each event wakes `viewport` of `ctx`: the one that is there as long as the app.
-    /// The first thing that comes is the account. The error is a thread that the system did not give.
+    /// The first thing that comes is the binding of the library with its account. The error is a thread that the system did not give.
     pub fn start(
         core: Arc<dyn FileCore>,
         events: &Events,
@@ -210,12 +223,17 @@ impl FileWorker {
             }
         })?;
         let (told, news) = mpsc::channel();
-        // Before the first look at the account, so that no other one is missed.
+        // Before the first look at the binding, so that no later one is missed.
         events.listen(told);
         spawn("jobs", move || {
-            desk.hear(LibraryEvent::Relist { leave: false });
-            for event in news {
-                desk.hear(event);
+            // When the core cannot say it, there is no account until the next one comes.
+            let binding = attempt(|| desk.core.binding()).unwrap_or_default();
+            desk.hear(Heard::Relist {
+                leave: false,
+                binding,
+            });
+            for heard in news {
+                desk.hear(heard);
             }
         })?;
         Ok(Self { commands, answers })
@@ -265,12 +283,22 @@ impl Desk {
                 attempt(|| core.cancel_drop(drop));
             }
             FileCommand::Change(ask) => self.alone(ask, |desk, ask| {
-                let answer = attempt(|| desk.change(ask.what()));
-                let answer = answer.unwrap_or_else(|| Err(ask.failed()));
-                Finding::Changed(ask, answer)
+                let Some((job, find)) = attempt(|| desk.change(&ask)) else {
+                    let why = ask.failed();
+                    return Finding::Changed(ask, Err(why));
+                };
+                let looks = find.is_some();
+                let look = ask.look(&job);
+                let ended = Finding::Changed(ask, Ok(Ended { job, looks }));
+                let Some(find) = find else {
+                    return ended;
+                };
+                // The window goes on while the bin is read.
+                desk.say(ended);
+                Finding::Looked(look, attempt(find).flatten())
             }),
             FileCommand::Download(ask) => self.alone(ask, |desk, ask| {
-                let answer = attempt(|| desk.core.download(desk.id(ask.item())?));
+                let answer = attempt(|| desk.core.download(ask.generation(), &ask.item().which()));
                 let answer = answer.unwrap_or_else(|| Err(ask.failed()));
                 Finding::Downloaded(ask, answer)
             }),
@@ -285,7 +313,7 @@ impl Desk {
             }),
             FileCommand::ListBin(ask) => self.alone(ask, |desk, ask| {
                 let answer = attempt(|| {
-                    let page = desk.core.recycle(ask.cursor())?;
+                    let page = desk.core.recycle(ask.generation(), ask.cursor())?;
                     Ok(BinPage::new(&ask, page, &places))
                 });
                 if let Some(Ok(page)) = &answer {
@@ -315,50 +343,28 @@ impl Desk {
         }
     }
 
-    fn id(&self, item: &Item) -> Result<u64, String> {
-        match item.id {
-            Some(id) => Ok(id),
-            None => self.core.entry_at(&item.path).map(|entry| entry.id),
-        }
-    }
-
-    fn change(&self, what: &Doing) -> Result<Ended, String> {
-        let core = &self.core;
-        let job = match what {
-            Doing::NewFolder { parent, name } => core.new_folder(parent, name),
-            Doing::Rename { item, name } => core.rename(self.id(item)?, name),
-            Doing::Move { item, to } => core.move_to(self.id(item)?, to),
-            Doing::Delete { item } => return self.delete(item),
-            Doing::Restore { key, to, .. } => core.restore(key, to.as_deref()),
-            Doing::EmptyBin => core.empty_bin(),
+    fn change(&self, ask: &ChangeAsk) -> (Job, Option<FindInBin>) {
+        let (core, of) = (&self.core, ask.generation());
+        let job = match ask.what() {
+            Doing::NewFolder { parent, name } => core.new_folder(of, parent, name),
+            Doing::Rename { item, name } => core.rename(of, &item.which(), name),
+            Doing::Move { item, to } => core.move_to(of, &item.which(), to),
+            Doing::Delete { item } => return core.delete(of, &item.which()),
+            Doing::Restore { key, to, .. } => core.restore(of, key, to.as_deref()),
+            Doing::EmptyBin => core.empty_bin(of),
         };
-        Ok(Ended { job, in_bin: None })
-    }
-
-    /// Looks into the bin before and after, as the answer of the server does not say where it went.
-    /// Without both looks there is no Undo, and it is deleted all the same.
-    fn delete(&self, item: &Item) -> Result<Ended, String> {
-        let first_page = || attempt(|| self.core.recycle(None))?.ok();
-        let id = self.id(item)?;
-        let before = first_page();
-        let job = self.core.delete(id);
-        let before = before.filter(|_| job.state == JobState::Done);
-        let in_bin = before.and_then(|before| {
-            let after = first_page()?;
-            found_in_bin(&before.items, &after.items, &item.path)
-        });
-        Ok(Ended { job, in_bin })
+        (job, None)
     }
 
     /// The core forgets the files when it does not take them.
     fn upload(&self, ask: &SendAsk) -> Result<Sent, String> {
-        let core = &self.core;
+        let (core, of) = (&self.core, ask.generation());
         let drop = match ask.files() {
-            Files::Paths(paths) => attempt(|| core.add_files(paths.clone())).flatten(),
-            Files::Drop(drop) => Some(*drop),
+            Files::Paths(paths) => attempt(|| core.add_files(of, paths.clone())),
+            Files::Drop(drop) => Some(Ok(*drop)),
         };
-        let drop = drop.ok_or_else(|| ask.failed())?;
-        let upload = || core.upload(drop, ask.folder(), ask.many(), ask.packages());
+        let drop = drop.unwrap_or_else(|| Err(ask.failed()))?;
+        let upload = || core.upload(of, drop, ask.folder(), ask.many(), ask.packages());
         let answer = attempt(upload).unwrap_or_else(|| Err(ask.failed()));
         if answer.is_err() {
             attempt(|| core.cancel_drop(drop));
@@ -366,19 +372,11 @@ impl Desk {
         answer.map(|ask| Sent { drop, ask })
     }
 
-    /// The account goes also when the core cannot say which one is next: then there is none.
-    fn hear(&self, event: LibraryEvent) {
-        let account = match &event {
-            LibraryEvent::Relist { .. } => attempt(|| self.core.account()).flatten(),
-            LibraryEvent::Job { job } => {
-                self.fonts([job.label.as_str()].into_iter());
-                None
-            }
-            _ => None,
-        };
-        if let Some(heard) = Heard::of(event, account.as_deref()) {
-            self.say(Finding::Heard(heard));
+    fn hear(&self, heard: Heard) {
+        if let Heard::Job(job) = &heard {
+            self.fonts([job.label.as_str()].into_iter());
         }
+        self.say(Finding::Heard(heard));
     }
 
     fn say(&self, found: Finding) {
@@ -394,5 +392,18 @@ impl Desk {
                 fonts::ensure(&self.ctx, text);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finder_that_does_not_open_is_told() {
+        let failed = Err("The Finder did not open.".to_owned());
+        assert_eq!(run(Command::new("/usr/bin/true")), Ok(()));
+        assert_eq!(run(Command::new("/usr/bin/false")), failed);
+        assert!(run(Command::new("/no/such/program")).is_err());
     }
 }

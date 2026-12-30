@@ -612,7 +612,7 @@ fn it_has_no_actions_of_the_list_behind_it() {
     assert!(!w.library.can().is_empty());
     search(&mut w, "plan");
     assert!(w.library.can().is_empty());
-    assert!(w.library.row_menu().is_empty() && w.library.list_menu().is_empty());
+    assert!(w.library.row_menu().is_none() && w.library.list_menu().is_empty());
 }
 
 // The end.
@@ -693,7 +693,7 @@ fn another_account_ends_the_search() {
     search(&mut w, "plan");
     let (asked_names, asked_text) = held(&mut w);
     w.asked();
-    w.act(|l| l.news(relist(true)));
+    w.relist(true);
     assert_eq!(w.asked()[0], "end");
     let is_empty = |w: &Window| {
         let search = w.library.search();

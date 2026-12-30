@@ -379,6 +379,14 @@ impl Rows {
         }
     }
 
+    /// The binding of the library that listed these rows. `None` for rows that are not of a folder.
+    pub(crate) fn generation(&self) -> Option<u64> {
+        match &self.source {
+            Source::Folder(read) => Some(read.folder().generation),
+            _ => None,
+        }
+    }
+
     /// The place in the text of a note that was found by its text.
     pub fn block(&self, index: usize) -> Option<&Block> {
         match &self.source {

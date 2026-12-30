@@ -1,7 +1,7 @@
 //! Which buttons are on, and the menus.
 
 use super::Library;
-use crate::actions::{Action, MenuItem, menu, of_row};
+use crate::actions::{Action, Menu, MenuItem, menu, of_row};
 use crate::notes_lists::List;
 use crate::paths::{is_root, takes_files};
 use crate::place::At;
@@ -65,29 +65,29 @@ impl Library {
         path.is_some_and(|path| self.lists.is_shared(path))
     }
 
-    /// The menu of the picked row. A right click picks it first.
-    pub fn row_menu(&self) -> Vec<MenuItem> {
+    /// The menu of the picked row. A right click picks it first. `None` without one.
+    pub fn row_menu(&self) -> Option<Menu> {
         let rows = self.rows();
-        let Some(row) = rows.picked().filter(|_| self.shows_rows()) else {
-            return Vec::new();
-        };
+        let row = rows.picked().filter(|_| self.shows_rows())?;
         let can = self.can_with_row(row);
         if self.is_bin() {
-            return menu(&[Action::Restore], |action| can.contains(&action));
+            let items = menu(&[Action::Restore], |action| can.contains(&action));
+            return Some(Menu { items, item: None });
         }
-        let (Some(kind), Some(path)) = (rows.kind(row), rows.path(row)) else {
-            return Vec::new();
-        };
+        let item = self.item_of(row)?;
+        let (kind, path) = (item.kind, item.path.as_str());
         let mut actions = of_row(kind).to_vec();
         if self.search.is_on() {
             actions.push(Action::ShowInFolder);
         }
-        menu(&actions, |action| match action {
+        let items = menu(&actions, |action| match action {
             // This is for the folder of the row, not for the shown one.
             Action::NewFolder | Action::AddFiles => self.is_ready() && takes_files(path),
             Action::SaveMarkdown => self.has_text(path) && !self.is_shared(row),
             action => can.contains(&action),
-        })
+        });
+        let item = Some(item);
+        Some(Menu { items, item })
     }
 
     /// Whether the note has something to save. Yes until the lists are read: the save looks again.
@@ -112,7 +112,7 @@ impl Library {
     }
 
     /// The menu of a folder in the tree. One of the device only takes files.
-    pub fn tree_menu(&self, path: &str) -> Vec<MenuItem> {
+    pub fn tree_menu(&self, path: &str) -> Menu {
         let row = self.tree.rows().iter().find(|row| row.path == path);
         let is_writable = row.is_some_and(|row| row.writable);
         let ready = self.is_ready();
@@ -121,11 +121,15 @@ impl Library {
         } else {
             of_row(RowKind::Folder)
         };
-        menu(actions, |action| match action {
+        let items = menu(actions, |action| match action {
             Action::Open => true,
             Action::NewFolder | Action::AddFiles => ready && takes_files(path),
             _ => ready && is_writable,
-        })
+        });
+        Menu {
+            items,
+            item: Some(self.tree_item(path)),
+        }
     }
 
     /// The menu of New in the sidebar. It does not wait for the list.

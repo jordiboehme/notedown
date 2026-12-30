@@ -27,12 +27,11 @@ use egui::{Context, ViewportId};
 use notedown_app_core::actions::ShownListing;
 use notedown_app_core::app::AppCore;
 use notedown_app_core::library::{
-    Found, Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
+    Binding, Found, Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
 };
 use notedown_app_core::name_order::places;
 use notedown_app_core::notes::{NotesChanged, ReadLists};
 use notedown_app_core::search::ContentHit;
-use notedown_app_core::token::token_key;
 use notedown_app_model::command::{
     Command, FindAsk, LinesAsk, ListAsk, NotesAsk, SeenAllAsk, TextAsk,
 };
@@ -41,6 +40,7 @@ use notedown_app_model::listings::FolderRead;
 use notedown_app_model::notes_lists::NotesRead;
 use notedown_app_model::search::{NamesRead, TextRead};
 use notedown_app_model::text::LINES;
+use notedown_app_model::work::Heard;
 
 use crate::fonts;
 
@@ -60,8 +60,8 @@ pub const THREADS: usize = 1 + LISTS + STORE + 2 * SEARCHES + 1;
 /// What the window needs of the core. Every call can block, and none is made on the thread that
 /// draws.
 pub trait Core: Send + Sync + 'static {
-    /// The key of the account now, as `token_key` makes it.
-    fn account(&self) -> Option<String>;
+    /// The binding of the library now.
+    fn binding(&self) -> Binding;
     fn state(&self) -> Option<StateView>;
     fn shown(&self, listings: &[ShownListing], bin: bool);
     fn list(&self, key: &Key, cursor: Option<&str>) -> Result<Listed, LibraryError>;
@@ -90,8 +90,8 @@ pub trait Core: Send + Sync + 'static {
 }
 
 impl Core for AppCore {
-    fn account(&self) -> Option<String> {
-        token_key(&self.config.current())
+    fn binding(&self) -> Binding {
+        self.library.binding()
     }
 
     fn state(&self) -> Option<StateView> {
@@ -156,7 +156,7 @@ impl Core for AppCore {
 pub struct Answer(Finding);
 
 enum Finding {
-    State(Option<StateView>),
+    State(Option<StateView>, Binding),
     News(News),
     Notes(NotesChanged),
     Listed(ListAsk, Result<FolderRead, LibraryError>),
@@ -171,7 +171,7 @@ enum Finding {
 impl std::fmt::Debug for Finding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::State(_) => "State",
+            Self::State(..) => "State",
             Self::News(_) => "News",
             Self::Notes(_) => "Notes",
             Self::Listed(..) => "Listed",
@@ -189,7 +189,7 @@ impl Answer {
     #[must_use = "the next commands"]
     pub fn tell(self, library: &mut Library) -> Vec<Command> {
         match self.0 {
-            Finding::State(state) => library.first_state(state),
+            Finding::State(state, binding) => library.first_state(state, &binding),
             Finding::News(news) => library.news(news),
             Finding::Notes(changed) => library.notes_changed(&changed),
             Finding::Listed(ask, answer) => library.listed(ask, answer),
@@ -203,7 +203,7 @@ impl Answer {
 }
 
 enum Told {
-    /// Asks for the state once. It stands in the row with the events, so an event before it is older.
+    /// Asks for the state and the binding once. It stands in the row with the events, so an event before it is older.
     FirstState,
     Library(LibraryEvent),
     Notes(NotesChanged),
@@ -218,7 +218,7 @@ enum Told {
 #[derive(Clone, Default)]
 pub struct Events {
     window: Arc<Mutex<Option<Ear>>>,
-    files: Arc<Mutex<Option<Sender<LibraryEvent>>>>,
+    files: Arc<Mutex<Option<Sender<Heard>>>>,
 }
 
 /// Where the events of one worker go in. The number tells the workers apart.
@@ -227,8 +227,10 @@ struct Ear(u64, Sender<Told>);
 
 impl Events {
     pub fn library(&self, event: LibraryEvent) {
-        if let Some(files) = &*self.files.lock().unwrap_or_else(PoisonError::into_inner) {
-            let _ = files.send(event.clone());
+        if let Some(files) = &*self.files.lock().unwrap_or_else(PoisonError::into_inner)
+            && let Some(heard) = Heard::of(&event)
+        {
+            let _ = files.send(heard);
         }
         self.send(Told::Library(event));
     }
@@ -244,8 +246,8 @@ impl Events {
         }
     }
 
-    /// From now on `files` gets all events of the library.
-    pub(crate) fn listen(&self, files: Sender<LibraryEvent>) {
+    /// From now on `files` gets all events of the library that are about files.
+    pub(crate) fn listen(&self, files: Sender<Heard>) {
         *self.files.lock().unwrap_or_else(PoisonError::into_inner) = Some(files);
     }
 
@@ -749,22 +751,18 @@ impl Desk {
 
     /// Tells the model what the core says.
     ///
-    /// What the window needs to be right is told also after a panic: that the account changed, and
-    /// why there is no state. Another event is lost then. The next one for the same folder has all of
+    /// Why there is no state is told also after a panic. Another event is lost then. The next one for the same folder has all of
     /// it again.
     fn hear(&self, told: Told) {
         let found = match told {
             Told::FirstState => {
                 let state = attempt(|| self.core.state()).or_else(|| attempt(|| self.core.state()));
-                Some(Finding::State(state.unwrap_or_else(|| Some(no_state()))))
-            }
-            Told::Library(LibraryEvent::Relist { leave, .. }) => {
-                // Without an account the window is of nobody, and it saves no place for the next one.
-                let account = attempt(|| self.core.account()).flatten();
-                Some(Finding::News(News::Relist { leave, account }))
+                let binding = attempt(|| self.core.binding()).unwrap_or_default();
+                let state = state.unwrap_or_else(|| Some(no_state()));
+                Some(Finding::State(state, binding))
             }
             Told::Library(event) => attempt(|| {
-                let news = News::of(event, None, &places);
+                let news = News::of(event, &places);
                 if let News::Folder { read, .. } = &news {
                     self.fonts(read.texts());
                 }
@@ -851,7 +849,7 @@ mod tests {
     struct Silent;
 
     impl Core for Silent {
-        fn account(&self) -> Option<String> {
+        fn binding(&self) -> Binding {
             unreachable!()
         }
 
@@ -936,6 +934,7 @@ mod tests {
             complete: true,
             loading: false,
             error: None,
+            generation: 1,
         };
         desk.hear(Told::Library(LibraryEvent::Folder {
             folder,

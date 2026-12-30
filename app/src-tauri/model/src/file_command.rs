@@ -8,14 +8,20 @@
 //!   [`FileCommand::Reveal`] and [`FileCommand::ListBin`] block, a change as long as the Supernote
 //!   syncs. Each needs a thread at once: a change that waits for one has no row that says so.
 //! - The others take a short lock. Run them in the order they come.
+//!
+//! What names a file, a folder or the bin has a `generation`: the binding of the library in which the
+//! window showed it. Call `Library::within` of the core with it. The core does nothing in another one.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub use notedown_app_core::library::CHANGED;
 use notedown_app_core::library::{Choice, Job, LibraryError, UploadAsk};
 
-use crate::actions::Item;
+use crate::actions::{FolderAt, Item};
 use crate::command::{Run, no_answer};
+use crate::paths::{is_in, name_of, parent_of};
+use crate::place::Change;
 use crate::rows::BinRead;
 use crate::text::silent;
 
@@ -24,9 +30,10 @@ use crate::text::silent;
 pub enum FileCommand {
     /// A change of the library, see [`Doing`]. The answer goes to `Work::changed`.
     Change(ChangeAsk),
-    /// `Library::download` with the id of the item. The answer goes to `Work::downloaded`.
+    /// `download` with [`Item::which`]. The answer is the number of the job and goes to
+    /// `Work::downloaded`.
     Download(DownloadAsk),
-    /// `Library::add_files` for paths, then `Library::upload`. When it fails, `Library::cancel_drop`.
+    /// `add_files` for paths, then `upload`. When it fails, `Library::cancel_drop`.
     /// The answer goes to `Work::uploaded`.
     Upload(SendAsk),
     /// `Library::answer`. The answer goes to `Work::pressed`.
@@ -39,9 +46,88 @@ pub enum FileCommand {
     CancelDrop { drop: u64 },
     /// Runs `Library::reveal_command`. The answer goes to `Work::revealed`.
     Reveal(RevealAsk),
-    /// `Library::recycle` with the cursor of the ask. Make a [`crate::bin::BinPage`] of it on the
+    /// `recycle` with the cursor of the ask. Make a [`crate::bin::BinPage`] of it on the
     /// worker and give it to `Work::bin_listed`.
     ListBin(BinAsk),
+}
+
+impl Doing {
+    /// The change in words, as the core says it.
+    pub(crate) fn label(&self) -> String {
+        let name = |item: &Item| name_of(&item.path).to_owned();
+        match self {
+            Self::NewFolder { name, .. } => format!("New folder {name}"),
+            Self::Rename { item, name: to } => format!("Rename {} to {to}", name(item)),
+            Self::Move { item, to } => format!("Move {} to {}", name(item), name_of(to)),
+            Self::Delete { item } => format!("Delete {}", name(item)),
+            Self::Restore { from, .. } => format!("Restore {}", name_of(from)),
+            Self::EmptyBin => "Empty the recycle bin".to_owned(),
+        }
+    }
+
+    /// The file or folder that is another one after it, or at another place.
+    fn item(&self) -> Option<&Item> {
+        match self {
+            Self::Rename { item, .. } | Self::Move { item, .. } | Self::Delete { item } => {
+                Some(item)
+            }
+            Self::NewFolder { .. } | Self::Restore { .. } | Self::EmptyBin => None,
+        }
+    }
+
+    /// The folder that something comes into.
+    fn into(&self) -> Option<&str> {
+        match self {
+            Self::NewFolder { parent, .. } => Some(parent),
+            Self::Move { to, .. } => Some(to),
+            Self::Restore { from, .. } => parent_of(from),
+            Self::Rename { .. } | Self::Delete { .. } | Self::EmptyBin => None,
+        }
+    }
+
+    /// Whether one must wait for the other: they are about the same thing or about a folder above it,
+    /// or one of them empties the bin.
+    pub(crate) fn meets(&self, other: &Self) -> bool {
+        let uses_bin = |one: &Self| {
+            matches!(
+                one,
+                Self::Delete { .. } | Self::Restore { .. } | Self::EmptyBin
+            )
+        };
+        if matches!(self, Self::EmptyBin) || matches!(other, Self::EmptyBin) {
+            return uses_bin(self) && uses_bin(other);
+        }
+        if let (Some(one), Some(two)) = (self.item(), other.item())
+            && (one.id.is_some() && one.id == two.id
+                || is_in(&one.path, &two.path)
+                || is_in(&two.path, &one.path))
+        {
+            return true;
+        }
+        let goes_into = |one: &Self, two: &Self| match (one.into(), two.item()) {
+            (Some(folder), Some(item)) => is_in(folder, &item.path),
+            _ => false,
+        };
+        goes_into(self, other) || goes_into(other, self)
+    }
+
+    /// Follows a change that was made before it. False when what it needs is gone.
+    pub(crate) fn follow(&mut self, change: &Change) -> bool {
+        let (item, folder) = match self {
+            Self::Rename { item, .. } | Self::Delete { item } => (Some(&mut item.path), None),
+            Self::Move { item, to } => (Some(&mut item.path), Some(to)),
+            Self::NewFolder { parent, .. } => (None, Some(parent)),
+            // The key says where it was, and it goes back there.
+            Self::Restore { .. } | Self::EmptyBin => (None, None),
+        };
+        for path in item.into_iter().chain(folder) {
+            match change.after(std::mem::take(path)) {
+                Some(now) => *path = now,
+                None => return false,
+            }
+        }
+        true
+    }
 }
 
 /// Without names and paths.
@@ -61,8 +147,10 @@ impl std::fmt::Debug for FileCommand {
     }
 }
 
-/// A change of the library. The first item of each says what is changed: by its id, else look the
-/// entry up by its path first.
+/// Says of a change whose file or folder another one took away before it.
+pub(crate) const GONE: &str = "This is not there anymore.";
+
+/// A change of the library. [`Item::which`] says what is changed.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Doing {
     NewFolder {
@@ -77,7 +165,8 @@ pub enum Doing {
         item: Item,
         to: String,
     },
-    /// The answer names the item in the bin when that is sure, see [`crate::bin::found_in_bin`].
+    /// The core gives a `Look` with its answer. Answer the change at once, and look then: that is the
+    /// answer to [`ChangeAsk::look`].
     Delete {
         item: Item,
     },
@@ -91,22 +180,6 @@ pub enum Doing {
     EmptyBin,
 }
 
-/// Which account and which binding of the library something was asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Of {
-    pub account: Run,
-    pub binding: Run,
-}
-
-impl Of {
-    pub fn new() -> Self {
-        Self {
-            account: Run::next(),
-            binding: Run::next(),
-        }
-    }
-}
-
 fn words() -> String {
     no_answer().to_string()
 }
@@ -114,6 +187,7 @@ fn words() -> String {
 silent!(
     Doing,
     Ended,
+    LookAsk,
     DownloadAsk,
     SendAsk,
     Files,
@@ -126,7 +200,7 @@ silent!(
 #[derive(PartialEq, Eq)]
 #[must_use = "it counts as running until this is answered"]
 pub struct ChangeAsk {
-    pub(crate) of: Of,
+    pub(crate) generation: u64,
     pub(crate) run: Run,
     pub(crate) what: Doing,
 }
@@ -150,6 +224,19 @@ impl ChangeAsk {
         &self.what
     }
 
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Asks for the key of what this deleted with `job`, for "Undo".
+    pub fn look(&self, job: &Job) -> LookAsk {
+        LookAsk {
+            generation: self.generation,
+            job: job.id,
+            path: job.result.clone(),
+        }
+    }
+
     /// The answer when the call ended without one.
     pub fn failed(&self) -> String {
         words()
@@ -160,21 +247,35 @@ impl ChangeAsk {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Ended {
     pub job: Job,
-    /// The key of what was deleted in the bin, when it is sure.
-    pub in_bin: Option<String>,
+    /// The answer to [`ChangeAsk::look`] follows. The row waits for it.
+    pub looks: bool,
+}
+
+/// Asks where something is in the bin that was deleted. The answer goes to `Work::looked`: the key, or
+/// none when it is not sure or the call ended without one.
+#[derive(PartialEq, Eq)]
+#[must_use = "the row of the delete waits for it"]
+pub struct LookAsk {
+    pub(crate) generation: u64,
+    pub(crate) job: u64,
+    /// Where it was, as the core said it.
+    pub(crate) path: Option<String>,
 }
 
 /// Asks for a file of the server.
 #[derive(PartialEq, Eq)]
 #[must_use = "it needs its answer"]
 pub struct DownloadAsk {
-    pub(crate) of: Of,
     pub(crate) item: Item,
 }
 
 impl DownloadAsk {
     pub fn item(&self) -> &Item {
         &self.item
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.item.generation
     }
 
     pub fn failed(&self) -> String {
@@ -195,9 +296,8 @@ pub enum Files {
 #[derive(PartialEq, Eq)]
 #[must_use = "it needs its answer"]
 pub struct SendAsk {
-    pub(crate) of: Of,
     pub(crate) files: Files,
-    pub(crate) folder: String,
+    pub(crate) folder: FolderAt,
     pub(crate) many: bool,
     pub(crate) packages: Option<bool>,
 }
@@ -208,7 +308,11 @@ impl SendAsk {
     }
 
     pub fn folder(&self) -> &str {
-        &self.folder
+        &self.folder.path
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.folder.generation
     }
 
     pub fn many(&self) -> bool {
@@ -237,7 +341,7 @@ pub struct Sent {
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "it needs its answer"]
 pub struct PressAsk {
-    pub(crate) of: Of,
+    pub(crate) generation: u64,
     pub(crate) job: u64,
 }
 
@@ -255,7 +359,7 @@ impl PressAsk {
 #[derive(PartialEq, Eq)]
 #[must_use = "it needs its answer"]
 pub struct RevealAsk {
-    pub(crate) of: Of,
+    pub(crate) generation: u64,
     pub(crate) path: String,
 }
 
@@ -272,6 +376,7 @@ impl RevealAsk {
 /// Asks for a page of the bin.
 #[must_use = "the bin counts as loading until this is answered"]
 pub struct BinAsk {
+    pub(crate) generation: u64,
     pub(crate) run: Run,
     pub(crate) cursor: Option<String>,
     /// What is loaded already.
@@ -285,6 +390,10 @@ impl PartialEq for BinAsk {
 }
 
 impl BinAsk {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn cursor(&self) -> Option<&str> {
         self.cursor.as_deref()
     }

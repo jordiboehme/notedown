@@ -13,8 +13,8 @@
 #   workspace, not linked to the root), of its core crate in
 #   app/src-tauri/core/Cargo.toml and of the new app in
 #   app/src-tauri/model/Cargo.toml and app/src-tauri/gui/Cargo.toml, and of
-#   all four in app/src-tauri/Cargo.lock. The app bundle and its updater take the one of
-#   the app crate
+#   all four in app/src-tauri/Cargo.lock. The app bundle and its updater
+#   take the one of the app crate
 # - `version` in app/package.json, and both places in app/package-lock.json
 #   (the top `version` and `packages[""].version`)
 #

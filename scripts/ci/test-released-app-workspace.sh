@@ -75,12 +75,12 @@ else
 fi
 
 root="$(fixture three)"
-set_members "$root" '["core", "gui", "not-released"]'
+set_members "$root" '["core", "model", "gui", "not-released"]'
 run cut "$root"
 expect_cut "one more crate" "$root"
 
 root="$(fixture lines)"
-set_members "$root" $'[\n    "not-released",\n    "core", # everything but the windows\n    "gui",\n]'
+set_members "$root" $'[\n    "not-released",\n    "core", # everything but the windows\n    "model",\n    "gui",\n]'
 run cut "$root"
 expect_cut "a list over some lines" "$root"
 

@@ -120,13 +120,27 @@ fn lay_out(ui: &Ui, job: LayoutJob) -> Arc<Galley> {
     ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
-/// Whether a part of the text goes from right to left.
+/// Whether egui alone would draw `text` in a wrong order: a part of it goes from right to left, or
+/// egui thinks so.
 fn goes_left(text: &str) -> bool {
-    use BidiClass::{AL, R, RLE, RLI, RLO};
+    use BidiClass::{R, RLE, RLI, RLO};
     !text.is_ascii()
         && text
             .chars()
-            .any(|c| matches!(bidi_class(c), R | AL | RLE | RLI | RLO))
+            .any(|c| is_of_left_script(c) || matches!(bidi_class(c), R | RLE | RLI | RLO))
+}
+
+/// The blocks of the scripts that are written from right to left. Not all in them is: the digits of
+/// Arabic and Persian go from left to right. egui looks only at the script and turns them around.
+fn is_of_left_script(c: char) -> bool {
+    matches!(
+        c,
+        '\u{590}'..='\u{8ff}'
+            | '\u{fb1d}'..='\u{fdff}'
+            | '\u{fe70}'..='\u{fefe}'
+            | '\u{10800}'..='\u{10fff}'
+            | '\u{1e800}'..='\u{1efff}'
+    )
 }
 
 /// Characters that only steer the direction. They did their work once the line is in order.
@@ -154,18 +168,19 @@ fn in_order(line: &str, base: Level) -> Vec<String> {
     all
 }
 
-/// A text from left to right in the middle of others. egui takes the digits of Persian for letters
-/// that go from right to left, so each one is a part.
+/// A text from left to right in the middle of others. What egui would turn around, like the digits
+/// of Arabic, is a part for each character. A mark stays on what it belongs to.
 fn from_left(run: &str) -> Vec<String> {
-    let is_digit = |c: char| matches!(c, '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}');
     let mut parts: Vec<String> = Vec::new();
     let mut alone = true;
     for c in run.chars().filter(|c| !steers(*c)) {
+        let is_mark = bidi_class(c) == BidiClass::NSM;
+        let is_turned = is_of_left_script(c) && !is_mark;
         match parts.last_mut() {
-            Some(part) if !alone && !is_digit(c) => part.push(c),
+            Some(part) if is_mark || !alone && !is_turned => part.push(c),
             _ => parts.push(c.into()),
         }
-        alone = is_digit(c);
+        alone = is_turned || is_mark && alone;
     }
     parts
 }
@@ -393,6 +408,13 @@ mod tests {
             "جلسه ۱۴۰۵ تهران",
             "קניות ومحضر",
             "Work / קניות / 2026",
+            "٢٠٢٦",
+            "Plan ٢٠٢٦",
+            "۱۴۰۵",
+            "Plan ۱۴۰۵, page 2",
+            "Plan ߂߀߂߆",
+            "٪٦؉",
+            "12٫50 ٬؆؇",
         ] {
             assert_eq!(
                 seen(&one(text, f32::INFINITY)),
@@ -400,6 +422,18 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// The blocks have each character that the rules take for one from right to left.
+    #[test]
+    fn no_letter_from_right_to_left_is_forgotten() {
+        let is_left = |c: &char| matches!(bidi_class(*c), BidiClass::R | BidiClass::AL);
+        let forgotten: Vec<_> = ('\0'..=char::MAX)
+            .filter(|c| (is_left(c) || bidi_class(*c) == BidiClass::AN) && !is_of_left_script(*c))
+            .collect();
+        // It only steers.
+        assert_eq!(forgotten, ['\u{200f}']);
+        assert!(!goes_left("Plan 2026, 会議"));
     }
 
     #[test]
@@ -418,6 +452,8 @@ mod tests {
         for word in ["שָׁלוֹם", "می\u{200c}خواهم"] {
             assert_eq!(in_order(word, Level::rtl()), [word]);
         }
+        // A mark on a digit, which is a part for itself.
+        assert_eq!(in_order("٢\u{65f}٠", Level::ltr()), ["٢\u{65f}", "٠"]);
     }
 
     #[test]

@@ -244,8 +244,7 @@ impl Frame<'_> {
         let sight = sight_of(ui, page..=page, size);
         self.on_screen(ui, Some(sight), false);
         if again {
-            self.library.try_page_again(page);
-            self.acted = true;
+            self.act(|library| library.try_page_again(page));
         }
         if let Some(at) = menu {
             self.open_page_menu(page, at, OpenedBy::Pointer);

@@ -146,8 +146,7 @@ impl Frame<'_> {
         let (seen, did, again) = output.inner;
         self.window.note.pages.at = output.state.clamped_offset();
         if let Some(page) = again {
-            self.library.try_page_again(page);
-            self.acted = true;
+            self.act(|library| library.try_page_again(page));
         }
         if let Some((page, did)) = did {
             response.request_focus();

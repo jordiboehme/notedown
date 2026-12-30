@@ -370,6 +370,37 @@ fn a_page_that_is_not_asked_for_says_nothing() {
 }
 
 /// The lines of the pages stand below their text and need room too.
+/// Beside a text of before no page is asked for, so the button reads the note first.
+#[test]
+fn a_failed_page_beside_an_old_text_is_tried_again_with_the_note() {
+    let mut w = open(many(2));
+    w.page = |_| Some(Err(CUT));
+    settle(&mut w, 0);
+    let is_failed = |w: &Window| matches!(shown(w).images().look(0), Look::Failed(CUT));
+    assert!(is_failed(&w));
+    reload(&mut w);
+    w.reads(Err(CUT));
+    assert!(shown(&w).stale().is_some());
+    w.act(|l| l.try_page_again(0));
+    assert_eq!(w.of_note(), [format!("open {PLAN}")]);
+    see(&mut w, 0..=0, NOW);
+    assert!(is_failed(&w), "its reason and its button stay");
+    w.reads(Err(CUT));
+    see(&mut w, 0..=0, NOW);
+    assert!(is_failed(&w));
+    assert_eq!(w.of_note(), [""; 0]);
+    w.act(|l| l.try_page_again(0));
+    w.of_note();
+    w.reads(Ok(many(2)));
+    see(&mut w, 0..=0, NOW);
+    assert_eq!(w.of_note(), [format!("page 0 of {PLAN}")]);
+    // Beside a text of now only the page is asked for.
+    settle(&mut w, 0);
+    w.act(|l| l.try_page_again(0));
+    see(&mut w, 0..=0, NOW);
+    assert_eq!(w.of_note(), [format!("page 0 of {PLAN}")]);
+}
+
 #[test]
 fn another_line_below_a_text_is_another_layout() {
     let mut w = open(many(3));
@@ -678,6 +709,33 @@ fn the_pages_of_a_renamed_note_end_with_it() {
     // The core hears first that it is the same note.
     assert_eq!(asked[0], format!("renamed {PLAN} to {NEXT}"));
     assert_eq!(asked[1], format!("page 9 of {NEXT}"));
+    see(&mut w, 2..=2, NOW);
+    let asked = w.of_note();
+    assert!(asked.iter().all(|line| !line.starts_with("renamed")));
+    assert_eq!(closing(&mut w), both());
+}
+
+/// The core has the count of before at the old path, and says that there is no page after it.
+#[test]
+fn a_note_that_is_renamed_back_takes_its_page_count_along() {
+    let mut w = open(many(12));
+    settle(&mut w, 0);
+    rename(&mut w);
+    w.act(|l| l.notes_changed(&changed(PLAN)));
+    w.reads(Ok(note_view(NEXT, &["text"; 13])));
+    see(&mut w, 12..=12, NOW);
+    let asked = w.of_note();
+    assert!(asked.contains(&format!("page 12 of {NEXT}")));
+    assert!(asked.iter().all(|line| !line.starts_with("renamed")));
+    w.act(|l| {
+        l.follow(&Change {
+            from: NEXT.to_owned(),
+            to: Some(PLAN.to_owned()),
+        })
+    });
+    see(&mut w, 6..=6, NOW);
+    let asked = w.of_note();
+    assert_eq!(asked[0], format!("renamed {NEXT} to {PLAN}"));
     see(&mut w, 2..=2, NOW);
     let asked = w.of_note();
     assert!(asked.iter().all(|line| !line.starts_with("renamed")));

@@ -125,8 +125,9 @@ impl Library {
     }
 
     /// The button "Try Again" in place of a page.
-    pub fn try_page_again(&mut self, page: usize) {
-        self.with_note(|note, _| note.images_mut().retry(page));
+    pub fn try_page_again(&mut self, page: usize) -> Vec<Command> {
+        let next = self.with_note(|note, at| note.try_page_again(page, at));
+        next.flatten().into_iter().collect()
     }
 
     /// The picture for the graphics card, at most one in a frame.

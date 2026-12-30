@@ -167,6 +167,10 @@ pub struct Note {
     gone_at: Option<String>,
     /// The paths that the core has a review for.
     asked_at: BTreeSet<String>,
+    /// The path for which the core knows how many pages there are now.
+    counted_at: String,
+    /// The pages that are tried again once the text is the one of now.
+    again_pages: BTreeSet<usize>,
     images: PageImages,
     alone: Option<usize>,
     /// Where it was opened, until the first text is there.
@@ -191,6 +195,8 @@ impl Note {
             stale: None,
             gone_at: None,
             asked_at: BTreeSet::new(),
+            counted_at: String::new(),
+            again_pages: BTreeSet::new(),
             images: PageImages::default(),
             alone: None,
             hit,
@@ -308,6 +314,11 @@ impl Note {
         self.read(at)
     }
 
+    /// Whether the text is of the file that the server has, as far as it is known.
+    fn is_current(&self) -> bool {
+        self.read.is_some() && self.stale.is_none()
+    }
+
     /// Whether the read that is known is not the one of now.
     fn failed(&self) -> bool {
         self.error.is_some() || self.stale.is_some() || self.ended
@@ -380,6 +391,7 @@ impl Note {
         self.error = None;
         self.stale = None;
         self.gone_at = None;
+        self.counted_at.clone_from(&path);
         self.read_at = path;
         if let Some(old) = &self.read {
             let id = |read: &NoteRead, page: usize| Some(read.pages.get(page)?.id.clone());
@@ -388,6 +400,9 @@ impl Note {
             if old.md5 != read.md5 {
                 self.images.all_changed();
             }
+        }
+        for page in std::mem::take(&mut self.again_pages) {
+            self.images.retry(page);
         }
         let old = self.read.as_deref();
         let is_same_text = old.is_some_and(|old| old.is_same_text(&read));
@@ -423,20 +438,32 @@ impl Note {
         let of = Of {
             path,
             count: self.count(),
-            // Whether the text is of the file that the server has, as far as it is known.
-            is_current: self.read.is_some() && self.stale.is_none(),
+            is_current: self.is_current(),
         };
         let mut commands = self.images.visible(of, sight, now_ms);
         let asks = |command: &Command| matches!(command, Command::PageFile(_));
         // Its text is not read again for a rename.
-        if commands.iter().any(asks) && self.asked_at.insert(path.to_owned()) {
+        if commands.iter().any(asks) && self.counted_at != path {
+            let to = path.to_owned();
+            self.asked_at.insert(to.clone());
             let renamed = Command::NoteRenamed {
-                from: self.read_at.clone(),
-                to: path.to_owned(),
+                from: std::mem::replace(&mut self.counted_at, to.clone()),
+                to,
             };
             commands.insert(0, renamed);
         }
         commands
+    }
+
+    /// The button on a page that failed. No page is asked for beside a text of before, so the note is
+    /// read first. The page says why it failed until then.
+    pub(crate) fn try_page_again(&mut self, page: usize, at: Where<'_>) -> Option<Command> {
+        if self.is_current() {
+            self.images.retry(page);
+            return None;
+        }
+        self.again_pages.insert(page);
+        self.read(at)
     }
 
     pub(crate) fn show_alone(&mut self, page: Option<usize>) {

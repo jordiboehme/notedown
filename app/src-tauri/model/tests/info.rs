@@ -360,6 +360,37 @@ fn the_panel_goes_along_with_a_rename() {
     }
 }
 
+/// Only the name of a note is without its ending.
+#[test]
+fn a_folder_that_ends_like_a_note_keeps_its_ending() {
+    let mut w = at_work();
+    info_of(&mut w, "Old");
+    follow(
+        &mut w,
+        "NOTE/Note/Work/Old",
+        Some("NOTE/Note/Work/Old.note"),
+    );
+    assert_eq!(title(&w), "Old.note");
+}
+
+/// The panel is about the row and not about the note that is open beside it.
+#[test]
+fn the_panel_of_another_row_does_not_follow_the_open_note() {
+    let mut w = at_work();
+    let view = note_view(PLAN, &["One"]);
+    w.views.insert(PLAN.to_owned(), Ok(view));
+    w.click("Plan.note");
+    info_of(&mut w, "Seeds.pdf");
+    let before = lines(&w);
+    w.act(|l| l.notes_changed(&Default::default()));
+    assert_eq!((title(&w), lines(&w)), ("Seeds.pdf", before));
+    // Also when the note goes to another folder.
+    follow(&mut w, PLAN, Some("NOTE/Note/Home/Next.note"));
+    w.act(|l| l.notes_changed(&Default::default()));
+    assert_eq!(title(&w), "Seeds.pdf");
+    assert_eq!(folder_line(&w), "Folder: Note / Work");
+}
+
 /// The Supernote renamed it. The lists say so, and the text comes with its title.
 #[test]
 fn the_panel_of_the_open_note_follows_the_lists() {

@@ -666,6 +666,7 @@ fn a_late_cancel_still_reports_done() {
             path: placed.clone(),
             size: 10_000,
             label: "big.bin".to_owned(),
+            generation: ended.generation,
         },
     );
     let done = last_job(&s);

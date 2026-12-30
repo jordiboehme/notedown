@@ -27,38 +27,43 @@ mod state_mark;
 mod switch;
 mod text_menu;
 
-use std::sync::Arc;
-
 use egui::{
     Color32, Event, FontId, Galley, Id, InputState, Key, Rect, Response, Sense, Ui, Vec2,
-    accesskit::Action,
-    response::Flags,
-    text::{LayoutJob, TextWrapping},
+    accesskit::Action, response::Flags,
 };
 
 pub use button::{Button, Kind, button, icon_button, link};
 pub use code_box::{code_box, notes_box};
 pub use field::{TextField, entered, labelled, text_field};
+pub(crate) use field::{forget_typing, select, select_all};
 pub use focus::name_clashes;
 pub(crate) use focus::{
-    escape, focus_is_lost, forget_focus, install, keep_view, look_again, scrolls_to,
+    escape, focus_is_in, focus_is_lost, forget_focus, install, keep_view, look_again, paint_ring,
+    scrolls_to,
 };
 pub use note_rows::{NoteLine, note_rows};
 pub use password::{Secret, password_field};
-pub use picker::{drop_down, icon_menu_button, menu_button, segmented};
+pub(crate) use picker::{
+    ContextMenu, MenuEntry, MenuStep, OpenedBy, keys, quiet_menu, right_click_menu, right_clicked,
+};
+pub use picker::{
+    drop_down, icon_menu_button, menu_button, segmented, segmented_width, segmented_without,
+};
 pub use progress::progress;
 pub use row::{
     Line, banner, footer, group_name, live_text, live_text_unseen, nav_row, page_title, rule,
     settings_row,
 };
+pub(crate) use sheet::asks_in_page;
 pub use sheet::{Answer, SheetResponse, question, question_in, sheet};
 pub use state_mark::{State, state_line, state_mark};
 pub use switch::{switch, tick_box};
 
-use focus::focus_ring;
+use crate::bidi::{Start, one_line, tooltip};
+pub(crate) use focus::focus_ring;
 
 /// Takes `size` for the control `name` and gives it the id of that name, see [`focus::id_of`].
-fn place(ui: &mut Ui, name: &str, size: Vec2, sense: Sense) -> (Rect, Response) {
+pub(crate) fn place(ui: &mut Ui, name: &str, size: Vec2, sense: Sense) -> (Rect, Response) {
     let id = focus::id_of(ui, name);
     let (_, rect) = ui.allocate_space(size);
     (rect, press_area(ui, rect, id, sense))
@@ -81,7 +86,7 @@ fn press_area(ui: &Ui, rect: Rect, id: Id, sense: Sense) -> Response {
 
 /// Whether `key` went down in this frame, without Cmd, Ctrl or Option. The repeats of a held key do
 /// not count.
-fn key_goes_down(input: &InputState, key: Key) -> bool {
+pub(crate) fn key_goes_down(input: &InputState, key: Key) -> bool {
     input.events.iter().any(|event| {
         matches!(
             event,
@@ -91,24 +96,17 @@ fn key_goes_down(input: &InputState, key: Key) -> bool {
     })
 }
 
-/// Lays out `text` in one line, with "..." at its end when it is wider than `width`.
-fn one_line(ui: &Ui, text: &str, font: FontId, colour: Color32, width: f32) -> Arc<Galley> {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, colour);
-    job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
-    ui.fonts_mut(|fonts| fonts.layout_job(job))
-}
-
 /// The width of `text` in one line.
-fn width_of(ui: &Ui, text: &str, font: FontId) -> f32 {
+pub(crate) fn width_of(ui: &Ui, text: &str, font: FontId) -> f32 {
     // The colour does not change the width, and the galley is kept by egui until the next frame.
     let line = one_line(ui, text, font, Color32::PLACEHOLDER, f32::INFINITY);
     line.size().x.ceil()
 }
 
 /// The whole text as a tooltip, when it was cut.
-fn whole_text(response: Response, line: &Galley, text: &str) -> Response {
+pub(crate) fn whole_text(response: Response, line: &Galley, text: &str) -> Response {
     if line.elided {
-        response.on_hover_text(text)
+        tooltip(response, text, Start::AsWritten)
     } else {
         response
     }

@@ -151,7 +151,7 @@ mod tests {
     use super::*;
     use crate::hand::{HandEvent, HandJob, HandState, Learned};
     use crate::import_job::{JobKind, JobProgress, JobResult};
-    use crate::library::{LibraryEvent, LibraryState, StateView};
+    use crate::library::{Binding, LibraryEvent, LibraryState, StateView};
     use crate::model::{ModelState, Progress};
     use crate::notes::NotesChanged;
     use crate::process::ChildKind;
@@ -234,7 +234,10 @@ mod tests {
     #[test]
     fn the_library_events_go_to_the_library() {
         goes(
-            Event::Library(LibraryEvent::Relist { leave: true }),
+            Event::Library(LibraryEvent::Relist {
+                leave: true,
+                binding: Binding::default(),
+            }),
             &[Library],
             "library",
             json!({ "type": "relist", "leave": true }),

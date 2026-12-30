@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::{AppCore, Event};
 use crate::config::{AppConfig, Mode, NotificationChoices};
 use crate::import_job::{self, UseGuard};
-use crate::library::{Entry, Found, Key};
+use crate::library::{Entry, Found, Key, LibraryError};
 use crate::links::allowed_link;
 use crate::login::{self, Password};
 use crate::notify::deliver::{Authorization, Deliver};
@@ -61,7 +61,7 @@ pub struct McpInfo {
 }
 
 /// A listing the library window shows: a folder, or only its folders (the tree).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShownListing {
     pub path: String,
@@ -384,6 +384,21 @@ impl AppCore {
         self.library
             .find(text, under.unwrap_or(""), FIND_LIMIT)
             .map_err(|e| e.to_string())
+    }
+
+    /// As [`library_find`](Self::library_find) for a search with a `number` of its own, as
+    /// [`notes_search`](Self::notes_search) has it. Both calls of one search have the same one. The
+    /// walk ends with [`LibraryError::Changed`] when a newer search began, also before its first
+    /// call.
+    pub fn find_names(
+        &self,
+        number: u64,
+        text: &str,
+        under: Option<&str>,
+    ) -> Result<Found, LibraryError> {
+        let wanted = || self.searches.is_current(number);
+        self.library
+            .find_while(text, under.unwrap_or(""), FIND_LIMIT, &wanted)
     }
 
     /// The file or folder at `path` as the server has it now. Blocking.

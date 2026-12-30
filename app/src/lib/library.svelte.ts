@@ -67,6 +67,10 @@ type Store = {
   emptyAsked: boolean;
   /** An Empty runs. */
   emptying: boolean;
+  /** A delete or a restore runs or waits: the bin is about to be another one. */
+  binMoving: boolean;
+  /** One of them ended, and the bin was not listed since. */
+  binOld: boolean;
   /** What the main area shows. */
   selection: Selection;
   /** Where Back in the review goes. */
@@ -113,6 +117,8 @@ export const library = $state<Store>({
   restores: {},
   emptyAsked: false,
   emptying: false,
+  binMoving: false,
+  binOld: false,
   selection: { kind: "new" },
   back: { kind: "new" },
 });
@@ -150,6 +156,10 @@ function keepListing(key: string, folder: FolderState, next: string | null, revi
 
 /** Counts the bin's page 1 calls: an answer of an older one is dropped. */
 let binEpoch = 0;
+/** The last page 1 call from before the end of a delete or a restore: its answer is old. */
+let oldEpoch = 0;
+/** The deletes and restores that run or wait. */
+const binMoves = new Set<symbol>();
 /** Whether the user chose a view in this window: a config read that answers later is stale. */
 let chosen = false;
 
@@ -175,6 +185,10 @@ export function resetLibrary() {
   library.restores = {};
   library.emptyAsked = false;
   library.emptying = false;
+  library.binMoving = false;
+  library.binOld = false;
+  binMoves.clear();
+  oldEpoch = 0;
   library.selection = { kind: "new" };
   library.back = { kind: "new" };
   binEpoch += 1;
@@ -221,7 +235,12 @@ export function applyEvent(event: LibraryEvent) {
       binEpoch += 1;
       lastShown = null;
       shownKeys = null;
-      if (event.leave) leaveReview();
+      if (event.leave) {
+        leaveReview();
+        // What still runs for the other account is not about this bin.
+        binMoves.clear();
+        library.binMoving = false;
+      }
       break;
     case "recycle":
       library.recycle += 1;
@@ -393,8 +412,30 @@ export function newFolder(parent: string, name: string) {
   return change("library_new_folder", { parent, name });
 }
 
+/**
+ * Runs a delete or a restore. Empty is off meanwhile and its question ends: the user saw the bin
+ * as it was before. After it (however it ended) the bin is listed again before Empty is on. A
+ * restore that asks for a name moved nothing.
+ */
+async function moveBin(command: string, args: Record<string, unknown>): Promise<Job | undefined> {
+  const move = Symbol(command);
+  binMoves.add(move);
+  library.binMoving = true;
+  library.emptyAsked = false;
+  const job = await change(command, args);
+  // False after a new binding for another account.
+  if (!binMoves.delete(move)) return job;
+  library.binMoving = binMoves.size > 0;
+  if (job?.state === "asking") return job;
+  library.binOld = true;
+  oldEpoch = binEpoch;
+  // A bin that is not shown is listed when it is.
+  if (library.selection.kind === "bin") void listBin();
+  return job;
+}
+
 export function deleteEntry(id: number) {
-  return change("library_delete", { id });
+  return moveBin("library_delete", { id });
 }
 
 export function downloadEntry(id: number) {
@@ -522,6 +563,7 @@ export async function listBin(): Promise<void> {
   try {
     const answer = await invoke<RecyclePage>("library_recycle", { cursor: null });
     if (epoch !== binEpoch) return;
+    if (epoch > oldEpoch) library.binOld = false;
     library.bin = { items: mergeBin([], answer.items), next: answer.next, loaded: true, busy: false, error: null };
     // Nothing left to empty: the question goes.
     if (!binView(library.bin).canEmpty) library.emptyAsked = false;
@@ -573,15 +615,14 @@ function followRestore(job: Job, key?: string) {
 }
 
 /**
- * Restores an item of the bin at `path`, or where it was. A done restore sends `recycle`, so the
- * bin lists again; one that failed (its text is the job's) lists the bin again here.
+ * Restores an item of the bin at `path`, or where it was. The bin is listed again after it, also
+ * after one that failed (its text is the job's).
  */
 async function restore(key: string, path: string | null, at: Restore) {
   library.restores[key] = { ...at, state: "busy" };
-  const job = await change("library_restore", { key, path });
+  const job = await moveBin("library_restore", { key, path });
   if (job) followRestore(job, key);
   else delete library.restores[key];
-  if (!job || job.state === "failed") await listBin();
 }
 
 /** The Restore button of a row. */
@@ -645,9 +686,17 @@ export async function emptyBin(): Promise<void> {
   }
 }
 
+/**
+ * Whether Empty can be pressed: there is something to empty, and the list is the bin as it is
+ * now. A delete, a restore or an Empty that runs or waits makes it another one.
+ */
+export function canEmpty(): boolean {
+  return binView(library.bin).canEmpty && !library.emptying && !library.binMoving && !library.binOld;
+}
+
 /** The Empty Recycle Bin button: the window asks first (nothing to empty: nothing to ask). */
 export function askEmpty() {
-  if (binView(library.bin).canEmpty && !library.emptying) library.emptyAsked = true;
+  if (canEmpty()) library.emptyAsked = true;
 }
 
 /** Cancel of the question before Empty. */
@@ -657,7 +706,7 @@ export function dropEmpty() {
 
 /** Empty in the question: empties once. */
 export async function confirmEmpty(): Promise<void> {
-  if (!library.emptyAsked) return;
+  if (!library.emptyAsked || !canEmpty()) return;
   library.emptyAsked = false;
   await emptyBin();
 }

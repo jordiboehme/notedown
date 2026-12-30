@@ -306,6 +306,17 @@ impl Rest {
         self.wait_while_syncing(|| self.send(Method::GET, url.clone(), None))
     }
 
+    /// `GET` once with a JSON answer that must be there after `limit`.
+    pub fn get_json_within<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        limit: Duration,
+    ) -> Result<T, RestError> {
+        let request = self.client.get(self.url(path, query)?).timeout(limit);
+        self.send_request(request)
+    }
+
     /// `POST` of a JSON body with a JSON answer; waits while a Supernote syncs.
     pub fn post_json<B: Serialize, T: DeserializeOwned>(
         &self,
@@ -492,13 +503,20 @@ impl Rest {
         body: Option<Vec<u8>>,
     ) -> Result<T, RestError> {
         let mut request = self.client.request(method, url);
-        if let Some(bearer) = self.bearer()? {
-            request = request.header(AUTHORIZATION, bearer);
-        }
         if let Some(body) = body {
             request = request
                 .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
                 .body(body);
+        }
+        self.send_request(request)
+    }
+
+    fn send_request<T: DeserializeOwned>(
+        &self,
+        mut request: reqwest::blocking::RequestBuilder,
+    ) -> Result<T, RestError> {
+        if let Some(bearer) = self.bearer()? {
+            request = request.header(AUTHORIZATION, bearer);
         }
         let response = request.send().map_err(failed)?;
         let status = response.status().as_u16();

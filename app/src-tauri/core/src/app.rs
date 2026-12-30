@@ -532,7 +532,7 @@ fn library_for(
                 notes.wake();
             }
             // It waits for no call and no render, and never takes the library's locks.
-            if let LibraryEvent::Relist { leave: true } = &event
+            if let LibraryEvent::Relist { leave: true, .. } = &event
                 && let Some(review) = leaving.get()
             {
                 review.close_all();

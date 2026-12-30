@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { FolderState, Job, LibraryEvent, Listing, RecycleItem, RecyclePage } from "../lib/library-types";
+import type { Entry, FolderState, Job, LibraryEvent, Listing, RecycleItem, RecyclePage } from "../lib/library-types";
 
 type Handler = (event: { payload: unknown }) => void;
 const handlers = new Map<string, Handler>();
@@ -26,7 +26,7 @@ const store = await import("../lib/library.svelte");
 const { library, applyEvent, startLibrary, listFolder, listNext, isBusy, showListings, resetLibrary, loadView, chooseView } = store;
 const { setDropTarget, answerUpload, jobAction, moveEntry, renameEntry, newFolder, deleteEntry, downloadEntry, clearJobs, retryJobs } = store;
 const { moveRow, renameRow, makeFolder, deleteRow } = store;
-const { listBin, listBinNext, restoreItem, answerRestore, cancelRestore, emptyBin, askEmpty, dropEmpty, confirmEmpty } = store;
+const { listBin, listBinNext, restoreItem, answerRestore, cancelRestore, emptyBin, canEmpty, askEmpty, dropEmpty, confirmEmpty } = store;
 const { emptyConfirm } = await import("../library/recycle");
 const { followChange, jobRows } = await import("../library/actions");
 
@@ -464,7 +464,7 @@ describe("drops", () => {
   it("shows the questions of the upload and answers them", async () => {
     setDropTarget(() => "INBOX");
     answerNow("library_upload", { ask: "packages", text: "Foo.app is a package. Upload what is in it too?" });
-    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files?" });
+    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files to Trip?" });
     answerNow("library_upload", null);
     applyEvent(drop(6));
     await flush();
@@ -485,7 +485,7 @@ describe("drops", () => {
 
   it("forgets the questions on a new binding: Rust forgot their drops", async () => {
     setDropTarget(() => "INBOX");
-    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files?" });
+    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files to Trip?" });
     applyEvent(drop(9));
     await flush();
     expect(library.asks).toHaveLength(1);
@@ -497,7 +497,7 @@ describe("drops", () => {
 
   it("lets the drop go when a question is cancelled or the upload fails", async () => {
     setDropTarget(() => "INBOX");
-    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files?" });
+    answerNow("library_upload", { ask: "many", text: "Upload 1,234 files to Trip?" });
     applyEvent(drop(7));
     await flush();
     await answerUpload(7, "cancel");
@@ -826,11 +826,13 @@ describe("the recycle bin", () => {
   });
 
   it("lists the bin again after a restore that failed; the error is the job's text", async () => {
+    library.selection = { kind: "bin" };
     answerNow("library_recycle", page([B], null));
     await listBin();
     answerNow("library_restore", changeJob(12, "failed", { text: "This item is not in the recycle bin anymore." }));
     answerNow("library_recycle", page([], null));
     await restoreItem(B);
+    await flush();
     expect(library.jobs[12].text).toBe("This item is not in the recycle bin anymore.");
     expect(library.restores).toEqual({});
     expect(calls.at(-1)).toEqual({ command: "library_recycle", args: { cursor: null } });
@@ -848,6 +850,23 @@ describe("the recycle bin", () => {
     answerNow("library_recycle", page([B], null));
     await emptyBin();
     expect(calls.at(-1)).toEqual({ command: "library_recycle", args: { cursor: null } });
+  });
+
+  it("says why when a Supernote syncs, and Empty can be used again", async () => {
+    answerNow("library_recycle", page([B], null));
+    await listBin();
+    const text = "The Supernote is syncing. Try again in a moment.";
+    answerNow("library_empty", changeJob(16, "failed", { label: "Empty the recycle bin", text }));
+    answerNow("library_recycle", page([B, C], null));
+    askEmpty();
+    await confirmEmpty();
+    const rows = jobRows(library.jobs, {}, 0).flatMap((group) => group.rows);
+    expect(rows).toMatchObject([
+      { label: "Empty the recycle bin", text, failed: true, actions: [{ id: "clear", label: "Clear" }] },
+    ]);
+    // The new question counts what came meanwhile.
+    askEmpty();
+    expect(emptyConfirm(library.bin, library.emptyAsked)).toBe("Delete 2 items for good? This cannot be undone.");
   });
 });
 
@@ -888,5 +907,160 @@ describe("Empty with the confirm", () => {
     // Nothing to empty: asking does nothing.
     askEmpty();
     expect(library.emptyAsked).toBe(false);
+  });
+});
+
+describe("Empty while something comes into the bin or out of it", () => {
+  const entry: Entry = { ...folder("NOTE/Note", ["a.note"], true).entries[0] };
+  const clash = { name: "b.note", existing: "B.note", canReplace: false };
+  const emptied = () => calls.filter((c) => c.command === "library_empty").length;
+
+  /** The bin is shown with B and C, and Empty was pressed. */
+  async function asked() {
+    library.selection = { kind: "bin" };
+    answerNow("library_recycle", page([B, C], null));
+    await listBin();
+    expect(canEmpty()).toBe(true);
+    askEmpty();
+    expect(library.emptyAsked).toBe(true);
+  }
+
+  /** The button is off, the question is gone, and neither of them can be used. */
+  async function isOff() {
+    expect(canEmpty()).toBe(false);
+    expect(emptyConfirm(library.bin, library.emptyAsked)).toBeNull();
+    askEmpty();
+    expect(library.emptyAsked).toBe(false);
+    await confirmEmpty();
+    // Also a question that stands there by some other way empties nothing.
+    library.emptyAsked = true;
+    await confirmEmpty();
+    library.emptyAsked = false;
+    expect(emptied()).toBe(0);
+  }
+
+  const starts: [string, string, () => Promise<unknown>][] = [
+    ["a delete", "library_delete", () => deleteRow(entry)],
+    ["a restore", "library_restore", () => restoreItem(B)],
+  ];
+  const ends: [string, (call: ReturnType<typeof answerLater>) => void][] = [
+    ["is done", (call) => call.release(changeJob(20, "done", { result: "NOTE/Note/b.note" }))],
+    ["fails", (call) => call.release(changeJob(20, "failed", { text: "The server does not answer." }))],
+    ["is cancelled", (call) => call.release(changeJob(20, "cancelled"))],
+    ["has no answer", (call) => call.fail("The server does not answer.")],
+  ];
+  for (const [what, command, start] of starts) {
+    for (const [how, end] of ends) {
+      it(`is off while ${what} runs or waits, and on again when it ${how}`, async () => {
+        await asked();
+        const call = answerLater(command);
+        const going = start();
+        await isOff();
+        for (const state of ["running", "waiting"] as const) {
+          applyEvent({ type: "job", job: changeJob(20, state) });
+          await isOff();
+        }
+        // The bin is another one now: Empty waits for its list, so the question counts right.
+        const list = answerLater("library_recycle");
+        end(call);
+        await flush();
+        await isOff();
+        list.release(page([C], null));
+        await going;
+        await flush();
+        expect(canEmpty()).toBe(true);
+        expect(library.emptyAsked).toBe(false);
+        askEmpty();
+        expect(emptyConfirm(library.bin, library.emptyAsked)).toBe("Delete 1 item for good? This cannot be undone.");
+      });
+    }
+  }
+
+  it("is off until the last of several is over", async () => {
+    await asked();
+    const deleting = answerLater("library_delete");
+    const restoring = answerLater("library_restore");
+    const going = [deleteRow(entry), restoreItem(B)];
+    answerNow("library_recycle", page([B, C], null));
+    deleting.release(changeJob(21, "done"));
+    await flush();
+    await isOff();
+    answerNow("library_recycle", page([C], null));
+    restoring.release(changeJob(22, "done", { result: "NOTE/Note/b.note" }));
+    await Promise.all(going);
+    await flush();
+    expect(canEmpty()).toBe(true);
+  });
+
+  it("does not take a list from before the end for the new one", async () => {
+    await asked();
+    const call = answerLater("library_delete");
+    const going = deleteRow(entry);
+    const early = answerLater("library_recycle");
+    const listed = listBin();
+    // The bin is not shown when the delete ends, so nothing lists it again by itself.
+    library.selection = { kind: "new" };
+    call.release(changeJob(23, "done"));
+    await going;
+    early.release(page([B, C], null));
+    await listed;
+    await isOff();
+    answerNow("library_recycle", page([B, C], null));
+    await listBin();
+    expect(canEmpty()).toBe(true);
+  });
+
+  it("is on while a restore asks for a name, and off when it goes on", async () => {
+    await asked();
+    answerNow("library_restore", changeJob(24, "asking", { question: clash }));
+    await restoreItem(B);
+    expect(library.restores[B.key].state).toBe("asking");
+    expect(canEmpty()).toBe(true);
+    askEmpty();
+    expect(library.emptyAsked).toBe(true);
+
+    // A name that is refused in the window sends nothing.
+    await answerRestore(B.key, "b.note");
+    expect(library.emptyAsked).toBe(true);
+
+    const call = answerLater("library_restore");
+    const going = answerRestore(B.key, "b 2.note");
+    await isOff();
+    answerNow("library_recycle", page([C], null));
+    call.release(changeJob(24, "done", { result: "NOTE/Note/b 2.note" }));
+    await going;
+    await flush();
+    expect(canEmpty()).toBe(true);
+  });
+
+  it("does not wait for a change of another account", async () => {
+    await asked();
+    const call = answerLater("library_delete");
+    const going = deleteRow(entry);
+    // The same account at a new address: it is the same bin.
+    applyEvent({ type: "relist", leave: false });
+    answerNow("library_recycle", page([B, C], null));
+    await listBin();
+    await isOff();
+    applyEvent({ type: "relist", leave: true });
+    answerNow("library_recycle", page([C], null));
+    await listBin();
+    expect(canEmpty()).toBe(true);
+    // Its late end changes nothing here.
+    askEmpty();
+    call.release(changeJob(25, "cancelled"));
+    await going;
+    expect(canEmpty()).toBe(true);
+    expect(library.emptyAsked).toBe(true);
+  });
+
+  it("stays on while a file is renamed", async () => {
+    await asked();
+    const call = answerLater("library_rename");
+    const going = renameRow(entry, "z.note");
+    expect(canEmpty()).toBe(true);
+    expect(library.emptyAsked).toBe(true);
+    call.release(changeJob(26, "done", { result: "NOTE/Note/z.note" }));
+    await going;
   });
 });

@@ -14,3 +14,5 @@ name = "notedown_app_model"
 [dependencies]
 # The status, the notes and the kinds of things a window can ask for.
 notedown-app-core = { path = "../core" }
+unicode-normalization = "=0.1.26"
+unicode-segmentation = "=1.14.0"

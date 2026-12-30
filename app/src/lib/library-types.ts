@@ -108,7 +108,7 @@ export type LibraryEvent =
  * What `library_upload(dropId, folder, many?, packages?)` asks before it starts (null: the jobs
  * are queued). `packages`: the drop holds packages such as an `.app`; call again with
  * `packages: true` to upload what is in them or `false` to leave them out. `many`: more than 500
- * files ("Upload 1,234 files?"); call again with `many: true`. Packages are asked first.
+ * files ("Upload 1,234 files to Trip?"); call again with `many: true`. Packages are asked first.
  */
 export type UploadAsk = { ask: "many" | "packages"; text: string };
 

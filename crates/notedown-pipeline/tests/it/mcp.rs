@@ -405,6 +405,25 @@ async fn search_notes_finds_all_words_in_a_block() {
     assert!(empty.contains("query"), "{empty}");
 }
 
+/// The line shows why the block was found, also when the word is far from its start.
+#[tokio::test]
+async fn search_notes_shows_the_word_of_a_long_line() {
+    let d = setup(&[SLUG]);
+    {
+        let w = WriterLock::take(&d.data).unwrap();
+        let store = TextStore::open_writer(&d.data, SLUG, &w).unwrap();
+        let line = format!("{}then we need a rake", "All that we want. ".repeat(20));
+        let blocks = vec![block("b1", &line, &[])];
+        let mut lines = [page(B, GARDEN, LineChange::Edited, blocks)];
+        store.append(&w, &mut lines).unwrap();
+        store.repair(&w).unwrap();
+    }
+    let client = connect(&d.data, None).await;
+    let hits = ok(&client, "search_notes", json!({"query": "rake"})).await;
+    assert!(hits.contains("...we need a rake"), "{hits}");
+    assert!(!hits.contains("All that"), "{hits}");
+}
+
 #[tokio::test]
 async fn a_tool_error_keeps_the_server_running() {
     let d = setup(&[SLUG]);

@@ -71,7 +71,7 @@ const CONTROLS: [(&str, Draw); 17] = [
         TextField::new("E-mail", &mut text).width(150.0).show(ui);
     }),
     ("Place", |ui| {
-        nav_row(ui, Icon::Notebook, "New", Some(3), false);
+        nav_row(ui, Icon::Notebook, "New", Some("3"), false);
     }),
     ("Place, chosen", |ui| {
         nav_row(ui, Icon::Eye, "OCR", None, true);
@@ -161,7 +161,7 @@ fn a_page_of_the_settings() {
                 ui.add_space(10.0);
                 group_name(ui, "Your notes");
             });
-            nav_row(ui, Icon::Notebook, "Supernote", Some(3), false);
+            nav_row(ui, Icon::Notebook, "Supernote", Some("3"), false);
             nav_row(ui, Icon::Eye, "OCR", None, true);
             ui.add_space(20.0);
             for (state, text) in [
@@ -259,7 +259,7 @@ fn long_texts_at_double_size() {
                     ui,
                     Icon::Bot,
                     "Zugriffsberechtigungsverwaltung für alle",
-                    Some(1234),
+                    Some("1234"),
                     true,
                 );
             });

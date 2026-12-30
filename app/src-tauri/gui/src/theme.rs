@@ -78,7 +78,8 @@ const fn rgb(hex: u32) -> Color32 {
 /// The share of the text colour in second text on a filled row.
 const SECOND: f32 = 0.82;
 
-/// How far a filled control goes towards the colour of its text, under the pointer and pressed.
+/// How far a filled control goes towards the colour of its text, under the pointer and pressed. The mark
+/// of a drop is as strong as the first.
 const HOVER: f32 = 0.14;
 const PRESSED: f32 = 0.24;
 /// The same for a chosen row, which is filled already.
@@ -111,6 +112,11 @@ impl Palette {
     /// Second text on a row filled with `tint`, where `muted` has too little contrast.
     pub fn second_on_tint(&self) -> Color32 {
         self.tint.lerp_to_gamma(self.ink, SECOND)
+    }
+
+    /// What lies over a folder that takes what is dragged onto it.
+    pub fn drop_mark(&self) -> Color32 {
+        self.ink.gamma_multiply(HOVER)
     }
 
     /// The edge of a control that stands on `ground`. On `side` and `tint` it is `muted`, because
@@ -159,6 +165,12 @@ pub fn palette(ui: &Ui) -> &'static Palette {
 /// The colours of one theme.
 pub fn palette_for(theme: Theme) -> &'static Palette {
     Palette::of(theme)
+}
+
+/// Nothing gets weaker at the edge of what scrolls in `ui`. The fade of egui lies over the row there,
+/// also over the one that is picked or has the focus.
+pub(crate) fn fade_nothing(ui: &mut Ui) {
+    ui.spacing_mut().scroll.fade.strength = 0.0;
 }
 
 /// Says that `ui` stands on another ground than `background`, a sidebar for example. The controls

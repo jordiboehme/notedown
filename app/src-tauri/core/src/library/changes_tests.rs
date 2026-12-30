@@ -72,6 +72,7 @@ fn done(id: u64, label: &str, result: Option<&str>) -> Job {
         question: None,
         result: result.map(str::to_owned),
         drop_id: None,
+        generation: 1,
     }
 }
 
@@ -358,10 +359,9 @@ fn a_waiting_change_that_is_cancelled_is_not_sent_after_the_sync() {
             created(json!({"id": 7, "path": "NOTE/Note/projects", "seqs": [20]})),
         ]
     };
-    let changes: [fn(&Library) -> Job; 3] = [
+    let changes: [fn(&Library) -> Job; 2] = [
         |library| library.new_folder(NOTE, "projects"),
         |library| library.restore(KEY, None),
-        |library| library.empty_bin(),
     ];
     for change in changes {
         let s = setup_watched(answers(), |_, _, _| {}, cancel_at(JobState::Waiting));
@@ -514,6 +514,7 @@ fn restore_into_a_taken_path_asks_for_a_name() {
             }),
             result: None,
             drop_id: None,
+            generation: 1,
         }
     );
     let (method, target, body) = request(&s);
@@ -659,6 +660,23 @@ fn the_bin_lists_again_after_a_change() {
     );
 }
 
+/// After a wait it would remove what came into the bin since the question.
+#[test]
+fn empty_does_not_wait_for_a_sync() {
+    let emptied = || ok(json!({"removed": 1, "bytes": 5, "kept": 0}));
+    let s = setup(vec![syncing("5"), emptied()]);
+    take(&s);
+    let start = (s.time.clock())();
+    let job = s.library.empty_bin();
+    failed(&job, "The Supernote is syncing. Try again in a moment.");
+    assert_eq!(states(&jobs(&s)), [JobState::Running, JobState::Failed]);
+    assert_eq!(s.server.received().len(), 1);
+    assert_eq!((s.time.clock())(), start);
+    assert!(lock(&s.library.inner.waiting).is_empty());
+    // The user tries again.
+    assert_eq!(s.library.empty_bin().state, JobState::Done);
+}
+
 #[test]
 fn empty_sends_no_body() {
     let s = setup(vec![ok(json!({"removed": 0, "bytes": 0, "kept": 0}))]);
@@ -669,4 +687,34 @@ fn empty_sends_no_body() {
         ("POST", "/recycle/empty")
     );
     assert!(body.is_empty());
+}
+
+/// Binds the library anew at the first event of a job, once.
+fn rebind_at_first_event() -> impl Fn(&LibraryEvent, &Library) + Send + Sync {
+    let is_done = std::sync::atomic::AtomicBool::new(false);
+    move |event, library| {
+        if matches!(event, LibraryEvent::Job { .. }) && !is_done.swap(true, Ordering::SeqCst) {
+            library.relogin();
+        }
+    }
+}
+
+#[test]
+fn a_change_never_goes_on_in_a_later_binding() {
+    let changes: [fn(&Library) -> Job; 6] = [
+        |library| library.new_folder(NOTE, "projects"),
+        |library| library.rename(5, "b.note"),
+        |library| library.move_to(5, "NOTE/Note/projects"),
+        |library| library.delete(5),
+        |library| library.restore(KEY, None),
+        |library| library.empty_bin(),
+    ];
+    for (n, change) in changes.into_iter().enumerate() {
+        let s = setup_watched(Vec::new(), |_, _, _| {}, rebind_at_first_event());
+        take(&s);
+        let job = change(&s.library);
+        assert_eq!(job.state, JobState::Cancelled, "change {n}");
+        assert_eq!(s.server.received().len(), 0, "change {n}");
+        assert_eq!(recycles(&s), 0, "change {n}");
+    }
 }

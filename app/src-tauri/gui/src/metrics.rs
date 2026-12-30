@@ -28,8 +28,24 @@ pub const ROW_GAP: f32 = SPACE_2;
 pub const TABLE_ROW: f32 = 34.0;
 /// The heads of the wide table.
 pub const TABLE_HEAD: f32 = 36.0;
-/// A row with two lines: a new note in the small window.
+/// The bar above the results of a search, with the switch for where it looks.
+pub const SCOPE_BAR: f32 = 44.0;
+/// A row with two lines: a new note in the small window, a result of a search.
 pub const DOUBLE_ROW: f32 = 42.0;
+/// The same for a note found by its text in the wide table. The room around its two lines says which
+/// ones belong together.
+pub const HIT_ROW: f32 = 60.0;
+/// Why a part of a search failed, in the narrow list: up to three lines beside a button.
+pub const PROBLEM_ROW: f32 = 72.0;
+/// The button of a row in the recycle bin, wide enough for "Restoring...".
+pub const RESTORE_W: f32 = 84.0;
+/// A job in the open list at the foot of the library, with two lines, and the closed line.
+pub const JOB_ROW: f32 = 48.0;
+pub const JOB_LINE: f32 = 58.0;
+/// From the middle of the first line of a job to the middle of the second one.
+pub const JOB_LINE_GAP: f32 = 18.0;
+/// The most height of the list of all jobs. More of it scrolls.
+pub const JOBS_MAX_H: f32 = 220.0;
 /// The card of a note in the narrow list.
 pub const CARD: f32 = 96.0;
 /// The row of a setting.
@@ -42,6 +58,8 @@ pub const BUTTON_PAD: f32 = 18.0;
 pub const FIELD_PAD: f32 = 10.0;
 /// A text field.
 pub const FIELD_W: f32 = 240.0;
+/// As narrow as a field for a name gets.
+pub const SHORT_FIELD_W: f32 = 140.0;
 /// A switch, and the radius of its knob.
 pub const SWITCH: Vec2 = vec2(40.0, 22.0);
 pub const SWITCH_KNOB: f32 = 8.0;
@@ -73,14 +91,58 @@ pub const PANEL_MIN_H: f32 = 60.0;
 pub const PANEL_TEXT_X: f32 = 34.0;
 /// The part at the foot of the small window.
 pub const PANEL_FOOT: f32 = 52.0;
-/// What stays of the new notes while they scroll. With less room all above the foot scrolls.
+/// What stays of the part of the new notes when it has one note or none. With less room all above the
+/// foot scrolls. More notes measure it themselves.
 pub const PANEL_NOTES_MIN: f32 = 120.0;
+/// A height in whole points can be less than what it was made for, but by no more than this.
+pub const PANEL_ROUNDING: f32 = 1.0;
 /// The library when it opens for the first time, and its smallest size.
 pub const LIBRARY_SIZE: Vec2 = vec2(1180.0, 760.0);
 pub const LIBRARY_MIN: Vec2 = vec2(880.0, 560.0);
 /// The sidebar and the narrow list of the library.
 pub const SIDEBAR_W: f32 = 220.0;
 pub const LIST_W: f32 = 300.0;
+/// How narrow and how wide a drag makes them.
+pub const SIDEBAR_MIN: f32 = 180.0;
+pub const SIDEBAR_MAX: f32 = 340.0;
+pub const LIST_MIN: f32 = 260.0;
+pub const LIST_MAX: f32 = 440.0;
+/// What an open note keeps, however wide the others are.
+pub const NOTE_MIN: f32 = 320.0;
+/// Beside an open note the sidebar folds in a window that is narrower than this, and the list in one
+/// that is narrower than the second.
+pub const SIDEBAR_FOLDS: f32 = 1100.0;
+pub const LIST_FOLDS: f32 = 900.0;
+/// The part of the line between two columns that can be dragged.
+pub const GRAB: f32 = SPACE_8;
+/// The buttons of macOS stand in the left top corner of the library. This is the first place right
+/// of them, and the first one below them in the sidebar.
+pub const WINDOW_BUTTONS_W: f32 = 78.0;
+pub const SIDEBAR_TOP: f32 = 57.0;
+/// The search field of the library.
+pub const SEARCH_W: f32 = 190.0;
+/// The path beside it keeps two thirds of a narrow bar.
+pub fn search_width(bar: f32) -> f32 {
+    (bar / 3.0).clamp(SEARCH_MIN, SEARCH_W)
+}
+const SEARCH_MIN: f32 = 110.0;
+/// The least of a folder of the path that is cut. With less room it is left out.
+pub const PATH_PART_MIN: f32 = 48.0;
+/// The columns of the wide table. The names take what is left.
+pub const TIME_W: f32 = 160.0;
+pub const SIZE_W: f32 = 128.0;
+pub const PAGES_W: f32 = 64.0;
+/// The bin has more columns and a button, so its times and sizes are narrower.
+pub const BIN_TIME_W: f32 = 112.0;
+pub const BIN_SIZE_W: f32 = 72.0;
+/// Where the lines of a card start, below its top edge.
+pub const CARD_TEXT_Y: f32 = 30.0;
+/// The folder of a card whose text is still to come. With two lines of text it stands at the same height.
+pub const CARD_FOLDER_Y: f32 = 68.0;
+/// The mark of a new note, which stands before its name.
+pub const NEW_DOT: f32 = SPACE_6;
+/// The width of a text that stands alone in an empty list.
+pub const EMPTY_W: f32 = 320.0;
 /// The settings window and its sidebar.
 pub const SETTINGS_SIZE: Vec2 = vec2(780.0, 500.0);
 pub const SETTINGS_SIDEBAR_W: f32 = 200.0;

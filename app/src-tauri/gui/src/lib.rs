@@ -2,14 +2,18 @@
 //! belongs to `notedown-app-core`, and which words and buttons a window has to
 //! `notedown-app-model`.
 
+mod bidi;
+pub mod files;
 pub mod fonts;
 pub mod icons;
+pub mod library;
 pub mod local_time;
 pub mod metrics;
 mod motion;
 pub mod panel;
 pub mod theme;
 pub mod widgets;
+pub mod worker;
 
 /// The app. For now one window with nothing but its name and all icons.
 pub struct App;
@@ -34,7 +38,7 @@ impl App {
                 ui.label("Written by hand. Read by machine.");
                 ui.add_space(metrics::SPACE_16);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     for icon in icons::Icon::ALL {
                         let (rect, _) = ui.allocate_exact_size(
                             egui::Vec2::splat(metrics::CONTROL),

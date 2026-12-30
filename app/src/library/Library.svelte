@@ -11,6 +11,7 @@
     clearJobs,
     deleteRow,
     askEmpty,
+    canEmpty,
     confirmEmpty,
     downloadEntry,
     dropEmpty,
@@ -488,7 +489,7 @@
               onSort={(next) => sortList("bin", next)}
               restores={library.restores}
               question={emptyConfirm(library.bin, library.emptyAsked)}
-              emptying={library.emptying}
+              canEmpty={canEmpty()}
               onMore={() => void listBinNext()}
               onRestore={(item) => void restoreItem(item)}
               onAnswer={(key, typed) => void answerRestore(key, typed)}

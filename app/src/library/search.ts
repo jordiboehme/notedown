@@ -37,9 +37,13 @@ function nameOf(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
-/** True when `name` holds `text`, without case, as Rust's `name_matches`. Empty matches nothing. */
+/**
+ * True when `name` holds `text`, without case and with both Unicode forms of an umlaut as one
+ * letter, as Rust's `name_matches`. Empty matches nothing.
+ */
 export function nameMatches(name: string, text: string): boolean {
-  return text !== "" && name.toLowerCase().includes(text.toLowerCase());
+  const plain = (text: string) => text.normalize("NFC").toLowerCase();
+  return text !== "" && plain(name).includes(plain(text));
 }
 
 /** The notes whose file name holds `text`, without case, in their order. */

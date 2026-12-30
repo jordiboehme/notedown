@@ -20,7 +20,7 @@
     onSort,
     restores,
     question,
-    emptying,
+    canEmpty,
     onMore,
     onRestore,
     onAnswer,
@@ -38,8 +38,8 @@
     restores: Record<string, Restore>;
     /** The question before Empty while it is asked; null when not. */
     question: string | null;
-    /** An Empty runs. */
-    emptying: boolean;
+    /** Whether Empty can be pressed. */
+    canEmpty: boolean;
     onMore: () => void;
     onRestore: (item: RecycleItem) => void;
     onAnswer: (key: string, typed: string | null) => void;
@@ -106,7 +106,7 @@
     <button type="button" class="button danger" onclick={onEmpty}>Empty</button>
     <button type="button" class="button" onclick={onDropEmpty}>Cancel</button>
   {:else}
-    <button type="button" class="button" disabled={!view.canEmpty || emptying} onclick={onAskEmpty}>Empty Recycle Bin</button>
+    <button type="button" class="button" disabled={!canEmpty} onclick={onAskEmpty}>Empty Recycle Bin</button>
   {/if}
 </div>
 

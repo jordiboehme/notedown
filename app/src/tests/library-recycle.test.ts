@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { render } from "svelte/server";
+import RecycleBin from "../library/RecycleBin.svelte";
 import type { RecycleItem } from "../lib/library-types";
 import { binNeedsNext, binView, emptyQuestion, mergeBin, recycleRows, restoreTarget } from "../library/recycle";
 
@@ -115,5 +117,36 @@ describe("the recycle bin view", () => {
     expect(binNeedsNext({ ...bin, next: null }, 0, 0)).toBe(false);
     // A next page that failed is not asked for again at once (no loop without a wait).
     expect(binNeedsNext({ ...bin, error: "The server does not answer." }, 0, 0)).toBe(false);
+  });
+});
+
+describe("the Empty button", () => {
+  const button = (canEmpty: boolean) => {
+    const { body } = render(RecycleBin, {
+      props: {
+        bin: { items: [item("INBOX/a", "file")], next: null, loaded: true, busy: false, error: null },
+        rows: [],
+        sort: { by: "deleted", ascending: false },
+        onSort: () => {},
+        restores: {},
+        question: null,
+        canEmpty,
+        onMore: () => {},
+        onRestore: () => {},
+        onAnswer: () => {},
+        onCancel: () => {},
+        onDraft: () => {},
+        onFocused: () => {},
+        onAskEmpty: () => {},
+        onDropEmpty: () => {},
+        onEmpty: () => {},
+      },
+    });
+    return /<button[^>]*>Empty Recycle Bin/.exec(body)?.[0];
+  };
+
+  it("is off when the store says so, also with items in the list", () => {
+    expect(button(true)).not.toContain("disabled");
+    expect(button(false)).toContain("disabled");
   });
 });

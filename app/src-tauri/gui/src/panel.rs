@@ -7,9 +7,7 @@ use egui::accesskit::HasPopup;
 use egui::{
     CornerRadius, Event, FontId, Frame, Id, InputState, Label, Margin, Pos2, Rangef, Rect,
     Response, RichText, ScrollArea, Stroke, StrokeKind, Ui, UiBuilder, scroll_area,
-    scroll_area::ScrollAreaOutput,
-    text::{LayoutJob, TextWrapping},
-    vec2,
+    scroll_area::ScrollAreaOutput, vec2,
 };
 use notedown_app_model::SettingsPage;
 use notedown_app_model::panel::{
@@ -17,6 +15,7 @@ use notedown_app_model::panel::{
 };
 use notedown_app_model::text::Handwriting;
 
+use crate::bidi::{self, Start};
 use crate::icons::Icon;
 use crate::widgets::{
     self, Answer, Kind, NoteLine, State, group_name, icon_button, link, note_rows, question_in,
@@ -45,8 +44,66 @@ pub struct Panel {
     scrolls: [Option<Id>; 2],
     /// The height of what stands above the notes, from the last frame.
     above_notes: f32,
+    /// The notes in the last frame, from the top of their part.
+    rows: Option<Rows>,
     /// What was asked for in a pass that egui draws again.
     asked: Option<Action>,
+}
+
+/// How high the small window wants to be, in whole points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Height {
+    whole: f32,
+    /// The new notes, when there are some.
+    rows: Option<Rows>,
+}
+
+impl Height {
+    /// The height at which nothing has to scroll.
+    pub fn whole(self) -> f32 {
+        self.whole
+    }
+
+    /// The height on a screen that has room for `most`. Never more than that. When some of the notes
+    /// have no room, the last one in view is cut at its middle, so that everybody sees that more
+    /// follows.
+    pub fn within(self, most: f32) -> f32 {
+        if self.whole <= most {
+            return self.whole;
+        }
+        let cut = self.rows.and_then(|rows| rows.cut(most - FOOT));
+        cut.map_or(most, |cut| (cut + FOOT).floor())
+    }
+}
+
+/// What stands below everything else and never scrolls: the line and the buttons.
+const FOOT: f32 = metrics::LINE + metrics::PANEL_FOOT;
+/// From one note to the next.
+const NOTE: f32 = metrics::DOUBLE_ROW + metrics::ROW_GAP;
+
+/// Where the new notes stand when nothing is scrolled, from the top of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rows {
+    top: f32,
+    count: usize,
+    /// Where the last thing below them ends.
+    end: f32,
+}
+
+impl Rows {
+    fn middle(self, row: usize) -> f32 {
+        self.top + row as f32 * NOTE + metrics::DOUBLE_ROW * 0.5
+    }
+
+    /// The middle of the last note that has half of its room above `bottom`. `None` when that is above
+    /// the first one, and when nothing is hidden.
+    fn cut(self, bottom: f32) -> Option<f32> {
+        if self.end <= bottom {
+            return None;
+        }
+        let mut middles = (0..self.count).rev().map(|row| self.middle(row));
+        middles.find(|middle| *middle <= bottom)
+    }
 }
 
 /// What a frame of the small window gives back.
@@ -63,9 +120,8 @@ pub struct Shown {
     /// `request_discard`: this pass is then drawn again too, and the window cannot know it. Look at
     /// every pass in that case.
     pub action: Option<Action>,
-    /// The height at which nothing has to scroll, in whole points. The window takes it, or the
-    /// height of the screen when that is less.
-    pub height: f32,
+    /// The window takes [`Height::within`] of the room that the screen has.
+    pub height: Height,
     /// The left top corner of the menu that [`Action::PauseMenu`] opens, in points of the window.
     pub pause_menu_at: Pos2,
 }
@@ -120,6 +176,7 @@ impl Panel {
             StrokeKind::Inside,
         );
         ui.spacing_mut().item_spacing = vec2(metrics::SPACE_8, 0.0);
+        theme::fade_nothing(ui);
         let focus = self.start(ui, view);
         widgets::live_text_unseen(ui, "state of Notedown", &view.live);
 
@@ -136,14 +193,13 @@ impl Panel {
             helps,
             helps_at: None,
             pause_menu_at: window.left_bottom(),
+            rows: None,
             above_id: ui.scope_id().with("above the notes"),
             notes_id: ui.scope_id().with("notes"),
         };
 
-        let foot = metrics::LINE + metrics::PANEL_FOOT;
-        let room = (window.height() - foot).max(0.0);
-        let fits = |above: f32| above + metrics::PANEL_NOTES_MIN <= room;
-        let notes_scroll = fits(self.above_notes);
+        let room = (window.height() - FOOT).max(0.0);
+        let notes_scroll = self.above_notes + least(self.rows) <= room;
         if std::mem::replace(&mut self.notes_scroll, notes_scroll) != notes_scroll {
             widgets::look_again(ui.ctx());
         }
@@ -172,13 +228,14 @@ impl Panel {
         };
         self.helps_at = draw.helps_at;
         self.above_notes = above;
-        if fits(above) != notes_scroll {
+        self.rows = draw.rows;
+        if (above + least(self.rows) <= room) != notes_scroll {
             // egui draws this frame again before anybody sees it.
             ui.ctx()
                 .request_discard("another part of the window scrolls");
         }
         // The height is in whole points, so the foot stands at the bottom and not at the content.
-        let bottom = Rect::from_min_max(window.left_bottom() - vec2(0.0, foot), window.max);
+        let bottom = Rect::from_min_max(window.left_bottom() - vec2(0.0, FOOT), window.max);
         ui.scope_builder(UiBuilder::new().max_rect(bottom), |ui| draw.foot(ui, view));
 
         if draw.focus_given {
@@ -193,9 +250,24 @@ impl Panel {
         }
         Shown {
             action,
-            height: (above + notes + foot).ceil().max(metrics::PANEL_MIN_H),
+            height: Height {
+                whole: (above + notes + FOOT).ceil().max(metrics::PANEL_MIN_H),
+                rows: self.rows.map(|rows| Rows {
+                    top: above + rows.top,
+                    end: above + rows.end,
+                    ..rows
+                }),
+            },
             pause_menu_at: draw.pause_menu_at,
         }
+    }
+}
+
+/// What stays of the new notes while they scroll: one of them and the half of the next one.
+fn least(rows: Option<Rows>) -> f32 {
+    match rows {
+        Some(rows) if rows.count > 1 => rows.middle(1) - metrics::PANEL_ROUNDING,
+        _ => metrics::PANEL_NOTES_MIN,
     }
 }
 
@@ -277,6 +349,8 @@ struct Draw {
     /// Where that entry is, from the top of what stands above the notes.
     helps_at: Option<Rangef>,
     pause_menu_at: Pos2,
+    /// Where the notes are, from the top of their part.
+    rows: Option<Rows>,
     /// The parts keep their ids, and so the focus, when another part of the window scrolls.
     above_id: Id,
     notes_id: Id,
@@ -357,16 +431,15 @@ impl Draw {
         let width = ui.available_width();
         let when = entry.when.as_ref().map(|when| {
             let font = metrics::small();
-            ui.fonts_mut(|fonts| fonts.layout_no_wrap(when.clone(), font, p.muted))
+            bidi::one_line(ui, when, font, p.muted, f32::INFINITY)
         });
         let beside = when
             .as_ref()
             .map_or(0.0, |when| when.size().x + metrics::SPACE_12);
-        let title = ui.fonts_mut(|fonts| {
-            fonts.layout(entry.title.clone(), metrics::title(), p.ink, width - beside)
-        });
+        let (font, room) = (metrics::title(), width - beside);
+        let title = bidi::some_lines(ui, &entry.title, Start::Left, font, p.ink, room, usize::MAX);
         let first = title.rows.first().map_or(0.0, |row| row.height());
-        let title = ui.add(Label::new(title).selectable(false));
+        let title = bidi::label(ui, title, &entry.title);
 
         // The mark and the time stand beside the first line of the title.
         let line = title.rect.with_max_y(title.rect.top() + first);
@@ -378,12 +451,11 @@ impl Draw {
             .max_rect(mark)
             .layout(egui::Layout::left_to_right(egui::Align::Center));
         state_mark(&mut ui.new_child(builder), state_of(entry.mark));
-        if let Some(when) = when {
+        if let Some((when, text)) = when.zip(entry.when.as_ref()) {
             let right = Pos2::new(ui.max_rect().right(), line.center().y);
             let at = egui::Align2::RIGHT_CENTER.anchor_size(right, when.size());
             let builder = UiBuilder::new().max_rect(at);
-            ui.new_child(builder)
-                .add(Label::new(when).selectable(false));
+            bidi::label(&mut ui.new_child(builder), when, text);
         }
 
         if let Some(text) = &entry.text {
@@ -470,6 +542,7 @@ impl Draw {
     }
 
     fn new_notes(&mut self, ui: &mut Ui, notes: &NotesPart) {
+        let start = ui.cursor().top();
         rule(ui);
         ui.add_space(metrics::SPACE_12);
         let sides = |space: f32| Frame::new().inner_margin(Margin::symmetric(space as i8, 0));
@@ -477,6 +550,7 @@ impl Draw {
             group_name(ui, "New notes");
         });
         ui.add_space(metrics::SPACE_8);
+        let top = ui.cursor().top() - start;
         sides(metrics::SPACE_8).show(ui, |ui| self.rows(ui, notes));
         if let Some(more) = &notes.more {
             sides(metrics::SPACE_16).show(ui, |ui| {
@@ -484,6 +558,12 @@ impl Draw {
                 self.ask(&link(ui, more), &Action::OpenNewNotes);
             });
         }
+        let count = notes.rows.len();
+        self.rows = (count > 0).then(|| Rows {
+            top,
+            count,
+            end: ui.cursor().top() - start,
+        });
         ui.add_space(metrics::SPACE_16);
     }
 
@@ -560,15 +640,11 @@ impl Draw {
 /// A text of a few lines at most. When it is longer, the tooltip has all of it.
 fn some_lines(ui: &mut Ui, text: &str, font: FontId, most: usize) {
     let colour = theme::palette(ui).muted;
-    let mut job = LayoutJob::simple(text.to_owned(), font, colour, ui.available_width());
-    job.wrap = TextWrapping {
-        max_rows: most,
-        ..job.wrap
-    };
-    let lines = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let width = ui.available_width();
+    let lines = bidi::some_lines(ui, text, Start::Left, font, colour, width, most);
     let cut = lines.elided;
-    let response = ui.add(Label::new(lines).selectable(false));
+    let response = bidi::label(ui, lines, text);
     if cut {
-        response.on_hover_text(text);
+        bidi::tooltip(response, text, Start::Left);
     }
 }

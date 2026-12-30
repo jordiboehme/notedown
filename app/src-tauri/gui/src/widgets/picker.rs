@@ -7,6 +7,7 @@ use egui::{
 
 use super::focus::{bring_into_view, id_of};
 use super::{Button, Kind, focus_ring, one_line, place, press_area, room, whole_text, width_of};
+use crate::bidi::{Start, tooltip};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
@@ -25,7 +26,7 @@ pub fn drop_down(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
     let text = options.get(*chosen).copied().unwrap_or_default();
     let list_width = menu_width(ui, options, true) + frame_width(ui);
     let mut response = opener(ui, name, text, Some(text), widest, list_width);
-    if let Some(choice) = list(&response, name, options, Some(*chosen))
+    if let Some(choice) = list(&response, name, options, Ticks::One(*chosen))
         && choice != *chosen
     {
         *chosen = choice;
@@ -40,7 +41,7 @@ pub fn drop_down(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
 pub fn menu_button(ui: &mut Ui, name: &str, text: &str, entries: &[&str]) -> Option<usize> {
     let width = width_of(ui, text, metrics::button());
     let response = opener(ui, name, text, None, width, 0.0);
-    list(&response, text, entries, None)
+    list(&response, text, entries, Ticks::None)
 }
 
 /// Like [`menu_button`], with only an icon. The text is its tooltip and its name for VoiceOver.
@@ -55,7 +56,177 @@ pub fn icon_menu_button(
     let button = Button::new(text, Kind::Plain).id(name).icon(icon);
     let response = button.show(ui);
     tell_popup(&response, HasPopup::Menu);
-    list(&response, text, entries, None)
+    list(&response, text, entries, Ticks::None)
+}
+
+/// A small button beside a title that opens a list. `ticks` says for each entry whether it holds now.
+#[must_use = "the entry that was chosen"]
+pub(crate) fn quiet_menu(
+    ui: &mut Ui,
+    name: &str,
+    entries: &[&str],
+    ticks: &[bool],
+) -> Option<usize> {
+    let response = Button::new(name, Kind::Quiet).show(ui);
+    tell_popup(&response, HasPopup::Menu);
+    list(&response, name, entries, Ticks::Each(ticks))
+}
+
+/// Whether a menu is asked for with the pointer: a right click, or a click with Ctrl as everywhere on
+/// a Mac.
+pub(crate) fn right_clicked(target: &Response) -> bool {
+    let ctrl = || target.ctx.input(|input| input.modifiers.ctrl);
+    target.secondary_clicked() || (target.clicked() && ctrl())
+}
+
+/// The menu that a right click on `target` opens under the pointer. `None` while nothing was chosen.
+/// Leave the menu out when it has nothing to do.
+pub(crate) fn right_click_menu(target: &Response, name: &str, entries: &[&str]) -> Option<usize> {
+    let ctx = &target.ctx;
+    let id = target.id.with("right click");
+    let is_new = right_clicked(target);
+    if is_new {
+        let at = ctx.input(|input| input.pointer.interact_pos());
+        ctx.data_mut(|data| data.insert_temp(id, at.unwrap_or(target.rect.center())));
+    } else if !Popup::is_id_open(ctx, id) {
+        return None;
+    }
+    let at = ctx.data(|data| data.get_temp::<egui::Pos2>(id))?;
+    let entries: Vec<_> = entries.iter().map(|text| MenuEntry::new(text)).collect();
+    let menu = ContextMenu {
+        id,
+        layer: target.layer_id,
+        at,
+        name,
+        entries: &entries,
+    };
+    match menu.show(ctx, is_new.then_some(OpenedBy::Pointer)) {
+        MenuStep::Chosen(entry) => Some(entry),
+        MenuStep::Stays | MenuStep::Closed => None,
+    }
+}
+
+/// An entry of a menu.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MenuEntry<'a> {
+    pub text: &'a str,
+    /// The keys that do the same without the menu.
+    pub keys: Option<&'static str>,
+    /// One that is off does nothing, and the keys leave it out.
+    pub is_on: bool,
+    /// A line parts it from the entry above it.
+    pub is_apart: bool,
+}
+
+impl<'a> MenuEntry<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            keys: None,
+            is_on: true,
+            is_apart: false,
+        }
+    }
+}
+
+/// How a menu was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenedBy {
+    /// Nothing is marked before the pointer moves onto an entry, or an arrow goes to one.
+    Pointer,
+    /// The first entry is marked.
+    Keys,
+}
+
+/// What happened to a [`ContextMenu`] in this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuStep {
+    Stays,
+    Closed,
+    Chosen(usize),
+}
+
+/// A menu with its corner at `at`, for what can change or go while it is open: the caller keeps what it
+/// is about.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ContextMenu<'a> {
+    pub id: Id,
+    pub layer: egui::LayerId,
+    pub at: egui::Pos2,
+    /// For VoiceOver.
+    pub name: &'a str,
+    pub entries: &'a [MenuEntry<'a>],
+}
+
+impl ContextMenu<'_> {
+    /// Call it with `opened` in the frame that opens it, and then until it is not [`MenuStep::Stays`].
+    pub(crate) fn show(self, ctx: &egui::Context, opened: Option<OpenedBy>) -> MenuStep {
+        let id = self.id;
+        if opened.is_some() {
+            Popup::open_id(ctx, id);
+        } else if !Popup::is_id_open(ctx, id) {
+            return MenuStep::Closed;
+        }
+        let first = (0..self.entries.len())
+            .find(|entry| opened == Some(OpenedBy::Keys) && self.entries[*entry].is_on);
+        // Until an entry is marked the focus is on the menu, so that the keys are for it.
+        let itself = id.with("itself");
+        let shown = Popup::new(id, ctx.clone(), self.at, self.layer)
+            .kind(PopupKind::Popup)
+            .open_memory(None)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .accessible_name(self.name)
+            .show(|ui| {
+                let response =
+                    ui.interact(ui.max_rect(), itself, Sense::focusable_noninteractive());
+                response.widget_info(|| WidgetInfo::labeled(Role::Menu, true, self.name));
+                if response.has_focus() {
+                    ui.memory_mut(|memory| memory.set_focus_lock_filter(itself, ALL_KEYS));
+                }
+                rows(ui, id, self.entries, Ticks::None, first, 0.0)
+            });
+        // After it is drawn, because the click that opened it takes the focus from what it missed.
+        if opened.is_some() && first.is_none() {
+            ctx.memory_mut(|memory| memory.request_focus(itself));
+        }
+        let step = match shown.map(|shown| shown.inner) {
+            Some(Step::Stay) => return MenuStep::Stays,
+            Some(Step::Choose(entry)) => MenuStep::Chosen(entry),
+            Some(Step::Close) | None => MenuStep::Closed,
+        };
+        Popup::close_id(ctx, id);
+        // The key that chose the entry must not press what has the focus after it.
+        take_key(ctx, Key::Enter);
+        take_key(ctx, Key::Space);
+        step
+    }
+}
+
+/// An open menu moves with the arrows itself, and Tab and Escape close it.
+const ALL_KEYS: EventFilter = EventFilter {
+    tab: true,
+    horizontal_arrows: true,
+    vertical_arrows: true,
+    escape: true,
+};
+
+/// Which entries of a list have a tick.
+#[derive(Clone, Copy)]
+enum Ticks<'a> {
+    /// The list has no ticks.
+    None,
+    One(usize),
+    Each(&'a [bool]),
+}
+
+impl Ticks<'_> {
+    fn of(self, entry: usize) -> Option<bool> {
+        match self {
+            Self::None => None,
+            Self::One(ticked) => Some(ticked == entry),
+            Self::Each(ticks) => Some(ticks.get(entry).copied().unwrap_or(false)),
+        }
+    }
 }
 
 fn list_id(opener: Id) -> Id {
@@ -135,7 +306,7 @@ fn opener(
 }
 
 /// The list below `opener`, while it is open. Gives the entry that was chosen in this frame.
-fn list(opener: &Response, name: &str, entries: &[&str], ticked: Option<usize>) -> Option<usize> {
+fn list(opener: &Response, name: &str, entries: &[&str], ticks: Ticks<'_>) -> Option<usize> {
     let ctx = &opener.ctx;
     let id = list_id(opener.id);
     let was_open = Popup::is_id_open(ctx, id);
@@ -172,8 +343,9 @@ fn list(opener: &Response, name: &str, entries: &[&str], ticked: Option<usize>) 
         return None;
     }
 
-    let known = ticked.filter(|ticked| *ticked < entries.len());
+    let known = (0..entries.len()).find(|entry| ticks.of(*entry) == Some(true));
     let first = (open && !was_open).then(|| known.unwrap_or(0));
+    let entries: Vec<_> = entries.iter().map(|text| MenuEntry::new(text)).collect();
     let shown = Popup::from_response(opener)
         .id(id)
         .kind(PopupKind::Popup)
@@ -181,7 +353,7 @@ fn list(opener: &Response, name: &str, entries: &[&str], ticked: Option<usize>) 
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .accessible_name(name)
         .gap(metrics::SPACE_4)
-        .show(|ui| rows(ui, id, entries, ticked, first, opener.rect.width()))?
+        .show(|ui| rows(ui, id, &entries, ticks, first, opener.rect.width()))?
         .inner;
     match shown {
         Step::Stay => None,
@@ -210,62 +382,90 @@ enum Step {
 fn rows(
     ui: &mut Ui,
     id: Id,
-    entries: &[&str],
-    ticked: Option<usize>,
+    entries: &[MenuEntry<'_>],
+    ticks: Ticks<'_>,
     first: Option<usize>,
     least: f32,
 ) -> Step {
     let ctx = ui.ctx().clone();
     // The closing keys work wherever the focus is, also when egui took it away for Escape.
     let leave = take_key(&ctx, Key::Escape) || take_key(&ctx, Key::Tab);
-    let width = menu_width(ui, entries, ticked.is_some()).max(least - frame_width(ui));
+    let texts: Vec<_> = entries.iter().map(|entry| entry.text).collect();
+    let keys = entries.iter().filter_map(|entry| entry.keys);
+    let keys = keys
+        .map(|keys| metrics::SPACE_24 + width_of(ui, keys, metrics::secondary()))
+        .fold(0.0, f32::max);
+    let width = menu_width(ui, &texts, ticks.of(0).is_some()) + keys.ceil();
+    let width = width.max(least - frame_width(ui));
     let ids: Vec<Id> = (0..entries.len()).map(|i| id.with(i)).collect();
     let mut chosen = None;
     let mut focused = None;
+    theme::fade_nothing(ui);
     ScrollArea::vertical()
         .max_height(metrics::MENU_MAX_H)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (i, text) in entries.iter().enumerate() {
+            for (i, one) in entries.iter().enumerate() {
+                let MenuEntry { text, is_on, .. } = *one;
+                if one.is_apart && i > 0 {
+                    let (_, gap) = ui.allocate_space(vec2(width, metrics::SPACE_8));
+                    let line = Stroke::new(metrics::LINE, theme::palette(ui).rule);
+                    ui.painter().hline(gap.x_range(), gap.center().y, line);
+                }
                 let (_, rect) = ui.allocate_space(vec2(width, metrics::CONTROL));
-                let response = press_area(ui, rect, ids[i], Sense::click());
-                let tick = ticked.map(|ticked| ticked == i);
+                let sense = if is_on {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let response = press_area(ui, rect, ids[i], sense);
+                let tick = ticks.of(i);
                 let role = if tick.is_some() {
                     Role::MenuItemRadio
                 } else {
                     Role::MenuItem
                 };
                 response.widget_info(|| {
-                    let mut info = WidgetInfo::labeled(role, true, text);
+                    let mut info = WidgetInfo::labeled(role, is_on, text);
                     info.selected = tick;
                     info
                 });
+                if let Some(keys) = one.keys {
+                    ui.ctx()
+                        .accesskit_node_builder(ids[i], |node| node.set_keyboard_shortcut(keys));
+                }
                 let moved = ui.input(|input| input.pointer.delta() != Vec2::ZERO);
-                let pointed_at = response.hovered() && moved;
+                let pointed_at = is_on && response.hovered() && moved;
                 if first == Some(i) || (pointed_at && !response.has_focus()) {
                     response.request_focus();
                 }
                 if response.has_focus() {
                     focused = Some(i);
                     bring_into_view(ui, response.id, rect, !pointed_at);
-                    let all = EventFilter {
-                        tab: true,
-                        horizontal_arrows: true,
-                        vertical_arrows: true,
-                        escape: true,
-                    };
-                    ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, all));
+                    ui.memory_mut(|memory| memory.set_focus_lock_filter(ids[i], ALL_KEYS));
                 }
                 if response.clicked() {
                     chosen = Some(i);
                 }
                 let marked = response.has_focus();
-                let line = entry(ui, rect, text, tick, marked);
+                let line = entry(ui, rect, text, tick, marked, is_on);
+                if let Some(keys) = one.keys {
+                    let p = theme::palette(ui);
+                    let colour = if marked { p.second_on_ink() } else { p.muted };
+                    let line = one_line(ui, keys, metrics::secondary(), colour, width);
+                    let free = rect.shrink2(vec2(metrics::FIELD_PAD, 0.0));
+                    let at = Align2::RIGHT_CENTER.align_size_within_rect(line.size(), free);
+                    ui.painter().galley(at.min, line, colour);
+                }
                 whole_text(response, &line, text);
             }
-            if let Some(at) = focused
-                && let Some(to) = step(ui.ctx(), at, entries.len())
-            {
+            let on: Vec<usize> = (0..entries.len()).filter(|i| entries[*i].is_on).collect();
+            let to = match focused.and_then(|at| on.iter().position(|i| *i == at)) {
+                Some(at) => step(ui.ctx(), at, on.len()),
+                None => enter(ui.ctx(), on.len()),
+            };
+            if let Some(to) = to {
+                let to = on[to];
                 ui.memory_mut(|memory| {
                     memory.move_focus(FocusDirection::None);
                     memory.request_focus(ids[to]);
@@ -283,7 +483,7 @@ fn rows(
 pub(super) fn step(ctx: &egui::Context, at: usize, count: usize) -> Option<usize> {
     let last = count.checked_sub(1)?;
     let mut to = at;
-    for key in keys(ctx) {
+    for key in step_keys(ctx) {
         to = match key {
             Key::ArrowDown => (to + 1).min(last),
             Key::ArrowUp => to.saturating_sub(1),
@@ -294,17 +494,33 @@ pub(super) fn step(ctx: &egui::Context, at: usize, count: usize) -> Option<usize
     (to != at).then_some(to)
 }
 
+/// The entry that the first arrow, Home or End leads to when none is marked.
+fn enter(ctx: &egui::Context, count: usize) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    let key = *step_keys(ctx).first()?;
+    Some(match key {
+        Key::ArrowDown | Key::Home => 0,
+        _ => last,
+    })
+}
+
 /// Takes the presses of the keys that move in a list, in their order.
-fn keys(ctx: &egui::Context) -> Vec<Key> {
+fn step_keys(ctx: &egui::Context) -> Vec<Key> {
+    keys(ctx, &[Key::ArrowDown, Key::ArrowUp, Key::Home, Key::End])
+}
+
+/// Takes the presses of `wanted` without Cmd or another such key, in their order. A held key is
+/// there again with each repeat.
+pub(crate) fn keys(ctx: &egui::Context, wanted: &[Key]) -> Vec<Key> {
     let mut keys = Vec::new();
     ctx.input_mut(|input| {
         input.events.retain(|event| match event {
             Event::Key {
-                key: key @ (Key::ArrowDown | Key::ArrowUp | Key::Home | Key::End),
+                key,
                 pressed: true,
                 modifiers,
                 ..
-            } if modifiers.is_none() => {
+            } if modifiers.is_none() && wanted.contains(key) => {
                 keys.push(*key);
                 false
             }
@@ -340,19 +556,23 @@ fn tick_width() -> f32 {
     metrics::ICON_SMALL + metrics::SPACE_8
 }
 
-/// One entry of a menu. The marked one is filled with ink, as everything that is selected.
+/// One entry of a menu. The marked one is filled with ink, as everything that is selected. One that is
+/// off is muted, as a button that is off.
 pub(super) fn entry(
     ui: &Ui,
     rect: Rect,
     text: &str,
     tick: Option<bool>,
     marked: bool,
+    is_on: bool,
 ) -> std::sync::Arc<egui::Galley> {
     let p = theme::palette(ui);
     let (ground, colour) = if marked {
         (p.ink, p.background)
-    } else {
+    } else if is_on {
         (Color32::TRANSPARENT, p.ink)
+    } else {
+        (Color32::TRANSPARENT, p.muted)
     };
     let radius = CornerRadius::same(metrics::RADIUS_INNER);
     ui.painter().rect_filled(rect, radius, ground);
@@ -378,13 +598,29 @@ pub(super) fn entry(
 /// `chosen` can be beyond `options`, for a value that this version does not know. Then nothing is
 /// shown as chosen, Tab goes to the first one, and Space or an arrow chooses it.
 pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) -> Response {
+    segmented_without(ui, name, chosen, options, None)
+}
+
+/// How wide it is when there is room.
+pub fn segmented_width(ui: &Ui, options: &[&str]) -> f32 {
     let widest = options
         .iter()
         .map(|option| width_of(ui, option, metrics::button()))
         .fold(0.0, f32::max);
+    (widest + metrics::SPACE_12 + metrics::SPACE_12) * options.len().max(1) as f32
+}
+
+/// The same, where one option can be off: `off` has its index and says why.
+pub fn segmented_without(
+    ui: &mut Ui,
+    name: &str,
+    chosen: &mut usize,
+    options: &[&str],
+    off: Option<(usize, &str)>,
+) -> Response {
+    let why_off = |i: usize| off.filter(|(at, _)| *at == i).map(|(_, why)| why);
     let count = options.len().max(1) as f32;
-    let part = widest + metrics::SPACE_12 + metrics::SPACE_12;
-    let width = (part * count).min(room(ui));
+    let width = segmented_width(ui, options).min(room(ui));
     let id = id_of(ui, name);
     let (_, rect) = ui.allocate_space(vec2(width, metrics::CONTROL));
     // The parts are children of the group for VoiceOver.
@@ -406,7 +642,9 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
     let stop = if known { *chosen } else { 0 };
     let mut parts: Vec<Response> = (0..options.len())
         .map(|i| {
-            let sense = if i == stop {
+            let sense = if why_off(i).is_some() {
+                Sense::hover()
+            } else if i == stop {
                 Sense::click()
             } else {
                 Sense::CLICK
@@ -432,11 +670,13 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
                 (true, true) => stop.saturating_sub(1),
                 (true, false) => (stop + 1).min(options.len() - 1),
             };
-            choice = Some(to);
-            ui.memory_mut(|memory| {
-                memory.move_focus(FocusDirection::None);
-                memory.request_focus(id.with(to));
-            });
+            if why_off(to).is_none() {
+                choice = Some(to);
+                ui.memory_mut(|memory| {
+                    memory.move_focus(FocusDirection::None);
+                    memory.request_focus(id.with(to));
+                });
+            }
         }
     }
     if let Some(choice) = choice
@@ -458,10 +698,11 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
         .rect(rect, radius, ground, line, StrokeKind::Inside);
     for (i, text) in options.iter().enumerate() {
         let is_chosen = i == *chosen;
+        let is_on = enabled && why_off(i).is_none();
         let space = place(i).shrink(metrics::SPACE_2);
         let pressed = parts[i].is_pointer_button_down_on();
         let hovered = parts[i].hovered();
-        let (ground, colour) = match (enabled, is_chosen) {
+        let (ground, colour) = match (is_on, is_chosen) {
             (true, true) if pressed => (p.ink_pressed(), p.background),
             (true, true) if hovered => (p.ink_hover(), p.background),
             (true, true) => (p.ink, p.background),
@@ -477,10 +718,16 @@ pub fn segmented(ui: &mut Ui, name: &str, chosen: &mut usize, options: &[&str]) 
         let line = one_line(ui, text, metrics::button(), colour, free);
         let at = Align2::CENTER_CENTER.align_size_within_rect(line.size(), space);
         ui.painter().galley(at.min, line.clone(), colour);
-        parts[i].widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, is_chosen, text));
+        parts[i].widget_info(|| WidgetInfo::selected(Role::RadioButton, is_on, is_chosen, text));
         // The ring goes around the whole choice, not around one part of it.
         focus_ring(ui, &parts[i], rect, metrics::RADIUS);
-        whole_text(parts[i].clone(), &line, text);
+        if let Some(why) = why_off(i) {
+            ui.ctx()
+                .accesskit_node_builder(parts[i].id, |node| node.set_description(why));
+            tooltip(parts[i].clone(), why, Start::Left);
+        } else {
+            whole_text(parts[i].clone(), &line, text);
+        }
     }
     let shown = if *chosen < options.len() { *chosen } else { 0 };
     if shown < parts.len() {

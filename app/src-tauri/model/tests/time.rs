@@ -1,7 +1,7 @@
 mod common;
 
 use common::{DAY, HOUR, MINUTE, NOW, Utc};
-use notedown_app_model::time::{Said, ago, day};
+use notedown_app_model::time::{Said, ago, alone, day};
 
 #[test]
 fn how_long_ago_in_words() {
@@ -29,6 +29,8 @@ fn how_long_ago_in_words() {
     assert_eq!(ago(NOW + 5 * MINUTE, NOW, &Utc).text, "just now");
     assert_eq!(ago(NOW + 5 * MINUTE + 1, NOW, &Utc).text, "day 20800");
     assert_eq!(ago(NOW + DAY, NOW, &Utc).text, "day 20801");
+    let texts = ["just now", "yesterday", "4 min ago", ""].map(alone);
+    assert_eq!(texts, ["Just now", "Yesterday", "4 min ago", ""]);
 }
 
 /// `until_ms` is the first ms with other words, never one too early or too late.

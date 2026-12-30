@@ -22,7 +22,7 @@ use notedown_app_core::supervisor::ChildState;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::panel::{Action, Failed, Known, NewNotes, PanelView, QUIT_QUESTION, view};
 use notedown_gui::metrics;
-use notedown_gui::panel::Panel;
+use notedown_gui::panel::{Height, Panel};
 use notedown_gui::widgets::name_clashes;
 
 /// What the window is made from, as the app will hold it.
@@ -120,7 +120,7 @@ struct App {
     asked: Vec<Action>,
     /// What the last pass gave.
     last: Option<Action>,
-    height: f32,
+    height: Height,
     menu_at: Pos2,
 }
 
@@ -149,7 +149,7 @@ impl Small {
             facts,
             asked: Vec::new(),
             last: None,
-            height: 0.0,
+            height: Height::default(),
             menu_at: Pos2::ZERO,
         }));
         let shared = app.clone();
@@ -169,7 +169,7 @@ impl Small {
 
     /// Does what the shell does: gives the window the height it asks for.
     fn fit(&mut self, screen: f32) {
-        let height = self.app.borrow().height.min(screen);
+        let height = self.app.borrow().height.within(screen);
         self.window.set_size(vec2(metrics::PANEL_W, height));
         self.window.run();
     }
@@ -225,7 +225,7 @@ fn picture(name: &str, facts: &Facts, focus: bool) {
 fn picture_on(name: &str, facts: &Facts, focus: bool, most: f32) {
     let mut results = SnapshotResults::new();
     let small = Small::open(facts.clone());
-    let height = small.app.borrow().height.min(most);
+    let height = small.app.borrow().height.within(most);
     let size = vec2(metrics::PANEL_W + DESK + DESK, height + DESK + DESK);
     for (theme, ending) in THEMES {
         let mut panel = Panel::default();
@@ -382,13 +382,15 @@ fn picture_other_scripts() {
     let names = [
         "会議のメモ",
         "רשימת קניות",
+        "اجتماع ٢٠٢٦ (مهم)",
         "Party 🎉 plan",
         "<b>Plan</b> `x`",
     ];
     let all = names.map(|name| note(name, "NOTE/Note/家/x.note", NOW));
     let mut texts = [
         "議題と決定事項",
-        "חלב, לחם וביצים",
+        "חלב (3), לחם וביצים לשבת, גבינה, ירקות ופירות מהשוק הגדול",
+        "قائمة المشتريات، 12 تفاحة",
         "🎂 and 🎈",
         "# not a heading",
     ]
@@ -788,7 +790,7 @@ fn the_height_fits_the_content() {
         let mut facts = Facts::new(|_| ());
         facts.notes = many_notes(count);
         let small = Small::open(facts);
-        let height = small.app.borrow().height;
+        let height = small.app.borrow().height.whole();
         assert_eq!(height, height.ceil());
         assert!(height > last, "{count}: {height} after {last}");
         // The footer ends where the window ends, and it is right below the notes.
@@ -802,7 +804,8 @@ fn the_height_fits_the_content() {
         last = height;
     }
     // As in the approved picture, which has 288 for three notes.
-    let three = Small::open(Facts::new(|_| ())).app.borrow().height;
+    let three = Small::open(Facts::new(|_| ()));
+    let three = three.app.borrow().height.whole();
     assert!((284.0..=292.0).contains(&three), "{three}");
 }
 
@@ -824,7 +827,7 @@ fn the_height_does_not_depend_on_the_window() {
 fn the_notes_scroll_before_the_problems_do() {
     let mut facts = Facts::new(facts::unreachable);
     facts.notes = many_notes(7);
-    let height = Small::open(facts.clone()).app.borrow().height;
+    let height = Small::open(facts.clone()).app.borrow().height.whole();
     let mut small = Small::open_on(facts, height - 100.0);
     let view = small.view();
     let before = small.rect("Check Again");
@@ -839,6 +842,100 @@ fn the_notes_scroll_before_the_problems_do() {
     assert_eq!(small.rect("Check Again"), before);
     assert!(small.rect("Note 0, 14:06").top() < first.top());
     assert!(small.rect("2\u{a0}more").bottom() < small.rect("Open Library").top());
+}
+
+/// When there are more notes than room, the last one in view is cut at its middle. So everybody sees
+/// that more follows.
+#[test]
+fn a_note_that_is_cut_says_that_more_follows() {
+    let problems = [
+        Facts::new(|_| ()),
+        Facts::new(facts::unreachable),
+        Facts::new(|s| {
+            facts::pipeline_backoff(s);
+            facts::old_sync(s);
+        }),
+    ];
+    let mut cuts = 0;
+    for (problem, facts) in problems.iter().enumerate() {
+        for count in [1, 2, 3, 5, 9] {
+            let mut facts = facts.clone();
+            facts.notes = many_notes(count);
+            let shown = count.min(5);
+            let name = |i: usize| format!("Note {i}, 14:06");
+            let whole = Small::open_on(facts.clone(), 4000.0);
+            let height = whole.app.borrow().height;
+            let rows: Vec<_> = (0..shown).map(|i| whole.rect(&name(i))).collect();
+            let last = if count > shown {
+                whole.rect(&format!("{}\u{a0}more", count - shown))
+            } else {
+                rows[shown - 1]
+            };
+            let below = height.whole() - whole.rect("Open Library").top() + metrics::SPACE_12 + 1.0;
+            let screens = (120..=height.whole() as u32 + 30).step_by(9);
+            for screen in screens.map(|screen| screen as f32) {
+                let case = format!("problem {problem}, {count} notes, screen {screen}");
+                let now = height.within(screen);
+                assert!(now <= screen && now == now.floor(), "{case}: {now}");
+                let foot = now - below;
+                if screen >= height.whole() {
+                    assert_eq!(now, height.whole(), "{case}");
+                    continue;
+                }
+                if last.bottom() <= screen - below || rows[0].center().y > screen - below {
+                    // Nothing of the notes is hidden, or there is no room for half of one.
+                    assert_eq!(now, screen, "{case}");
+                    continue;
+                }
+                cuts += 1;
+                let cut = rows.iter().rfind(|row| row.top() < foot).expect("a row");
+                assert!((cut.center().y - foot).abs() <= 1.5, "{case}: {cut} {foot}");
+                let next = rows.iter().find(|row| row.top() >= foot);
+                let is_most = next.is_none_or(|row| row.center().y > screen - below);
+                assert!(is_most, "{case}: one more note has room");
+
+                // The window looks like that, and the keys bring each note into view as a whole.
+                if !(screen as u32).is_multiple_of(4) {
+                    continue;
+                }
+                let mut small = Small::open_on(facts.clone(), screen);
+                assert_eq!(small.app.borrow().height, height, "{case}");
+                assert_eq!(small.view().height(), now, "{case}");
+                assert_eq!(small.rect(&name(0)), rows[0], "{case}");
+                small.window.get_by_label(&name(0)).focus();
+                small.window.run();
+                for i in 0..shown {
+                    assert_eq!(small.focused(), name(i), "{case}");
+                    let row = small.rect(&name(i));
+                    assert!(row.top() >= 0.0 && row.bottom() <= foot, "{case}: {row}");
+                    small.press(Key::ArrowDown);
+                }
+            }
+        }
+    }
+    assert!(cuts > 100, "{cuts}");
+}
+
+/// The height never makes more of the window scroll: what needs you stays when the notes scroll.
+#[test]
+fn a_cut_note_leaves_the_problem_where_it_is() {
+    let mut facts = Facts::new(facts::unreachable);
+    facts.notes = many_notes(9);
+    let title = "The server does not answer";
+    let mut stays = 0;
+    for screen in (200..=400).step_by(5) {
+        let mut small = Small::open_on(facts.clone(), screen as f32);
+        let first = small.rect("Note 0, 14:06");
+        let before = small.rect(title);
+        if first.bottom() + metrics::DOUBLE_ROW > small.rect("Open Library").top() {
+            continue;
+        }
+        stays += 1;
+        small.window.get_by_label("Note 4, 14:06").focus();
+        small.window.run();
+        assert_eq!(small.rect(title), before, "{screen}");
+    }
+    assert!(stays > 20, "{stays}");
 }
 
 /// The window has some other height until the shell gave it the one it wants. What is wrong is in
@@ -966,6 +1063,27 @@ fn the_focus_stays_in_view_when_the_whole_window_scrolls() {
     assert_eq!(small.focused(), "Note 4, 14:06");
     let row = small.rect("Note 4, 14:06");
     assert!(row.top() >= 0.0 && row.bottom() <= foot, "{row:?}");
+}
+
+/// The row of the focus stands at the edge of what scrolls. Nothing fades over it there.
+#[test]
+fn nothing_lies_over_the_row_in_focus() {
+    let mut facts = Facts::new(facts::unreachable);
+    facts.notes = many_notes(12);
+    let mut small = Small::open_on(facts, 280.0);
+    for _ in 0..12 {
+        small.press(Key::Tab);
+        let name = small.focused();
+        let row = small.rect(&name);
+        for shape in &small.window.output().shapes {
+            if let egui::Shape::Mesh(mesh) = &shape.shape {
+                let place = mesh.calc_bounds();
+                // The icons are meshes too.
+                let is_wide = place.width() > metrics::PANEL_W * 0.5;
+                assert!(!(is_wide && place.intersects(row)), "a fade over {name}");
+            }
+        }
+    }
 }
 
 /// After the first key or click the window stays where the person has it.

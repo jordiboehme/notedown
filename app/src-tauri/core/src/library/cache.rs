@@ -132,6 +132,8 @@ pub struct Applied {
 
 #[derive(Debug, Clone)]
 struct Folder {
+    /// The binding that listed it.
+    generation: u64,
     /// Sorted by the bytes of the names, as the server pages them.
     entries: Vec<Entry>,
     seq: u64,
@@ -195,6 +197,7 @@ impl Folder {
             complete: self.complete(),
             loading: self.loading > 0,
             error: self.error.clone(),
+            generation: self.generation,
         }
     }
 }
@@ -241,7 +244,7 @@ pub fn at_or_below(path: &str, top: &str) -> bool {
 }
 
 /// The folder event of a listing that is not there: no entries and `text`.
-fn gone_event(key: &Key, text: &str, revision: u64) -> LibraryEvent {
+fn gone_event(key: &Key, text: &str, generation: u64, revision: u64) -> LibraryEvent {
     LibraryEvent::Folder {
         folder: FolderState {
             path: key.path.clone(),
@@ -249,6 +252,7 @@ fn gone_event(key: &Key, text: &str, revision: u64) -> LibraryEvent {
             complete: false,
             loading: false,
             error: Some(text.to_owned()),
+            generation,
         },
         folders_only: key.folders_only,
         next: None,
@@ -435,6 +439,7 @@ impl Cache {
             .get(key)
             .map(|f| (f.state(&key.path), f.revision));
         let mut folder = Folder {
+            generation: self.generation,
             entries: Vec::new(),
             seq: page.seq,
             bound: page.entries.last().map(|e| e.name.clone()),
@@ -571,7 +576,7 @@ impl Cache {
             None => {
                 let told = self.pending.insert(key.clone(), Some(text.to_owned()));
                 if told.flatten().as_deref() != Some(text) {
-                    let event = gone_event(key, text, self.next_revision());
+                    let event = gone_event(key, text, self.generation, self.next_revision());
                     out.push(event);
                 }
             }
@@ -586,7 +591,7 @@ impl Cache {
         self.folders.remove(key);
         self.pending.remove(key);
         self.retry.remove(key);
-        let event = gone_event(key, text, self.next_revision());
+        let event = gone_event(key, text, self.generation, self.next_revision());
         out.push(event);
     }
 
@@ -658,7 +663,7 @@ impl Cache {
         }
         for key in &applied.gone {
             if !self.folders.contains_key(key) {
-                let event = gone_event(key, GONE, self.next_revision());
+                let event = gone_event(key, GONE, self.generation, self.next_revision());
                 out.push(event);
             }
         }

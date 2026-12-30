@@ -75,6 +75,9 @@ Letters that IBM Plex does not have, like Japanese or Hebrew, come from the font
 loaded when a text needs them. Emoji come from there too. You only see a box
 when no font on the Mac has the letter.
 
+Words from right to left, like Hebrew and Arabic, stand in the order in which they are read. VoiceOver
+gets the text as it was written. The lines stay at the left edge, so that a list keeps its line.
+
 ## Space
 
 - The steps are 2, 4, 6, 8, 12, 16, 20 and 24 points.
@@ -86,8 +89,9 @@ when no font on the Mac has the letter.
 ## Icons
 
 [Lucide](https://lucide.dev), in one colour. They are 16 points in rows and 12 points for the small
-arrows. An icon without a word beside it is a control with a name for VoiceOver and a tooltip. The menu
-bar and file dialogs come from macOS.
+arrows. A folder looks closed, in the lists and in the tree. Only a folder that is open in the tree looks
+open, and not when it is known to have no folders in it. An icon without a word beside it is a control
+with a name for VoiceOver and a tooltip. The menu bar and file dialogs come from macOS.
 
 ## Controls
 
@@ -104,6 +108,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 
 - A button after which something is gone has an edge in `bad` and its text in `ink`. Under the pointer
   it is filled with `bad`. It is never the first one to have the focus.
+- A quiet button stands beside a title or at the foot of a column. It has only its words or its icon in
+  `muted`, and gets the ground `tint` under the pointer.
 - Tab goes to every control, Space and Return press it. In a list and in a choice the arrows move.
   Escape closes what is on top, one thing at a time. The focus goes back to where it was.
 - A page or a sheet scrolls to what gets the focus from the keyboard, with its ring. A click never
@@ -137,10 +143,101 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   stays where you put it.
 - What has the focus never goes away without the main button taking it over.
 - VoiceOver reads out the title on top and the last failure when they change, never a time.
-- When the screen is too low the new notes scroll and what needs you stays. The foot always stays.
+- When the screen is too low the new notes scroll and what needs you stays. The foot always stays. The
+  last note in view is cut at its middle then, so you see that more follows.
 - The title of a problem is a sentence that says what is wrong. The reason stands below it.
 - A note has its title and time, below them the folder and the first words in `muted`, with a middle
   dot between the lines. The folder Note is left out. The tooltip has the whole path.
+
+## The library
+
+- It has the sidebar, the list and the open note. Without a note the list is a table over the whole
+  width, beside a note it is a list of cards. Both have the same order, the same picked row and the same
+  place.
+- Beside a note the sidebar folds below 1100 points and the list below 900. The button beside the
+  buttons of macOS brings them back. Without the sidebar the title of the list stands right of that
+  button, in one line with the path. Its buttons go into a line below when they have no room beside it.
+- The lines between the columns can be dragged, and moved with the arrows. The sidebar is 180 to 340
+  points wide, the list 260 to 440. An open note keeps at least 320.
+- The list and the tree have the focus as a whole, and the arrows move inside of them. The ring is
+  around the picked row. It shows only after a key, not after a click.
+- What is picked is in view as a whole, with its ring, until you scroll. Nothing fades at the edge of a
+  list, of a menu or of the small window: it would lie over the row in focus.
+- A new note has a dot of 6 points before its name, in a table and on a card.
+- A card has the name and the time, up to two lines of the note and the folder directly below them. All
+  cards have one height, and what is free is at the foot. A folder or a file between
+  cards is one line with its icon.
+- A path is cut on the left, because its end says where you are. When not even the folder beside the
+  name has room, the name of that folder is cut.
+- An empty place says why in one quiet sentence in its middle, a little above the centre. When
+  something helps, its button stands below.
+- What went wrong with a folder stands above its rows with Try Again. What went wrong with something you
+  did stands in a line at the foot until you say OK.
+- The foot of the sidebar says the same as the first line of the small window. A click on it opens that
+  window.
+- VoiceOver reads a row as one sentence: its name, what it is, and its columns. By itself it reads only
+  what went wrong.
+
+### Search
+
+- As soon as the field holds a word the results stand in the place of the list, as a table or as cards.
+  An open note stays open beside them. Escape brings the list back with its picked row and its place.
+- The switch stands in a bar of 44 points above the results, and only then: "This list" in New and All
+  notes or "This folder" in a folder and in the bin, and "Everywhere". With "Everywhere" the title is
+  "Search Results". Else it stays the name of the place.
+- The heads and Sort are gone, because the results have their own order: first the names, then the notes
+  with the text, each with a small heading in `muted`.
+- A found name is one line in the table with its folder on the right. A note that was found by its text
+  has two lines: its title, its folder and the page, and below them the line with the words. The room
+  between two notes is larger than the room between the lines of one. Beside a note it is a card with the
+  page in the place of the time.
+- What was found is in ink with a line of 1 point below it, in the names and in the text, so it is not
+  known by colour alone. When the first found word of a line would not be in view, the line begins up to
+  three words before it with "..." in front. The tooltip and VoiceOver have the whole line.
+- "Searching..." stands at the right in the bar of the switch. In a list that is too narrow for that it
+  stands in the line of the title. The rows of before stay until the new ones are there. What is not
+  found says so below its heading.
+- What could not be searched says so below its heading, with Try Again beside it. The other part keeps its
+  results.
+- Beside a note the list shows also below 900 points while a search is on.
+
+### Files
+
+- New Folder and Add Files... stand in the bar of a folder. Restore and Empty Recycle Bin stand there in
+  the bin. What is not possible now is off, and stays in its place.
+- A row, a folder of the tree and the empty part of a list have a menu. It opens with a right click, with
+  Ctrl and a click, and with Ctrl and Return or Shift and F10. What is not possible is off in it, and the
+  arrows leave it out. A menu does what it says with what it was opened for, also when the list is another
+  one by then.
+- A menu shows the keys that do the same where it was opened, muted at its right edge. A line stands before
+  Delete. Opened with the pointer it marks nothing until the pointer moves onto an entry or an arrow goes to
+  one. Opened with the keys it marks the first entry.
+- F2 or Rename types a name over the old one, in the same place, with the part before the ending selected.
+  In the tree F2 is for the marked folder. The six folders of the device keep their names. A column that has
+  no room any more stays until the name in it is typed.
+  Return and a click elsewhere take the name, Escape drops it. A new folder gets its field above the first
+  row.
+- A row that is dragged has its name on a small label beside the pointer. The folder that takes it has a
+  ring and is filled, so that it does not look like the focus. It is the same for files from the Finder, and
+  they go into the folder that was marked last. A closed folder of the tree opens when you wait on it, and a
+  list scrolls at its edges.
+- What goes on with files is one line at the foot, with a name, how far it is and its buttons. With more
+  than one job it opens to a list. By itself it opens only for a question.
+- What went wrong stays with Retry. What is done goes after 6 seconds.
+- Questions show one at a time, the oldest first, at the top of the open list, with "Question 1 of 3" when
+  more wait. The buttons stand beside the words when there is room, else below them. All of them show
+  without scrolling. The closed line only says that something is asked, and Show opens the list.
+- A question takes the focus to the answer that loses nothing, but not from somebody who types or drags, or
+  who has a menu open. Afterwards the focus goes back. A click beside the answers does not change that. The
+  answers of something new count only after 0.4 seconds, also Return and Escape, because they can be for
+  what was there before.
+- The tick for all files of a drop goes with its box. It is for each file that asks after it, but not for one
+  that is tried again after it.
+- The question before the bin is emptied stands above its rows. Cancel has the focus, so Return never
+  empties it.
+- When something cannot come back under its name, its row in the bin has a field for another name and says
+  why beside it. Without the bin on the screen its job asks. It never asks in both.
+- The buttons of the rows, of the questions and of the jobs end at the right edge of the search field.
 
 ## Motion
 

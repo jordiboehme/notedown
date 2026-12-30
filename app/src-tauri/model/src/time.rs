@@ -6,6 +6,8 @@ pub trait LocalTime {
     fn clock(&self, ms: u64) -> String;
     /// The date in the short form of the user's region.
     fn date(&self, ms: u64) -> String;
+    /// The day and the month in a short form, "3 Dec", with the year when `year` is set.
+    fn short_date(&self, ms: u64, year: bool) -> String;
     /// The start of the day that is `days` after the day of `ms`; before it with a minus.
     fn midnight(&self, ms: u64, days: i32) -> u64;
 }
@@ -59,6 +61,13 @@ pub fn ago(at_ms: u64, now_ms: u64, local: &dyn LocalTime) -> Said {
         text,
         until_ms: Some(at_ms.saturating_add(holds)),
     }
+}
+
+/// What [`ago`] says where it stands alone, and not in a sentence: "Just now".
+pub fn alone(said: &str) -> String {
+    let mut letters = said.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
 }
 
 /// When a note got its text: "14:02" today, then "Yesterday", then the date. These are days of the

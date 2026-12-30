@@ -21,6 +21,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -141,6 +142,9 @@ pub struct FolderState {
     pub complete: bool,
     pub loading: bool,
     pub error: Option<String>,
+    /// The binding that listed it, see [`Binding`]. Not in the JSON.
+    #[serde(skip)]
+    pub generation: u64,
 }
 
 /// An upload, a download or a change, as the window shows it.
@@ -158,6 +162,9 @@ pub struct Job {
     pub result: Option<String>,
     /// The drop an upload came from (Cancel all of the drop); none for other jobs.
     pub drop_id: Option<u64>,
+    /// The binding it runs in, see [`Binding`]. Not in the JSON.
+    #[serde(skip)]
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -215,7 +222,12 @@ pub enum LibraryEvent {
     /// its folders again. `leave` says the account changed (a login, a log out, another
     /// server): the window leaves the review and Rust closes it. The first binding, one after a
     /// failed binding and one for the same account at a new address keep the review.
-    Relist { leave: bool },
+    Relist {
+        leave: bool,
+        /// The binding that begins. Not in the JSON.
+        #[serde(skip)]
+        binding: Binding,
+    },
     /// The recycle bin may have changed (the app's own delete, restore or Empty, a replace by
     /// an upload, or a `file.deleted` or `folder.deleted` the follower read): the window lists
     /// the bin again when it shows it, and ignores this otherwise.
@@ -229,6 +241,25 @@ pub enum LibraryEvent {
         position: Position,
         count: usize,
     },
+}
+
+/// One binding of the library. What a window shows belongs to one, and [`Library::within`] does
+/// something with it only while the library still has that one.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Binding {
+    /// It grows with each binding. 0 before the first one.
+    pub generation: u64,
+    /// Whose library it is, as [`token_key`] makes it. `None` without an account.
+    pub account: Option<String>,
+}
+
+/// Without the account.
+impl fmt::Debug for Binding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Binding")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A point in the web view, in physical pixels.
@@ -272,6 +303,13 @@ impl fmt::Display for LibraryError {
 
 impl std::error::Error for LibraryError {}
 
+impl LibraryError {
+    /// Whether the server says that there is no folder at the path of a listing.
+    pub fn is_no_folder(&self) -> bool {
+        matches!(self, Self::Rest(e) if listing::not_there(e))
+    }
+}
+
 /// One binding's client, for calls made outside the library's lock. Cancelled when the library
 /// binds again or the token is dropped: a job or the follower that holds it then ends.
 #[derive(Clone)]
@@ -308,6 +346,8 @@ struct Inner {
     emit: Emit,
     clock: Clock,
     sleeper: Sleeper,
+    /// How long a delete waits for the bin before it goes on without it.
+    look_limit: Duration,
     /// One binding at a time, held across the Keychain read; the place is read under it, so
     /// the newest place always wins.
     rebinding: Mutex<()>,
@@ -343,6 +383,8 @@ struct Inner {
 struct Bound {
     /// The REST base and the Keychain key it was bound for; `None` before the first binding.
     place: Option<(Option<String>, Option<String>)>,
+    /// The Keychain key of the last binding, also of one that failed.
+    account: Option<String>,
     generation: u64,
     /// The client with the token; `None` without a token.
     rest: Option<Arc<Rest>>,
@@ -352,6 +394,26 @@ struct Bound {
     view: Option<StateView>,
     /// The server refused the token of this binding; it was dropped.
     refused: bool,
+}
+
+impl Bound {
+    fn binding(&self) -> Binding {
+        Binding {
+            generation: self.generation,
+            account: self.account.clone(),
+        }
+    }
+
+    fn session(&self) -> Result<Session, LibraryError> {
+        match &self.rest {
+            Some(rest) => Ok(Session {
+                generation: self.generation,
+                rest: rest.clone(),
+                cancelled: self.cancelled.clone(),
+            }),
+            None => Err(LibraryError::NotReady(self.state)),
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -386,9 +448,11 @@ impl Library {
                 emit,
                 clock,
                 sleeper,
+                look_limit: within::LOOK_LIMIT,
                 rebinding: Mutex::new(()),
                 bound: Mutex::new(Bound {
                     place: None,
+                    account: None,
                     generation: 0,
                     rest: None,
                     cancelled: Arc::new(AtomicBool::new(false)),
@@ -450,6 +514,7 @@ impl Library {
             bound.cancelled = Arc::new(AtomicBool::new(false));
             bound.generation += 1;
             bound.place = place;
+            bound.account = key.clone();
             (bound.rest.take(), still_refused, bound.generation, leave)
         };
         // The client goes outside the lock: its end waits for its thread.
@@ -503,20 +568,19 @@ impl Library {
         bound.view = Some(view.clone());
         // Under the same guard: no settled state comes between the two.
         (inner.emit)(LibraryEvent::State(view));
-        (inner.emit)(LibraryEvent::Relist { leave });
+        let binding = bound.binding();
+        (inner.emit)(LibraryEvent::Relist { leave, binding });
+    }
+
+    /// The binding as it is now, for a window that opens. It waits for no call and no Keychain
+    /// read.
+    pub fn binding(&self) -> Binding {
+        lock(&self.inner.bound).binding()
     }
 
     /// The client of the binding, for a call made outside the library.
     pub fn session(&self) -> Result<Session, LibraryError> {
-        let bound = lock(&self.inner.bound);
-        match &bound.rest {
-            Some(rest) => Ok(Session {
-                generation: bound.generation,
-                rest: rest.clone(),
-                cancelled: bound.cancelled.clone(),
-            }),
-            None => Err(LibraryError::NotReady(bound.state)),
-        }
+        lock(&self.inner.bound).session()
     }
 
     /// Takes the outcome of a call made with `session` into the state: a 401 drops the token,
@@ -573,13 +637,17 @@ mod changes;
 mod downloads;
 mod find;
 mod listing;
+mod roots;
 mod uploads;
+mod within;
 
 pub use cache::{Key, Listed};
-pub use find::{Found, name_matches};
+pub use find::{Found, Plain, name_matches};
 pub use listing::{FOLLOW_EVERY, RecycleItem, RecyclePage};
+pub use roots::{ROOTS, root_of};
 pub(crate) use uploads::is_md5;
 pub use uploads::{Ask, Choice, UploadAsk};
+pub use within::{CHANGED, Look, Which, Within};
 
 /// A library that is never set up, for tests of other parts that need one.
 #[cfg(test)]
@@ -605,6 +673,9 @@ mod changes_tests;
 
 #[cfg(test)]
 mod uploads_tests;
+
+#[cfg(test)]
+mod within_tests;
 
 #[cfg(test)]
 mod downloads_tests;

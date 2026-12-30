@@ -83,7 +83,7 @@ fn starts_again(e: &RestError) -> bool {
 }
 
 /// A first page that finds no folder there.
-fn not_there(e: &RestError) -> bool {
+pub(super) fn not_there(e: &RestError) -> bool {
     matches!(e, RestError::NotFound)
         || matches!(e, RestError::Server { status: 409, code } if code.as_deref() == Some("not_a_folder"))
 }
@@ -214,6 +214,7 @@ impl Library {
                         complete: page.next.is_none(),
                         loading: false,
                         error: None,
+                        generation,
                     },
                     next: page.next.clone(),
                     // Not kept: any revision the window holds is newer.
@@ -244,8 +245,19 @@ impl Library {
     /// A page of the recycle bin, the first one without `cursor`. Blocking: run it off the
     /// main thread.
     pub fn recycle(&self, cursor: Option<&str>) -> Result<RecyclePage, LibraryError> {
+        self.recycle_with(&self.session()?, cursor)
+    }
+
+    /// [`recycle`](Self::recycle) with this session.
+    pub(super) fn recycle_with(
+        &self,
+        session: &Session,
+        cursor: Option<&str>,
+    ) -> Result<RecyclePage, LibraryError> {
         let query: Vec<(&str, &str)> = cursor.map(|c| ("cursor", c)).into_iter().collect();
-        self.call(|rest| rest.get_json::<RecyclePage>("/recycle", &query))
+        let result = session.rest().get_json::<RecyclePage>("/recycle", &query);
+        self.settle(session, &result);
+        result.map_err(LibraryError::Rest)
     }
 
     /// The library window was shown or hidden. It never blocks: the follower's thread does

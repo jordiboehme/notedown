@@ -1,6 +1,6 @@
 use egui::{Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 
-use crate::{metrics, theme};
+use crate::{bidi, metrics, theme};
 
 /// How something is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,12 +66,9 @@ fn paint(ui: &Ui, state: State, rect: Rect) {
 /// A state with the words that say what is going on. Long words take more lines.
 pub fn state_line(ui: &mut Ui, state: State, text: &str) {
     let colour = theme::palette(ui).ink;
-    let text = egui::RichText::new(text)
-        .font(metrics::secondary())
-        .color(colour);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = metrics::SPACE_8;
         state_mark(ui, state);
-        ui.add(egui::Label::new(text).wrap().selectable(false));
+        bidi::sentence(ui, text, metrics::secondary(), colour);
     });
 }

@@ -524,8 +524,8 @@ pub async fn library_empty(library: State<'_, Library>) -> Result<Job, String> {
 /// Uploads the drop `drop_id` (files and folders dropped on the library window; Rust kept their
 /// paths) into `folder`. Answers a question to ask first, or none when the jobs are queued: the
 /// window then follows their `job` events. Call it again with `many` after "Upload 1,234
-/// files?", and with `packages` (true: go into them, false: leave them out) after the package
-/// question.
+/// files to Trip?", and with `packages` (true: go into them, false: leave them out) after the
+/// package question.
 #[tauri::command]
 pub async fn library_upload(
     library: State<'_, Library>,

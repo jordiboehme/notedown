@@ -255,6 +255,10 @@ fn an_upload_takes_only_paths_of_a_drop() {
     assert_eq!(jobs.first().unwrap().state, JobState::Queued);
     // Every event of the job names its drop: the window's Cancel all for the drop.
     assert!(jobs.iter().all(|job| job.drop_id == Some(id)));
+    // And its binding, so that the window knows whose job it is.
+    let generation = s.library.binding().generation;
+    assert_ne!(generation, 0);
+    assert!(jobs.iter().all(|job| job.generation == generation));
 
     // A drop is used once.
     assert_eq!(
@@ -513,7 +517,7 @@ fn more_than_500_files_asks() {
         s.library.upload(id, NOTE, false, None),
         Ok(Some(UploadAsk {
             ask: Ask::Many,
-            text: "Upload 501 files?".into(),
+            text: "Upload 501 files to Note?".into(),
         }))
     );
     assert!(s.server.received().is_empty());
@@ -533,23 +537,39 @@ fn more_than_500_files_asks() {
         &AtomicBool::new(false),
     );
     plan.files = MANY;
-    assert_eq!(ask_for(&plan, false, None), None);
+    assert_eq!(ask_for(&plan, "NOTE/Note/Trip", false, None), None);
     plan.files = 1234;
     assert_eq!(
-        ask_for(&plan, false, None).unwrap().text,
-        "Upload 1,234 files?"
+        ask_for(&plan, "NOTE/Note/Trip", false, None).unwrap().text,
+        "Upload 1,234 files to Trip?"
     );
-    assert_eq!(ask_for(&plan, true, None), None);
+    // A folder of the device has the name that the window shows.
+    for (folder, name) in [
+        ("INBOX", "Inbox"),
+        ("SCREENSHOT/", "Screenshot"),
+        ("NOTE/MyStyle", "MyStyle"),
+        ("INBOX/INBOX", "INBOX"),
+        ("NOTE/Note/Trip/", "Trip"),
+    ] {
+        let asks = ask_for(&plan, folder, false, None).unwrap().text;
+        assert_eq!(asks, format!("Upload 1,234 files to {name}?"));
+    }
+    assert_eq!(ask_for(&plan, "NOTE/Note/Trip", true, None), None);
     plan.packages = vec!["A.app".into(), "B.photoslibrary".into()];
     assert_eq!(
-        ask_for(&plan, true, None),
+        ask_for(&plan, "NOTE/Note/Trip", true, None),
         Some(UploadAsk {
             ask: Ask::Packages,
             text: "2 packages are in the drop, such as A.app. Upload what is in them too?".into(),
         })
     );
-    assert_eq!(ask_for(&plan, true, Some(false)), None);
-    assert_eq!(ask_for(&plan, false, Some(true)).unwrap().ask, Ask::Many);
+    assert_eq!(ask_for(&plan, "NOTE/Note/Trip", true, Some(false)), None);
+    assert_eq!(
+        ask_for(&plan, "NOTE/Note/Trip", false, Some(true))
+            .unwrap()
+            .ask,
+        Ask::Many
+    );
 }
 
 #[test]
@@ -1263,6 +1283,23 @@ impl Drop for Mode {
     }
 }
 
+/// The binding ends while the folder is walked: no job of it starts in the next one.
+#[test]
+fn an_upload_makes_no_job_after_its_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = write(dir.path(), "a.txt", b"hello");
+    let s = setup(Vec::new());
+    let session = s.library.session().unwrap();
+    s.library.relogin();
+    let id = s.library.add_files(vec![a]).unwrap();
+    take(&s);
+    let answer = s.library.upload_with(Ok(session), id, NOTE, false, None);
+    assert_eq!(answer, Err(LibraryError::Changed.to_string()));
+    s.library.join_uploads();
+    assert!(take(&s).is_empty());
+    assert!(s.server.received().is_empty());
+}
+
 #[test]
 fn a_folder_that_cannot_be_read_fails() {
     let dir = tempfile::tempdir().unwrap();
@@ -1317,13 +1354,13 @@ fn the_walk_stops_at_its_cap_and_on_cancel() {
     assert!(plan.capped);
     assert!(plan.items.len() < 10);
     assert_eq!(
-        ask_for(&plan, false, None),
+        ask_for(&plan, "NOTE/Note/Trip", false, None),
         Some(UploadAsk {
             ask: Ask::Many,
-            text: "This drop holds more than 10,000 items. Upload them all?".into(),
+            text: "This drop holds more than 10,000 items. Upload them all to Trip?".into(),
         })
     );
-    assert_eq!(ask_for(&plan, true, None), None);
+    assert_eq!(ask_for(&plan, "NOTE/Note/Trip", true, None), None);
     let all = walk(&many, false, None, &AtomicBool::new(false));
     assert!(!all.capped);
     assert_eq!(all.files, 10);

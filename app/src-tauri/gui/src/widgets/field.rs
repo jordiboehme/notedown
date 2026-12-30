@@ -1,11 +1,12 @@
-use egui::text::CCursorRange;
+use egui::text::{CCursor, CCursorRange};
 use egui::{
     Align2, CornerRadius, Frame, Id, Key, Margin, Response, Sense, Stroke, TextBuffer, TextEdit,
-    Ui, UiBuilder, pos2, text_edit::TextEditOutput, vec2,
+    Ui, UiBuilder, pos2, text_edit::TextEditOutput, text_edit::TextEditState, vec2,
 };
 
 use super::focus::id_of;
 use super::{focus_ring, key_goes_down, one_line, room, text_menu, whole_text};
+use crate::bidi::{Start, tooltip};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
@@ -67,7 +68,7 @@ impl<'a> TextField<'a> {
         let (output, response) = look.show(ui, id, self.text);
         let cut = output.galley.size().x > output.text_clip_rect.width();
         if cut && !response.has_focus() {
-            response.on_hover_text(self.text.as_str())
+            tooltip(response, self.text.as_str(), Start::AsWritten)
         } else {
             response
         }
@@ -201,8 +202,21 @@ pub(super) fn selection(ui: &Ui, id: Id) -> Option<CCursorRange> {
     TextEdit::load_state(ui.ctx(), id)?.cursor.char_range()
 }
 
-pub(super) fn select(ui: &Ui, id: Id, range: CCursorRange) {
+/// Selects a part of the text in the field `id`.
+pub(crate) fn select(ui: &Ui, id: Id, range: CCursorRange) {
     let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     state.cursor.set_char_range(Some(range));
     state.store(ui.ctx(), id);
+}
+
+/// Forgets the cursor of the field `id` and what an undo would bring back.
+pub(crate) fn forget_typing(ctx: &egui::Context, id: Id) {
+    TextEditState::default().store(ctx, id);
+}
+
+/// Gives the field `id` the focus with all its `text` selected.
+pub(crate) fn select_all(ui: &Ui, id: Id, text: &str) {
+    let end = CCursor::new(text.chars().count());
+    ui.memory_mut(|memory| memory.request_focus(id));
+    select(ui, id, CCursorRange::two(CCursor::default(), end));
 }

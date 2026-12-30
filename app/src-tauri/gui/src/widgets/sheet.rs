@@ -1,12 +1,12 @@
 use egui::accesskit::Role;
 use egui::{
-    Align, Context, CornerRadius, FocusDirection, Frame, Id, Key, Label, Layout, Margin, Modal,
-    Popup, Response, RichText, ScrollArea, Stroke, Ui, UiBuilder, vec2,
+    Align, Context, CornerRadius, FocusDirection, Frame, Id, Key, Layout, Margin, Modal, Popup,
+    Response, ScrollArea, Stroke, Ui, UiBuilder, vec2,
 };
 
 use super::focus::{dialog_drawn, dialog_measured, escape, escape_in_page, id_of};
 use super::{Button, Kind};
-use crate::{metrics, theme};
+use crate::{bidi, metrics, theme};
 
 /// What a [`sheet`] gives back.
 #[must_use = "the caller closes the sheet"]
@@ -22,7 +22,7 @@ pub struct SheetResponse<R> {
 pub struct Answer<'a> {
     text: &'a str,
     kind: Kind,
-    safe: bool,
+    pub(crate) safe: bool,
 }
 
 impl<'a> Answer<'a> {
@@ -62,11 +62,9 @@ pub fn sheet<R>(ctx: &Context, title: &str, add: impl FnOnce(&mut Ui) -> R) -> S
             // As if somebody had pressed Tab with no focus: the first control takes it.
             ui.memory_mut(|memory| memory.move_focus(FocusDirection::Next));
         }
-        let heading = RichText::new(title)
-            .font(metrics::title())
-            .color(theme::palette(ui).ink);
+        let ink = theme::palette(ui).ink;
         beside_scroll(ui, |ui| {
-            ui.add(Label::new(heading).wrap().selectable(false));
+            bidi::sentence(ui, title, metrics::title(), ink);
         });
         let inner = scroll(ui, width, 0.0, add);
         if opening {
@@ -108,6 +106,36 @@ pub fn question(ctx: &Context, text: &str, line: &str, answers: &[Answer<'_>]) -
 pub fn question_in(ui: &mut Ui, text: &str, line: &str, answers: &[Answer<'_>]) -> Option<usize> {
     let id = id_of(ui, text);
     let opening = dialog_drawn(ui.ctx(), id, ui.layer_id(), false);
+    let answer = page_question(ui, id, text, line, answers, opening);
+    let escape = !Popup::is_any_open(ui.ctx()) && escape_in_page(ui, id);
+    let safe = answers.iter().position(|answer| answer.safe);
+    answer.or(safe.filter(|_| escape))
+}
+
+/// A question of a page that `add` draws. It gets whether the default takes the focus now. With
+/// `takes_focus` the focus goes back after the question to where it was. Escape is for the caller.
+pub(crate) fn asks_in_page<R>(
+    ui: &mut Ui,
+    id: Id,
+    text: &str,
+    takes_focus: bool,
+    add: impl FnOnce(&mut Ui, bool) -> R,
+) -> R {
+    let opening = takes_focus && dialog_drawn(ui.ctx(), id, ui.layer_id(), false);
+    let builder = UiBuilder::new().scope_id(id);
+    let shown = ui.scope_builder(builder, |ui| add(ui, opening));
+    name_dialog(ui.ctx(), shown.response.id, Role::AlertDialog, text, false);
+    shown.inner
+}
+
+fn page_question(
+    ui: &mut Ui,
+    id: Id,
+    text: &str,
+    line: &str,
+    answers: &[Answer<'_>],
+    opening: bool,
+) -> Option<usize> {
     let builder = UiBuilder::new().id_salt(id);
     let shown = ui.scope_builder(builder, |ui| {
         let width = ui.available_width();
@@ -116,9 +144,7 @@ pub fn question_in(ui: &mut Ui, text: &str, line: &str, answers: &[Answer<'_>]) 
         question_buttons(ui, answers, opening, width)
     });
     name_dialog(ui.ctx(), shown.response.id, Role::AlertDialog, text, false);
-    let escape = !Popup::is_any_open(ui.ctx()) && escape_in_page(ui, id);
-    let safe = answers.iter().position(|answer| answer.safe);
-    shown.inner.or(safe.filter(|_| escape))
+    shown.inner
 }
 
 fn name_dialog(ctx: &Context, id: Id, role: Role, name: &str, modal: bool) {
@@ -208,13 +234,9 @@ fn scroll<R>(ui: &mut Ui, width: f32, below: f32, add: impl FnOnce(&mut Ui) -> R
 
 fn question_words(ui: &mut Ui, text: &str, line: &str) {
     let p = theme::palette(ui);
-    let text = RichText::new(text).font(metrics::title()).color(p.ink);
-    ui.add(Label::new(text).wrap().selectable(false));
+    bidi::sentence(ui, text, metrics::title(), p.ink);
     if !line.is_empty() {
-        let line = RichText::new(line)
-            .font(metrics::secondary())
-            .color(p.muted);
-        ui.add(Label::new(line).wrap().selectable(false));
+        bidi::sentence(ui, line, metrics::secondary(), p.muted);
     }
 }
 

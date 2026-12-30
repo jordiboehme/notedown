@@ -1,6 +1,15 @@
 //! Text that comes from outside: names, errors and handwriting. It can be of any length and hold
 //! anything.
 
+use notedown_app_core::notes::NOTES_NOT_READ;
+
+/// The most characters of a name, which gets one line of a window.
+pub(crate) const NAME: usize = 200;
+/// The most characters of an error, which gets a few lines.
+pub(crate) const ERROR: usize = 400;
+/// How many lines of its text the card of a note shows.
+pub const LINES: usize = 2;
+
 /// `text` in one line of at most `most` characters, with "..." when there was more.
 ///
 /// Line breaks and runs of spaces become one space. Characters that steer a terminal or turn the
@@ -57,6 +66,16 @@ pub fn count(n: u64, one: &str, many: &str) -> String {
     format!("{}\u{a0}{word}", grouped(n))
 }
 
+/// Why notes could not be read, never without words.
+pub(crate) fn notes_reason(reason: &str) -> String {
+    let reason = one_line(reason, ERROR);
+    if reason.is_empty() {
+        NOTES_NOT_READ.to_owned()
+    } else {
+        reason
+    }
+}
+
 /// Handwriting that was read. It never shows in a log: `Debug` says only that there is text.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Handwriting(String);
@@ -64,6 +83,13 @@ pub struct Handwriting(String);
 impl Handwriting {
     pub(crate) fn new(text: String) -> Self {
         Self(text)
+    }
+
+    /// The lines of a card. Each is one line however the text came, and empty ones are left out.
+    pub fn of_lines(text: &str) -> Self {
+        let lines = text.lines().map(|line| one_line(line, NAME));
+        let lines: Vec<_> = lines.filter(|line| !line.is_empty()).take(LINES).collect();
+        Self(lines.join("\n"))
     }
 
     pub fn as_str(&self) -> &str {
@@ -76,3 +102,16 @@ impl std::fmt::Debug for Handwriting {
         f.write_str("Handwriting(..)")
     }
 }
+
+/// `Debug` for types that hold names, paths or typed text: only what they are.
+macro_rules! silent {
+    ($($one:ident),*) => {$(
+        /// Without names and paths.
+        impl std::fmt::Debug for $one {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($one), "(..)"))
+            }
+        }
+    )*};
+}
+pub(crate) use silent;

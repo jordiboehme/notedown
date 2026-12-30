@@ -1,0 +1,55 @@
+//! Sizes and the time of a change in words.
+
+mod common;
+
+use common::{DAY, HOUR, MINUTE, NOW, Utc};
+use notedown_app_model::format::{moment, size};
+
+#[test]
+fn sizes_are_as_in_the_finder() {
+    for (bytes, text) in [
+        (0, "0 bytes"),
+        (1, "1 byte"),
+        (999, "999 bytes"),
+        (1_500, "1.5 KB"),
+        (4_200_000, "4.2 MB"),
+        (366_894_368, "367 MB"),
+        (3_433_279_360, "3.4 GB"),
+        // Not "10.0 KB" and not "1000 KB".
+        (9_960, "10 KB"),
+        (999_499, "999 KB"),
+        (999_500, "1.0 MB"),
+        (u64::MAX, "18446744 TB"),
+    ] {
+        assert_eq!(size(bytes).replace('\u{a0}', " "), text, "{bytes}");
+    }
+    assert_eq!(size(1_500), "1.5\u{a0}KB");
+}
+
+#[test]
+fn the_time_of_a_change() {
+    let midnight = 20_800 * DAY;
+    for (at, text) in [
+        (NOW - 4 * MINUTE, "14:02"),
+        (midnight, "00:00"),
+        (midnight - 1, "Yesterday, 23:59"),
+        (midnight - DAY, "Yesterday, 00:00"),
+        (midnight - DAY - 1, "the 20798th, 23:59"),
+        (NOW - 299 * DAY, "the 20501th, 14:06"),
+        // The same day and month would name two years soon.
+        (NOW - 300 * DAY, "20500 in 56, 14:06"),
+        // Some clock is wrong.
+        (NOW + HOUR, "15:06"),
+        (NOW + 3 * DAY, "20803 in 56, 14:06"),
+    ] {
+        let said = moment(at, NOW, &Utc);
+        assert_eq!(said.text, text, "{at}");
+        let Some(until) = said.until_ms else {
+            assert_eq!(moment(at, NOW + 1000 * DAY, &Utc).text, text);
+            continue;
+        };
+        assert!(until > NOW);
+        assert_eq!(moment(at, until - 1, &Utc).text, text, "too late");
+        assert_ne!(moment(at, until, &Utc).text, text, "too early");
+    }
+}

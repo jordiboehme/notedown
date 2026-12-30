@@ -17,6 +17,8 @@ pub enum Kind {
     Plain,
     /// Something is gone after it. It has a red edge and gets red under the pointer.
     Danger,
+    /// Something small beside a title. Only its words show until the pointer is on it.
+    Quiet,
 }
 
 /// A button with a word, see [`button`] for the short form.
@@ -70,8 +72,12 @@ impl<'a> Button<'a> {
     }
 
     /// The width the button takes when it has the room.
-    pub(super) fn width(&self, ui: &Ui) -> f32 {
-        width_of(ui, self.text, metrics::button()) + metrics::BUTTON_PAD + metrics::BUTTON_PAD
+    pub(crate) fn width(&self, ui: &Ui) -> f32 {
+        let (font, pad) = match self.kind {
+            Kind::Quiet => (metrics::small(), metrics::SPACE_6),
+            _ => (metrics::button(), metrics::BUTTON_PAD),
+        };
+        width_of(ui, self.text, font) + pad + pad
     }
 
     pub fn show(self, ui: &mut Ui) -> Response {
@@ -119,7 +125,11 @@ impl<'a> Button<'a> {
         );
         // A narrow button gives up its padding before it cuts its text.
         let space = rect.width() - metrics::SPACE_8;
-        let line = one_line(ui, self.text, metrics::button(), colour, space);
+        let font = match self.kind {
+            Kind::Quiet => metrics::small(),
+            _ => metrics::button(),
+        };
+        let line = one_line(ui, self.text, font, colour, space);
         let at = Align2::CENTER_CENTER.align_size_within_rect(line.size(), rect);
         ui.painter().galley(at.min, line.clone(), colour);
         whole_text(response, &line, self.text)
@@ -154,23 +164,35 @@ impl<'a> Button<'a> {
         let p = theme::palette(ui);
         let none = Color32::TRANSPARENT;
         if !ui.is_enabled() {
-            return (none, p.rule, p.muted);
+            return match self.kind {
+                Kind::Quiet => (none, none, theme::edge(ui)),
+                _ => (none, p.rule, p.muted),
+            };
         }
         if self.busy {
             return (p.tint, none, p.second_on_tint());
         }
         let pressed = response.is_pointer_button_down_on();
         let hovered = response.hovered();
+        // On a tinted ground the usual one could not be seen.
+        let tint = if ui.visuals().panel_fill == p.tint {
+            p.tint_hover()
+        } else {
+            p.tint
+        };
         match self.kind {
             Kind::Main if pressed => (p.ink_pressed(), none, p.background),
             Kind::Main if hovered => (p.ink_hover(), none, p.background),
             Kind::Main => (p.ink, none, p.background),
             Kind::Plain if pressed => (p.tint_pressed(), p.ink, p.ink),
-            Kind::Plain if hovered => (p.tint, p.edge_on(p.tint), p.ink),
+            Kind::Plain if hovered => (tint, p.edge_on(p.tint), p.ink),
             Kind::Plain => (p.field, theme::edge(ui), p.ink),
             Kind::Danger if pressed => (p.bad, p.ink, p.background),
             Kind::Danger if hovered => (p.bad, p.bad, p.background),
             Kind::Danger => (p.field, p.bad, p.ink),
+            Kind::Quiet if pressed => (p.tint_pressed(), none, p.ink),
+            Kind::Quiet if hovered => (tint, none, p.ink),
+            Kind::Quiet => (none, none, p.muted),
         }
     }
 }

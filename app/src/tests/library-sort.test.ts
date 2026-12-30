@@ -180,7 +180,7 @@ describe("the recycle bin", () => {
         onSort: () => {},
         restores: {},
         question: null,
-        emptying: false,
+        canEmpty: true,
         onMore: () => {},
         onRestore: () => {},
         onAnswer: () => {},

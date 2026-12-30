@@ -7,6 +7,8 @@ use notedown_app_core::info as core;
 
 use crate::command::Run;
 use crate::format::{in_full, size};
+use crate::place::Opening;
+use crate::rows::RowKind;
 use crate::text::{count, silent};
 use crate::time::{Clock, LocalTime};
 
@@ -57,6 +59,11 @@ pub struct InfoLine {
 #[derive(Clone)]
 pub struct Info {
     pub(crate) run: Run,
+    /// Where it is now.
+    pub(crate) path: String,
+    pub(crate) kind: RowKind,
+    /// The open note that it is about, when it was asked for in its head.
+    pub(crate) opening: Option<Opening>,
     pub(crate) title: String,
     /// What the clock of the Supernote showed, see [`core::created_ms`].
     pub(crate) created: Known<u64>,

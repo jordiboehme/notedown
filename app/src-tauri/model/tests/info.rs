@@ -313,6 +313,77 @@ fn the_open_note_counts_its_own_pages() {
     assert!(w.library.info().is_none());
 }
 
+fn follow(w: &mut Window, from: &str, to: Option<&str>) {
+    let change = Change {
+        from: from.to_owned(),
+        to: to.map(str::to_owned),
+    };
+    w.act(|l| l.follow(&change));
+}
+
+fn folder_line(w: &Window) -> String {
+    lines(w).pop().expect("a line")
+}
+
+#[test]
+fn the_panel_goes_along_with_a_rename() {
+    let next = "NOTE/Note/Home/Next.note";
+    for is_open in [false, true] {
+        let mut w = at_work();
+        w.views
+            .insert(PLAN.to_owned(), Ok(note_view(PLAN, &["One"])));
+        if is_open {
+            w.click("Plan.note");
+            w.act(|l| l.show_note_info(NOW));
+        } else {
+            info_of(&mut w, "Plan.note");
+        }
+        // Another file.
+        follow(&mut w, "NOTE/Note/Work/Seeds.pdf", None);
+        assert_eq!(
+            (title(&w), folder_line(&w).as_str()),
+            ("Plan", "Folder: Note / Work")
+        );
+        let before = lines(&w);
+        follow(&mut w, PLAN, Some(next));
+        assert_eq!(
+            (title(&w), folder_line(&w).as_str()),
+            ("Next", "Folder: Note / Home")
+        );
+        let same = before.len() - 1;
+        assert_eq!(lines(&w)[..same], before[..same]);
+        // Its folder has another name.
+        follow(&mut w, "NOTE/Note/Home", Some("NOTE/Note/House"));
+        assert_eq!(folder_line(&w), "Folder: Note / House");
+        follow(&mut w, "NOTE/Note/House", None);
+        assert!(w.library.info().is_none(), "it is deleted");
+    }
+}
+
+/// The Supernote renamed it. The lists say so, and the text comes with its title.
+#[test]
+fn the_panel_of_the_open_note_follows_the_lists() {
+    let mut w = at_work();
+    w.views
+        .insert(PLAN.to_owned(), Ok(note_view(PLAN, &["One"])));
+    w.click("Plan.note");
+    w.act(|l| l.show_note_info(NOW));
+    let next = "NOTE/Note/Home/Next.note";
+    let mut view = note_view(next, &["One"]);
+    view.title = "Next year".to_owned();
+    w.views.insert(next.to_owned(), Ok(view));
+    w.notes[0].path = next.to_owned();
+    w.act(|l| l.notes_changed(&Default::default()));
+    assert_eq!(w.note(), Some(next));
+    assert_eq!(folder_line(&w), "Folder: Note / Home");
+    assert_eq!(Some(title(&w)), w.library.note_title().as_deref());
+    // The text is read again, with another title.
+    let paths = vec![next.to_owned()];
+    w.act(|l| l.notes_changed(&notedown_app_core::notes::NotesChanged { paths }));
+    assert_eq!(title(&w), "Next year");
+    assert_eq!(Some(title(&w)), w.library.note_title().as_deref());
+}
+
 /// For a while the lists can have two notes at one path.
 #[test]
 fn the_open_note_is_known_by_its_key() {

@@ -261,6 +261,7 @@ impl Library {
         let (at, was_open) = (self.place.at().clone(), self.place.note().is_some());
         self.place.follow(change);
         self.names_follow(change);
+        self.info_follows(change);
         let read = self.lists.follow(change);
         self.tree.follow(&change.from, change.to.as_deref());
         if was_open && self.place.note().is_none() {

@@ -9,8 +9,17 @@ use crate::actions::Item;
 use crate::command::{Command, InfoAsk, Run};
 use crate::info::{Info, Known};
 use crate::paths::{folder_label, name_of, note_title, parent_of};
+use crate::place::Change;
 use crate::rows::RowKind;
 use crate::text::{NAME, one_line};
+
+/// Its name in one line. The one of a note is without its ending.
+fn title_of(kind: RowKind, path: &str) -> String {
+    match kind {
+        RowKind::Note => note_title(path),
+        _ => one_line(name_of(path), NAME),
+    }
+}
 
 impl Library {
     /// The open panel.
@@ -22,7 +31,10 @@ impl Library {
     pub fn show_info(&mut self, item: &Item, now_ms: u64) -> Vec<Command> {
         let mut info = Info {
             run: Run::next(),
-            title: one_line(name_of(&item.path), NAME),
+            path: item.path.clone(),
+            kind: item.kind,
+            opening: None,
+            title: title_of(item.kind, &item.path),
             created: Known::No,
             changed: Known::No,
             size: Known::No,
@@ -46,7 +58,6 @@ impl Library {
             info.size = Known::Waits;
         }
         let stored = if item.kind == RowKind::Note {
-            info.title = note_title(&item.path);
             self.facts_of_note(&item.path, &mut info)
         } else {
             None
@@ -68,14 +79,44 @@ impl Library {
 
     /// The same for the open note.
     pub fn show_note_info(&mut self, now_ms: u64) -> Vec<Command> {
-        let (Some(item), Some(title)) = (self.open_item(), self.note_title()) else {
+        let Some(item) = self.open_item() else {
             return Vec::new();
         };
         let commands = self.show_info(&item, now_ms);
+        let opening = self.place.note().map(|note| note.opening);
         if let Some(info) = &mut self.info {
+            info.opening = opening;
+        }
+        self.info_follows_note();
+        commands
+    }
+
+    /// A file or a folder was renamed, moved or deleted here. The panel goes along with it.
+    pub(super) fn info_follows(&mut self, change: &Change) {
+        let Some(info) = &mut self.info else {
+            return;
+        };
+        let before = info.path.clone();
+        if !change.takes_along(&mut info.path) {
+            self.info = None;
+        } else if info.path != before {
+            info.title = title_of(info.kind, &info.path);
+            info.folder = folder_label(&info.path);
+        }
+    }
+
+    /// The panel of the open note has the name and the folder that stand in its head.
+    pub(super) fn info_follows_note(&mut self) {
+        let title = self.note_title();
+        let (Some(info), Some(note), Some(title)) = (&mut self.info, self.place.note(), title)
+        else {
+            return;
+        };
+        if info.opening == Some(note.opening) {
+            info.path.clone_from(&note.path);
+            info.folder = folder_label(&note.path);
             info.title = title;
         }
-        commands
     }
 
     pub fn end_info(&mut self) {

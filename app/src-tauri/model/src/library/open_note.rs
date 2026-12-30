@@ -95,6 +95,8 @@ impl Library {
         if let Some(note) = self.note.as_ref().filter(|_| is_gone) {
             commands.extend(self.note_is_gone(note.opening));
         }
+        // Its title came with it.
+        self.info_follows_note();
         commands
     }
 

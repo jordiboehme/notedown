@@ -1065,6 +1065,7 @@ impl Library {
             cards.filter_map(|(path, changed)| Some((self.lists.stored_path(path)?, changed)));
         commands.extend(self.lines.want(cards));
         commands.extend(self.follow_note());
+        self.info_follows_note();
         commands
     }
 

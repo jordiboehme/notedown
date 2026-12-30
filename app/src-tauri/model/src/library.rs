@@ -9,19 +9,18 @@
 //! [`Library::tick`].
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use notedown_app_core::library::{Key, LibraryError, LibraryState, StateView};
 use notedown_app_core::notify::LibraryAt;
 
-use crate::actions::Action;
+use crate::bin::BinNow;
 use crate::command::{Binding, Command, FindAsk, Run, TextAsk};
 use crate::first_lines::FirstLines;
 use crate::listings::Listings;
 use crate::notes_lists::{List, NotesLists};
 use crate::paths::{is_in_tree, parent_of};
 use crate::place::{At, Block, Opening, Place};
-use crate::rows::{BinRead, Form, Heights, Move, RowId, RowKind, RowView, Rows, Source};
+use crate::rows::{Form, Heights, Move, RowId, RowKind, RowView, Rows, Source};
 use crate::search::{NamesRead, Scope, Search, SearchView, Shown, TextRead, Where};
 use crate::seen::SeenTimer;
 use crate::sort::{Column, ListKind, Sort, Sorts};
@@ -33,9 +32,11 @@ use crate::tree::Tree;
 pub const OPEN_AFTER_MS: u64 = 150;
 
 mod menus;
+mod naming;
 mod news;
 mod view;
 
+pub use naming::{NameAt, Named};
 pub use news::News;
 pub use view::{Instead, ListView, Sidebar, SidebarRow};
 
@@ -99,7 +100,11 @@ pub struct Library {
     tree: Tree,
     place: Place,
     lists: NotesLists,
-    bin: Option<Arc<BinRead>>,
+    bin: BinNow,
+    /// The bin must be listed again.
+    bin_again: bool,
+    /// The path of a folder that was made here and has no row yet.
+    made: Option<String>,
     /// The shown list. While a search is on it waits behind the results, as it was.
     rows: Rows,
     search: Search,
@@ -141,7 +146,9 @@ impl Library {
             tree: Tree::with_open(memory.open),
             place: Place::default(),
             lists: NotesLists::default(),
-            bin: None,
+            bin: BinNow::default(),
+            bin_again: false,
+            made: None,
             rows: Rows::default(),
             search: Search::default(),
             found: Rows::default(),
@@ -306,6 +313,30 @@ impl Library {
 
     pub fn dismiss_notice(&mut self) {
         self.notice = None;
+    }
+
+    /// Something went wrong elsewhere that the user has to know.
+    pub(crate) fn say(&mut self, why: String) {
+        self.notice = Some(why);
+    }
+
+    // The bin. It lives longer than the window, see `Work::tell`.
+
+    pub(crate) fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+
+    pub(crate) fn shows_bin(&self) -> bool {
+        *self.place.at() == At::Bin && self.is_ready()
+    }
+
+    /// Whether "Try Again" was pressed.
+    pub(crate) fn take_bin_again(&mut self) -> bool {
+        std::mem::take(&mut self.bin_again)
+    }
+
+    pub(crate) fn wants_more_of_bin(&self) -> bool {
+        self.loads_all || self.sort() != self.kind().first_sort() || self.rows.near_end()
     }
 
     // The core.
@@ -485,6 +516,7 @@ impl Library {
         }
         self.lists.enter(*self.place.at() == At::New);
         self.loads_all = false;
+        self.made = None;
         self.rest = None;
         self.rows.open();
         self.dirty = ALL;
@@ -641,6 +673,7 @@ impl Library {
 
     fn pick_row(&mut self, row: usize) {
         self.rest = None;
+        self.made = None;
         self.rows_mut().pick(Some(row), true);
         // The list behind the results keeps its own.
         if self.search.is_on() {
@@ -707,6 +740,8 @@ impl Library {
             (false, true) => {
                 self.found = self.rows.beside();
                 self.rest = None;
+                self.made = None;
+                self.place.end_name();
             }
             (true, false) => self.list_is_back(),
             _ => {}
@@ -727,6 +762,7 @@ impl Library {
 
     fn list_is_back(&mut self) {
         self.rest = None;
+        self.place.end_name();
         self.found = Rows::default();
         self.rows.come_back();
         // The bin takes the whole width, so the open note has New beside it.
@@ -824,30 +860,7 @@ impl Library {
         }
     }
 
-    // Names, sorting, seen.
-
-    /// Types a new name for the picked row.
-    pub fn begin_rename(&mut self) -> Vec<Command> {
-        if self.can().contains(&Action::Rename)
-            && let Some(path) = self.place.picked().map(str::to_owned)
-        {
-            self.place.begin_rename(&path);
-        }
-        Vec::new()
-    }
-
-    /// Types the name of a new folder in the shown one.
-    pub fn begin_new_folder(&mut self) -> Vec<Command> {
-        if self.can().contains(&Action::NewFolder) {
-            self.place.begin_new_folder();
-        }
-        Vec::new()
-    }
-
-    /// The name is done or dropped.
-    pub fn end_name(&mut self) {
-        self.place.end_name();
-    }
+    // Sorting, seen.
 
     /// A click on the head of a column.
     pub fn sort_by(&mut self, column: Column) -> Vec<Command> {
@@ -891,6 +904,10 @@ impl Library {
                 self.listings.try_again(&key);
                 None
             }
+            None if self.kind() == ListKind::Bin => {
+                self.bin_again = true;
+                None
+            }
             None => self.lists.try_again(),
         };
         self.dirty.rows = true;
@@ -925,7 +942,7 @@ impl Library {
         match self.place.at() {
             // A read that runs can bring more.
             At::New | At::All => self.lists.notes().is_some() && !self.lists.is_reading(),
-            At::Bin => self.bin.as_ref().is_some_and(|bin| bin.is_complete()),
+            At::Bin => self.bin.read.as_ref().is_some_and(|bin| bin.is_complete()),
             At::Folder(path) => {
                 let read = self.listings.folder(&Key::new(path, false));
                 read.is_some_and(|read| read.folder().complete)
@@ -971,7 +988,9 @@ impl Library {
             self.settle_search(&mut commands);
             self.found.set_form(form);
         }
+        self.find_made();
         self.find_picked();
+        self.settle_name();
         self.dirty = Dirty::default();
         if self.can_ask() {
             for key in self.tree.missing() {
@@ -1034,7 +1053,7 @@ impl Library {
         let list = match self.place.at() {
             At::New => List::New,
             At::All => List::All,
-            At::Bin => return self.bin.clone().map_or(Source::Nothing, Source::Bin),
+            At::Bin => return self.bin.read.clone().map_or(Source::Nothing, Source::Bin),
             At::Folder(path) => {
                 let read = self.listings.folder(&Key::new(path, false));
                 return read.cloned().map_or(Source::Nothing, Source::Folder);

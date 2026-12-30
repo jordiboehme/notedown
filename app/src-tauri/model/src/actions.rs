@@ -15,6 +15,7 @@ pub enum Action {
     Delete,
     MarkAllSeen,
     Restore,
+    ShowInFolder,
 }
 
 impl Action {
@@ -29,7 +30,28 @@ impl Action {
             Self::Delete => "Delete",
             Self::MarkAllSeen => "Mark All as Seen",
             Self::Restore => "Restore",
+            Self::ShowInFolder => "Show in Folder",
         }
+    }
+}
+
+/// A file or a folder that something is done with.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Item {
+    /// The id of the server. The lists of notes do not have it, then the path counts.
+    pub id: Option<u64>,
+    pub path: String,
+    pub kind: RowKind,
+    /// It can be renamed, moved and deleted.
+    pub writable: bool,
+}
+
+/// Without its path.
+impl std::fmt::Debug for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Item")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
     }
 }
 

@@ -606,13 +606,11 @@ fn another_question_starts_at_the_top_and_the_same_one_stays() {
 }
 
 #[test]
-fn it_has_no_menus_and_no_actions_of_the_list_behind_it() {
+fn it_has_no_actions_of_the_list_behind_it() {
     let mut w = window();
     w.click("Plan.note");
     assert!(!w.library.can().is_empty());
     search(&mut w, "plan");
-    let id = w.library.rows().id(0).unwrap();
-    w.act(|l| l.right_click(&id));
     assert!(w.library.can().is_empty());
     assert!(w.library.row_menu().is_empty() && w.library.list_menu().is_empty());
 }

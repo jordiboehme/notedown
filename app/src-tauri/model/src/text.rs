@@ -102,3 +102,16 @@ impl std::fmt::Debug for Handwriting {
         f.write_str("Handwriting(..)")
     }
 }
+
+/// `Debug` for types that hold names, paths or typed text: only what they are.
+macro_rules! silent {
+    ($($one:ident),*) => {$(
+        /// Without names and paths.
+        impl std::fmt::Debug for $one {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($one), "(..)"))
+            }
+        }
+    )*};
+}
+pub(crate) use silent;

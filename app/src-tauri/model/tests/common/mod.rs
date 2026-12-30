@@ -5,6 +5,8 @@
     reason = "each test file is its own program and uses a part of this"
 )]
 
+pub mod both;
+pub mod office;
 pub mod search;
 pub mod window;
 

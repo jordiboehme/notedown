@@ -1,17 +1,15 @@
 //! What the core says: its events and its answers.
 
-use std::sync::Arc;
-
 use notedown_app_core::library::{Key, LibraryError, LibraryEvent, Listed, StateView};
 use notedown_app_core::notes::NotesChanged;
 
 use super::{ALL, Library};
 use crate::NameOrder;
+use crate::bin::BinNow;
 use crate::command::{Binding, Command, LinesAsk, ListAsk, NotesAsk, Run, SeenAllAsk};
 use crate::listings::FolderRead;
 use crate::notes_lists::NotesRead;
 use crate::place::{At, Change};
-use crate::rows::BinRead;
 use crate::search::Shown;
 use crate::sort::ListKind;
 use crate::text::{ERROR, one_line};
@@ -109,13 +107,17 @@ impl Library {
 
     fn relist(&mut self, leave: bool, account: Option<String>) -> Vec<Command> {
         self.listings.relist();
+        self.tree.relist();
         self.binding = Binding(Run::next());
         self.account = account;
-        self.bin = None;
+        self.bin = BinNow::default();
         let mut ended = Vec::new();
         if leave {
             ended = self.leave_search();
             self.accounts_left += 1;
+            // Names can be in it.
+            self.notice = None;
+            self.made = None;
             self.lists.forget();
             self.lines.forget();
             self.end_note();
@@ -221,13 +223,13 @@ impl Library {
         self.settle(None)
     }
 
-    /// What is loaded of the bin, and for which binding. `None` while nothing is. A late page of an
-    /// account of before does nothing.
-    pub fn bin_changed(&mut self, of: Binding, bin: Option<BinRead>) -> Vec<Command> {
+    /// What is loaded of the bin, and for which binding. `Work::tell` says it. A late page of an account
+    /// of before does nothing.
+    pub fn bin_changed(&mut self, of: Binding, bin: BinNow) -> Vec<Command> {
         if of != self.binding {
             return Vec::new();
         }
-        self.bin = bin.map(Arc::new);
+        self.bin = bin;
         self.dirty.rows |= *self.place.at() == At::Bin;
         self.settle(None)
     }

@@ -1,0 +1,569 @@
+//! The recycle bin: its pages, a restore and Empty.
+
+mod common;
+
+use common::both::Both;
+use common::office::*;
+use common::window::{SILENT, Window};
+use notedown_app_core::library::{JobState, LibraryError, LibraryState, RecycleItem};
+use notedown_app_core::rest::RestError;
+use notedown_app_model::actions::Action;
+use notedown_app_model::bin::found_in_bin;
+use notedown_app_model::file_command::FileCommand;
+use notedown_app_model::jobs::JobAction;
+use notedown_app_model::names::{ANOTHER, OWN_FOLDER};
+use notedown_app_model::place::At;
+use notedown_app_model::rows::RowId;
+use notedown_app_model::sort::Column;
+
+const NONE: [&str; 0] = [];
+
+/// Items that were deleted at the times `numbers`: "INBOX/12.pdf".
+fn items(numbers: impl IntoIterator<Item = i64>) -> Vec<RecycleItem> {
+    let path = |n| format!("INBOX/{n}.pdf");
+    numbers.into_iter().map(|n| deleted(&path(n), n)).collect()
+}
+
+fn key(n: i64) -> String {
+    format!("{n}/INBOX/{n}.pdf")
+}
+
+fn silent() -> LibraryError {
+    LibraryError::Rest(RestError::Failed(SILENT.to_owned()))
+}
+
+// The list.
+
+#[test]
+fn l76_when_the_bin_is_listed() {
+    let mut b = Both::new();
+    b.recycle();
+    assert_eq!(b.asked(), NONE, "nobody looks at it");
+    b.w.act(|l| l.show(At::Bin));
+    assert_eq!(b.w.instead().as_deref(), Some("Loading..."));
+    b.tell();
+    b.tell();
+    assert_eq!(b.asked(), ["bin first"]);
+    b.page(&items([2, 1]), None);
+    assert_eq!(b.w.names(), ["2.pdf", "1.pdf"]);
+    b.recycle();
+    assert_eq!(b.asked(), ["bin first"]);
+    b.page(&items([3, 2, 1]), None);
+    assert_eq!(b.w.names(), ["3.pdf", "2.pdf", "1.pdf"]);
+    // Away and back.
+    b.w.act(|l| l.show(At::All));
+    b.recycle();
+    assert_eq!(b.asked(), NONE);
+    b.w.act(|l| l.show(At::Bin));
+    b.tell();
+    assert_eq!(
+        b.w.names(),
+        ["3.pdf", "2.pdf", "1.pdf"],
+        "until the page comes"
+    );
+    assert_eq!(b.asked(), ["bin first"]);
+    b.page(&[], None);
+    assert_eq!(b.w.instead().as_deref(), Some("The recycle bin is empty."));
+}
+
+#[test]
+fn it_waits_for_the_library() {
+    let mut b = Both {
+        w: Window::new(),
+        ..Both::new()
+    };
+    b.w.act(|l| l.show(At::Bin));
+    b.tell();
+    assert_eq!(b.asked(), NONE);
+    b.w.bind(false);
+    b.tell();
+    assert_eq!(b.asked(), ["bin first"]);
+    b.page(&items([1]), None);
+    // The server was away: the pages can be old.
+    b.w.state(LibraryState::Unreachable);
+    b.tell();
+    b.w.state(LibraryState::Ready);
+    b.tell();
+    assert_eq!(b.asked(), ["bin first"]);
+}
+
+#[test]
+fn l76_the_next_page_comes_near_the_end() {
+    let mut b = Both::in_bin();
+    b.page(&items((201..=400).rev()), Some("n1"));
+    assert_eq!(b.asked(), NONE, "the end is far");
+    b.w.scroll(150.0 * 24.0);
+    b.tell();
+    b.tell();
+    assert_eq!(b.asked(), ["bin n1"], "once");
+    // Something was deleted meanwhile, so the pages overlap.
+    b.page(&items((1..=202).rev()), None);
+    let names = b.w.names();
+    assert_eq!(names.len(), 400);
+    assert_eq!(
+        names[198..202],
+        ["202.pdf", "201.pdf", "200.pdf", "199.pdf"]
+    );
+    b.w.scroll(1e9);
+    b.tell();
+    assert_eq!(b.asked(), NONE);
+}
+
+/// Sorted by something else, the whole bin is needed.
+#[test]
+fn l76_a_click_on_a_head_loads_all_pages() {
+    let mut b = Both::in_bin();
+    b.page(&items((300..=500).rev()), Some("n1"));
+    b.w.act(|l| l.sort_by(Column::Name));
+    b.tell();
+    assert_eq!(b.asked(), ["bin n1"]);
+    b.page(&items((200..300).rev()), Some("n2"));
+    assert_eq!(b.asked(), ["bin n2"]);
+    b.page(&items((100..200).rev()), None);
+    assert_eq!(b.asked(), NONE);
+    assert_eq!(b.w.names()[..2], ["100.pdf", "101.pdf"]);
+}
+
+#[test]
+fn a_page_of_before_is_dropped() {
+    let mut b = Both::in_bin();
+    let old = b.bin_ask();
+    b.recycle();
+    b.page(&items([2]), None);
+    b.page_for(old, &items([1]), None);
+    assert_eq!(b.w.names(), ["2.pdf"]);
+    // A next page after the first one was asked for again.
+    let mut b = Both::in_bin();
+    b.page(&items([3]), Some("n1"));
+    assert_eq!(b.asked(), ["bin n1"]);
+    let old = b.bin_ask();
+    b.recycle();
+    b.page(&items([4]), None);
+    b.page_for(old, &items([1]), None);
+    assert_eq!(b.w.names(), ["4.pdf"]);
+}
+
+#[test]
+fn l76_an_error_keeps_the_rows_and_asks_nothing_by_itself() {
+    let text = silent().to_string();
+    let mut b = Both::in_bin();
+    b.page_fails(silent());
+    assert_eq!(b.w.library.list().error.as_deref(), Some(text.as_str()));
+    assert_eq!(b.w.instead(), None);
+    b.w.act(|l| l.try_again());
+    b.tell();
+    assert_eq!(b.asked(), ["bin first"]);
+    assert_eq!(b.w.library.list().error, None);
+    b.page(&items([3]), Some("n1"));
+    b.page_fails(silent());
+    b.asked();
+    b.w.scroll(1.0);
+    b.tell();
+    assert_eq!(b.asked(), NONE);
+    assert_eq!(b.w.names(), ["3.pdf"]);
+    assert!(b.w.library.list().error.is_some());
+    // A new event is a reason.
+    b.recycle();
+    assert_eq!(b.asked(), ["bin first"]);
+    b.page(&items([3]), None);
+    assert_eq!(b.w.library.list().error, None);
+    // The library bound again while it ran: a new first page comes with that.
+    b.recycle();
+    b.page_fails(LibraryError::Changed);
+    assert_eq!(b.w.library.list().error, None);
+}
+
+#[test]
+fn a_new_binding_lists_it_anew() {
+    for leave in [false, true] {
+        let mut b = Both::with(&items([1]));
+        b.recycle();
+        b.asked();
+        b.relist(leave);
+        assert_eq!(b.asked(), ["bin first"]);
+        assert_eq!(b.w.names(), NONE);
+        // The page of before.
+        b.page(&items([1]), None);
+        assert_eq!(b.w.names(), NONE);
+        b.page(&items([2]), None);
+        assert_eq!(b.w.names(), ["2.pdf"]);
+    }
+}
+
+/// The two hear of it one after the other. In between the window must not get the bin of before.
+#[test]
+fn another_account_shows_nothing_of_the_old_bin() {
+    let mut b = Both::with(&items([1]));
+    b.o.act(|w| w.delete(&item("INBOX/a.pdf")));
+    let account = Some("somebody else".to_owned());
+    b.w.act(|l| {
+        l.news(notedown_app_model::library::News::Relist {
+            leave: true,
+            account: account.clone(),
+        })
+    });
+    b.answer(done(9, None), None);
+    b.tell();
+    assert_eq!(b.w.names(), NONE);
+    assert_eq!(b.asked(), NONE);
+    let now = b.o.now;
+    let leave = true;
+    b.act(|w| {
+        w.heard(
+            notedown_app_model::work::Heard::Relist { leave, account },
+            now,
+        )
+    });
+    assert_eq!(b.asked(), ["bin first"]);
+    assert_eq!(b.w.names(), NONE);
+}
+
+/// A window that opens again shows what is loaded, and asks anew.
+#[test]
+fn the_bin_outlives_the_window() {
+    let mut b = Both::with(&items([1]));
+    let _ = b.o.work.tell(None);
+    b.recycle_without_window();
+    b.w = Window::ready();
+    b.w.act(|l| l.show(At::Bin));
+    b.tell();
+    assert_eq!(b.w.names(), ["1.pdf"]);
+    assert_eq!(b.asked(), ["bin first"]);
+}
+
+impl Both {
+    fn recycle_without_window(&mut self) {
+        let now = self.o.now;
+        let asked = self
+            .o
+            .act(|w| w.heard(notedown_app_model::work::Heard::Recycle, now));
+        assert_eq!(asked, NONE);
+    }
+}
+
+// Restore.
+
+/// The menu entry of the picked row.
+fn can_restore(b: &mut Both, n: i64) -> bool {
+    b.w.act(|l| l.right_click(&RowId::Bin(key(n))));
+    let menu = b.w.library.row_menu();
+    assert_eq!((menu.len(), menu[0].action), (1, Action::Restore));
+    let can = menu[0].enabled;
+    assert_eq!(b.w.library.can().contains(&Action::Restore), can);
+    can
+}
+
+#[test]
+fn l77_a_restore() {
+    let mut b = Both::with(&items([2, 1]));
+    assert!(can_restore(&mut b, 1));
+    b.act(|w| w.restore(&key(1)));
+    b.act(|w| w.restore(&key(1)));
+    b.act(|w| w.restore("no key"));
+    assert_eq!(b.asked(), ["restore 1/INBOX/1.pdf"]);
+    assert!(b.o.work.bin.restoring(&key(1)).unwrap().is_busy());
+    assert!(!can_restore(&mut b, 1) && can_restore(&mut b, 2));
+    // Several at once.
+    b.act(|w| w.restore(&key(2)));
+    assert_eq!(b.asked(), ["restore 2/INBOX/2.pdf"]);
+    b.ends(done(1, Some("INBOX/1.pdf")), None);
+    assert!(b.o.work.bin.restoring(&key(1)).is_none());
+    // It did not work: the bin can be another one.
+    b.ends(failed(change(2, JobState::Failed), "gone"), None);
+    assert_eq!(b.asked(), ["bin first"]);
+    assert!(b.o.work.bin.restoring(&key(2)).is_none());
+    // The call did not work.
+    b.act(|w| w.restore(&key(2)));
+    b.asked();
+    let ask = b.o.change();
+    let now = b.o.now;
+    b.act(|w| w.changed(ask, Err("no".to_owned()), now));
+    assert_eq!(b.asked(), ["bin first"]);
+    assert_eq!(b.w.library.notice(), Some("no"));
+    assert!(can_restore(&mut b, 2));
+}
+
+/// The item 1, whose place is taken.
+fn asking() -> Both {
+    let mut b = Both::with(&items([2, 1]));
+    b.act(|w| w.restore(&key(1)));
+    b.asked();
+    b.ends(taken(), None);
+    b
+}
+
+fn taken() -> notedown_app_core::library::Job {
+    clash(change(1, JobState::Asking), false)
+}
+
+fn type_name(b: &mut Both, name: &str) {
+    let restoring = b.o.work.bin.restoring(&key(1)).unwrap();
+    name.clone_into(&mut restoring.field.as_mut().unwrap().text);
+}
+
+fn text(b: &mut Both) -> String {
+    b.o.work.bin.restoring(&key(1)).unwrap().text.clone()
+}
+
+#[test]
+fn l78_a_taken_place_asks_for_a_name() {
+    let mut b = asking();
+    assert_eq!(b.o.work.bin.asked_by(1), Some(&*key(1)));
+    assert!(b.o.row(1).unwrap().asks_name);
+    let restoring = b.o.work.bin.restoring(&key(1)).unwrap();
+    assert_eq!(restoring.text, "There is already a.pdf here.");
+    let field = restoring.field.as_mut().unwrap();
+    assert_eq!(field.text, "a.pdf", "the taken name");
+    assert_eq!(field.take_selection(), Some(0..1));
+    // It lives in the model, so a row that comes back does not take the focus again.
+    let field = b.o.work.bin.restoring(&key(1)).unwrap().field.as_mut();
+    assert_eq!(field.unwrap().take_selection(), None);
+    // Refused without a call.
+    b.act(|w| w.name_restored(&key(1)));
+    assert_eq!(text(&mut b), ANOTHER);
+    type_name(&mut b, "x/y.pdf");
+    b.act(|w| w.name_restored(&key(1)));
+    assert_eq!(text(&mut b), OWN_FOLDER);
+    assert_eq!(b.asked(), NONE);
+    // Taken again: what was typed stays.
+    type_name(&mut b, " b.pdf ");
+    b.act(|w| w.name_restored(&key(1)));
+    assert_eq!(b.asked(), ["restore 1/INBOX/1.pdf to INBOX/b.pdf"]);
+    assert!(b.o.work.bin.restoring(&key(1)).unwrap().is_busy());
+    assert_eq!(b.o.work.bin.asked_by(1), None);
+    b.act(|w| w.name_restored(&key(1)));
+    assert_eq!(b.asked(), NONE, "a double click");
+    b.ends(taken(), None);
+    let restoring = b.o.work.bin.restoring(&key(1)).unwrap();
+    assert_eq!(restoring.field.as_ref().unwrap().text, " b.pdf ");
+    type_name(&mut b, "c.pdf");
+    b.act(|w| w.name_restored(&key(1)));
+    b.ends(done(1, Some("INBOX/c.pdf")), None);
+    assert!(b.o.work.bin.restoring(&key(1)).is_none());
+}
+
+#[test]
+fn l78_cancel_ends_the_restore() {
+    // In the row of the bin.
+    let mut b = asking();
+    b.act(|w| w.cancel_restore(&key(1)));
+    assert_eq!(b.asked(), ["cancel 1"]);
+    assert!(b.o.work.bin.restoring(&key(1)).is_none());
+    b.act(|w| w.cancel_restore(&key(1)));
+    assert_eq!(b.asked(), NONE);
+    b.hear(change(1, JobState::Cancelled));
+    assert!(can_restore(&mut b, 1));
+    // In the row of the job.
+    let mut b = asking();
+    b.act(|w| w.press(1, JobAction::Cancel, false));
+    b.hear(change(1, JobState::Cancelled));
+    assert!(b.o.work.bin.restoring(&key(1)).is_none());
+    // That end came before the answer that asks.
+    let mut b = Both::with(&items([1]));
+    b.act(|w| w.restore(&key(1)));
+    b.hear(taken());
+    b.hear(change(1, JobState::Cancelled));
+    b.answer(taken(), None);
+    assert!(b.o.work.bin.restoring(&key(1)).is_none());
+    assert!(can_restore(&mut b, 1));
+}
+
+/// The event says that it asks, and the answer says which item it is.
+#[test]
+fn a_question_without_its_item_has_no_field_yet() {
+    let mut b = Both::with(&items([1]));
+    b.act(|w| w.restore(&key(1)));
+    b.hear(taken());
+    assert_eq!(b.o.work.bin.asked_by(1), None);
+    b.answer(taken(), None);
+    assert_eq!(b.o.work.bin.asked_by(1), Some(&*key(1)));
+}
+
+/// "Undo" is a restore, also when nobody looks at the bin.
+#[test]
+fn an_undo_can_ask_for_a_name_too() {
+    let mut b = Both::new();
+    b.act(|w| w.delete(&item("INBOX/1.pdf")));
+    b.ends(done(4, None), Some(&key(1)));
+    b.act(|w| w.press(4, JobAction::Undo, false));
+    assert_eq!(b.asked(), ["delete INBOX/1.pdf", "restore 1/INBOX/1.pdf"]);
+    b.ends(taken(), None);
+    assert_eq!(b.o.work.bin.asked_by(1), Some(&*key(1)));
+    type_name(&mut b, "b.pdf");
+    b.act(|w| w.name_restored(&key(1)));
+    assert_eq!(b.asked(), ["restore 1/INBOX/1.pdf to INBOX/b.pdf"]);
+}
+
+#[test]
+fn a_restore_outlives_the_bin_but_not_its_account() {
+    let mut b = asking();
+    type_name(&mut b, "b.pdf");
+    b.w.act(|l| l.show(At::All));
+    b.tell();
+    b.w.act(|l| l.show(At::Bin));
+    b.tell();
+    let field = b.o.work.bin.restoring(&key(1)).unwrap().field.as_ref();
+    assert_eq!(field.unwrap().text, "b.pdf");
+    b.act(|w| w.restore(&key(2)));
+    let ask = b.o.change();
+    b.relist(true);
+    assert!(b.o.work.bin.restoring(&key(1)).is_none());
+    let (now, job) = (b.o.now, taken());
+    let ended = notedown_app_model::file_command::Ended { job, in_bin: None };
+    b.act(|w| w.changed(ask, Ok(ended), now));
+    assert!(b.o.work.bin.restoring(&key(2)).is_none());
+}
+
+// Empty.
+
+#[test]
+fn l79_empty_asks_first() {
+    let question = |b: &Both| b.o.work.bin.question();
+    let mut b = Both::in_bin();
+    b.o.work.ask_empty();
+    assert_eq!((question(&b), b.o.work.bin.can_empty()), (None, false));
+    b.page(&items([1]), None);
+    assert_eq!(question(&b), None, "asked too early");
+    b.o.work.ask_empty();
+    let one = "Delete 1\u{a0}item for good? This cannot be undone.";
+    assert_eq!(question(&b).as_deref(), Some(one));
+    b.recycle();
+    b.page(&items((1..=1_200).rev()), None);
+    let many = "Delete 1,200\u{a0}items for good? This cannot be undone.";
+    assert_eq!(question(&b).as_deref(), Some(many));
+    b.recycle();
+    b.page(&items((1..=1_200).rev()), Some("n1"));
+    let all = "Delete all items for good? This cannot be undone.";
+    assert_eq!(question(&b).as_deref(), Some(all));
+    b.asked();
+    b.act(|w| w.answer_empty(false));
+    assert_eq!((b.asked(), question(&b)), (Vec::new(), None));
+    // Without the question nothing is lost.
+    b.act(|w| w.answer_empty(true));
+    assert_eq!(b.asked(), NONE);
+    b.o.work.ask_empty();
+    b.act(|w| w.answer_empty(true));
+    b.act(|w| w.answer_empty(true));
+    assert_eq!(b.asked(), ["empty"]);
+    // While it runs nothing else can be done with the bin.
+    let bin = &b.o.work.bin;
+    assert!(bin.is_emptying() && !bin.can_empty());
+    b.o.work.ask_empty();
+    assert_eq!(question(&b), None);
+    assert!(!can_restore(&mut b, 1_200));
+    b.act(|w| w.restore(&key(1_200)));
+    assert_eq!(b.asked(), NONE);
+    b.ends(done(7, None), None);
+    assert_eq!(b.asked(), NONE, "the core says that the bin changed");
+    assert!(!b.o.work.bin.is_emptying());
+}
+
+#[test]
+fn an_empty_that_fails_lists_the_bin_again() {
+    for answer in [
+        Ok(failed(change(7, JobState::Failed), "no")),
+        Ok(change(7, JobState::Cancelled)),
+        Err("no".to_owned()),
+    ] {
+        let mut b = Both::with(&items([1]));
+        b.o.work.ask_empty();
+        b.act(|w| w.answer_empty(true));
+        b.asked();
+        let (ask, now) = (b.o.change(), b.o.now);
+        let ended = |job| notedown_app_model::file_command::Ended { job, in_bin: None };
+        b.act(|w| w.changed(ask, answer.map(ended), now));
+        assert_eq!(b.asked(), ["bin first"]);
+        assert!(!b.o.work.bin.is_emptying());
+    }
+}
+
+#[test]
+fn l79_the_question_goes_with_its_reason() {
+    let ask = || {
+        let mut b = Both::with(&items([1]));
+        b.o.work.ask_empty();
+        assert!(b.o.work.bin.question().is_some());
+        b
+    };
+    // The bin is empty.
+    let mut b = ask();
+    b.recycle();
+    b.page(&[], None);
+    b.recycle();
+    b.page(&items([1]), None);
+    assert_eq!(b.o.work.bin.question(), None);
+    // It cannot be read. The question comes back with it.
+    let mut b = ask();
+    b.recycle();
+    b.page_fails(silent());
+    assert_eq!(b.o.work.bin.question(), None);
+    b.act(|w| w.answer_empty(true));
+    assert!(!b.asked().contains(&"empty".to_owned()));
+    b.recycle();
+    b.page(&items([1]), None);
+    assert!(b.o.work.bin.question().is_some());
+    // The window closes, or shows something else.
+    let mut b = ask();
+    let _ = b.o.work.tell(None);
+    assert!(b.o.work.bin.question().is_some());
+    // A new binding.
+    for leave in [false, true] {
+        let mut b = ask();
+        b.relist(leave);
+        b.page(&items([1]), None);
+        assert_eq!(b.o.work.bin.question(), None);
+    }
+}
+
+// Which item it is.
+
+#[test]
+fn l66_what_was_deleted_is_found_only_when_it_is_sure() {
+    let path = "INBOX/a.pdf";
+    let a = |at| deleted(path, at);
+    let other = |at| deleted("INBOX/b.pdf", at);
+    let find = |before: &[RecycleItem], after: &[RecycleItem]| found_in_bin(before, after, path);
+    let key = Some("9/INBOX/a.pdf".to_owned());
+    assert_eq!(find(&[], &[a(9)]), key);
+    assert_eq!(find(&[a(3)], &[a(9), a(3)]), key);
+    assert_eq!(find(&[other(3)], &[other(10), a(9), other(3)]), key);
+    // At the same time as another one.
+    assert_eq!(find(&[other(9)], &[a(9), other(9)]), key);
+    // None or two of them.
+    assert_eq!(find(&[a(3)], &[a(3)]), None);
+    assert_eq!(find(&[], &[a(9), a(8)]), None);
+    assert_eq!(find(&[], &[deleted("INBOX/a.pdf/x", 9)]), None);
+    // Older than what was the newest: it came in from a page that was not looked at.
+    assert_eq!(find(&[other(9)], &[other(9), a(3)]), None);
+}
+
+// Cost and privacy.
+
+#[test]
+fn a_frame_with_5_000_items_costs_nothing() {
+    let mut b = Both::with(&items((1..=5_000).rev()));
+    let read = std::sync::Arc::as_ptr(b.o.work.bin.read().unwrap());
+    let start = std::time::Instant::now();
+    for _ in 0..1_000 {
+        b.tell();
+    }
+    let most = if cfg!(debug_assertions) { 200 } else { 20 };
+    assert!(start.elapsed().as_millis() < most, "{:?}", start.elapsed());
+    assert_eq!(std::sync::Arc::as_ptr(b.o.work.bin.read().unwrap()), read);
+}
+
+#[test]
+fn no_log_has_a_name() {
+    let mut b = asking();
+    type_name(&mut b, "secret");
+    b.act(|w| w.restore(&key(2)));
+    b.recycle();
+    let is_bin = |command: &FileCommand| matches!(command, FileCommand::ListBin(_));
+    assert!(b.o.held.iter().any(is_bin));
+    let mut said = format!("{:?} {:?}", b.o.held, b.o.work);
+    said += &format!("{:?}", b.o.work.bin);
+    said += &format!("{:?}", b.o.work.bin.restoring(&key(1)));
+    for word in ["pdf", "INBOX", "secret"] {
+        assert!(!said.contains(word), "{word} in {said}");
+    }
+}

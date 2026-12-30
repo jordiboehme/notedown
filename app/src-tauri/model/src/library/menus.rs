@@ -3,29 +3,27 @@
 use super::Library;
 use crate::actions::{Action, MenuItem, menu, of_row};
 use crate::notes_lists::List;
-use crate::paths::takes_files;
+use crate::paths::{is_root, takes_files};
 use crate::place::At;
-use crate::rows::RowKind;
-use crate::sort::ListKind;
+use crate::rows::{RowId, RowKind};
 
 impl Library {
     /// The actions whose buttons are on. New Folder and Add Files are for the shown folder, the rest
-    /// for the picked row. A note of the lists has no entry here: look it up by its path when the
-    /// action runs.
+    /// for the picked row, see [`Library::item_for`]. A note of the lists and a result of a search have
+    /// no entry here: look it up by its path when the action runs.
     ///
-    /// None while a search is on: the picked row and the folder are behind the results.
+    /// While a search is on, the picked row is the one of the results, and the folder behind them takes
+    /// nothing.
     pub fn can(&self) -> Vec<Action> {
         let mut can = Vec::new();
-        if self.search.is_on() {
-            return can;
-        }
         if let At::Folder(path) = self.place.at()
             && self.is_ready()
+            && !self.search.is_on()
             && takes_files(path)
         {
             can.extend([Action::NewFolder, Action::AddFiles]);
         }
-        if let Some(row) = self.rows.picked().filter(|_| self.shows_rows()) {
+        if let Some(row) = self.rows().picked().filter(|_| self.shows_rows()) {
             can.extend(self.can_with_row(row));
         }
         can
@@ -33,15 +31,17 @@ impl Library {
 
     fn can_with_row(&self, row: usize) -> Vec<Action> {
         let ready = self.is_ready();
-        if self.kind() == ListKind::Bin {
-            return if ready {
-                vec![Action::Restore]
-            } else {
-                Vec::new()
+        let rows = self.rows();
+        if self.is_bin() {
+            let runs = |key: &String| self.bin.is_emptying || self.bin.restoring.contains(key);
+            let can = match rows.id(row) {
+                Some(RowId::Bin(key)) => ready && !runs(&key),
+                _ => false,
             };
+            return can.then_some(Action::Restore).into_iter().collect();
         }
-        let kind = self.rows.kind(row);
-        let is_writable = self.rows.entry(row).is_none_or(|entry| entry.writable);
+        let kind = rows.kind(row);
+        let is_writable = rows.entry(row).is_none_or(|entry| entry.writable);
         let mut can = Vec::new();
         if matches!(kind, Some(RowKind::Note | RowKind::Folder)) {
             can.push(Action::Open);
@@ -56,31 +56,37 @@ impl Library {
         if ready && kind != Some(RowKind::Folder) {
             can.push(Action::Download);
         }
+        if ready && self.search.is_on() {
+            can.push(Action::ShowInFolder);
+        }
         can
     }
 
+    /// Whether the lists have two notes at the path of this row. A path of the server is of one.
     fn is_shared(&self, row: usize) -> bool {
-        let path = self
-            .rows
-            .path(row)
-            .filter(|_| self.kind() == ListKind::Notes);
+        let rows = self.rows();
+        let path = rows.path(row).filter(|_| !rows.is_from_server(row));
         path.is_some_and(|path| self.lists.is_shared(path))
     }
 
-    /// The menu of the picked row. A right click picks it first. The results of a search have none yet.
+    /// The menu of the picked row. A right click picks it first.
     pub fn row_menu(&self) -> Vec<MenuItem> {
-        let row = self.rows.picked().filter(|_| self.shows_rows());
-        let Some(row) = row.filter(|_| !self.search.is_on()) else {
+        let rows = self.rows();
+        let Some(row) = rows.picked().filter(|_| self.shows_rows()) else {
             return Vec::new();
         };
         let can = self.can_with_row(row);
-        if self.kind() == ListKind::Bin {
+        if self.is_bin() {
             return menu(&[Action::Restore], |action| can.contains(&action));
         }
-        let (Some(kind), Some(path)) = (self.rows.kind(row), self.rows.path(row)) else {
+        let (Some(kind), Some(path)) = (rows.kind(row), rows.path(row)) else {
             return Vec::new();
         };
-        menu(of_row(kind), |action| match action {
+        let mut actions = of_row(kind).to_vec();
+        if self.search.is_on() {
+            actions.push(Action::ShowInFolder);
+        }
+        menu(&actions, |action| match action {
             // This is for the folder of the row, not for the shown one.
             Action::NewFolder | Action::AddFiles => self.is_ready() && takes_files(path),
             Action::SaveMarkdown => self.has_text(path) && !self.is_shared(row),
@@ -109,12 +115,17 @@ impl Library {
         }
     }
 
-    /// The menu of a folder in the tree.
+    /// The menu of a folder in the tree. One of the device only takes files.
     pub fn tree_menu(&self, path: &str) -> Vec<MenuItem> {
         let row = self.tree.rows().iter().find(|row| row.path == path);
         let is_writable = row.is_some_and(|row| row.writable);
         let ready = self.is_ready();
-        menu(of_row(RowKind::Folder), |action| match action {
+        let actions = if is_root(path) {
+            &[Action::NewFolder, Action::AddFiles]
+        } else {
+            of_row(RowKind::Folder)
+        };
+        menu(actions, |action| match action {
             Action::Open => true,
             Action::NewFolder | Action::AddFiles => ready && takes_files(path),
             _ => ready && is_writable,

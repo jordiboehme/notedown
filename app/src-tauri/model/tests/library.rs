@@ -14,6 +14,7 @@ use notedown_app_core::notify::LibraryAt;
 use notedown_app_core::rest::RestError;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::actions::{Action, MenuItem};
+use notedown_app_model::bin::BinNow;
 use notedown_app_model::command::Command;
 use notedown_app_model::first_lines::ASKED_AT_ONCE;
 use notedown_app_model::library::{Focus, Library, Memory, News, OPEN_AFTER_MS};
@@ -928,7 +929,7 @@ fn the_bin_in_the_same_rows() {
     w.act(|l| l.show(At::Bin));
     let read = BinRead::new(vec![item("a", 1), item("b", 2)], true, &common::places);
     let binding = w.library.binding();
-    w.act(|l| l.bin_changed(binding, Some(read.clone())));
+    w.act(|l| l.bin_changed(binding, read.clone().into()));
     assert_eq!(w.names(), ["b", "a"]);
     w.click("a");
     assert_eq!((w.picked(), w.note()), (Some("a"), None));
@@ -936,12 +937,12 @@ fn the_bin_in_the_same_rows() {
     for leave in [true, false] {
         w.act(|l| l.news(relist(leave)));
         assert_eq!(w.library.rows().len(), 0);
-        w.act(|l| l.bin_changed(binding, Some(read.clone())));
+        w.act(|l| l.bin_changed(binding, read.clone().into()));
         assert_eq!(w.library.rows().len(), 0);
         let now = w.library.binding();
-        w.act(|l| l.bin_changed(now, Some(read.clone())));
+        w.act(|l| l.bin_changed(now, read.clone().into()));
         assert_eq!(w.library.rows().len(), 2);
-        w.act(|l| l.bin_changed(binding, None));
+        w.act(|l| l.bin_changed(binding, BinNow::default()));
         assert_eq!(w.library.rows().len(), 2);
     }
 }
@@ -1037,10 +1038,7 @@ fn l43_the_menus() {
     assert_eq!(enabled(&w.library.list_menu()), "New Folder, Add Files...");
     // The tree: a folder of the device takes files and is never changed.
     let tree = |w: &Window, path: &str| enabled(&w.library.tree_menu(path));
-    assert_eq!(
-        tree(&w, "INBOX"),
-        "Open, New Folder, Add Files..., (Rename), (Delete)"
-    );
+    assert_eq!(tree(&w, "INBOX"), "New Folder, Add Files...");
     assert_eq!(
         tree(&w, "INBOX/a"),
         "Open, New Folder, Add Files..., Rename, Delete"
@@ -1186,7 +1184,7 @@ fn a_note_does_not_open_beside_the_bin() {
     };
     let read = BinRead::new(vec![item], true, &common::places);
     let binding = w.library.binding();
-    w.act(|l| l.bin_changed(binding, Some(read)));
+    w.act(|l| l.bin_changed(binding, read.into()));
     let path = "INBOX/b.note".to_owned();
     w.act(|l| l.open_at(Some(LibraryAt::Note { path })));
     assert_eq!(w.library.place().at(), &At::New);

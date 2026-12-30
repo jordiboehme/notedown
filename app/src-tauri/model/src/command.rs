@@ -74,7 +74,7 @@ impl Run {
     }
 }
 
-fn no_answer() -> LibraryError {
+pub(crate) fn no_answer() -> LibraryError {
     LibraryError::Rest(RestError::Failed("an error in Notedown".to_owned()))
 }
 

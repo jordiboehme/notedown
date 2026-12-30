@@ -45,6 +45,11 @@ pub struct Tree {
     missing: Vec<Key>,
     more: Vec<Key>,
     scroll_to: Option<String>,
+    /// The folders that were moved here and that the listings do not have there yet.
+    coming: BTreeSet<String>,
+    /// The folders that were open and are gone from the listings. A rename from here can still say
+    /// where they are.
+    gone: BTreeSet<String>,
 }
 
 impl Tree {
@@ -78,6 +83,12 @@ impl Tree {
     /// Another account: only the folders of the device are the same.
     pub fn leave_account(&mut self) {
         self.open.retain(|path| is_root(path));
+    }
+
+    /// The library bound again: all listings are new, so nothing waits for them.
+    pub(crate) fn relist(&mut self) {
+        self.coming.clear();
+        self.gone.clear();
     }
 
     /// Opens a folder, or closes it with all below it.
@@ -120,15 +131,24 @@ impl Tree {
         Some(row)
     }
 
-    /// A folder was renamed or moved, or deleted without `to`.
+    /// A folder was renamed or moved, or deleted without `to`. This can come before the listings know
+    /// it and after it.
     pub fn follow(&mut self, from: &str, to: Option<&str>) {
-        let open = std::mem::take(&mut self.open);
+        let mut open = std::mem::take(&mut self.open);
+        open.extend(
+            std::mem::take(&mut self.gone)
+                .into_iter()
+                .filter(|path| is_in(path, from)),
+        );
+        self.coming.retain(|path| !is_in(path, from));
         let follow = |path: String| match (is_in(&path, from), to) {
             (false, _) => Some(path),
             (true, Some(to)) => paths::moved(&path, from, to),
             (true, None) => None,
         };
         self.open = Self::with_open(open.into_iter().filter_map(follow)).open;
+        let to = to.filter(|to| self.open.contains(*to));
+        self.coming.extend(to.map(str::to_owned));
     }
 
     /// Makes the rows anew, with the folder `selected` marked.
@@ -145,20 +165,21 @@ impl Tree {
 
     /// Closes the folders that are not in the listing of their parent any more.
     fn close_gone(&mut self, listings: &Listings) {
-        let is_gone = |path: &String| {
+        let listed = |path: &String| {
             let parent = Key::new(parent_of(path).unwrap_or(""), true);
             let read = listings
                 .folder(&parent)
-                .filter(|read| read.folder().complete);
-            !is_root(path) && read.is_some_and(|read| !folders(read).any(|at| at == path))
+                .filter(|read| read.folder().complete)?;
+            Some(folders(read).any(|at| at == path))
         };
-        let gone: Vec<_> = self
-            .open
-            .iter()
-            .filter(|path| is_gone(path))
-            .cloned()
-            .collect();
+        self.coming.retain(|path| listed(path) != Some(true));
+        let is_gone = |path: &&String| {
+            !is_root(path) && !self.coming.contains(*path) && listed(path) == Some(false)
+        };
+        let gone: Vec<_> = self.open.iter().filter(is_gone).cloned().collect();
         for path in gone {
+            let below = self.open.iter().filter(|open| is_in(open, &path));
+            self.gone.extend(below.cloned());
             self.close(&path);
         }
     }

@@ -111,9 +111,10 @@ impl Library {
         }
         let error = self.error();
         let instead = self.instead(error.is_some());
-        let more = self
-            .list_key()
-            .is_some_and(|key| self.listings.has_more(&key));
+        let more = match self.list_key() {
+            Some(key) => self.listings.has_more(&key),
+            None => self.bin.read.is_some() && *self.place.at() == At::Bin && !self.is_complete(),
+        };
         ListView {
             title,
             mark_all: (*self.place.at() == At::New).then(|| self.lists.can_mark_all()),
@@ -127,8 +128,8 @@ impl Library {
         let text = match self.place.at() {
             At::New => self.lists.error(List::New),
             At::All => self.lists.error(List::All),
-            // The bin tells its errors itself.
-            At::Bin => None,
+            At::Bin if !self.is_ready() => None,
+            At::Bin => self.bin.error.as_deref(),
             At::Folder(_) if !self.is_ready() => None,
             At::Folder(path) => self.listings.error(&Key::new(path, false)),
         };
@@ -157,6 +158,8 @@ impl Library {
             At::Folder(_) => (self.is_complete(), "This folder is empty."),
         };
         match (is_loaded, failed) {
+            // The field of a new folder stands there.
+            (true, _) if self.place.is_naming() => None,
             (true, _) => say(empty),
             (false, false) => say(LOADING),
             (false, true) => None,

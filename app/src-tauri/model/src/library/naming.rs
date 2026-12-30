@@ -91,8 +91,8 @@ impl Library {
         Some(folder.unwrap_or(shown).to_owned())
     }
 
-    /// The folder whose rows are on the screen.
-    fn shown_folder(&self) -> Option<&str> {
+    /// The folder whose rows are on the screen, while something can be done with it.
+    pub(super) fn shown_folder(&self) -> Option<&str> {
         match self.place.at() {
             At::Folder(path)
                 if self.is_ready() && !self.search.is_on() && !self.place.is_of_other_account() =>
@@ -132,7 +132,6 @@ impl Library {
     /// Types the name of a new folder in the shown one.
     pub fn begin_new_folder(&mut self) -> Vec<Command> {
         if self.can().contains(&Action::NewFolder) {
-            self.made = None;
             self.place.begin_new_folder();
         }
         Vec::new()
@@ -218,6 +217,10 @@ impl Library {
     }
 
     pub(super) fn find_made(&mut self) {
+        // Picking another row would end the name that is typed.
+        if self.place.name_field().is_some() {
+            self.made = None;
+        }
         let row = self
             .made
             .as_ref()

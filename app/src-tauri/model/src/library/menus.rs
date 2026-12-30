@@ -16,11 +16,7 @@ impl Library {
     /// nothing.
     pub fn can(&self) -> Vec<Action> {
         let mut can = Vec::new();
-        if let At::Folder(path) = self.place.at()
-            && self.is_ready()
-            && !self.search.is_on()
-            && takes_files(path)
-        {
+        if self.shown_folder().is_some_and(takes_files) {
             can.extend([Action::NewFolder, Action::AddFiles]);
         }
         if let Some(row) = self.rows().picked().filter(|_| self.shows_rows()) {

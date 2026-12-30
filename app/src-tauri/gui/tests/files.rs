@@ -13,7 +13,7 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use egui::{Context, ViewportId};
-use facts::office::{Office, change, deleted, done, item, upload};
+use facts::office::{Office, change, deleted, done, failed, item, upload};
 use facts::window::ACCOUNT;
 use notedown_app_core::library::{
     Choice, Entry, Job, JobState, LibraryError, LibraryEvent, LibraryState, RecycleItem,
@@ -417,6 +417,19 @@ fn a_bin_that_cannot_be_read_gives_no_undo() {
     assert!(!has_undo(&mut rig.work));
 }
 
+/// Then nothing went into the bin.
+#[test]
+fn a_delete_that_fails_does_not_look_for_its_item() {
+    let mut rig = Rig::ready();
+    *rig.core.bin.lock().unwrap() = vec![Vec::new()];
+    *rig.core.ended.lock().unwrap() = failed(change(1, JobState::Failed), "no");
+    rig.act(|w| w.delete(&item("INBOX/b.note")));
+    rig.expect("bin first").go();
+    rig.call().go();
+    rig.step();
+    assert!(rig.calls.try_recv().is_err());
+}
+
 #[test]
 fn an_upload_that_fails_is_forgotten_by_the_core() {
     let mut rig = Rig::ready();
@@ -460,7 +473,7 @@ fn every_command_has_an_answer_after_a_panic() {
     ];
     for (name, act) in acts {
         let mut rig = Rig::ready();
-        rig.hear(facts::office::failed(upload(3, JobState::Failed), "no"));
+        rig.hear(failed(upload(3, JobState::Failed), "no"));
         rig.step();
         rig.act(act);
         let call = rig.call();

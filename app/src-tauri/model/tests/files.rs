@@ -607,3 +607,119 @@ fn no_log_has_a_name() {
         assert!(!said.contains(word), "{word} in {said}");
     }
 }
+
+// What comes late, and what is of another account.
+
+/// The news of a change that nobody told the window yet.
+fn renamed_in_silence(b: &mut Both) {
+    b.w.show("INBOX/a");
+    b.act(|w| w.rename(&item("INBOX/a"), "z"));
+    b.o.ends(done(1, Some("INBOX/z")), None);
+}
+
+#[test]
+fn news_goes_with_its_account_and_its_window() {
+    let mut b = Both::new();
+    renamed_in_silence(&mut b);
+    b.o.relist(true);
+    b.w.bind(true);
+    // The same place in the library of now.
+    b.w.show("INBOX/a");
+    b.tell();
+    assert_eq!(b.w.library.place().at(), &folder("INBOX/a"));
+    // The window closed. The next one reads what there is.
+    let mut b = Both::new();
+    renamed_in_silence(&mut b);
+    let _ = b.o.work.tell(None);
+    b.tell();
+    assert_eq!(b.w.library.place().at(), &folder("INBOX/a"));
+}
+
+#[test]
+fn something_restored_elsewhere_is_there_and_not_where_it_was() {
+    let mut b = Both::new();
+    b.w.act(|l| l.show(At::All));
+    b.w.click("b.note");
+    let item = b.w.library.item_for(Action::Delete).unwrap();
+    b.act(|w| w.delete(&item));
+    b.ends(done(1, None), Some(&deleted("INBOX/b.note", 5).key));
+    b.act(|w| w.press(1, notedown_app_model::jobs::JobAction::Undo, false));
+    // Another note has its old place now.
+    b.ends(done(2, Some("INBOX/c.note")), None);
+    assert!(!b.w.names().contains(&"b.note".to_owned()));
+}
+
+/// F2 on the row that is picked already picks nothing anew.
+#[test]
+fn a_new_folder_takes_no_name_away_that_is_typed() {
+    let mut b = Both::new();
+    b.w.show("INBOX");
+    b.act(|w| w.new_folder("INBOX", "z"));
+    b.w.click("c.pdf");
+    b.ends(done(1, Some("INBOX/z")), None);
+    b.w.act(Library::begin_rename);
+    type_name(&mut b.w, "typed");
+    listed(&mut b, vec![dir("INBOX/z"), file("INBOX/c.pdf")]);
+    assert_eq!(b.w.library.name_field().unwrap().1.text, "typed");
+    // The other way round.
+    b.w.library.end_name(End::Escape);
+    b.w.act(Library::begin_rename);
+    type_name(&mut b.w, "typed");
+    b.act(|w| w.new_folder("INBOX", "y"));
+    b.ends(done(2, Some("INBOX/y")), None);
+    listed(&mut b, vec![dir("INBOX/y"), file("INBOX/c.pdf")]);
+    assert_eq!(b.w.library.name_field().unwrap().1.text, "typed");
+}
+
+#[test]
+fn a_new_folder_is_found_on_a_later_page() {
+    let mut b = Both::new();
+    let name = |n: usize| dir(&format!("INBOX/{n:03}"));
+    let mut all: Vec<_> = (0..250).map(name).collect();
+    all.push(dir("INBOX/z"));
+    b.w.folder("INBOX", all);
+    b.w.bind(false);
+    b.w.show("INBOX");
+    assert_eq!(b.w.names().len(), 100);
+    b.act(|w| w.new_folder("INBOX", "z"));
+    b.ends(done(1, Some("INBOX/z")), None);
+    assert_eq!(b.w.picked(), Some("z"));
+}
+
+#[test]
+fn a_folder_of_another_account_takes_nothing() {
+    let mut b = Both::new();
+    b.w.show("INBOX/a");
+    b.act(|w| w.new_folder("INBOX/a", "z"));
+    b.ends(done(1, Some("INBOX/a/z")), None);
+    // The server does not list it, so nobody knows whether the new account has it.
+    b.w.folders.remove("INBOX/a");
+    b.w.act(|l| {
+        l.news(News::Relist {
+            leave: true,
+            account: Some("bob".to_owned()),
+        })
+    });
+    assert!(b.w.library.place().is_of_other_account());
+    assert_eq!(b.w.library.folder_at(None), None);
+    assert!(!b.w.library.can().contains(&Action::NewFolder));
+    assert!(b.w.library.list_menu().iter().all(|item| !item.enabled));
+    // Nor is the new folder of before picked in the library of now.
+    b.w.folder("INBOX/a", vec![dir("INBOX/a/z")]);
+    b.w.show_again("INBOX/a");
+    assert_eq!(b.w.picked(), None);
+}
+
+/// A new binding lists all anew, so nothing waits for the listing any more.
+#[test]
+fn a_moved_folder_that_never_comes_closes() {
+    let mut b = Both::new();
+    b.w.act(|l| l.toggle("INBOX"));
+    b.w.act(|l| l.toggle("INBOX/a"));
+    b.act(|w| w.rename(&item("INBOX/a"), "z"));
+    b.ends(done(1, Some("INBOX/z")), None);
+    b.relist(false);
+    listed(&mut b, vec![dir("INBOX/other")]);
+    let opened: Vec<_> = b.w.library.tree().opened().collect();
+    assert_eq!(opened, ["INBOX"]);
+}

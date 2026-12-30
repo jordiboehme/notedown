@@ -243,7 +243,7 @@ impl Drag {
         self.hover.due_ms()
     }
 
-    /// The folder of the tree to open now: give it to `Library::toggle`.
+    /// The folder of the tree to open now: give it to `Library::open_in_tree`.
     pub fn take_open(&mut self, now_ms: u64) -> Option<String> {
         self.hover.take_open(now_ms)
     }

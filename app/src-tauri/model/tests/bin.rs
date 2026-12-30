@@ -155,8 +155,8 @@ fn l76_an_error_keeps_the_rows_and_asks_nothing_by_itself() {
     assert_eq!(b.asked(), ["bin first"]);
     assert_eq!(b.w.library.list().error, None);
     b.page(&items([3]), Some("n1"));
+    assert_eq!(b.asked(), ["bin n1"]);
     b.page_fails(silent());
-    b.asked();
     b.w.scroll(1.0);
     b.tell();
     assert_eq!(b.asked(), NONE);
@@ -566,4 +566,41 @@ fn no_log_has_a_name() {
     for word in ["pdf", "INBOX", "secret"] {
         assert!(!said.contains(word), "{word} in {said}");
     }
+}
+
+/// While nobody looks at the bin its pages are not asked for, and an old one does not come back.
+#[test]
+fn a_late_page_of_another_binding_is_not_kept() {
+    let mut b = Both::in_bin();
+    b.w.act(|l| l.show(At::All));
+    b.tell();
+    b.relist(false);
+    b.page(&items([1]), None);
+    assert!(b.o.work.bin.read().is_none());
+}
+
+/// A window can open with the bin and be ready at its first frame.
+#[test]
+fn the_next_window_lists_the_bin_anew() {
+    let mut b = Both::with(&items([1]));
+    let _ = b.o.work.tell(None);
+    b.w = common::window::Window::ready();
+    b.w.act(|l| l.show(At::Bin));
+    b.tell();
+    assert_eq!(b.asked(), ["bin first"]);
+    assert_eq!(b.w.names(), ["1.pdf"], "what is known shows meanwhile");
+}
+
+/// The core can end a restore that asks, also without an answer.
+#[test]
+fn a_restore_whose_job_fails_can_begin_again() {
+    let mut b = Both::with(&items([1]));
+    b.act(|w| w.restore(&key(1)));
+    b.asked();
+    b.ends(clash(change(7, JobState::Asking), false), None);
+    assert!(b.o.work.bin.restoring(&key(1)).is_some());
+    b.hear(failed(change(7, JobState::Failed), "The library is away."));
+    assert!(b.o.work.bin.restoring(&key(1)).is_none());
+    b.act(|w| w.restore(&key(1)));
+    assert_eq!(b.asked().len(), 1);
 }

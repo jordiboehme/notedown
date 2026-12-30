@@ -209,6 +209,10 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   Ctrl and a click, and with Ctrl and Return or Shift and F10. What is not possible is off in it, and the
   arrows leave it out. A menu does what it says with what it was opened for, also when the list is another
   one by then.
+- Save as PDF... stands below Save Markdown... in the menu of a note. It works for a note without text too.
+  While the note goes into its PDF the entry is off and says so. When it is done nothing is said. What went
+  wrong stands in the line at the foot, with the name of the note.
+- The two entries to save say in their tooltip why they are off.
 - A menu shows the keys that do the same where it was opened, muted at its right edge. A line stands before
   Delete. Opened with the pointer it marks nothing until the pointer moves onto an entry or an arrow goes to
   one. Opened with the keys it marks the first entry.
@@ -255,9 +259,10 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   between them stays between 20 and 80 percent, and two clicks on it bring back the half. The scroll bar of
   the pages stands 4 points beside it. Below 1000 points one of
   the two shows, with a switch at the foot. What a search found shows the text.
-- The head has the path, the zoom, Save Markdown..., Info and the button that closes the note. When the
-  name and its folder have no room beside them, Save Markdown... goes into the menu More. When the title
-  would get less than 120 points, the zoom goes there too, and Info last.
+- The head has the path, the zoom, the menu More, Save Markdown..., Info and the button that closes the
+  note. Save as PDF... stands only in More. When the name and its folder have no room beside them, Save
+  Markdown... goes there too, above it. When the title would get less than 120 points, the zoom goes there,
+  and Info last.
   While the note opens the zoom has its room already, so no button moves when the pages come. An entry of
   More that is off says why.
 - A page is as wide as its side, with its number below it. Until its picture is there its place has the

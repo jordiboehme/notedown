@@ -151,7 +151,7 @@ impl Rows {
     fn write(&mut self) {
         for rgb in self.now.as_chunks::<3>().0 {
             // A cast stays between 0 and 255.
-            let [r, g, b] = rgb.map(|sum| (sum + 0.5) as u8);
+            let [r, g, b] = rgb.map(|sum| sum.round() as u8);
             self.rgba.extend([r, g, b, 255]);
         }
         std::mem::swap(&mut self.now, &mut self.next);

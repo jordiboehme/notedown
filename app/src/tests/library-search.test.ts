@@ -86,6 +86,15 @@ afterEach(() => {
 });
 
 describe("the pure parts", () => {
+  it("both forms of an umlaut are the same letter", () => {
+    const [one, two] = ["Gem\u00fcse.note", "Gemu\u0308se.note"];
+    for (const name of [one, two]) {
+      expect(filterNotes([note("A", `NOTE/Note/${name}`)], "gem\u00fc")).toHaveLength(1);
+      expect(filterNotes([note("A", `NOTE/Note/${name}`)], "GEMU\u0308")).toHaveLength(1);
+      expect(filterNotes([note("A", `NOTE/Note/${name}`)], "gemus")).toHaveLength(0);
+    }
+  });
+
   it("filterNotes is case-insensitive", () => {
     const notes = [note("A", "NOTE/Note/Plan.note"), note("B", "NOTE/Note/shop.note")];
     expect(filterNotes(notes, "PLAN").map((n) => n.key)).toEqual(["A"]);

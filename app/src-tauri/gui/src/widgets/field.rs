@@ -202,7 +202,8 @@ pub(super) fn selection(ui: &Ui, id: Id) -> Option<CCursorRange> {
     TextEdit::load_state(ui.ctx(), id)?.cursor.char_range()
 }
 
-pub(super) fn select(ui: &Ui, id: Id, range: CCursorRange) {
+/// Selects a part of the text in the field `id`.
+pub(crate) fn select(ui: &Ui, id: Id, range: CCursorRange) {
     let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     state.cursor.set_char_range(Some(range));
     state.store(ui.ctx(), id);

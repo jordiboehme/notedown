@@ -7,8 +7,13 @@
 //! focus as a whole and names the picked row to VoiceOver, so a row that scrolls away or goes takes no
 //! focus with it. The tree does the same.
 
+mod bin;
 mod cards;
+mod drop;
+mod file_menu;
+mod jobs_line;
 mod list;
+mod naming;
 mod results;
 mod sidebar;
 mod status_line;
@@ -21,17 +26,24 @@ use std::time::Duration;
 use egui::accesskit::{Action as NodeAction, Role};
 use egui::{
     Align2, Color32, Context, CursorIcon, EventFilter, FontId, Galley, Id, Key, Modifiers, Painter,
-    Popup, Rect, Sense, Stroke, Ui, UiBuilder, ViewportId, WidgetInfo, pos2, vec2,
+    Popup, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, ViewportId, WidgetInfo, pos2, vec2,
 };
 use notedown_app_model::SettingsPage;
+use notedown_app_model::actions::{FolderAt, Item};
 use notedown_app_model::command::Command;
 use notedown_app_model::escape::{Ends, On, escape};
-use notedown_app_model::library::{Focus, Instead, Library, Memory};
+use notedown_app_model::file_command::FileCommand;
+use notedown_app_model::library::{Focus, Instead, Library, Memory, NameAt};
+use notedown_app_model::names::End;
 use notedown_app_model::panel::PanelView;
 use notedown_app_model::rows::Heights;
 use notedown_app_model::search::Line;
 use notedown_app_model::time::LocalTime;
+use notedown_app_model::work::Work;
 
+pub use drop::pointer_in_window;
+
+use crate::files::FileWorker;
 use crate::worker::{Core, Events, Worker};
 use crate::{bidi, metrics, theme, widgets};
 
@@ -42,6 +54,8 @@ pub struct Around<'a> {
     pub local: &'a dyn LocalTime,
     /// What the small window says. The foot of the sidebar has its first line.
     pub status: &'a PanelView,
+    /// Where the pointer is while files hover: [`pointer_in_window`], or a place in a test.
+    pub pointer: &'a dyn Fn(&Context) -> Option<Pos2>,
 }
 
 /// What is to do after a frame. egui can draw a frame twice, and only the first pass sees a click. So
@@ -50,16 +64,22 @@ pub struct Around<'a> {
 pub struct Commands {
     /// For the core, in this order: see [`Worker::run`].
     pub core: Vec<Command>,
+    /// For the jobs and the bin, in this order: see [`FileWorker::run`].
+    pub files: Vec<FileCommand>,
     /// For the app.
     pub app: Vec<Action>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Without a page the settings open where they were.
     OpenSettings(Option<SettingsPage>),
     /// Opens the small window under the menu bar icon, as a click on the icon does.
     OpenSmallWindow,
+    /// Asks for files. Give them to [`Work::add_files`] with this folder.
+    AddFiles(FolderAt),
+    /// Asks where the text of this note goes. Say [`Work::look_up`] was done for it already.
+    SaveMarkdown(Item),
 }
 
 /// How wide the user made the columns, to be saved with the window.
@@ -79,7 +99,6 @@ impl Default for Columns {
 }
 
 /// What belongs only to the drawing. Make a new one for each window that opens.
-#[derive(Debug)]
 pub struct LibraryUi {
     columns: Columns,
     /// No frame was drawn yet.
@@ -99,11 +118,30 @@ pub struct LibraryUi {
     dragged: Option<(Column, f32)>,
     list: list::ListUi,
     tree: sidebar::TreeUi,
+    menu: file_menu::MenuUi,
+    drop: drop::DropUi,
+    jobs: jobs_line::JobsUi,
+    /// The field of the name that is typed.
+    name_id: Option<Id>,
+    /// The restore whose field has the focus.
+    restores: Option<String>,
+    /// The focus is in a question of the page.
+    in_question: bool,
+}
+
+/// Without what the user did in it, which has names.
+impl std::fmt::Debug for LibraryUi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LibraryUi")
+            .field("columns", &self.columns)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     List,
+    Tree,
     Note,
     Search,
 }
@@ -128,6 +166,12 @@ impl LibraryUi {
             dragged: None,
             list: list::ListUi::default(),
             tree: sidebar::TreeUi::default(),
+            menu: file_menu::MenuUi::default(),
+            drop: drop::DropUi::default(),
+            jobs: jobs_line::JobsUi::default(),
+            name_id: None,
+            restores: None,
+            in_question: false,
         }
     }
 
@@ -137,11 +181,15 @@ impl LibraryUi {
 
     /// Forgets what can have a name of the account of before.
     fn leave_account(&mut self, ctx: &Context) {
-        if let Some(id) = self.search_id {
+        for id in [self.search_id, self.name_id].into_iter().flatten() {
             widgets::forget_typing(ctx, id);
         }
         self.list.leave_account();
         self.tree.leave_account();
+        self.menu.leave_account();
+        self.drop.leave_account();
+        self.jobs = jobs_line::JobsUi::default();
+        self.restores = None;
     }
 }
 
@@ -159,6 +207,7 @@ struct Places {
 struct Frame<'a> {
     window: &'a mut LibraryUi,
     library: &'a mut Library,
+    work: &'a mut Work,
     around: &'a Around<'a>,
     commands: &'a mut Commands,
     /// The ids of the parts come from this one, so they stay when the parts move.
@@ -167,13 +216,20 @@ struct Frame<'a> {
     acted: bool,
     /// What had the focus was gone at the end of the last frame.
     lost: bool,
+    /// What a drag has below it.
+    pointed: drop::Pointed,
+    /// How high the jobs are at the foot.
+    jobs_height: f32,
+    /// The focus was in a question when the last frame ended.
+    was_in_question: bool,
 }
 
-/// Draws the window into all of `ui`, and does with `library` what the user did.
+/// Draws the window into all of `ui`, and does with `library` and `work` what the user did.
 pub fn show(
     ui: &mut Ui,
     window: &mut LibraryUi,
     library: &mut Library,
+    work: &mut Work,
     around: &Around<'_>,
     commands: &mut Commands,
 ) {
@@ -181,11 +237,15 @@ pub fn show(
     Frame {
         window,
         library,
+        work,
         around,
         commands,
         root,
         acted: false,
         lost: false,
+        pointed: drop::Pointed::new(ui.ctx(), around.pointer),
+        jobs_height: 0.0,
+        was_in_question: false,
     }
     .show(ui);
 }
@@ -221,7 +281,9 @@ impl Frame<'_> {
             (None, None) => {}
         }
         if let Some(foot) = places.foot {
-            self.notice(ui, foot);
+            let jobs = foot.with_min_y(foot.bottom() - self.jobs_height);
+            self.notice(ui, foot.with_max_y(jobs.top()));
+            self.jobs(ui, jobs);
         }
         if let Some(sidebar) = places.sidebar {
             self.divider(ui, Column::Sidebar, sidebar);
@@ -229,6 +291,10 @@ impl Frame<'_> {
         if let (Some(list), Some(_)) = (places.list, places.note) {
             self.divider(ui, Column::List, list);
         }
+        if self.drags(ui) {
+            self.did_row();
+        }
+        self.menu(ui);
         self.end(ui, places);
     }
 
@@ -262,6 +328,13 @@ impl Frame<'_> {
         }
         let commands = self.library.tick(self.around.now_ms);
         self.commands.core.extend(commands);
+        self.work.tick(self.around.now_ms);
+        // What the last frame did with `work`, and the names that were typed.
+        let told = self.work.tell(Some(self.library));
+        self.commands.core.extend(told.library);
+        self.commands.files.extend(told.files);
+        self.jobs_height = self.jobs_height(ui.max_rect().height());
+        self.was_in_question = std::mem::take(&mut self.window.in_question);
         let in_front = ui.input(|input| input.focused);
         if in_front && !std::mem::replace(&mut self.window.in_front, in_front) {
             self.act(Library::window_focused);
@@ -269,6 +342,8 @@ impl Frame<'_> {
         self.window.in_front = in_front;
         ui.input(|input| {
             if input.pointer.any_pressed() {
+                // The row below it says it again with its item.
+                self.window.drop.drag.press(None, Default::default(), true);
                 self.window.by_key = false;
             } else if input.events.iter().any(is_key) {
                 self.window.by_key = true;
@@ -287,14 +362,21 @@ impl Frame<'_> {
         if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
             self.window.wants = Some(Part::Search);
         }
-        // An open menu takes Escape itself.
-        if Popup::is_any_open(ctx) || !widgets::escape(ctx) {
+        let restores = self.window.restores.take();
+        let is_dragging = self.window.dragged.is_some() || self.window.drop.drag.is_on();
+        // An open menu takes Escape itself, and so does a question that has the focus.
+        let is_taken = Popup::is_any_open(ctx) || (self.was_in_question && !is_dragging);
+        if is_taken || !widgets::escape(ctx) {
             return;
+        }
+        if let Some(key) = restores.filter(|_| !is_dragging) {
+            return self.cancel_restore(&key);
         }
         let focused = ctx.memory(|memory| memory.focused());
         let list_is_there = self.places(ui.max_rect()).list.is_some();
         let on = On {
-            dragging: self.window.dragged.is_some(),
+            dragging: is_dragging,
+            naming: self.name_at().is_some(),
             typed: focused.is_some()
                 && focused == self.window.search_id
                 && !self.library.search().text.is_empty(),
@@ -308,7 +390,15 @@ impl Frame<'_> {
                 if let Some((column, before)) = self.window.dragged.take() {
                     *self.width(column) = before;
                 }
+                self.window.drop.drag.stop();
                 ctx.stop_dragging();
+            }
+            Some(Ends::NameField) => {
+                let back = match self.name_at() {
+                    Some(NameAt::TreeRow(_)) => Part::Tree,
+                    _ => Part::List,
+                };
+                self.end_name(End::Escape, back);
             }
             Some(Ends::SearchText | Ends::Search) => self.act(Library::end_search),
             Some(Ends::NoteFocus) => self.window.wants = Some(Part::List),
@@ -332,13 +422,15 @@ impl Frame<'_> {
         let sidebar =
             (!folds(metrics::SIDEBAR_FOLDS)).then(|| take(metrics::SIDEBAR_MIN, sidebar, others));
         // The foot is below the list and the note.
-        let foot_top = all.bottom() - metrics::FOOT_BAR;
+        let notice = self.library.notice().map_or(0.0, |_| metrics::FOOT_BAR);
+        let foot_height = notice + self.jobs_height;
+        let foot_top = all.bottom() - foot_height;
         // Else nobody would see what a search finds.
         let list = (note && (self.is_searching() || !folds(metrics::LIST_FOLDS)))
             .then(|| take(metrics::LIST_MIN, list, metrics::NOTE_MIN));
         let mut foot = None;
         let mut above = |part: Rect| {
-            if self.library.notice().is_none() {
+            if foot_height <= 0.0 {
                 return part;
             }
             let bar = part.with_min_y(foot_top);
@@ -360,7 +452,7 @@ impl Frame<'_> {
 
     /// What VoiceOver reads out by itself: only what went wrong, and why there is nothing to see. That
     /// the window still looks is said at each opening, so it is not read out.
-    fn live(&self, ui: &Ui) {
+    fn live(&mut self, ui: &Ui) {
         let list = self.library.list();
         let state = self.library.sidebar().state;
         let state = state.filter(|_| self.library.knows_state());
@@ -375,6 +467,8 @@ impl Frame<'_> {
         let text = self.library.notice().map(str::to_owned).or(error);
         let text = text.or(state.map(|state| state.text)).unwrap_or_default();
         widgets::live_text_unseen(ui, "State of the library", &text);
+        let jobs = self.jobs_spoken();
+        widgets::live_text_unseen(ui, "State of the files", &jobs);
     }
 
     /// The place of the open note. So far it has only its bar.
@@ -508,6 +602,8 @@ impl Frame<'_> {
                 // The list is folded, so the note is the next best place.
                 Some(Part::List) if places.list.is_none() => Some(self.note_id()),
                 Some(Part::List) => Some(self.list_id()),
+                Some(Part::Tree) if places.sidebar.is_none() => Some(self.list_id()),
+                Some(Part::Tree) => Some(self.tree_id()),
                 Some(Part::Note) if places.note.is_none() => Some(self.list_id()),
                 Some(Part::Note) => Some(self.note_id()),
                 Some(Part::Search) => {
@@ -526,7 +622,14 @@ impl Frame<'_> {
         }
         if self.acted {
             ctx.request_repaint();
-        } else if let Some(due) = self.library.next_change_ms() {
+            return;
+        }
+        let dues = [
+            self.library.next_change_ms(),
+            self.work.next_change_ms(),
+            self.window.drop.drag.next_change_ms(),
+        ];
+        if let Some(due) = dues.into_iter().flatten().min() {
             let rest = due.saturating_sub(self.around.now_ms);
             ctx.request_repaint_after(Duration::from_millis(rest));
         }
@@ -650,16 +753,25 @@ impl Window {
         })
     }
 
-    /// One pass of a frame: takes the answers, draws, and asks. Do each action that comes back.
+    /// One pass of a frame: takes the answers, draws, and asks. Do each action that comes back. `work`
+    /// and `files` belong to the app, which gives the answers of `files` to `work` itself.
     #[must_use = "what the app has to do"]
-    pub fn show(&mut self, ui: &mut Ui, around: &Around<'_>) -> Vec<Action> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        work: &mut Work,
+        files: &FileWorker,
+        around: &Around<'_>,
+    ) -> Vec<Action> {
         for answer in self.worker.answers() {
             let next = answer.tell(&mut self.library);
             self.worker.run(next);
         }
         let mut commands = Commands::default();
-        show(ui, &mut self.ui, &mut self.library, around, &mut commands);
+        let (window, library) = (&mut self.ui, &mut self.library);
+        show(ui, window, library, work, around, &mut commands);
         self.worker.run(commands.core);
+        files.run(commands.files);
         commands.app
     }
 
@@ -669,8 +781,12 @@ impl Window {
         self.worker.run(act(&mut self.library));
     }
 
-    /// Gives what to save.
-    pub fn close(self) -> Saved {
+    /// Takes the name that is typed, and gives what to save.
+    pub fn close(mut self, work: &mut Work, files: &FileWorker) -> Saved {
+        self.library.end_name(End::Left);
+        let told = work.tell(Some(&mut self.library));
+        self.worker.run(told.library);
+        files.run(told.files);
         let (memory, commands) = self.library.close();
         self.worker.run(commands);
         Saved {

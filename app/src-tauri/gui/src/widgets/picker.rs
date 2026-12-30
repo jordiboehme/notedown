@@ -72,35 +72,76 @@ pub(crate) fn quiet_menu(
     list(&response, name, entries, Ticks::Each(ticks))
 }
 
+/// Whether a menu is asked for with the pointer: a right click, or a click with Ctrl as everywhere on
+/// a Mac.
+pub(crate) fn right_clicked(target: &Response) -> bool {
+    let ctrl = || target.ctx.input(|input| input.modifiers.ctrl);
+    target.secondary_clicked() || (target.clicked() && ctrl())
+}
+
 /// The menu that a right click on `target` opens under the pointer. `None` while nothing was chosen.
-/// An entry that is off does not get here: leave the menu out when it has nothing to do.
+/// Leave the menu out when it has nothing to do.
 pub(crate) fn right_click_menu(target: &Response, name: &str, entries: &[&str]) -> Option<usize> {
     let ctx = &target.ctx;
     let id = target.id.with("right click");
-    let was_open = Popup::is_id_open(ctx, id);
-    if target.secondary_clicked() {
+    let is_new = right_clicked(target);
+    if is_new {
         let at = ctx.input(|input| input.pointer.interact_pos());
         ctx.data_mut(|data| data.insert_temp(id, at.unwrap_or(target.rect.center())));
-        Popup::open_id(ctx, id);
-    } else if !was_open {
+    } else if !Popup::is_id_open(ctx, id) {
         return None;
     }
     let at = ctx.data(|data| data.get_temp::<egui::Pos2>(id))?;
-    let first = (!was_open).then_some(0);
-    let shown = Popup::new(id, ctx.clone(), at, target.layer_id)
+    match context_menu(ctx, target.layer_id, id, at, name, entries, &[], is_new) {
+        MenuStep::Chosen(entry) => Some(entry),
+        MenuStep::Stays | MenuStep::Closed => None,
+    }
+}
+
+/// What happened to a [`context_menu`] in this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuStep {
+    Stays,
+    Closed,
+    Chosen(usize),
+}
+
+/// A menu with its corner at `at`, for what can change or go while it is open: the caller keeps what it
+/// is about. Call it with `is_new` in the frame that opens it, and then until it is not
+/// [`MenuStep::Stays`]. The entries in `off` do nothing, and the keys leave them out.
+#[expect(clippy::too_many_arguments, reason = "all of them say what it is")]
+pub(crate) fn context_menu(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    id: Id,
+    at: egui::Pos2,
+    name: &str,
+    entries: &[&str],
+    off: &[usize],
+    is_new: bool,
+) -> MenuStep {
+    if is_new {
+        Popup::open_id(ctx, id);
+    } else if !Popup::is_id_open(ctx, id) {
+        return MenuStep::Closed;
+    }
+    let first = (0..entries.len()).find(|entry| is_new && !off.contains(entry));
+    let shown = Popup::new(id, ctx.clone(), at, layer)
         .kind(PopupKind::Popup)
         .open_memory(None)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .accessible_name(name)
-        .show(|ui| rows(ui, id, entries, Ticks::None, first, 0.0))?
-        .inner;
-    if !matches!(shown, Step::Stay) {
-        Popup::close_id(ctx, id);
-    }
-    match shown {
-        Step::Choose(entry) => Some(entry),
-        _ => None,
-    }
+        .show(|ui| rows(ui, id, entries, Ticks::None, off, first, 0.0));
+    let step = match shown.map(|shown| shown.inner) {
+        Some(Step::Stay) => return MenuStep::Stays,
+        Some(Step::Choose(entry)) => MenuStep::Chosen(entry),
+        Some(Step::Close) | None => MenuStep::Closed,
+    };
+    Popup::close_id(ctx, id);
+    // The key that chose the entry must not press what has the focus after it.
+    take_key(ctx, Key::Enter);
+    take_key(ctx, Key::Space);
+    step
 }
 
 /// Which entries of a list have a tick.
@@ -245,7 +286,7 @@ fn list(opener: &Response, name: &str, entries: &[&str], ticks: Ticks<'_>) -> Op
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .accessible_name(name)
         .gap(metrics::SPACE_4)
-        .show(|ui| rows(ui, id, entries, ticks, first, opener.rect.width()))?
+        .show(|ui| rows(ui, id, entries, ticks, &[], first, opener.rect.width()))?
         .inner;
     match shown {
         Step::Stay => None,
@@ -276,6 +317,7 @@ fn rows(
     id: Id,
     entries: &[&str],
     ticks: Ticks<'_>,
+    off: &[usize],
     first: Option<usize>,
     least: f32,
 ) -> Step {
@@ -293,7 +335,13 @@ fn rows(
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for (i, text) in entries.iter().enumerate() {
                 let (_, rect) = ui.allocate_space(vec2(width, metrics::CONTROL));
-                let response = press_area(ui, rect, ids[i], Sense::click());
+                let is_on = !off.contains(&i);
+                let sense = if is_on {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let response = press_area(ui, rect, ids[i], sense);
                 let tick = ticks.of(i);
                 let role = if tick.is_some() {
                     Role::MenuItemRadio
@@ -301,12 +349,12 @@ fn rows(
                     Role::MenuItem
                 };
                 response.widget_info(|| {
-                    let mut info = WidgetInfo::labeled(role, true, text);
+                    let mut info = WidgetInfo::labeled(role, is_on, text);
                     info.selected = tick;
                     info
                 });
                 let moved = ui.input(|input| input.pointer.delta() != Vec2::ZERO);
-                let pointed_at = response.hovered() && moved;
+                let pointed_at = is_on && response.hovered() && moved;
                 if first == Some(i) || (pointed_at && !response.has_focus()) {
                     response.request_focus();
                 }
@@ -325,12 +373,15 @@ fn rows(
                     chosen = Some(i);
                 }
                 let marked = response.has_focus();
-                let line = entry(ui, rect, text, tick, marked);
+                let line = entry(ui, rect, text, tick, marked, is_on);
                 whole_text(response, &line, text);
             }
-            if let Some(at) = focused
-                && let Some(to) = step(ui.ctx(), at, entries.len())
+            let on: Vec<usize> = (0..entries.len()).filter(|i| !off.contains(i)).collect();
+            let at = focused.and_then(|at| on.iter().position(|i| *i == at));
+            if let Some(at) = at
+                && let Some(to) = step(ui.ctx(), at, on.len())
             {
+                let to = on[to];
                 ui.memory_mut(|memory| {
                     memory.move_focus(FocusDirection::None);
                     memory.request_focus(ids[to]);
@@ -411,19 +462,23 @@ fn tick_width() -> f32 {
     metrics::ICON_SMALL + metrics::SPACE_8
 }
 
-/// One entry of a menu. The marked one is filled with ink, as everything that is selected.
+/// One entry of a menu. The marked one is filled with ink, as everything that is selected. One that is
+/// off is muted, as a button that is off.
 pub(super) fn entry(
     ui: &Ui,
     rect: Rect,
     text: &str,
     tick: Option<bool>,
     marked: bool,
+    is_on: bool,
 ) -> std::sync::Arc<egui::Galley> {
     let p = theme::palette(ui);
     let (ground, colour) = if marked {
         (p.ink, p.background)
-    } else {
+    } else if is_on {
         (Color32::TRANSPARENT, p.ink)
+    } else {
+        (Color32::TRANSPARENT, p.muted)
     };
     let radius = CornerRadius::same(metrics::RADIUS_INNER);
     ui.painter().rect_filled(rect, radius, ground);

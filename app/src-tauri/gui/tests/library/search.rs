@@ -79,10 +79,6 @@ impl App {
         self.model(|model| model.library.search().is_on)
     }
 
-    fn has(&self, text: &str) -> bool {
-        !self.painted(text).is_empty()
-    }
-
     /// Where the switch of the scope stands.
     fn scope(&self) -> Rect {
         let parts = self.window.query_all(by().role(Role::RadioButton));

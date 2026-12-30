@@ -7,7 +7,7 @@ use notedown_app_model::library::Library;
 use notedown_app_model::rows::{Form, RowKind, RowView};
 use notedown_app_model::search::{Line, NOT_HERE, Scope};
 
-use super::list::{Look, tooltip_of};
+use super::list::{Drawn, Look, tooltip_of};
 use super::status_line::LINES;
 use super::{Frame, cards, put, table};
 use crate::bidi::{Marks, found_lines, one_line_with};
@@ -117,7 +117,7 @@ fn label(ui: &Ui, place: Rect, id: Id, role: Role, text: &str) -> egui::Response
 }
 
 /// Draws a result. Gives the whole text when a part of it was cut.
-pub(super) fn row(ui: &Ui, place: Rect, row: &RowView, form: Form, look: Look) -> Option<String> {
+pub(super) fn row(ui: &Ui, place: Rect, row: &RowView, form: Form, look: Look) -> Drawn {
     match (form, &row.marks) {
         (Form::Cards, Some(_)) => cards::card(ui, place, row, look),
         (Form::Cards, None) => two_lines(ui, place, row, look),
@@ -127,7 +127,7 @@ pub(super) fn row(ui: &Ui, place: Rect, row: &RowView, form: Form, look: Look) -
 
 /// In the table: the name on the left and the folder on the right. A note that was found by its text
 /// has its page at the end and the found line below.
-fn wide(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<String> {
+fn wide(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Drawn {
     let painter = ui.painter_at(place);
     let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
     let free = place.shrink2(vec2(metrics::SPACE_12, 0.0));
@@ -165,11 +165,14 @@ fn wide(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<String> {
         let at = left.align_size_within_rect(line.size(), second);
         painter.galley(at.min, line, colour);
     }
-    tooltip_of(row, is_cut, text_is_cut)
+    Drawn {
+        cut: tooltip_of(row, is_cut, text_is_cut),
+        name,
+    }
 }
 
 /// Beside a note: a file with its folder below its name.
-fn two_lines(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<String> {
+fn two_lines(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Drawn {
     let painter = ui.painter_at(place);
     let left = Align2::LEFT_CENTER;
     let (first, second) = halves(place.shrink2(vec2(metrics::SPACE_12, 0.0)));
@@ -179,7 +182,10 @@ fn two_lines(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<String> 
     let second = second.with_min_x(first.left());
     let (font, colour) = (metrics::small(), look.second);
     let (_, folder) = put(ui, &painter, &row.folder, font, colour, second, left);
-    tooltip_of(row, name_is_cut || folder.elided, false)
+    Drawn {
+        cut: tooltip_of(row, name_is_cut || folder.elided, false),
+        name: first,
+    }
 }
 
 /// Draws the name with what was found in it. True when a part of it was cut.
@@ -191,6 +197,9 @@ fn marked_name(
     look: Look,
     place: Rect,
 ) -> bool {
+    if look.is_named {
+        return false;
+    }
     let marks = Marks::new(&row.name, &row.name_marks, look.first);
     let line = one_line_with(ui, &row.name, &marks, font, look.first, place.width());
     let is_cut = line.elided;

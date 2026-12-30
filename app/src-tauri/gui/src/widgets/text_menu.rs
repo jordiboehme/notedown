@@ -153,7 +153,7 @@ pub(super) fn before(ui: &Ui, id: Id, text: &mut dyn TextBuffer, access: Access)
                 if response.clicked() {
                     chosen = Some(i);
                 }
-                entry(ui, rect, text, None, open.marked == Some(i));
+                entry(ui, rect, text, None, open.marked == Some(i), true);
             }
         });
     if shown.is_some_and(|shown| shown.response.contains_pointer()) {

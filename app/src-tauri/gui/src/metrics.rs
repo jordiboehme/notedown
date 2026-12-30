@@ -37,6 +37,15 @@ pub const DOUBLE_ROW: f32 = 42.0;
 pub const HIT_ROW: f32 = 60.0;
 /// Why a part of a search failed, in the narrow list: up to three lines beside a button.
 pub const PROBLEM_ROW: f32 = 72.0;
+/// The button of a row in the recycle bin, wide enough for "Restoring...".
+pub const RESTORE_W: f32 = 84.0;
+/// A job in the open list at the foot of the library, with two lines, and the closed line.
+pub const JOB_ROW: f32 = 48.0;
+pub const JOB_LINE: f32 = 58.0;
+/// From the middle of the first line of a job to the middle of the second one.
+pub const JOB_LINE_GAP: f32 = 18.0;
+/// The most height of the list of all jobs. More of it scrolls.
+pub const JOBS_MAX_H: f32 = 220.0;
 /// The card of a note in the narrow list.
 pub const CARD: f32 = 96.0;
 /// The row of a setting.
@@ -49,6 +58,8 @@ pub const BUTTON_PAD: f32 = 18.0;
 pub const FIELD_PAD: f32 = 10.0;
 /// A text field.
 pub const FIELD_W: f32 = 240.0;
+/// As narrow as a field for a name gets.
+pub const SHORT_FIELD_W: f32 = 140.0;
 /// A switch, and the radius of its knob.
 pub const SWITCH: Vec2 = vec2(40.0, 22.0);
 pub const SWITCH_KNOB: f32 = 8.0;
@@ -121,6 +132,9 @@ pub const PATH_PART_MIN: f32 = 48.0;
 pub const TIME_W: f32 = 160.0;
 pub const SIZE_W: f32 = 128.0;
 pub const PAGES_W: f32 = 64.0;
+/// The bin has more columns and a button, so its times and sizes are narrower.
+pub const BIN_TIME_W: f32 = 112.0;
+pub const BIN_SIZE_W: f32 = 72.0;
 /// Where the lines of a card start, below its top edge.
 pub const CARD_TEXT_Y: f32 = 30.0;
 /// The folder of a card whose text is still to come. With two lines of text it stands at the same height.

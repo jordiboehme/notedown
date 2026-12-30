@@ -3,15 +3,15 @@
 use egui::{Align2, Rect, Stroke, Ui, pos2, vec2};
 use notedown_app_model::rows::RowView;
 
-use super::list::{Look, new_dot, tooltip_of};
+use super::list::{Drawn, Look, new_dot, tooltip_of};
 use super::{put, table};
 use crate::{bidi, icons, metrics, theme};
 
 /// How many lines of the note a card shows.
 const LINES: usize = 2;
 
-/// Draws a card. Gives the whole text when a part of it was cut.
-pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<String> {
+/// Draws a card.
+pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Drawn {
     let painter = ui.painter_at(place);
     let free = place.shrink2(vec2(metrics::SPACE_12, 0.0));
     let line = |top: f32, height: f32| {
@@ -39,7 +39,7 @@ pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<St
     );
     let name = head.with_max_x(when.left() - metrics::SPACE_12);
     let font = metrics::body_strong();
-    let (_, name) = put(ui, &painter, &row.name, font, look.first, name, left);
+    let (_, line_of_name) = put(ui, &painter, look.name(row), font, look.first, name, left);
     if row.new {
         new_dot(ui, place, head.center().y, look.first);
     }
@@ -50,6 +50,9 @@ pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<St
     } else {
         metrics::CARD_FOLDER_Y
     };
+    // The field for a name is higher than the name.
+    let lower = if look.is_named { metrics::SPACE_6 } else { 0.0 };
+    folder_y += lower;
     if let Some(text) = &row.text {
         let places = row.marks.as_deref().unwrap_or_default();
         let marks = bidi::Marks::new(text.as_str(), places, look.first);
@@ -63,18 +66,22 @@ pub(super) fn card(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<St
             LINES,
         );
         text_is_cut = text.elided;
-        folder_y = metrics::CARD_TEXT_Y + text.size().y + metrics::SPACE_4;
-        let at = pos2(free.left(), place.top() + metrics::CARD_TEXT_Y);
+        let top = metrics::CARD_TEXT_Y + lower;
+        folder_y = top + text.size().y + metrics::SPACE_4;
+        let at = pos2(free.left(), place.top() + top);
         painter.galley(at, text, look.second);
     }
     let foot = line(folder_y, metrics::SPACE_16);
     let font = metrics::small();
     let (_, folder) = put(ui, &painter, &row.folder, font, look.second, foot, left);
-    tooltip_of(row, name.elided || folder.elided, text_is_cut)
+    Drawn {
+        cut: tooltip_of(row, line_of_name.elided || folder.elided, text_is_cut),
+        name,
+    }
 }
 
 /// Draws a folder or a file that is not a note.
-pub(super) fn line(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<String> {
+pub(super) fn line(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Drawn {
     let painter = ui.painter_at(place);
     let free = place.shrink2(vec2(metrics::SPACE_12, 0.0));
     let x = free.left() + metrics::ICON * 0.5;
@@ -99,8 +106,11 @@ pub(super) fn line(ui: &Ui, place: Rect, row: &RowView, look: Look) -> Option<St
         metrics::body()
     };
     let left = Align2::LEFT_CENTER;
-    let (_, name) = put(ui, &painter, &row.name, font, look.first, name, left);
-    tooltip_of(row, name.elided, false)
+    let (_, shown) = put(ui, &painter, look.name(row), font, look.first, name, left);
+    Drawn {
+        cut: tooltip_of(row, shown.elided, false),
+        name,
+    }
 }
 
 /// The line between a card and the next row.

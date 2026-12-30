@@ -22,7 +22,7 @@ pub struct SheetResponse<R> {
 pub struct Answer<'a> {
     text: &'a str,
     kind: Kind,
-    safe: bool,
+    pub(crate) safe: bool,
 }
 
 impl<'a> Answer<'a> {
@@ -106,6 +106,33 @@ pub fn question(ctx: &Context, text: &str, line: &str, answers: &[Answer<'_>]) -
 pub fn question_in(ui: &mut Ui, text: &str, line: &str, answers: &[Answer<'_>]) -> Option<usize> {
     let id = id_of(ui, text);
     let opening = dialog_drawn(ui.ctx(), id, ui.layer_id(), false);
+    let answer = page_question(ui, id, text, line, answers, opening);
+    let escape = !Popup::is_any_open(ui.ctx()) && escape_in_page(ui, id);
+    let safe = answers.iter().position(|answer| answer.safe);
+    answer.or(safe.filter(|_| escape))
+}
+
+/// The same for a question that comes while somebody types: it leaves the focus where it is, and Escape
+/// is not for it.
+#[must_use = "the answer"]
+pub(crate) fn quiet_question_in(
+    ui: &mut Ui,
+    text: &str,
+    line: &str,
+    answers: &[Answer<'_>],
+) -> Option<usize> {
+    let id = id_of(ui, text);
+    page_question(ui, id, text, line, answers, false)
+}
+
+fn page_question(
+    ui: &mut Ui,
+    id: Id,
+    text: &str,
+    line: &str,
+    answers: &[Answer<'_>],
+    opening: bool,
+) -> Option<usize> {
     let builder = UiBuilder::new().id_salt(id);
     let shown = ui.scope_builder(builder, |ui| {
         let width = ui.available_width();
@@ -114,9 +141,7 @@ pub fn question_in(ui: &mut Ui, text: &str, line: &str, answers: &[Answer<'_>]) 
         question_buttons(ui, answers, opening, width)
     });
     name_dialog(ui.ctx(), shown.response.id, Role::AlertDialog, text, false);
-    let escape = !Popup::is_any_open(ui.ctx()) && escape_in_page(ui, id);
-    let safe = answers.iter().position(|answer| answer.safe);
-    shown.inner.or(safe.filter(|_| escape))
+    shown.inner
 }
 
 fn name_dialog(ctx: &Context, id: Id, role: Role, name: &str, modal: bool) {

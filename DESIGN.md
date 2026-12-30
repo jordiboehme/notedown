@@ -200,6 +200,30 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   results.
 - Beside a note the list shows also below 900 points while a search is on.
 
+### Files
+
+- New Folder and Add Files... stand in the bar of a folder. Restore and Empty Recycle Bin stand there in
+  the bin. What is not possible now is off, and stays in its place.
+- A row, a folder of the tree and the empty part of a list have a menu. It opens with a right click, with
+  Ctrl and a click, and with Ctrl and Return or Shift and F10. What is not possible is off in it, and the
+  arrows leave it out. A menu does what it says with what it was opened for, also when the list is another
+  one by then.
+- F2 or Rename types a name over the old one, in the same place, with the part before the ending selected.
+  Return and a click elsewhere take the name, Escape drops it. A new folder gets its field above the first
+  row.
+- A row that is dragged has its name on a small label beside the pointer. The folder that takes it has a
+  ring, the same for files from the Finder. A closed folder of the tree opens when you wait on it, and a
+  list scrolls at its edges.
+- What goes on with files is one line at the foot, with a name, how far it is and its buttons. With more
+  than one job it opens to a list. By itself it opens only for a question.
+- What went wrong stays with Retry. What is done goes after 6 seconds.
+- A question about a file stands in its job, a question about a drop above the jobs. It does not take the
+  focus from somebody who types.
+- The question before the bin is emptied stands above its rows. Cancel has the focus, so Return never
+  empties it.
+- When something cannot come back under its name, its row in the bin has a field for another name and says
+  why beside it. Without the bin on the screen its job has the field.
+
 ## Motion
 
 Short and rare: a tenth of a second when a control changes. No blinking text cursor and nothing that

@@ -5,6 +5,8 @@ mod common;
 /// The library with a small core, the same as in the tests of the model.
 #[path = "../../model/tests/common/mod.rs"]
 mod facts;
+#[path = "library/files.rs"]
+mod files;
 #[path = "library/search.rs"]
 mod searching;
 
@@ -18,6 +20,7 @@ use egui::accesskit::{
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Theme, Vec2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use egui_kittest::{Harness, Node, SnapshotResults};
+use facts::office::Office;
 use facts::window::Window as Model;
 use facts::{DAY, HOUR, MINUTE, NOW, Utc, agent, all_read, dir, file, note};
 use notedown_app_core::library::{Entry, LibraryState};
@@ -38,12 +41,18 @@ const WIDE: Vec2 = vec2(1200.0, 760.0);
 
 struct State {
     model: Model,
+    /// The jobs and the bin. What they ask of the core waits in it.
+    office: Office,
+    /// Where macOS says that the pointer is while files hover.
+    pointer: Option<Pos2>,
     ui: LibraryUi,
     status: PanelView,
     now_ms: u64,
     asked: Vec<Action>,
     /// What went to the core.
     log: Vec<String>,
+    /// The same of the jobs and the bin.
+    files: Vec<String>,
 }
 
 /// New as a new window shows it, with more notes than there is room for.
@@ -155,24 +164,33 @@ impl App {
     fn with_frames_of(seconds: f32, theme: Theme, size: Vec2, model: Model) -> Self {
         let state = Rc::new(RefCell::new(State {
             model,
+            office: Office::new(),
+            pointer: None,
             ui: LibraryUi::new(Columns::default()),
             status: status(|_| {}),
             now_ms: NOW,
             asked: Vec::new(),
             log: Vec::new(),
+            files: Vec::new(),
         }));
         let shared = state.clone();
         let window = window_with_frames_of(seconds, theme, size, move |ui| {
             let state = &mut *shared.borrow_mut();
+            let pointer = state.pointer;
             let around = Around {
                 now_ms: state.now_ms,
                 local: &Calendar,
                 status: &state.status,
+                pointer: &|_| pointer,
             };
             let mut commands = Commands::default();
             let library = &mut state.model.library;
-            show(ui, &mut state.ui, library, &around, &mut commands);
+            let work = &mut state.office.work;
+            show(ui, &mut state.ui, library, work, &around, &mut commands);
             state.asked.append(&mut commands.app);
+            let files = commands.files.iter();
+            state.files.extend(files.map(facts::office::said));
+            state.office.held.append(&mut commands.files);
             for command in commands.core {
                 state.log.push(facts::window::said(&command));
                 state.model.run(vec![command]);
@@ -318,6 +336,10 @@ impl App {
             _ => None,
         });
         places.collect()
+    }
+
+    fn has(&self, text: &str) -> bool {
+        !self.painted(text).is_empty()
     }
 
     /// What the window tells macOS of each node.
@@ -1337,20 +1359,20 @@ fn only_what_went_wrong_is_read_out() {
             live.map(|(_, node)| node.value().or(node.label()).unwrap_or_default().to_owned());
         live.collect::<Vec<_>>()
     };
-    assert_eq!(said(&app), [""]);
+    assert_eq!(said(&app), ["", ""]);
     app.key(Key::ArrowDown);
-    assert_eq!(said(&app), [""]);
+    assert_eq!(said(&app), ["", ""]);
     fails(&mut app);
-    assert_eq!(said(&app), ["The server does not answer."]);
+    assert_eq!(said(&app), ["The server does not answer.", ""]);
 
     // A window that opens does not know the state yet. That is nothing to say.
     let mut model = Model::with(Memory::default());
     fill(&mut model);
     let mut app = App::light(model);
     app.window.get_by_label("Looking at the library...");
-    assert_eq!(said(&app), [""]);
+    assert_eq!(said(&app), ["", ""]);
     app.change(|state| state.model.state(LibraryState::LoggedOut));
-    assert_eq!(said(&app), ["Log in to see your library."]);
+    assert_eq!(said(&app), ["Log in to see your library.", ""]);
 }
 
 // Folding
@@ -1485,7 +1507,7 @@ fn a_long_path_is_cut_on_the_left() {
         path = next;
     }
     model.folder(&path, vec![]);
-    let mut app = App::new(Theme::Light, metrics::LIBRARY_MIN, model);
+    let mut app = App::new(Theme::Light, vec2(1080.0, 620.0), model);
     app.change(|state| state.model.show(&path));
     let there = |name| {
         app.window
@@ -1731,6 +1753,7 @@ fn tab_goes_through_the_window_and_comes_back() {
     for name in [
         "New, 3",
         "All notes, 3",
+        "Recycle bin",
         "Folders",
         "All in sync, 4\u{a0}min ago",
         "Settings",
@@ -1748,7 +1771,7 @@ fn tab_goes_through_the_window_and_comes_back() {
         assert!(seen.iter().any(|seen| seen == name), "{name}: {seen:?}");
     }
     // Rows and folders are no stops.
-    assert_eq!(seen.len(), 15, "{seen:?}");
+    assert_eq!(seen.len(), 16, "{seen:?}");
     assert!(name_clashes(&app.window.ctx).is_empty());
 }
 
@@ -1945,6 +1968,7 @@ fn frames(mut model: Model, scrolls: bool) -> Vec<std::time::Duration> {
     notedown_gui::theme::install(&ctx);
     ctx.enable_accesskit();
     let mut ui = LibraryUi::new(Columns::default());
+    let mut office = Office::new();
     let status = status(|_| {});
     let mut times = Vec::new();
     for frame in 0..660 {
@@ -1971,10 +1995,19 @@ fn frames(mut model: Model, scrolls: bool) -> Vec<std::time::Duration> {
             now_ms: NOW,
             local: &Calendar,
             status: &status,
+            pointer: &|_| None,
         };
         let start = std::time::Instant::now();
         let mut output = ctx.run_ui(input, |place| {
-            show(place, &mut ui, &mut model.library, &around, &mut commands);
+            let work = &mut office.work;
+            show(
+                place,
+                &mut ui,
+                &mut model.library,
+                work,
+                &around,
+                &mut commands,
+            );
         });
         let shapes = std::mem::take(&mut output.shapes);
         let triangles = ctx.tessellate(shapes, output.pixels_per_point);

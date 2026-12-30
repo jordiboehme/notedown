@@ -2,6 +2,7 @@
 
 use egui::accesskit::Role;
 use egui::{Align2, CornerRadius, FontId, Id, Rect, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use notedown_app_model::actions::Action as Do;
 use notedown_app_model::library::Library;
 use notedown_app_model::place::{At, PathView};
 use notedown_app_model::search::{LONGEST, Scope};
@@ -25,10 +26,19 @@ impl Frame<'_> {
             let mut part = self.part(ui, "seen", bar.with_max_x(field.left() - metrics::SPACE_12));
             words.max.x = self.mark_all(&mut part, on) - metrics::SPACE_12;
         }
+        let above_buttons = bar.with_max_x(field.left() - metrics::SPACE_12);
+        let is_folder = matches!(self.library.place().at(), At::Folder(_));
+        if self.shows_bin() {
+            let mut part = self.part(ui, "bin", above_buttons);
+            words.max.x = self.bin_buttons(&mut part, above_buttons) - metrics::SPACE_12;
+        } else if is_folder && !self.is_searching() {
+            let mut part = self.part(ui, "files", above_buttons);
+            words.max.x = self.folder_buttons(&mut part, above_buttons) - metrics::SPACE_12;
+        }
         // The results from everywhere are not of the folder.
         let search = self.library.search();
         let is_everywhere = search.is_on && search.scope == Scope::Everywhere;
-        if matches!(self.library.place().at(), At::Folder(_)) && !is_everywhere {
+        if is_folder && !is_everywhere {
             let path = self.library.place().path();
             self.path(ui, words, &path, metrics::title());
         } else {
@@ -48,10 +58,27 @@ impl Frame<'_> {
             below.min.y = heads.bottom();
         }
         below.min.y = self.list_error(ui, below);
+        if self.shows_bin() {
+            below.min.y = self.empty_question(ui, below);
+        }
         if self.library.list().instead.is_none() {
             below.min.y += metrics::SPACE_6;
         }
         self.list(ui, below);
+    }
+
+    /// "New Folder" and "Add Files..." at the right end of `place`. Gives where they begin.
+    fn folder_buttons(&mut self, ui: &mut Ui, place: Rect) -> f32 {
+        let can = self.library.can();
+        let all = [Do::NewFolder, Do::AddFiles];
+        let buttons = all.map(|action| (action.text(), can.contains(&action)));
+        let (left, pressed) = button_row(ui, place, &buttons);
+        match pressed {
+            Some(0) => self.new_folder(ui.ctx()),
+            Some(_) => self.add_files(),
+            None => {}
+        }
+        left
     }
 
     /// The cards beside the note. Without the sidebar the title is right of the buttons of macOS, in one
@@ -323,6 +350,38 @@ impl Frame<'_> {
 const DOTS: &str = "...";
 const MARK_ALL: &str = "Mark All as Seen";
 const SORT: &str = "Sort";
+
+/// Buttons with their text and whether they are on, at the right end of `place`. The first one is on the
+/// left, also for Tab. Gives where they begin and which one was pressed.
+pub(super) fn button_row(
+    ui: &mut Ui,
+    place: Rect,
+    buttons: &[(&str, bool)],
+) -> (f32, Option<usize>) {
+    let widths = buttons
+        .iter()
+        .map(|(text, _)| Button::new(text, Kind::Plain).width(ui));
+    let gaps = buttons.len().saturating_sub(1) as f32 * metrics::SPACE_8;
+    let left = place.right() - widths.sum::<f32>() - gaps;
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let builder = UiBuilder::new()
+        .max_rect(place.with_min_x(left))
+        .layout(layout);
+    let mut row = ui.new_child(builder);
+    row.spacing_mut().item_spacing.x = metrics::SPACE_8;
+    let mut pressed = None;
+    for (at, (text, is_on)) in buttons.iter().enumerate() {
+        let button = Button::new(text, Kind::Plain);
+        if row
+            .add_enabled_ui(*is_on, |ui| button.show(ui))
+            .inner
+            .clicked()
+        {
+            pressed = Some(at);
+        }
+    }
+    (left, pressed)
+}
 
 /// Draws something at the right end of the line `ui`, in the middle of its height.
 fn at_right<R>(ui: &mut Ui, draw: impl FnOnce(&mut Ui) -> R) -> R {

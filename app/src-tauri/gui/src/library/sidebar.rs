@@ -7,10 +7,12 @@ use egui::{
     Align2, CornerRadius, EventFilter, Galley, Id, Key, PointerButton, Rect, Response, ScrollArea,
     Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
-use notedown_app_model::library::{Library, SidebarRow};
+use notedown_app_model::library::{Library, NameAt, SidebarRow};
 use notedown_app_model::place::At;
 use notedown_app_model::tree::{Built, TreeRow};
 
+use super::drop::View;
+use super::file_menu::menu_key;
 use super::{Frame, put};
 use crate::bidi::{self, Start};
 use crate::icons::{self, Icon};
@@ -26,6 +28,8 @@ pub(super) struct TreeUi {
     top: Option<f32>,
     /// The folder of `at` must come into view.
     reveal: bool,
+    /// For a drag.
+    pub(super) view: View,
     /// What the window showed in the last frame.
     shown: Option<At>,
     slots: Slots,
@@ -69,10 +73,11 @@ const SLOT: f32 = metrics::ROW + metrics::ROW_GAP;
 enum Did {
     Show(String),
     Toggle(String),
+    Menu(String),
 }
 
 impl Frame<'_> {
-    fn tree_id(&self) -> Id {
+    pub(super) fn tree_id(&self) -> Id {
         self.root.with("tree")
     }
 
@@ -93,13 +98,19 @@ impl Frame<'_> {
         let mut top = self.part(ui, "places", rows);
         top.set_clip_rect(place);
         let view = self.library.sidebar();
-        let (new, all) = (view.new.clone(), view.all.clone());
+        let (new, all, bin) = (view.new.clone(), view.all.clone(), view.bin.clone());
         if place_row(&mut top, Icon::Notebook, &new, |row| self.new_menu(row)) {
             self.act(|library| library.show(At::New));
         }
         top.add_space(metrics::ROW_GAP);
         if place_row(&mut top, Icon::Layers, &all, |_| {}) {
             self.act(|library| library.show(At::All));
+        }
+        if let Some(bin) = bin {
+            top.add_space(metrics::ROW_GAP);
+            if place_row(&mut top, Icon::Trash, &bin, |_| {}) {
+                self.act(|library| library.show(At::Bin));
+            }
         }
 
         let foot = place.with_min_y(place.bottom() - self.status_height());
@@ -158,6 +169,10 @@ impl Frame<'_> {
         );
         theme::fade_nothing(&mut inner);
         let to_folder = self.library.take_tree_scroll();
+        let named = match self.name_at() {
+            Some(NameAt::TreeRow(path)) => Some(path),
+            _ => None,
+        };
         let Some(rows) = self.library.sidebar().tree else {
             return;
         };
@@ -179,9 +194,17 @@ impl Frame<'_> {
         if let Some(slot) = to.and_then(|to| slots.get(to)) {
             let top = into_view(top.unwrap_or(0.0), place.height(), slot);
             area = area.vertical_scroll_offset(top);
-        } else if top.is_none() {
-            area = area.vertical_scroll_offset(0.0);
+        } else if let Some(top) = self
+            .window
+            .tree
+            .view
+            .pull
+            .take()
+            .or(top.is_none().then_some(0.0))
+        {
+            area = area.vertical_scroll_offset(top);
         }
+        let pointed = &mut self.pointed;
         let output = area.show_viewport(&mut inner, |ui, viewport| {
             let origin = ui.max_rect().min;
             let width = ui.available_width();
@@ -189,6 +212,7 @@ impl Frame<'_> {
             ui.expand_to_include_rect(Rect::from_min_size(origin, vec2(width, end)));
             let from = slots.partition_point(|slot| slot.bottom < viewport.min.y);
             let mut dids = Vec::new();
+            let mut name = None;
             for (index, row) in rows.iter().enumerate().skip(from) {
                 let slot = &slots[index];
                 if slot.top > viewport.max.y {
@@ -198,7 +222,12 @@ impl Frame<'_> {
                     pos2(origin.x + metrics::SPACE_8, origin.y + slot.top),
                     vec2(width - metrics::SPACE_16, metrics::ROW),
                 );
-                let did = folder(ui, id, line, row, ring && marked == Some(index));
+                pointed.tree(row, line, place);
+                let is_named = named.as_ref() == Some(&row.path);
+                if is_named {
+                    name = Some(line.with_min_x(line.left() - metrics::SPACE_8 + words_x(row)));
+                }
+                let did = folder(ui, id, line, row, ring && marked == Some(index), is_named);
                 if marked == Some(index) {
                     ui.ctx().accesskit_node_builder(id, |node| {
                         node.set_active_descendant(id.with(&row.path).accesskit_id());
@@ -209,13 +238,39 @@ impl Frame<'_> {
                     error_below(ui, id, line, row, error);
                 }
             }
-            dids
+            // Its row can be out of view.
+            let away = || {
+                let at = rows
+                    .iter()
+                    .position(|row| named.as_ref() == Some(&row.path))?;
+                let line = pos2(origin.x + words_x(&rows[at]), origin.y + slots[at].top);
+                Some(Rect::from_min_size(
+                    line,
+                    vec2(metrics::FIELD_W, metrics::ROW),
+                ))
+            };
+            (dids, name.or_else(away), ui.new_child(UiBuilder::new()))
         });
-        self.window.tree.top = Some(output.state.clamped_offset().y);
-        dids = output.inner;
-        if let Some(Did::Show(path) | Did::Toggle(path)) = dids.first() {
+        let top = output.state.clamped_offset().y;
+        self.window.tree.top = Some(top);
+        self.window.tree.view = View {
+            place,
+            top,
+            whole: output.content_size.y,
+            pull: None,
+        };
+        let (all, name, mut over) = output.inner;
+        if let Some(name) = name {
+            self.typed_name(&mut over, name);
+        }
+        dids = all;
+        if let Some(Did::Show(path) | Did::Toggle(path) | Did::Menu(path)) = dids.first() {
             response.request_focus();
             self.window.tree.at = Some(path.clone());
+        }
+        if let Some(Did::Menu(path)) = dids.first() {
+            let at = ui.input(|input| input.pointer.interact_pos());
+            self.open_tree_menu(path, at.unwrap_or(place.min));
         }
         self.do_all(&mut dids);
     }
@@ -225,6 +280,7 @@ impl Frame<'_> {
             match did {
                 Did::Show(path) => self.act(|library| library.show(At::Folder(path))),
                 Did::Toggle(path) => self.act(|library| library.toggle(&path)),
+                Did::Menu(_) => {}
             }
         }
     }
@@ -234,7 +290,7 @@ impl Frame<'_> {
     fn tree_keys(&mut self, ui: &Ui) -> Vec<Did> {
         let mut dids = Vec::new();
         let id = self.tree_id();
-        if !ui.memory(|memory| memory.has_focus(id)) {
+        if !ui.memory(|memory| memory.has_focus(id)) || self.window.menu.is_open() {
             return dids;
         }
         let filter = EventFilter {
@@ -243,6 +299,10 @@ impl Frame<'_> {
             ..Default::default()
         };
         ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+        if menu_key(ui.ctx()) {
+            self.tree_menu_at_mark();
+            return dids;
+        }
         let enters = ui.input(|input| {
             widgets::key_goes_down(input, Key::Enter) || widgets::key_goes_down(input, Key::Space)
         });
@@ -287,6 +347,28 @@ impl Frame<'_> {
         self.window.tree.reveal = true;
         self.acted = true;
         dids
+    }
+
+    /// The menu of the folder where the keys are, below it.
+    fn tree_menu_at_mark(&mut self) {
+        let tree = &self.window.tree;
+        let Some(rows) = self.library.sidebar().tree else {
+            return;
+        };
+        let Some(marked) = marked(rows, tree.at.as_deref()) else {
+            return;
+        };
+        let (row, view) = (&rows[marked], tree.view);
+        let bottom = tree
+            .slots
+            .all
+            .get(marked)
+            .map_or(0.0, |slot| slot.top + metrics::ROW);
+        let y = (view.place.top() + bottom - view.top).max(view.place.top());
+        let at = pos2(view.place.left() + words_x(row), y.min(view.place.bottom()));
+        let path = row.path.clone();
+        self.window.tree.at = Some(path.clone());
+        self.open_tree_menu(&path, at);
     }
 }
 
@@ -371,7 +453,7 @@ fn indent(row: &TreeRow) -> f32 {
     row.depth as f32 * metrics::INDENT
 }
 
-fn folder(ui: &Ui, tree: Id, line: Rect, row: &TreeRow, ring: bool) -> Option<Did> {
+fn folder(ui: &Ui, tree: Id, line: Rect, row: &TreeRow, ring: bool, is_named: bool) -> Option<Did> {
     let p = theme::palette(ui);
     let id = tree.with(&row.path);
     // Not a stop for Tab: the tree has the focus.
@@ -453,9 +535,13 @@ fn folder(ui: &Ui, tree: Id, line: Rect, row: &TreeRow, ring: bool) -> Option<Di
         metrics::body()
     };
     let align = Align2::LEFT_CENTER;
-    let (_, name) = put(ui, &painter, &row.name, font, p.ink, free, align);
+    let name = if is_named { "" } else { &row.name };
+    let (_, name) = put(ui, &painter, name, font, p.ink, free, align);
     if ring {
         widgets::paint_ring(ui, line, metrics::RADIUS);
+    }
+    if widgets::right_clicked(&response) {
+        return Some(Did::Menu(row.path.clone()));
     }
     let shown = response.clicked();
     widgets::whole_text(response, &name, &row.name);

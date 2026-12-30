@@ -10,7 +10,9 @@ mod facts;
 #[path = "worker/real.rs"]
 mod real;
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -21,7 +23,8 @@ use egui::{Context, ViewportId};
 use facts::window::{ACCOUNT, binding};
 use notedown_app_core::actions::ShownListing;
 use notedown_app_core::library::{
-    Binding, Found, Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
+    Binding, Choice, EntryKind, Found, Job, JobKind, JobState, Key, LibraryError, LibraryEvent,
+    LibraryState, Listed, RecyclePage, StateView, UploadAsk, Which,
 };
 use notedown_app_core::notes::{NotesChanged, ReadLists};
 use notedown_app_core::search::{ContentHit, Searches};
@@ -31,6 +34,8 @@ use notedown_app_model::panel::{Known, NewNotes, view};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::Heights;
 use notedown_app_model::search::{Line, WAIT_MS};
+use notedown_app_model::work::Work;
+use notedown_gui::files::{FileCore, FileWorker, FindInBin};
 use notedown_gui::library::{Around, Saved, Window};
 use notedown_gui::worker::{Answer, Core, Events, LISTS, SEARCHES, THREADS, Worker};
 
@@ -1045,6 +1050,95 @@ impl Core for Open {
     }
 }
 
+/// The jobs of a core that only makes folders, and tells their names.
+struct NoFiles(Sender<String>);
+
+impl FileCore for NoFiles {
+    fn binding(&self) -> Binding {
+        binding(1, ACCOUNT)
+    }
+
+    fn new_folder(&self, _: u64, parent: &str, name: &str) -> Job {
+        self.0.send(format!("{parent}/{name}")).unwrap();
+        Job {
+            id: 1,
+            kind: JobKind::Change,
+            label: String::new(),
+            done: 0,
+            total: None,
+            state: JobState::Done,
+            text: None,
+            question: None,
+            result: Some(format!("{parent}/{name}")),
+            drop_id: None,
+            generation: 1,
+        }
+    }
+
+    fn rename(&self, _: u64, _: &Which, _: &str) -> Job {
+        unreachable!()
+    }
+
+    fn move_to(&self, _: u64, _: &Which, _: &str) -> Job {
+        unreachable!()
+    }
+
+    fn delete(&self, _: u64, _: &Which) -> (Job, Option<FindInBin>) {
+        unreachable!()
+    }
+
+    fn restore(&self, _: u64, _: &str, _: Option<&str>) -> Job {
+        unreachable!()
+    }
+
+    fn empty_bin(&self, _: u64) -> Job {
+        unreachable!()
+    }
+
+    fn recycle(&self, _: u64, _: Option<&str>) -> Result<RecyclePage, LibraryError> {
+        Err(LibraryError::Changed)
+    }
+
+    fn look_up(&self, _: u64, _: &str, _: EntryKind) -> Result<Option<u64>, String> {
+        Ok(None)
+    }
+
+    fn download(&self, _: u64, _: &Which) -> Result<u64, String> {
+        unreachable!()
+    }
+
+    fn add_files(&self, _: u64, _: Vec<PathBuf>) -> Result<u64, String> {
+        unreachable!()
+    }
+
+    fn upload(
+        &self,
+        _: u64,
+        _: u64,
+        _: &str,
+        _: bool,
+        _: Option<bool>,
+    ) -> Result<Option<UploadAsk>, String> {
+        unreachable!()
+    }
+
+    fn reveal(&self, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+
+    fn answer(&self, _: u64, _: Choice) -> Result<(), String> {
+        unreachable!()
+    }
+
+    fn retry(&self, _: u64) -> Result<(), String> {
+        unreachable!()
+    }
+
+    fn cancel(&self, _: u64) {}
+
+    fn cancel_drop(&self, _: u64) {}
+}
+
 /// The whole window as the app has it: nothing asks the core on the thread that draws.
 #[test]
 fn the_window_never_asks_the_core_on_the_thread_that_draws() {
@@ -1059,6 +1153,15 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
         Some(ACCOUNT),
     )
     .unwrap();
+    let (made, folders) = mpsc::channel();
+    let files = FileWorker::start(
+        Arc::new(NoFiles(made)),
+        &Events::default(),
+        ctx.clone(),
+        ViewportId::ROOT,
+    )
+    .unwrap();
+    let work = RefCell::new(Work::new(Some(ACCOUNT)));
     let status = facts::status();
     let known = Known {
         status: Some(&status),
@@ -1072,6 +1175,7 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
         now_ms: facts::NOW,
         local: &facts::Utc,
         status: &view(&known, facts::NOW, &facts::Utc),
+        pointer: &|_| None,
     };
     let draw = |window: &mut Window, mut events: Vec<egui::Event>| {
         loop {
@@ -1082,7 +1186,8 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                assert!(window.show(ui, &around).is_empty());
+                let work = &mut work.borrow_mut();
+                assert!(window.show(ui, work, &files, &around).is_empty());
             });
             output.textures_delta.clear();
             let next = &output.viewport_output[&ViewportId::ROOT];
@@ -1122,6 +1227,12 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
     wait_for(&mut window, "list");
     window.act(Library::mark_all_seen);
     wait_for(&mut window, "seen all");
+    // The name that is typed is not lost with the window.
+    window.act(Library::begin_new_folder);
+    frame(&mut window);
+    draw(&mut window, vec![egui::Event::Text("Seeds".to_owned())]);
+    window.close(&mut work.borrow_mut(), &files);
+    assert_eq!(folders.recv_timeout(GUARD).unwrap(), "INBOX/Seeds");
     let me = std::thread::current().id();
     let calls = core.calls.lock().unwrap();
     for name in ["state", "shown"] {

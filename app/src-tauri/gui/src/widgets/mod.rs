@@ -35,22 +35,26 @@ use egui::{
 pub use button::{Button, Kind, button, icon_button, link};
 pub use code_box::{code_box, notes_box};
 pub use field::{TextField, entered, labelled, text_field};
-pub(crate) use field::{forget_typing, select_all};
+pub(crate) use field::{forget_typing, select, select_all};
 pub use focus::name_clashes;
 pub(crate) use focus::{
-    escape, focus_is_lost, forget_focus, install, keep_view, look_again, paint_ring, scrolls_to,
+    escape, focus_is_in, focus_is_lost, forget_focus, install, keep_view, look_again, paint_ring,
+    scrolls_to,
 };
 pub use note_rows::{NoteLine, note_rows};
 pub use password::{Secret, password_field};
+pub(crate) use picker::{
+    MenuStep, context_menu, keys, quiet_menu, right_click_menu, right_clicked,
+};
 pub use picker::{
     drop_down, icon_menu_button, menu_button, segmented, segmented_width, segmented_without,
 };
-pub(crate) use picker::{keys, quiet_menu, right_click_menu};
 pub use progress::progress;
 pub use row::{
     Line, banner, footer, group_name, live_text, live_text_unseen, nav_row, page_title, rule,
     settings_row,
 };
+pub(crate) use sheet::quiet_question_in;
 pub use sheet::{Answer, SheetResponse, question, question_in, sheet};
 pub use state_mark::{State, state_line, state_mark};
 pub use switch::{switch, tick_box};

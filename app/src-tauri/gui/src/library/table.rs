@@ -5,19 +5,27 @@ use egui::{Align2, CornerRadius, Rect, Sense, Ui, UiBuilder, WidgetInfo, pos2};
 use notedown_app_model::rows::{RowKind, RowView};
 use notedown_app_model::sort::{Column, ListKind, head_name};
 
-use super::list::{Look, new_dot, tooltip_of};
+use super::list::{Drawn, Look, new_dot, tooltip_of};
 use super::{Frame, put};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme, widgets};
 
-/// The columns of a row in `place`, from left to right. The head has the same ones.
+/// The columns of a row in `place`, from left to right. The head has the same ones. A row of the bin
+/// has a button at its end.
 fn columns(kind: ListKind, place: Rect) -> Vec<(Column, Rect, Align2)> {
-    let mut right = place.right() - metrics::SPACE_12;
+    let button = if kind == ListKind::Bin {
+        metrics::RESTORE_W + metrics::SPACE_12
+    } else {
+        0.0
+    };
+    let mut right = place.right() - metrics::SPACE_12 - button;
     let left = place.left() + metrics::SPACE_12;
     let mut widths: Vec<(Column, f32)> = Vec::new();
     for column in kind.columns().iter().rev() {
         match column {
-            Column::Changed | Column::Deleted => widths.push((*column, metrics::TIME_W)),
+            Column::Deleted => widths.push((*column, metrics::BIN_TIME_W)),
+            Column::Changed => widths.push((*column, metrics::TIME_W)),
+            Column::Size if kind == ListKind::Bin => widths.push((*column, metrics::BIN_SIZE_W)),
             Column::Size => widths.push((*column, metrics::SIZE_W)),
             Column::Pages => widths.push((*column, metrics::PAGES_W)),
             Column::Name | Column::Folder => {}
@@ -125,20 +133,15 @@ pub(super) fn icon_of(kind: RowKind) -> Icon {
     }
 }
 
-/// Draws a row. Gives the whole text when a part of it was cut.
-pub(super) fn row(
-    ui: &Ui,
-    place: Rect,
-    row: &RowView,
-    kind: ListKind,
-    look: Look,
-) -> Option<String> {
+/// Draws a row.
+pub(super) fn row(ui: &Ui, place: Rect, row: &RowView, kind: ListKind, look: Look) -> Drawn {
     let painter = ui.painter_at(place);
     let middle = place.center().y;
     if row.new {
         new_dot(ui, place, middle, look.first);
     }
     let mut is_cut = false;
+    let mut name = place;
     for (column, mut cell, align) in columns(kind, place) {
         let (text, font, colour) = match column {
             Column::Name => {
@@ -151,15 +154,21 @@ pub(super) fn row(
                 } else {
                     metrics::body()
                 };
-                (&row.name, font, look.first)
+                name = cell;
+                (look.name(row), font, look.first)
             }
-            Column::Folder => (&row.folder, metrics::secondary(), look.second),
-            Column::Pages => (&row.pages, metrics::secondary(), look.second),
-            Column::Changed | Column::Deleted => (&row.when, metrics::secondary(), look.second),
-            Column::Size => (&row.size, metrics::secondary(), look.second),
+            Column::Folder => (row.folder.as_str(), metrics::secondary(), look.second),
+            Column::Pages => (row.pages.as_str(), metrics::secondary(), look.second),
+            Column::Changed | Column::Deleted => {
+                (row.when.as_str(), metrics::secondary(), look.second)
+            }
+            Column::Size => (row.size.as_str(), metrics::secondary(), look.second),
         };
         let (_, line) = put(ui, &painter, text, font, colour, cell, align);
         is_cut |= line.elided;
     }
-    tooltip_of(row, is_cut, false)
+    Drawn {
+        cut: tooltip_of(row, is_cut, false),
+        name,
+    }
 }

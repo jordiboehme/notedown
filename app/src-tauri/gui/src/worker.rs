@@ -6,8 +6,8 @@
 //! - One thread takes the commands in their order. It runs [`Command::Shown`] itself and hands on the
 //!   others, so a command starts only after every `Shown` before it returned.
 //! - [`LISTS`] threads list folders, [`AT_ONCE`] at once for the tree and the newest first. The folder
-//!   of the list does not wait for them: see [`Folders`]. They can wait long for a server that does not
-//!   answer, so the notes on this Mac have [`STORE`] threads of their own.
+//!   of the list does not wait for them: see [`Folders`]. They can wait long for a server that does
+//!   not answer, so the notes on this Mac have [`STORE`] threads of their own.
 //! - [`SEARCHES`] threads look for names and as many look through the text of the notes. Each search has
 //!   its number when the user asks, so an older one ends by itself, and of those that wait for a thread
 //!   only the newest is left: see [`Newest`].
@@ -203,7 +203,8 @@ impl Answer {
 }
 
 enum Told {
-    /// Asks for the state and the binding once. It stands in the row with the events, so an event before it is older.
+    /// Asks for the state and the binding once. It stands in the row with the events, so an event
+    /// before it is older.
     FirstState,
     Library(LibraryEvent),
     Notes(NotesChanged),
@@ -350,8 +351,9 @@ impl Drop for Worker {
 ///
 /// A silent server holds each call for a long time. So a call for a folder that was left does not
 /// count: another one can start at once, as long as there is a thread. And of what waits the newest
-/// goes first, because a person looks at what was opened last. The folder of the list is the one that was
-/// clicked: it starts as soon as there is a thread, however many folders of the tree are asked for.
+/// goes first, because a person looks at what was opened last. The folder of the list is the one
+/// that was clicked: it starts as soon as there is a thread, however many folders of the tree are
+/// asked for.
 #[derive(Default)]
 struct Folders {
     row: Mutex<Row>,
@@ -751,8 +753,8 @@ impl Desk {
 
     /// Tells the model what the core says.
     ///
-    /// Why there is no state is told also after a panic. Another event is lost then. The next one for the same folder has all of
-    /// it again.
+    /// Why there is no state is told also after a panic. Another event is lost then. The next one
+    /// for the same folder has all of it again.
     fn hear(&self, told: Told) {
         let found = match told {
             Told::FirstState => {

@@ -173,9 +173,9 @@ impl Drag {
         };
     }
 
-    /// Where the pointer is in this frame, what is below it now, and the button. Gives what the button
-    /// did in the frame in which it is let go. When it is up without that, the row was let go outside of
-    /// the window.
+    /// Where the pointer is in this frame, what is below it now, and the button. Gives what the
+    /// button did in the frame in which it is let go. When it is up without that, the row was let
+    /// go outside of the window.
     pub fn frame(
         &mut self,
         at: Point,

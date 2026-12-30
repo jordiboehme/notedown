@@ -81,8 +81,8 @@ const ALL: Dirty = Dirty {
     found: true,
 };
 
-/// The text for the card of the note at `path`, as [`FirstLines::known`] gives it. A note that is not in
-/// the store yet has none.
+/// The text for the card of the note at `path`, as [`FirstLines::known`] gives it. A note that is
+/// not in the store yet has none.
 fn text_of(lines: &FirstLines, lists: &NotesLists, path: &str) -> Option<Option<Handwriting>> {
     match lists.stored_path(path) {
         Some(stored) => lines.known(stored),

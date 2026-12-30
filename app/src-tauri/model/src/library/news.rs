@@ -237,8 +237,8 @@ impl Library {
         self.settle(None)
     }
 
-    /// What is loaded of the bin, and for which binding. `Work::tell` says it. A late page of an account
-    /// of before does nothing.
+    /// What is loaded of the bin, and for which binding. `Work::tell` says it. A late page of an
+    /// account of before does nothing.
     pub fn bin_changed(&mut self, of: Binding, bin: BinNow) -> Vec<Command> {
         if of != self.binding {
             return Vec::new();

@@ -4,12 +4,14 @@
 //! A query and a block text are split into words at every character that is not a letter or
 //! a digit, so punctuation does not count, and compared case-insensitive. A block matches when
 //! every query word is one of its words (`meet` does not find `Meeting`, `flow` finds `Flow:`).
+//! The two Unicode forms of an umlaut are the same letter.
 //! A hit is the anchor of the block plus one line of context: the first line of the block that
 //! holds a query word.
 
 use std::collections::BTreeSet;
 
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::store::TextStore;
 use crate::{Error, Result};
@@ -34,11 +36,15 @@ pub struct Hit {
     pub context: String,
 }
 
-/// The lowercase words of `text`: the runs of letters and digits.
-fn words(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|c: char| !c.is_alphanumeric())
+/// The lowercase words of `text`: the runs of letters and digits. The text is composed first (NFC):
+/// a lone accent is no letter, so it would end the word.
+fn words(text: &str) -> impl Iterator<Item = String> {
+    let text: String = text.nfc().collect();
+    let words = text
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
+        .map(str::to_lowercase);
+    words.collect::<Vec<_>>().into_iter()
 }
 
 /// The blocks of `store` (account `slug`) that hold every word of `query`, in note and page
@@ -126,6 +132,21 @@ mod tests {
         );
         // A whole word only: `meet` is no word of this line.
         assert!(!q("Meeting with Anne").contains("meet"));
+    }
+
+    /// An umlaut is one character or a letter with two dots behind it.
+    #[test]
+    fn both_forms_of_an_umlaut_are_the_same_word() {
+        let (one, two) = ("Gem\u{fc}se", "Gemu\u{308}se");
+        for text in [one, two] {
+            assert_eq!(words(text).collect::<Vec<_>>(), ["gem\u{fc}se"]);
+            for query in [one, two] {
+                let block = format!("Two beds\n {text} in June");
+                // The line is as it was written.
+                assert_eq!(context(&block, &q(query)), format!("{text} in June"));
+            }
+        }
+        assert!(!q(two).contains("gemuse"));
     }
 
     #[test]

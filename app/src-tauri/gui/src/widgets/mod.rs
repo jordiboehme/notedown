@@ -27,13 +27,9 @@ mod state_mark;
 mod switch;
 mod text_menu;
 
-use std::sync::Arc;
-
 use egui::{
     Color32, Event, FontId, Galley, Id, InputState, Key, Rect, Response, Sense, Ui, Vec2,
-    accesskit::Action,
-    response::Flags,
-    text::{LayoutJob, TextWrapping},
+    accesskit::Action, response::Flags,
 };
 
 pub use button::{Button, Kind, button, icon_button, link};
@@ -55,6 +51,7 @@ pub use sheet::{Answer, SheetResponse, question, question_in, sheet};
 pub use state_mark::{State, state_line, state_mark};
 pub use switch::{switch, tick_box};
 
+use crate::bidi::{Start, one_line, tooltip};
 use focus::focus_ring;
 
 /// Takes `size` for the control `name` and gives it the id of that name, see [`focus::id_of`].
@@ -91,13 +88,6 @@ fn key_goes_down(input: &InputState, key: Key) -> bool {
     })
 }
 
-/// Lays out `text` in one line, with "..." at its end when it is wider than `width`.
-fn one_line(ui: &Ui, text: &str, font: FontId, colour: Color32, width: f32) -> Arc<Galley> {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, colour);
-    job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
-    ui.fonts_mut(|fonts| fonts.layout_job(job))
-}
-
 /// The width of `text` in one line.
 fn width_of(ui: &Ui, text: &str, font: FontId) -> f32 {
     // The colour does not change the width, and the galley is kept by egui until the next frame.
@@ -108,7 +98,7 @@ fn width_of(ui: &Ui, text: &str, font: FontId) -> f32 {
 /// The whole text as a tooltip, when it was cut.
 fn whole_text(response: Response, line: &Galley, text: &str) -> Response {
     if line.elided {
-        response.on_hover_text(text)
+        tooltip(response, text, Start::AsWritten)
     } else {
         response
     }

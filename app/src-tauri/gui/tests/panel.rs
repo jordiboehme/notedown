@@ -382,13 +382,15 @@ fn picture_other_scripts() {
     let names = [
         "会議のメモ",
         "רשימת קניות",
+        "اجتماع ٢٠٢٦ (مهم)",
         "Party 🎉 plan",
         "<b>Plan</b> `x`",
     ];
     let all = names.map(|name| note(name, "NOTE/Note/家/x.note", NOW));
     let mut texts = [
         "議題と決定事項",
-        "חלב, לחם וביצים",
+        "חלב (3), לחם וביצים לשבת, גבינה, ירקות ופירות מהשוק הגדול",
+        "قائمة المشتريات، 12 تفاحة",
         "🎂 and 🎈",
         "# not a heading",
     ]

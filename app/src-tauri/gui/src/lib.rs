@@ -2,6 +2,7 @@
 //! belongs to `notedown-app-core`, and which words and buttons a window has to
 //! `notedown-app-model`.
 
+mod bidi;
 pub mod fonts;
 pub mod icons;
 pub mod local_time;

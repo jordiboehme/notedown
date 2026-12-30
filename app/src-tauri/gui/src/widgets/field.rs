@@ -6,6 +6,7 @@ use egui::{
 
 use super::focus::id_of;
 use super::{focus_ring, key_goes_down, one_line, room, text_menu, whole_text};
+use crate::bidi::{Start, tooltip};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
@@ -67,7 +68,7 @@ impl<'a> TextField<'a> {
         let (output, response) = look.show(ui, id, self.text);
         let cut = output.galley.size().x > output.text_clip_rect.width();
         if cut && !response.has_focus() {
-            response.on_hover_text(self.text.as_str())
+            tooltip(response, self.text.as_str(), Start::AsWritten)
         } else {
             response
         }

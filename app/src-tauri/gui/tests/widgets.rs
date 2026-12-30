@@ -939,3 +939,42 @@ fn a_text_that_was_cut_shows_as_a_whole_in_a_tooltip() {
         }
     }
 }
+
+/// The texts on the screen with the letters in the order of the eye.
+fn seen(window: &Harness<'_>) -> Vec<String> {
+    let texts = window.output().shapes.iter().filter_map(|shape| {
+        let egui::Shape::Text(text) = &shape.shape else {
+            return None;
+        };
+        let mut glyphs: Vec<_> = text
+            .galley
+            .rows
+            .iter()
+            .flat_map(|row| &row.glyphs)
+            .collect();
+        glyphs.retain(|glyph| glyph.advance_width > 0.0);
+        glyphs.sort_by(|a, b| a.pos.x.total_cmp(&b.pos.x));
+        Some(glyphs.iter().map(|glyph| glyph.chr).collect())
+    });
+    texts.collect()
+}
+
+#[test]
+fn a_name_from_right_to_left_is_right_in_its_row_and_its_tooltip() {
+    let name = "רשימת קניות";
+    let eye = "תוינק תמישר".to_owned();
+    for (width, in_row) in [(200.0, true), (80.0, false)] {
+        let mut window = light(|ui| {
+            ui.set_max_width(width);
+            nav_row(ui, Icon::Bot, name, None, false);
+        });
+        assert_eq!(seen(&window).contains(&eye), in_row, "{width}");
+        window.get_by_label(name).hover();
+        window.run_steps(60);
+        assert!(seen(&window).contains(&eye), "{width}");
+        if !in_row {
+            let node = window.get_by_role_and_label(Role::Button, name);
+            assert_eq!(node.accesskit_node().description().as_deref(), Some(name));
+        }
+    }
+}

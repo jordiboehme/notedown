@@ -5,6 +5,7 @@ use egui::{
 
 use super::picker::step;
 use super::{focus_ring, one_line, place};
+use crate::bidi::{Start, tooltip};
 use crate::{metrics, theme};
 
 /// One row of [`note_rows`].
@@ -115,5 +116,5 @@ fn row(ui: &mut Ui, note: &NoteLine<'_>) -> Response {
     if !note.text.is_empty() {
         put(note.text, metrics::small(), second, rest, left);
     }
-    response.on_hover_text(note.place)
+    tooltip(response, note.place, Start::AsWritten)
 }

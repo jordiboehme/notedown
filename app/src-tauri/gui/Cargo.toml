@@ -34,6 +34,10 @@ resvg = { version = "=0.51.0", default-features = false }
 skrifa = { version = "=0.49.0", default-features = false, features = ["std"] }
 # Tells marks and invisible characters from letters. The one egui uses.
 unicode-general-category = "=1.1.0"
+# Text from right to left: egui draws each word of it right, but puts the words from left to right.
+# And what one sign is, which must not be taken apart. The one egui uses.
+unicode-bidi = "=0.3.18"
+unicode-segmentation = "=1.14.0"
 # Overwrites a password in memory.
 zeroize = "=1.9.2"
 # Maps the big font files of macOS instead of reading them into memory.

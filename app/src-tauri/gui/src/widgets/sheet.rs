@@ -1,12 +1,12 @@
 use egui::accesskit::Role;
 use egui::{
-    Align, Context, CornerRadius, FocusDirection, Frame, Id, Key, Label, Layout, Margin, Modal,
-    Popup, Response, RichText, ScrollArea, Stroke, Ui, UiBuilder, vec2,
+    Align, Context, CornerRadius, FocusDirection, Frame, Id, Key, Layout, Margin, Modal, Popup,
+    Response, ScrollArea, Stroke, Ui, UiBuilder, vec2,
 };
 
 use super::focus::{dialog_drawn, dialog_measured, escape, escape_in_page, id_of};
 use super::{Button, Kind};
-use crate::{metrics, theme};
+use crate::{bidi, metrics, theme};
 
 /// What a [`sheet`] gives back.
 #[must_use = "the caller closes the sheet"]
@@ -62,11 +62,9 @@ pub fn sheet<R>(ctx: &Context, title: &str, add: impl FnOnce(&mut Ui) -> R) -> S
             // As if somebody had pressed Tab with no focus: the first control takes it.
             ui.memory_mut(|memory| memory.move_focus(FocusDirection::Next));
         }
-        let heading = RichText::new(title)
-            .font(metrics::title())
-            .color(theme::palette(ui).ink);
+        let ink = theme::palette(ui).ink;
         beside_scroll(ui, |ui| {
-            ui.add(Label::new(heading).wrap().selectable(false));
+            bidi::sentence(ui, title, metrics::title(), ink);
         });
         let inner = scroll(ui, width, 0.0, add);
         if opening {
@@ -208,13 +206,9 @@ fn scroll<R>(ui: &mut Ui, width: f32, below: f32, add: impl FnOnce(&mut Ui) -> R
 
 fn question_words(ui: &mut Ui, text: &str, line: &str) {
     let p = theme::palette(ui);
-    let text = RichText::new(text).font(metrics::title()).color(p.ink);
-    ui.add(Label::new(text).wrap().selectable(false));
+    bidi::sentence(ui, text, metrics::title(), p.ink);
     if !line.is_empty() {
-        let line = RichText::new(line)
-            .font(metrics::secondary())
-            .color(p.muted);
-        ui.add(Label::new(line).wrap().selectable(false));
+        bidi::sentence(ui, line, metrics::secondary(), p.muted);
     }
 }
 

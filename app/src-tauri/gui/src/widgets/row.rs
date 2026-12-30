@@ -2,12 +2,13 @@ use std::sync::Arc;
 
 use egui::accesskit::{Live, Role};
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Frame, Galley, Id, Label, Margin, Pos2, Rect, Response,
-    RichText, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align2, Color32, CornerRadius, FontId, Frame, Galley, Id, Margin, Pos2, Rect, Response, Sense,
+    Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use super::focus::{id_of, id_of_row};
 use super::{State, focus_ring, one_line, place, state_line, state_mark, whole_text};
+use crate::bidi::{self, Start};
 use crate::icons::{self, Icon};
 use crate::{metrics, theme};
 
@@ -116,8 +117,8 @@ fn no_gap(ui: &mut Ui) {
 
 /// The title of a row and the line below it, laid out but not drawn yet.
 struct Words {
-    title: Arc<Galley>,
-    line: Option<Arc<Galley>>,
+    title: (Arc<Galley>, String),
+    line: Option<(Arc<Galley>, String)>,
     mark: Option<State>,
     /// The whole path, when only a part of it is shown.
     path: Option<String>,
@@ -127,12 +128,19 @@ struct Words {
 impl Words {
     fn new(ui: &Ui, title: &str, line: Line<'_>, width: f32) -> Self {
         let p = theme::palette(ui);
-        let layout = |text: &str, font, colour, width| {
-            ui.fonts_mut(|fonts| fonts.layout(text.to_owned(), font, colour, width))
+        let layout = |text: &str, start, font, colour, width| {
+            let lines = bidi::some_lines(ui, text, start, font, colour, width, usize::MAX);
+            (lines, text.to_owned())
         };
         let colour = if ui.is_enabled() { p.ink } else { p.muted };
-        let title = layout(title, metrics::body_medium(), colour, width);
-        let second = |text: &str| layout(text, metrics::secondary(), p.muted, width);
+        let title = layout(
+            title,
+            Start::AsWritten,
+            metrics::body_medium(),
+            colour,
+            width,
+        );
+        let second = |text: &str| layout(text, Start::Left, metrics::secondary(), p.muted, width);
         let (mut mark, mut path) = (None, None);
         let line = match line {
             Line::None => None,
@@ -140,7 +148,13 @@ impl Words {
             Line::State(state, text) => {
                 mark = Some(state);
                 let width = width - metrics::DOT - metrics::SPACE_8;
-                Some(layout(text, metrics::secondary(), colour, width))
+                Some(layout(
+                    text,
+                    Start::Left,
+                    metrics::secondary(),
+                    colour,
+                    width,
+                ))
             }
             Line::Path(whole) => Some(match short_path(whole) {
                 Some(short) => {
@@ -152,9 +166,9 @@ impl Words {
         };
         let below = line
             .as_ref()
-            .map_or(0.0, |line| metrics::SPACE_4 + line.size().y);
+            .map_or(0.0, |(line, _)| metrics::SPACE_4 + line.size().y);
         Self {
-            height: title.size().y + below,
+            height: title.0.size().y + below,
             title,
             line,
             mark,
@@ -169,15 +183,15 @@ impl Words {
             .max_rect(Rect::from_min_size(at, size));
         let mut ui = ui.new_child(builder);
         ui.spacing_mut().item_spacing = vec2(metrics::SPACE_8, metrics::SPACE_4);
-        ui.add(Label::new(self.title).selectable(false));
+        bidi::label(&mut ui, self.title.0, &self.title.1);
         let Some(line) = self.line else { return };
         ui.horizontal_top(|ui| {
             if let Some(mark) = self.mark {
                 state_mark(ui, mark);
             }
-            let line = ui.add(Label::new(line).selectable(false));
+            let line = bidi::label(ui, line.0, &line.1);
             if let Some(path) = self.path {
-                line.on_hover_text(path);
+                bidi::tooltip(line, &path, Start::Left);
             }
         });
     }
@@ -193,8 +207,7 @@ pub fn rule(ui: &mut Ui) {
 }
 
 fn words(ui: &mut Ui, text: &str, font: FontId, colour: Color32) -> Response {
-    let text = RichText::new(text).font(font).color(colour);
-    ui.add(Label::new(text).wrap().selectable(false))
+    bidi::sentence(ui, text, font, colour)
 }
 
 fn heading(ui: &mut Ui, text: &str, font: FontId, colour: Color32) {
@@ -227,10 +240,8 @@ pub fn live_text(ui: &mut Ui, name: &str, text: &str) {
     let id = id_of(ui, name);
     let colour = theme::palette(ui).muted;
     let width = ui.available_width();
-    let lines = ui.fonts_mut(|fonts| {
-        let text = text.to_owned();
-        fonts.layout(text, metrics::secondary(), colour, width)
-    });
+    let font = metrics::secondary();
+    let lines = bidi::some_lines(ui, text, Start::Left, font, colour, width, usize::MAX);
     let (_, rect) = ui.allocate_space(lines.size());
     let response = ui.interact(rect, id, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));

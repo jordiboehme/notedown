@@ -1,7 +1,7 @@
 use egui::accesskit::Role;
-use egui::{CornerRadius, Label, Rect, Response, RichText, Sense, Ui, WidgetInfo, pos2};
+use egui::{CornerRadius, Rect, Response, Sense, Ui, WidgetInfo, pos2};
 
-use crate::{metrics, theme};
+use crate::{bidi, metrics, theme};
 
 /// How far something is. `share` goes from 0 to 1, `None` means that nobody knows. `text` says what
 /// is going on, the percent stand in front of it.
@@ -20,10 +20,8 @@ pub fn progress(ui: &mut Ui, name: &str, share: Option<f32>, text: &str) -> Resp
     let row = ui.horizontal_wrapped(|ui| {
         let (rect, response) = ui.allocate_exact_size(metrics::PROGRESS, Sense::hover());
         paint(ui, &response, rect, share);
-        let text = RichText::new(words.trim())
-            .font(metrics::secondary())
-            .color(theme::palette(ui).muted);
-        ui.add(Label::new(text).selectable(false));
+        let colour = theme::palette(ui).muted;
+        bidi::sentence(ui, words.trim(), metrics::secondary(), colour);
         response
     });
     let response = row.inner;

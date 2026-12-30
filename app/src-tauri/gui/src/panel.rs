@@ -7,9 +7,7 @@ use egui::accesskit::HasPopup;
 use egui::{
     CornerRadius, Event, FontId, Frame, Id, InputState, Label, Margin, Pos2, Rangef, Rect,
     Response, RichText, ScrollArea, Stroke, StrokeKind, Ui, UiBuilder, scroll_area,
-    scroll_area::ScrollAreaOutput,
-    text::{LayoutJob, TextWrapping},
-    vec2,
+    scroll_area::ScrollAreaOutput, vec2,
 };
 use notedown_app_model::SettingsPage;
 use notedown_app_model::panel::{
@@ -17,6 +15,7 @@ use notedown_app_model::panel::{
 };
 use notedown_app_model::text::Handwriting;
 
+use crate::bidi::{self, Start};
 use crate::icons::Icon;
 use crate::widgets::{
     self, Answer, Kind, NoteLine, State, group_name, icon_button, link, note_rows, question_in,
@@ -357,16 +356,15 @@ impl Draw {
         let width = ui.available_width();
         let when = entry.when.as_ref().map(|when| {
             let font = metrics::small();
-            ui.fonts_mut(|fonts| fonts.layout_no_wrap(when.clone(), font, p.muted))
+            bidi::one_line(ui, when, font, p.muted, f32::INFINITY)
         });
         let beside = when
             .as_ref()
             .map_or(0.0, |when| when.size().x + metrics::SPACE_12);
-        let title = ui.fonts_mut(|fonts| {
-            fonts.layout(entry.title.clone(), metrics::title(), p.ink, width - beside)
-        });
+        let (font, room) = (metrics::title(), width - beside);
+        let title = bidi::some_lines(ui, &entry.title, Start::Left, font, p.ink, room, usize::MAX);
         let first = title.rows.first().map_or(0.0, |row| row.height());
-        let title = ui.add(Label::new(title).selectable(false));
+        let title = bidi::label(ui, title, &entry.title);
 
         // The mark and the time stand beside the first line of the title.
         let line = title.rect.with_max_y(title.rect.top() + first);
@@ -378,12 +376,11 @@ impl Draw {
             .max_rect(mark)
             .layout(egui::Layout::left_to_right(egui::Align::Center));
         state_mark(&mut ui.new_child(builder), state_of(entry.mark));
-        if let Some(when) = when {
+        if let Some((when, text)) = when.zip(entry.when.as_ref()) {
             let right = Pos2::new(ui.max_rect().right(), line.center().y);
             let at = egui::Align2::RIGHT_CENTER.anchor_size(right, when.size());
             let builder = UiBuilder::new().max_rect(at);
-            ui.new_child(builder)
-                .add(Label::new(when).selectable(false));
+            bidi::label(&mut ui.new_child(builder), when, text);
         }
 
         if let Some(text) = &entry.text {
@@ -560,15 +557,11 @@ impl Draw {
 /// A text of a few lines at most. When it is longer, the tooltip has all of it.
 fn some_lines(ui: &mut Ui, text: &str, font: FontId, most: usize) {
     let colour = theme::palette(ui).muted;
-    let mut job = LayoutJob::simple(text.to_owned(), font, colour, ui.available_width());
-    job.wrap = TextWrapping {
-        max_rows: most,
-        ..job.wrap
-    };
-    let lines = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let width = ui.available_width();
+    let lines = bidi::some_lines(ui, text, Start::Left, font, colour, width, most);
     let cut = lines.elided;
-    let response = ui.add(Label::new(lines).selectable(false));
+    let response = bidi::label(ui, lines, text);
     if cut {
-        response.on_hover_text(text);
+        bidi::tooltip(response, text, Start::Left);
     }
 }

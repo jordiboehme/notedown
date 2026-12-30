@@ -1553,6 +1553,9 @@ fn a_renamed_review_keeps_its_page_count() {
         s.review.page_image(NEW, 0).unwrap(),
         data_url(&png_of(1, BYTES))
     );
+    // The old path keeps its count, because the note can come back to it.
+    assert_eq!(s.review.page_image(NOTE, 1).unwrap_err(), NO_SUCH_PAGE);
+    assert_eq!(lock(&s.review.inner.opened).len(), 2);
     assert!(s.info_calls().is_empty(), "its pages are counted already");
     // Each path is closed for itself.
     s.review.close(NOTE);

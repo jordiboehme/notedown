@@ -189,3 +189,13 @@ fn another_note_with_the_same_revision_counts_anew() {
     assert_eq!(timer.tick(1_000), None);
     assert_eq!(timer.tick(1_600).as_deref(), Some("b"));
 }
+
+#[test]
+fn two_cards_with_the_same_path_ask_once() {
+    let mut lines = FirstLines::default();
+    let cards = || [("a", 1), ("a", 2)].into_iter();
+    let first = asks(lines.want(cards())).pop().unwrap();
+    assert!(lines.want(cards()).is_empty());
+    assert!(lines.answered(first, Some("text")));
+    assert!(lines.want(cards()).is_empty());
+}

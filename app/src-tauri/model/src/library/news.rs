@@ -26,17 +26,24 @@ pub enum News {
         read: FolderRead,
     },
     Relist {
+        /// The account changed.
         leave: bool,
+        /// Whose library it is now, as for `Library::new`.
+        account: Option<String>,
     },
     /// The jobs, the drops and the news of the bin are not for this model.
     Other(LibraryEvent),
 }
 
 impl News {
-    pub fn of(event: LibraryEvent, order: NameOrder<'_>) -> Self {
+    /// `account` is the one of the config now, as for `Library::new`.
+    pub fn of(event: LibraryEvent, account: Option<&str>, order: NameOrder<'_>) -> Self {
         match event {
             LibraryEvent::State(state) => Self::State(state),
-            LibraryEvent::Relist { leave } => Self::Relist { leave },
+            LibraryEvent::Relist { leave } => Self::Relist {
+                leave,
+                account: account.map(str::to_owned),
+            },
             LibraryEvent::Folder {
                 folder,
                 folders_only,
@@ -90,22 +97,22 @@ impl Library {
                 }
                 self.settle(None)
             }
-            News::Relist { leave } => self.relist(leave),
+            News::Relist { leave, account } => self.relist(leave, account),
             News::Other(_) => Vec::new(),
         }
     }
 
-    fn relist(&mut self, leave: bool) -> Vec<Command> {
+    fn relist(&mut self, leave: bool, account: Option<String>) -> Vec<Command> {
         self.listings.relist();
         self.binding = Binding(Run::next());
+        self.account = account;
         self.bin = None;
         if leave {
-            self.account = None;
-            self.from_other_account = true;
             self.lists.forget();
             self.lines.forget();
-            self.place.show(self.place.at().clone());
             self.end_note();
+            self.place.leave_account();
+            self.tree.leave_account();
             self.rest = None;
         } else {
             self.lines.all_changed();
@@ -135,14 +142,14 @@ impl Library {
     /// A folder that the new account does not have is left for New, because its name says something
     /// about the old one. Once it is listed it is a folder like all others.
     fn look_for_shown_folder(&mut self, key: &Key, is_gone: bool) {
-        if !self.from_other_account {
+        if !self.place.is_of_other_account() {
             return;
         }
         if is_gone || self.listings.is_gone(key) {
             self.place.show(At::New);
             self.opened_place();
         } else if self.listings.folder(key).is_some() {
-            self.from_other_account = false;
+            self.place.is_known();
         }
     }
 
@@ -164,11 +171,15 @@ impl Library {
     /// The answer to [`Command::ReadNotes`].
     pub fn notes_read(&mut self, ask: NotesAsk, answer: Result<NotesRead, String>) -> Vec<Command> {
         let (changed, next) = self.lists.answered(ask, answer);
+        let mut marks = Vec::new();
         if changed {
             self.find_open_note();
+            marks = self.lists.take_marks();
             self.dirty.rows |= self.kind() == ListKind::Notes;
         }
-        self.settle(next)
+        let mut commands = self.settle(next);
+        commands.extend(marks);
+        commands
     }
 
     /// The answer to [`Command::SeenAll`].
@@ -186,9 +197,10 @@ impl Library {
 
     /// The answer to [`Command::FirstLines`].
     pub fn first_lines(&mut self, ask: LinesAsk, text: Option<&str>) -> Vec<Command> {
-        let path = ask.path.clone();
+        let stored = ask.path.clone();
         if self.lines.answered(ask, text) {
-            self.rows.text_changed(&path, self.lines.get(&path));
+            let path = self.lists.shown_path(&stored);
+            self.rows.text_changed(path, self.lines.get(&stored));
         }
         self.settle(None)
     }
@@ -208,6 +220,7 @@ impl Library {
     pub fn follow(&mut self, change: &Change) -> Vec<Command> {
         let (at, was_open) = (self.place.at().clone(), self.place.note().is_some());
         self.place.follow(change);
+        let read = self.lists.follow(change);
         self.tree.follow(&change.from, change.to.as_deref());
         if was_open && self.place.note().is_none() {
             self.note_closed();
@@ -220,6 +233,13 @@ impl Library {
             self.opened_place();
         }
         self.dirty = ALL;
-        self.settle(None)
+        self.settle(read)
+    }
+
+    /// Something from the recycle bin that was deleted at `from` is at `to` now. The lists can have
+    /// it at its old path all the time, so they cannot say that it is back.
+    pub fn restored(&mut self, from: &str, to: &str) -> Vec<Command> {
+        let read = self.lists.restored(from, to);
+        self.settle(read)
     }
 }

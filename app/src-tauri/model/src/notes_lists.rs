@@ -1,13 +1,15 @@
 //! New and All notes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use notedown_app_core::notes::{NoteSummary, ReadLists};
 
 use crate::NameOrder;
 use crate::command::{Command, NotesAsk, Run, SeenAllAsk};
-use crate::paths::folder_label;
+use crate::here::{Here, Now};
+use crate::paths::{folder_label, moved, name_of, note_title};
+use crate::place::Change;
 use crate::text::notes_reason;
 
 /// Both lists as the core read them, with the places of the names. Make it on a worker: the places
@@ -18,6 +20,8 @@ pub struct NotesRead {
     /// The keys of the new ones, or why nobody knows which they are.
     new: Result<HashSet<String>, String>,
     not_read: Option<String>,
+    /// The places of title and folder for the paths of the ask.
+    places: HashMap<String, (u32, u32)>,
 }
 
 /// One note with text.
@@ -38,21 +42,41 @@ impl NoteRow {
     pub fn folder(&self) -> &str {
         &self.folder
     }
+
+    /// The note is at another path. Without `places` it keeps those of before until the next read.
+    fn move_to(&mut self, path: String, places: Option<(u32, u32)>) {
+        if name_of(&path) != name_of(&self.summary.path) {
+            self.summary.title = note_title(&path);
+        }
+        self.folder = folder_label(&path);
+        self.summary.path = path;
+        if let Some((title, folder)) = places {
+            self.title_place = title;
+            self.folder_place = folder;
+        }
+    }
 }
 
 impl NotesRead {
-    pub fn new(lists: ReadLists, order: NameOrder<'_>) -> Self {
-        let titles: Vec<_> = lists.all.iter().map(|note| note.title.as_str()).collect();
-        let folders: Vec<_> = lists
-            .all
-            .iter()
-            .map(|note| folder_label(&note.path))
-            .collect();
+    /// `paths` are those of [`NotesAsk::paths`].
+    pub fn new(lists: ReadLists, paths: &[String], order: NameOrder<'_>) -> Self {
+        let from_here: Vec<_> = paths.iter().map(|path| note_title(path)).collect();
+        let titles = lists.all.iter().map(|note| note.title.as_str());
+        let titles: Vec<_> = titles.chain(from_here.iter().map(String::as_str)).collect();
+        let all_paths = lists.all.iter().map(|note| &note.path).chain(paths);
+        let folders: Vec<_> = all_paths.map(|path| folder_label(path)).collect();
         let title_places = order(&titles);
         let folder_places = order(&folders.iter().map(String::as_str).collect::<Vec<_>>());
         let place = |places: &[u32], index: usize| places.get(index).copied().unwrap_or(0);
+        let after = lists.all.len()..;
+        let places = paths.iter().zip(after).map(|(path, index)| {
+            let places = (place(&title_places, index), place(&folder_places, index));
+            (path.clone(), places)
+        });
+        let places = places.collect();
         let notes = lists.all.into_iter().zip(folders).enumerate();
         Self {
+            places,
             notes: notes
                 .map(|(index, (summary, folder))| NoteRow {
                     summary,
@@ -77,7 +101,8 @@ impl NotesRead {
     /// All texts that can show, for the fonts.
     pub fn texts(&self) -> impl Iterator<Item = &str> {
         let notes = self.notes.iter();
-        notes.flat_map(|note| [note.summary.title.as_str(), note.folder.as_str()])
+        let notes = notes.flat_map(|note| [note.summary.title.as_str(), note.folder.as_str()]);
+        notes.chain(self.places.keys().map(String::as_str))
     }
 }
 
@@ -93,6 +118,17 @@ struct Reading {
     run: Run,
     /// It began after all notes were marked as seen, so what it calls new is new.
     after_marks: bool,
+}
+
+/// What happened before the first read, so that nobody knew the notes.
+#[derive(Clone, Debug)]
+enum Early {
+    Change(Change),
+    /// The reader found the key at the path.
+    Found {
+        key: String,
+        path: String,
+    },
 }
 
 /// Why New is empty although the core still calls notes new: they were all marked as seen.
@@ -122,6 +158,11 @@ pub struct NotesLists {
     in_new: bool,
     /// The keys of the notes that were seen since New opened. They stay in it without the dot.
     kept: HashSet<String>,
+    /// The keys of the notes that were seen while the first read ran. They are marked after it,
+    /// because it says whether they were new.
+    waiting: Vec<String>,
+    here: Here,
+    early: Vec<Early>,
 }
 
 impl NotesLists {
@@ -137,7 +178,8 @@ impl NotesLists {
             run,
             after_marks: self.marked == Some(Marked::Done),
         });
-        Some(Command::ReadNotes(NotesAsk { run }))
+        let paths = self.here.paths().map(str::to_owned).collect();
+        Some(Command::ReadNotes(NotesAsk { run, paths }))
     }
 
     /// The button beside an error: the error goes and the lists are read.
@@ -157,7 +199,8 @@ impl NotesLists {
             return (false, None);
         };
         match answer {
-            Ok(read) => {
+            Ok(mut read) => {
+                self.put_here(&mut read);
                 self.error.clone_from(&read.not_read);
                 match &read.new {
                     Ok(new) => {
@@ -170,11 +213,14 @@ impl NotesLists {
                     // The ones of before stay new.
                     Err(reason) => self.new_error = Some(reason.clone()),
                 }
-                self.new_count = self.new.as_ref().map(|new| {
-                    let keys = read.notes.iter().map(|note| &note.summary.key);
-                    keys.filter(|key| new.contains(*key)).count()
-                });
                 self.read = Some(Arc::new(read));
+                self.count_new();
+                for early in std::mem::take(&mut self.early) {
+                    self.again |= match early {
+                        Early::Change(change) => self.move_rows(&change),
+                        Early::Found { key, path } => self.move_row(&key, path),
+                    };
+                }
             }
             Err(reason) => {
                 let reason = notes_reason(&reason);
@@ -184,6 +230,120 @@ impl NotesLists {
         }
         let next = if self.again { self.read() } else { None };
         (true, next)
+    }
+
+    /// Puts the notes where they are and leaves out what was deleted here.
+    fn put_here(&mut self, read: &mut NotesRead) {
+        let keys: HashSet<_> = read.notes.iter().map(|n| n.summary.key.clone()).collect();
+        let places = &read.places;
+        read.notes.retain_mut(|note| {
+            let given = self.here.given(&note.summary.key, &note.summary.path);
+            if let Now::At(path) = &given {
+                note.move_to(path.clone(), places.get(path).copied());
+            }
+            given != Now::Deleted
+        });
+        // A file that could not be read is not a note that is gone.
+        if read.not_read.is_none() {
+            self.here.retain(&keys);
+        }
+    }
+
+    fn count_new(&mut self) {
+        let notes = self.read.iter().flat_map(|read| read.notes());
+        self.new_count = self.new.as_ref().map(|new| {
+            let keys = notes.map(|note| &note.summary.key);
+            keys.filter(|key| new.contains(*key)).count()
+        });
+    }
+
+    /// A file or a folder was renamed, moved or deleted here. The rows follow at once. A read puts
+    /// the new names in their order.
+    pub fn follow(&mut self, change: &Change) -> Option<Command> {
+        if self.read.is_none() {
+            self.early.push(Early::Change(change.clone()));
+            return None;
+        }
+        if self.move_rows(change) {
+            self.read()
+        } else {
+            None
+        }
+    }
+
+    /// The reader found the note with this key at `path`. It looks at the server, so it knows more
+    /// than the lists.
+    pub fn found(&mut self, key: &str, path: &str) -> Option<Command> {
+        let (key, path) = (key.to_owned(), path.to_owned());
+        if self.read.is_none() {
+            self.early.push(Early::Found { key, path });
+            return None;
+        }
+        if self.move_row(&key, path) {
+            self.read()
+        } else {
+            None
+        }
+    }
+
+    /// Something from the recycle bin that was deleted at `from` is at `to` now.
+    pub fn restored(&mut self, from: &str, to: &str) -> Option<Command> {
+        if self.here.restore(from, to) {
+            self.read()
+        } else {
+            None
+        }
+    }
+
+    /// True when a row has another name or folder now.
+    fn move_rows(&mut self, change: &Change) -> bool {
+        let notes = self.read.iter().flat_map(|read| read.notes());
+        let to = |path: &str| {
+            let to = change.to.as_deref().unwrap_or(&change.from);
+            let path = moved(path, &change.from, to)?;
+            Some(change.to.is_some().then_some(path))
+        };
+        let moves =
+            notes.filter_map(|note| Some((note.summary.key.clone(), to(&note.summary.path)?)));
+        self.put(&moves.collect())
+    }
+
+    fn move_row(&mut self, key: &str, path: String) -> bool {
+        self.put(&HashMap::from([(key.to_owned(), Some(path))]))
+    }
+
+    fn put(&mut self, moves: &HashMap<String, Option<String>>) -> bool {
+        let Some(read) = self.read.as_mut().filter(|_| !moves.is_empty()) else {
+            return false;
+        };
+        let mut has_moved = false;
+        Arc::make_mut(read).notes.retain_mut(|note| {
+            let summary = &note.summary;
+            let Some(to) = moves
+                .get(&summary.key)
+                .filter(|to| to.as_ref() != Some(&summary.path))
+            else {
+                return true;
+            };
+            self.here.put(&summary.key, &summary.path, to.clone());
+            if let Some(to) = to {
+                note.move_to(to.clone(), None);
+                has_moved = true;
+            }
+            to.is_some()
+        });
+        self.count_new();
+        has_moved
+    }
+
+    /// The path under which the store has the note that is at `path`.
+    pub fn stored_path<'a>(&'a self, path: &'a str) -> &'a str {
+        self.here.stored(path)
+    }
+
+    /// Where the note is that the store has at `stored`.
+    pub fn shown_path<'a>(&'a self, stored: &'a str) -> &'a str {
+        self.here.shown(stored)
     }
 
     /// Another account: nothing of the old one stays, and what runs for it does not count.
@@ -246,16 +406,29 @@ impl NotesLists {
         }
     }
 
-    /// The note with this key counts as seen. In New its row stays. Before the first read nobody
-    /// knows whether it was new, and when the read comes it is not any more, so it stays too.
-    pub fn mark_seen(&mut self, key: &str) {
-        let was_new = self.read.as_ref().is_none_or(|read| {
-            let mut notes = read.notes().iter();
-            notes.any(|note| note.summary.key == key && self.is_new(note))
-        });
-        if self.in_new && was_new {
-            self.kept.insert(key.to_owned());
+    /// The note with this key counts as seen. In New its row stays. While the first read runs nobody
+    /// knows whether it was new, so the mark waits for [`NotesLists::take_marks`].
+    pub fn mark_seen(&mut self, key: String) -> Option<Command> {
+        if self.read.is_none() && self.reading.is_some() {
+            self.waiting.push(key);
+            return None;
         }
+        Some(self.mark(key))
+    }
+
+    fn mark(&mut self, key: String) -> Command {
+        let mut notes = self.read.iter().flat_map(|read| read.notes());
+        if self.in_new && notes.any(|note| note.summary.key == key && self.is_new(note)) {
+            self.kept.insert(key.clone());
+        }
+        Command::Seen { key }
+    }
+
+    /// The marks that waited. They count after each answer, also when it failed, and when the window
+    /// closes.
+    pub fn take_marks(&mut self) -> Vec<Command> {
+        let waiting = std::mem::take(&mut self.waiting);
+        waiting.into_iter().map(|key| self.mark(key)).collect()
     }
 
     /// Whether the button "Mark All as Seen" is on: New is loaded and has a new note.

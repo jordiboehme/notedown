@@ -119,7 +119,7 @@ fn markers_that_cannot_be_read_are_a_matter_of_new() {
             new: Err(SEEN_NOT_READ.to_owned()),
             not_read: not_read.map(str::to_owned),
         };
-        NotesRead::new(lists, &places)
+        NotesRead::new(lists, &[], &places)
     };
     let mut lists = NotesLists::default();
     read(&mut lists, without(None));
@@ -163,7 +163,7 @@ fn one_read_at_a_time_and_one_more_after_it() {
 #[test]
 fn a_read_of_another_account_is_dropped() {
     let mut lists = in_new();
-    lists.mark_seen(&key("a"));
+    lists.mark_seen(key("a"));
     let old = ask(lists.read());
     lists.forget();
     assert_eq!(titles(&lists, List::All), "none");
@@ -180,7 +180,7 @@ fn a_read_of_another_account_is_dropped() {
     // But New is still shown, so what is seen now stays in it.
     let [a, _, _] = &abc();
     read(&mut lists, notes_read(&abc(), &[a]));
-    lists.mark_seen(&key("a"));
+    lists.mark_seen(key("a"));
     read(&mut lists, notes_read(&abc(), &[]));
     assert_eq!(titles(&lists, List::New), "a");
 }
@@ -189,7 +189,7 @@ fn a_read_of_another_account_is_dropped() {
 fn a_note_you_just_saw_stays_until_you_leave() {
     let [a, b, c] = &abc();
     let mut lists = in_new();
-    lists.mark_seen(&key("b"));
+    lists.mark_seen(key("b"));
     read(&mut lists, notes_read(&abc(), &[a, c]));
     assert_eq!(titles(&lists, List::New), "a* b c*");
     // The number counts only the new ones.
@@ -220,10 +220,10 @@ fn only_what_stands_in_new_is_kept_there() {
     let mut lists = NotesLists::default();
     read(&mut lists, notes_read(&abc(), &[a]));
     // Seen in All notes, before New opened.
-    lists.mark_seen(&key("a"));
+    lists.mark_seen(key("a"));
     lists.enter(true);
     // Not new.
-    lists.mark_seen(&key("b"));
+    lists.mark_seen(key("b"));
     read(&mut lists, notes_read(&abc(), &[]));
     assert_eq!(titles(&lists, List::New), "");
 }
@@ -232,7 +232,7 @@ fn only_what_stands_in_new_is_kept_there() {
 fn mark_all_as_seen_empties_the_list_at_once() {
     let [a, _, _] = &abc();
     let mut lists = in_new();
-    lists.mark_seen(&key("b"));
+    lists.mark_seen(key("b"));
     let old_read = ask(lists.read());
     let all = ask_all(lists.mark_all());
     assert_eq!(titles(&lists, List::New), "");
@@ -244,7 +244,7 @@ fn mark_all_as_seen_empties_the_list_at_once() {
     assert_eq!(lists.answered(old_read, Ok(every.clone())), (true, None));
     assert_eq!(titles(&lists, List::New), "");
     // A note that is open keeps its place nowhere.
-    lists.mark_seen(&key("a"));
+    lists.mark_seen(key("a"));
     let after = ask(lists.marked_all(all, true));
     assert_eq!(titles(&lists, List::New), "");
     // The read after it knows. "a" got new text in between.
@@ -291,4 +291,11 @@ fn the_button_waits_for_the_list_and_the_menu_does_not() {
     assert!(!lists.can_mark_all());
     assert_eq!(lists.mark_all(), None);
     assert!(in_new().can_mark_all());
+}
+
+#[test]
+fn what_the_lists_know_is_not_read_again() {
+    let mut lists = in_new();
+    assert_eq!(lists.found(&key("a"), "NOTE/Note/a.note"), None);
+    assert!(lists.found(&key("a"), "NOTE/Note/z.note").is_some());
 }

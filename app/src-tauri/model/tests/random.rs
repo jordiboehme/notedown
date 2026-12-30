@@ -5,12 +5,15 @@ mod common;
 
 use std::collections::VecDeque;
 
-use common::window::{Window, folder};
+use common::window::{Window, folder, relist};
 use common::{dir, file, folder_read, listed, places};
 use notedown_app_core::library::{Entry, EntryKind, LibraryError, LibraryState, StateView};
+use notedown_app_core::notes::NotesChanged;
 use notedown_app_model::command::{Command, ListAsk};
 use notedown_app_model::library::News;
 use notedown_app_model::listings::FolderRead;
+use notedown_app_model::place::Change;
+use notedown_app_model::rows::RowId;
 use notedown_app_model::sort::Column;
 
 struct Random(u64);
@@ -146,7 +149,7 @@ impl Core {
         self.loaded = [None, None];
         let ready = StateView::of(LibraryState::Ready);
         self.events.push_back(News::State(ready));
-        self.events.push_back(News::Relist { leave });
+        self.events.push_back(relist(leave));
     }
 }
 
@@ -236,6 +239,58 @@ fn run(seed: u64) {
         let whole = list.below.is_some() || rows == core.files.len();
         let fine = whole && rows >= 100 && list.instead.is_none() && list.error.is_none();
         assert!(fine, "seed {seed}: {list:?} with {rows} rows");
+    }
+}
+
+/// A note gets new names here and on the Supernote, and the pipeline writes some of them later.
+#[test]
+fn the_row_of_a_note_ends_where_the_note_is() {
+    for seed in 1..300 {
+        let mut random = Random(seed * 0x9E37_79B9 + 1);
+        let mut w = Window::ready();
+        let row = RowId::Note("key of b".to_owned());
+        let shown = |w: &Window| {
+            let rows = w.library.rows();
+            rows.path(rows.index_of(&row).unwrap()).unwrap().to_owned()
+        };
+        let mut note = shown(&w);
+        // What the pipeline has still to write.
+        let mut to_write = VecDeque::new();
+        // Nothing happened on the Supernote since the last change here.
+        let mut is_ours = true;
+        for step in 0..30 {
+            match random.below(6) {
+                0 | 1 => {
+                    let from = shown(&w);
+                    // A click in the window needs the path of now.
+                    if from == note {
+                        note = format!("INBOX/{step}.note");
+                        let to = Some(note.clone());
+                        w.act(|l| l.follow(&Change { from, to }));
+                        to_write.push_back(note.clone());
+                        is_ours = true;
+                    }
+                }
+                2 => {
+                    note = format!("INBOX/{step}.note");
+                    to_write.push_back(note.clone());
+                    is_ours = false;
+                }
+                3 => to_write.truncate(1),
+                _ => {
+                    if let Some(path) = to_write.pop_front() {
+                        w.notes[1].path = path;
+                    }
+                }
+            }
+            if to_write.is_empty() && w.notes[1].path != note {
+                to_write.push_back(note.clone());
+            }
+            w.act(|l| l.notes_changed(&NotesChanged::default()));
+            if is_ours || w.notes[1].path == note {
+                assert_eq!(shown(&w), note, "seed {seed}, step {step}");
+            }
+        }
     }
 }
 

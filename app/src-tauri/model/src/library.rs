@@ -81,8 +81,6 @@ const ALL: Dirty = Dirty {
 pub struct Library {
     account: Option<String>,
     binding: Binding,
-    /// The account changed, and the shown folder is still the one of the old account.
-    from_other_account: bool,
     state: Option<StateView>,
     listings: Listings,
     tree: Tree,
@@ -104,8 +102,8 @@ pub struct Library {
 
 impl Library {
     /// A window that opens. Its first commands read the notes; the folders wait for the state.
-    /// `account` says whose library it is. It must be the same text only for the same server and
-    /// login, and nothing shows it. A window that opens behind others is not `visible`.
+    /// `account` says whose library it is: `notedown_app_core::token::token_key` of the config. It is
+    /// the same text only for the same server and login, and nothing shows it. A window that opens behind others is not `visible`.
     pub fn new(memory: Memory, account: Option<&str>, visible: bool) -> (Self, Vec<Command>) {
         let memory = if account.is_some() && memory.account.as_deref() == account {
             memory
@@ -118,7 +116,6 @@ impl Library {
         let mut library = Self {
             account: account.map(str::to_owned),
             binding: Binding(Run::next()),
-            from_other_account: false,
             state: None,
             listings: Listings::default(),
             tree: Tree::with_open(memory.open),
@@ -152,21 +149,33 @@ impl Library {
         (library, commands)
     }
 
-    /// What to save, so that the next window opens as this one was.
+    /// The window closes: what to save, and what is still to do for the notes that were seen. Run
+    /// these commands, although no answer finds the window any more.
+    pub fn close(mut self) -> (Memory, Vec<Command>) {
+        (self.memory(), self.lists.take_marks())
+    }
+
+    /// What to save, so that the next window opens as this one was. A place of another account is
+    /// not in it.
     pub fn memory(&self) -> Memory {
+        let at = if self.place.is_of_other_account() {
+            At::New
+        } else {
+            self.place.at().clone()
+        };
         Memory {
             account: self.account.clone(),
-            at: self.place.at().clone(),
+            at,
             open: self.tree.opened().map(str::to_owned).collect(),
             note: self.place.note().map(|note| note.path.clone()),
             sorts: self.sorts,
         }
     }
 
-    /// Whose library it is now. Say it after [`News::Relist`] with `leave`, because until then
-    /// [`Library::memory`] belongs to nobody.
-    pub fn set_account(&mut self, account: Option<&str>) {
-        self.account = account.map(str::to_owned);
+    /// The path under which the store has the text of the note that is at `path`. It is another one
+    /// after a rename or a move here, until the pipeline wrote it.
+    pub fn stored_path<'a>(&'a self, path: &'a str) -> &'a str {
+        self.lists.stored_path(path)
     }
 
     /// For [`Library::bin_changed`].
@@ -204,11 +213,10 @@ impl Library {
     /// The rows for this frame in words.
     pub fn rows_in_view(&mut self, now_ms: u64, local: &dyn LocalTime) -> RowsInView<'_> {
         let visible = self.rows.visible();
-        let lines = &self.lines;
+        let (lines, lists) = (&self.lines, &self.lists);
+        let text = |path: &str| lines.get(lists.stored_path(path)).cloned();
         RowsInView {
-            rows: self
-                .rows
-                .views(now_ms, local, &|path| lines.get(path).cloned()),
+            rows: self.rows.views(now_ms, local, &text),
             above: visible.above,
             below: visible.below,
         }
@@ -310,8 +318,7 @@ impl Library {
     pub fn tick(&mut self, now_ms: u64) -> Vec<Command> {
         let mut commands = Vec::new();
         if let Some(key) = self.seen.tick(now_ms) {
-            self.lists.mark_seen(&key);
-            commands.push(Command::Seen { key });
+            commands.extend(self.lists.mark_seen(key));
         }
         // Too far away when the clock was set back.
         let waits = now_ms.saturating_add(1)..=now_ms.saturating_add(OPEN_AFTER_MS);
@@ -345,13 +352,23 @@ impl Library {
         revision: u64,
         now_ms: u64,
     ) -> Vec<Command> {
-        if let Some(note) = self.place.note_mut().filter(|note| note.opening == opening) {
-            if note.key.as_deref() != Some(key) {
-                note.key = Some(key.to_owned());
-            }
-            self.seen.text_shown(key, revision, now_ms);
+        let Some(note) = self.place.note_mut().filter(|note| note.opening == opening) else {
+            return Vec::new();
+        };
+        self.seen.text_shown(key, revision, now_ms);
+        if note.key.as_deref() == Some(key) {
+            return Vec::new();
         }
-        Vec::new()
+        note.key = Some(key.to_owned());
+        // The lists had another key at this path or none. Before the first read a path that is not
+        // from the server is one of older lists, and the read knows more.
+        let read = if note.from_folder || self.lists.notes().is_some() {
+            self.lists.found(key, &note.path)
+        } else {
+            None
+        };
+        self.dirty.rows |= self.kind() == ListKind::Notes;
+        self.settle(read)
     }
 
     // The sidebar and the path.
@@ -373,7 +390,6 @@ impl Library {
             At::New | At::All => {}
         }
         self.lists.enter(*self.place.at() == At::New);
-        self.from_other_account = false;
         self.sorted_here = false;
         self.rest = None;
         self.rows.open();
@@ -528,6 +544,10 @@ impl Library {
         self.rest = None;
         if let Some(path) = self.picked_note_to_open() {
             self.start_note(&path, None);
+            let is_from_folder = self.kind() == ListKind::Folder;
+            if let Some(note) = self.place.note_mut() {
+                note.from_folder = is_from_folder;
+            }
         }
     }
 
@@ -565,9 +585,8 @@ impl Library {
         self.focus = Some(Focus::List);
     }
 
-    /// Learns the key of the open note from the lists, and its new path when they have another one
-    /// than before.
-    /// A note that is gone stays open: its view says so.
+    /// Learns the key of the open note from the lists, and then where it is. They know what was done
+    /// here. A note that is gone stays open: its view says so.
     fn find_open_note(&mut self) {
         let (Some(note), Some(read)) = (self.place.note_mut(), self.lists.notes()) else {
             return;
@@ -579,7 +598,7 @@ impl Library {
         });
         if let Some(one) = found {
             note.key = Some(one.key.clone());
-            note.is_listed_at(&one.path);
+            note.path.clone_from(&one.path);
         }
     }
 
@@ -722,7 +741,9 @@ impl Library {
                 commands.extend(self.ask_for_list(&key));
             }
         }
-        commands.extend(self.lines.want(self.rows.cards_in_view()));
+        let cards = self.rows.cards_in_view();
+        let cards = cards.map(|(path, changed)| (self.lists.stored_path(path), changed));
+        commands.extend(self.lines.want(cards));
         commands
     }
 

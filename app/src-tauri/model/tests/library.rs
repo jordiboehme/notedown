@@ -133,7 +133,7 @@ fn l7_a_new_binding_lists_again_in_one_step() {
     w.click("b.note");
     w.log.clear();
     // The same account at a new address: the note stays open.
-    w.act(|l| l.news(News::Relist { leave: false }));
+    w.act(|l| l.news(relist(false)));
     let shown = "shown list:INBOX tree:NOTE/Note";
     assert_eq!(w.log[0], shown);
     let mut asked = w.asked();
@@ -165,7 +165,7 @@ fn l7_another_account_leaves_nothing_of_the_old_one() {
             paths: vec!["INBOX/b.note".to_owned()],
         })
     });
-    w.act(|l| l.news(News::Relist { leave: true }));
+    w.act(|l| l.news(relist(true)));
     assert_eq!(w.note(), None);
     assert_eq!(w.library.place().at(), &folder("INBOX"));
     assert_eq!(w.library.rows().len(), 0);
@@ -538,7 +538,7 @@ fn l33_events_change_the_shown_folder() {
         next: None,
         revision: 1_000,
     };
-    w.act(|l| l.news(News::of(event, &common::places)));
+    w.act(|l| l.news(News::of(event, None, &common::places)));
     assert_eq!(w.names(), ["n.pdf", "z.pdf"]);
     // The picked row is still the same file.
     assert_eq!(w.picked(), Some("z.pdf"));
@@ -934,7 +934,7 @@ fn the_bin_in_the_same_rows() {
     assert_eq!((w.picked(), w.note()), (Some("a"), None));
     // A page of the old account that comes too late.
     for leave in [true, false] {
-        w.act(|l| l.news(News::Relist { leave }));
+        w.act(|l| l.news(relist(leave)));
         assert_eq!(w.library.rows().len(), 0);
         w.act(|l| l.bin_changed(binding, Some(read.clone())));
         assert_eq!(w.library.rows().len(), 0);
@@ -1139,7 +1139,7 @@ fn the_text_of_a_card_is_not_of_another_account() {
     let mut w = Window::ready();
     w.click("Plan.note");
     assert!(w.library.rows_in_view(NOW, &Utc).rows[0].text.is_some());
-    w.act(|l| l.news(News::Relist { leave: true }));
+    w.act(|l| l.news(relist(true)));
     w.holding = true;
     w.click("Plan.note");
     let seen = w.library.rows_in_view(NOW, &Utc);
@@ -1183,7 +1183,7 @@ fn a_failure_of_another_account_is_not_told() {
     let Some(Command::SeenAll(ask)) = w.held.pop() else {
         panic!()
     };
-    w.act(|l| l.news(News::Relist { leave: true }));
+    w.act(|l| l.news(relist(true)));
     w.act(|l| l.seen_all(ask, Err(SEEN_NOT_SAVED.to_owned())));
     assert_eq!(w.library.notice(), None);
 }
@@ -1250,15 +1250,36 @@ fn a_large_account() {
     println!("a click on a head takes {:?}", start.elapsed());
     // The core answers none of them, so no more are asked.
     assert!(lines <= ASKED_AT_ONCE, "{lines}");
+
+    // The folder with all of them is moved.
+    let start = std::time::Instant::now();
+    w.library.follow(&Change {
+        from: "NOTE/Note".to_owned(),
+        to: Some("INBOX/Note".to_owned()),
+    });
+    println!("a move of all notes takes {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    for frame in 0..100 {
+        w.library.scrolled(frame as f32 * 900.0, 480.0);
+        let seen = w.library.rows_in_view(NOW, &Utc);
+        assert!(seen.rows[0].path.starts_with("INBOX/Note/"));
+    }
+    let per_frame = start.elapsed() / 100;
+    println!("a frame after it takes {per_frame:?}");
+    assert!(per_frame.as_millis() < most);
 }
 
 #[test]
 fn an_event_of_another_part_is_handed_on() {
-    let news = News::of(LibraryEvent::Recycle, &common::places);
+    let news = News::of(LibraryEvent::Recycle, None, &common::places);
     assert!(matches!(news, News::Other(LibraryEvent::Recycle)));
     assert!(matches!(
-        News::of(LibraryEvent::Relist { leave: true }, &common::places),
-        News::Relist { leave: true }
+        News::of(
+            LibraryEvent::Relist { leave: true },
+            Some(ACCOUNT),
+            &common::places
+        ),
+        News::Relist { leave: true, account: Some(account) } if account == ACCOUNT
     ));
     let read = FolderRead::new(
         listed("INBOX", vec![file("INBOX/a.pdf")], None, 1),
@@ -1491,25 +1512,6 @@ fn l35_a_first_listing_that_failed_has_try_again() {
     }
 }
 
-/// The window opened with a note, and the lists are not read after its second.
-#[test]
-fn l40_a_note_that_was_seen_before_the_first_read_stays_in_new() {
-    let mut w = Window::new();
-    let (library, mut first) = Library::new(Memory::default(), None, true);
-    w.library = library;
-    let path = "INBOX/b.note".to_owned();
-    w.act(|l| l.open_at(Some(LibraryAt::Note { path })));
-    let opening = w.library.place().note().unwrap().opening;
-    w.act(|l| l.note_text_shown(opening, "key of b", 1, NOW));
-    w.act(|l| l.tick(NOW + 1_000));
-    w.new.retain(|key| key != "key of b");
-    let read = first.pop().unwrap();
-    let next = w.answer(read);
-    w.run(next);
-    assert_eq!(w.names(), ["Plan.note", "b.note"]);
-    assert_eq!(w.picked(), Some("b.note"));
-}
-
 /// The name of a folder of the old account says something about it.
 #[test]
 fn l7_a_folder_that_the_new_account_does_not_have() {
@@ -1518,7 +1520,7 @@ fn l7_a_folder_that_the_new_account_does_not_have() {
         w.folders.remove("INBOX/a");
         w.failure = LibraryError::Rest(RestError::NotFound);
         w.holding = true;
-        w.act(|l| l.news(News::Relist { leave: true }));
+        w.act(|l| l.news(relist(true)));
         assert_eq!(w.library.place().at(), &folder("INBOX/a"));
         if is_told {
             let mut gone = listed("INBOX/a", vec![], None, 900);
@@ -1540,7 +1542,7 @@ fn l7_a_folder_that_the_new_account_does_not_have() {
     // For the same account it says so.
     let mut w = Window::at("INBOX/a");
     w.folders.remove("INBOX/a");
-    w.act(|l| l.news(News::Relist { leave: false }));
+    w.act(|l| l.news(relist(false)));
     assert_eq!(w.library.place().at(), &folder("INBOX/a"));
     assert!(w.library.list().error.is_some());
 }
@@ -1549,7 +1551,7 @@ fn l7_a_folder_that_the_new_account_does_not_have() {
 #[test]
 fn l7_a_folder_that_the_new_account_has_is_like_all_others() {
     let mut w = Window::at("INBOX/a");
-    w.act(|l| l.news(News::Relist { leave: true }));
+    w.act(|l| l.news(relist(true)));
     assert_eq!(w.names(), ["x.note"]);
     let mut gone = listed("INBOX/a", vec![], None, 900);
     gone.folder.complete = false;
@@ -1573,13 +1575,13 @@ fn l7_the_new_account_leaves_only_the_folder_that_is_not_there() {
         "INBOX/a",
         (0..150).map(|i| file(&format!("INBOX/a/{i}"))).collect(),
     );
-    w.act(|l| l.news(News::Relist { leave: true }));
+    w.act(|l| l.news(relist(true)));
     assert_eq!(w.library.place().at(), &folder("INBOX/a"));
     assert_eq!(w.library.rows().len(), 100);
 
     w.failure = LibraryError::Rest(RestError::NotFound);
     w.holding = true;
-    w.act(|l| l.news(News::Relist { leave: true }));
+    w.act(|l| l.news(relist(true)));
     w.show("INBOX/not here");
     w.release();
     assert_eq!(w.library.place().at(), &folder("INBOX/not here"));
@@ -1672,12 +1674,29 @@ fn what_is_remembered_of_another_account_is_dropped() {
     }
     // The account changes while the window is open.
     let mut w = Window::at("INBOX/a");
-    w.act(|l| l.news(News::Relist { leave: false }));
+    w.act(|l| l.news(relist(false)));
     assert_eq!(w.library.memory().account.as_deref(), Some(ACCOUNT));
-    w.act(|l| l.news(News::Relist { leave: true }));
-    assert_eq!(w.library.memory().account, None);
-    w.library.set_account(Some("you"));
-    assert_eq!(w.library.memory().account.as_deref(), Some("you"));
+    w.act(|l| l.toggle("INBOX/a"));
+    assert_eq!(w.library.memory().open, ["INBOX", "INBOX/a"]);
+    // Until the new account answers, nothing of the old one is saved under its name.
+    w.holding = true;
+    let leave = News::Relist {
+        leave: true,
+        account: Some("you".to_owned()),
+    };
+    w.act(|l| l.news(leave));
+    let you = Memory {
+        account: Some("you".to_owned()),
+        open: vec!["INBOX".to_owned()],
+        ..Memory::default()
+    };
+    assert_eq!(w.library.memory(), you);
+    w.release();
+    assert_eq!(w.library.memory().at, folder("INBOX/a"));
+    // All notes says nothing about an account.
+    w.act(|l| l.show(At::All));
+    w.act(|l| l.news(relist(true)));
+    assert_eq!(w.library.memory().at, At::All);
 }
 
 /// The first lines come one after the other while the list scrolls. Each one is for one card.

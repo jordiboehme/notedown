@@ -64,6 +64,11 @@ impl Tree {
         self.open.iter().map(String::as_str)
     }
 
+    /// Another account: only the folders of the device are the same.
+    pub fn leave_account(&mut self) {
+        self.open.retain(|path| is_root(path));
+    }
+
     /// Opens a folder, or closes it with all below it.
     pub fn toggle(&mut self, path: &str) {
         if self.open.contains(path) {

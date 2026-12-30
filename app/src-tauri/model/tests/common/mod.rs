@@ -305,10 +305,15 @@ pub fn folder_read(
 
 /// Both lists: `all`, newest first, and which of them are new.
 pub fn notes_read(all: &[NoteSummary], new: &[&NoteSummary]) -> NotesRead {
+    notes_read_with(all, new, &[])
+}
+
+/// With the paths of the ask.
+pub fn notes_read_with(all: &[NoteSummary], new: &[&NoteSummary], paths: &[String]) -> NotesRead {
     let lists = ReadLists {
         all: all.to_vec(),
         new: Ok(new.iter().map(|note| note.key.clone()).collect()),
         not_read: None,
     };
-    NotesRead::new(lists, &places)
+    NotesRead::new(lists, paths, &places)
 }

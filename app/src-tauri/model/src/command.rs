@@ -89,9 +89,16 @@ impl ListAsk {
 #[must_use = "the lists are not read again until this is answered"]
 pub struct NotesAsk {
     pub(crate) run: Run,
+    pub(crate) paths: Vec<String>,
 }
 
 impl NotesAsk {
+    /// Paths that the lists do not know yet. [`crate::notes_lists::NotesRead::new`] needs them for
+    /// the order.
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
     /// The answer when the call ended without one.
     pub fn failed(&self) -> String {
         NOTES_NOT_READ.to_owned()

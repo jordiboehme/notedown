@@ -39,6 +39,11 @@ impl FirstLines {
         let mut commands = Vec::new();
         for (path, changed) in cards {
             if let Some(lines) = self.notes.get_mut(path) {
+                // Two notes can have the same path until the lists know better. With their two times
+                // each would ask again after the other.
+                if lines.looked == self.looks {
+                    continue;
+                }
                 lines.looked = self.looks;
                 let asked = lines.asked.map(|(_, at)| at);
                 if asked.or(lines.read_at) == Some(changed) {

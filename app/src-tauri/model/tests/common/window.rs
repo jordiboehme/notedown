@@ -10,7 +10,7 @@ use notedown_app_model::listings::FolderRead;
 use notedown_app_model::place::At;
 use notedown_app_model::rows::{Heights, RowId};
 
-use super::{MINUTE, NOW, dir, file, folder_read, listed, note, notes_read, places};
+use super::{MINUTE, NOW, dir, file, folder_read, listed, note, notes_read_with, places};
 
 pub const PAGE: usize = 100;
 
@@ -101,7 +101,7 @@ impl Window {
     /// What the core sends when it binds.
     pub fn bind(&mut self, leave: bool) {
         self.state(LibraryState::Ready);
-        self.act(|l| l.news(News::Relist { leave }));
+        self.act(|l| l.news(relist(leave)));
     }
 
     pub fn state(&mut self, state: LibraryState) {
@@ -161,8 +161,8 @@ impl Window {
                     .iter()
                     .filter(|n| self.new.contains(&n.key))
                     .collect();
-                self.library
-                    .notes_read(ask, Ok(notes_read(&self.notes, &new)))
+                let read = notes_read_with(&self.notes, &new, ask.paths());
+                self.library.notes_read(ask, Ok(read))
             }
             Command::SeenAll(ask) => {
                 self.new.clear();
@@ -284,6 +284,11 @@ impl Window {
             .filter(|line| line.starts_with("shown"))
             .collect()
     }
+}
+
+pub fn relist(leave: bool) -> News {
+    let account = Some(ACCOUNT.to_owned());
+    News::Relist { leave, account }
 }
 
 pub fn said(command: &Command) -> String {

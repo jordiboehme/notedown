@@ -8,6 +8,7 @@ pub mod command;
 pub mod escape;
 pub mod first_lines;
 pub mod format;
+mod here;
 pub mod library;
 pub mod listings;
 pub mod notes_lists;

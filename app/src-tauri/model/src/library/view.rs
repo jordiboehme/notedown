@@ -7,7 +7,7 @@ use super::Library;
 use crate::SettingsPage;
 use crate::notes_lists::List;
 use crate::paths::parts;
-use crate::place::At;
+use crate::place::{At, LIBRARY};
 use crate::rows::RowView;
 use crate::text::{ERROR, grouped, one_line};
 use crate::tree::TreeRow;
@@ -89,6 +89,7 @@ impl Library {
             At::New => "New notes".to_owned(),
             At::All => "All notes".to_owned(),
             At::Bin => "Recycle bin".to_owned(),
+            At::Folder(_) if self.place.is_of_other_account() => LIBRARY.to_owned(),
             At::Folder(path) => parts(path)
                 .pop()
                 .map_or_else(String::new, |part| part.label),

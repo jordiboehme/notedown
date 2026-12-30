@@ -190,6 +190,7 @@ pub fn item(path: &str) -> Item {
         kind: RowKind::File,
         writable: true,
         generation: 1,
+        look: Default::default(),
     }
 }
 
@@ -228,6 +229,7 @@ pub fn said(command: &FileCommand) -> String {
             Doing::EmptyBin => "empty".to_owned(),
         },
         FileCommand::Download(ask) => format!("download {}", ask.item().path),
+        FileCommand::LookUp(ask) => format!("look up {}", ask.path()),
         FileCommand::Upload(ask) => {
             let files = match ask.files() {
                 Files::Paths(paths) => format!("{} paths", paths.len()),

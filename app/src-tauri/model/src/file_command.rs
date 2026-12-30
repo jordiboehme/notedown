@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use notedown_app_core::library::CHANGED;
-use notedown_app_core::library::{Choice, Job, LibraryError, UploadAsk};
+use notedown_app_core::library::{Choice, EntryKind, Job, LibraryError, UploadAsk};
 
 use crate::actions::{FolderAt, Item};
 use crate::command::{Run, no_answer};
@@ -33,6 +33,8 @@ pub enum FileCommand {
     /// `download` with [`Item::which`]. The answer is the number of the job and goes to
     /// `Work::downloaded`.
     Download(DownloadAsk),
+    /// `look_up`. The answer goes to `Work::looked_up`.
+    LookUp(EntryAsk),
     /// `add_files` for paths, then `upload`. When it fails, `Library::cancel_drop`.
     /// The answer goes to `Work::uploaded`.
     Upload(SendAsk),
@@ -117,19 +119,20 @@ impl Doing {
     /// Follows a change that was made before it. False when what it needs is gone.
     pub(crate) fn follow(&mut self, change: &Change) -> bool {
         let (item, folder) = match self {
-            Self::Rename { item, .. } | Self::Delete { item } => (Some(&mut item.path), None),
-            Self::Move { item, to } => (Some(&mut item.path), Some(to)),
+            Self::Rename { item, .. } | Self::Delete { item } => (Some(item), None),
+            Self::Move { item, to } => (Some(item), Some(to)),
             Self::NewFolder { parent, .. } => (None, Some(parent)),
             // The key says where it was, and it goes back there.
             Self::Restore { .. } | Self::EmptyBin => (None, None),
         };
-        for path in item.into_iter().chain(folder) {
-            match change.after(std::mem::take(path)) {
-                Some(now) => *path = now,
-                None => return false,
-            }
-        }
-        true
+        item.is_none_or(|item| item.follow(change))
+            && folder.is_none_or(|folder| change.takes_along(folder))
+    }
+
+    /// What to say when a look did not find its file or folder.
+    pub(crate) fn gone(&self) -> Option<&'static str> {
+        let item = self.item().filter(|item| item.is_gone())?;
+        Some(item.gone())
     }
 }
 
@@ -139,6 +142,7 @@ impl std::fmt::Debug for FileCommand {
         f.write_str(match self {
             Self::Change(ask) => return ask.fmt(f),
             Self::Download(_) => "Download(..)",
+            Self::LookUp(_) => "LookUp(..)",
             Self::Upload(_) => "Upload(..)",
             Self::Answer(..) => "Answer(..)",
             Self::Retry(_) => "Retry(..)",
@@ -192,6 +196,7 @@ silent!(
     Ended,
     LookAsk,
     DownloadAsk,
+    EntryAsk,
     SendAsk,
     Files,
     Sent,
@@ -275,6 +280,31 @@ pub struct DownloadAsk {
 impl DownloadAsk {
     pub fn item(&self) -> &Item {
         &self.item
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.item.generation
+    }
+
+    pub fn failed(&self) -> String {
+        words()
+    }
+}
+
+/// Asks for the id of an item of a list that has none.
+#[derive(PartialEq, Eq)]
+#[must_use = "the item has no id until this is answered"]
+pub struct EntryAsk {
+    pub(crate) item: Item,
+}
+
+impl EntryAsk {
+    pub fn path(&self) -> &str {
+        &self.item.path
+    }
+
+    pub fn kind(&self) -> EntryKind {
+        self.item.entry_kind()
     }
 
     pub fn generation(&self) -> u64 {

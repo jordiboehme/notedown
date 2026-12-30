@@ -1,10 +1,16 @@
 //! What can be done with a row, a folder or a list, for the buttons and the menus.
 
+use std::sync::{Arc, OnceLock};
+
 use notedown_app_core::library::{EntryKind, Which};
 use notedown_app_core::save_markdown;
 
+use crate::place::Change;
 use crate::rows::RowKind;
 use crate::text::silent;
+
+const NO_FILE: &str = "This file is not there anymore.";
+pub(crate) const NO_FOLDER: &str = "This folder is not there anymore.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -49,21 +55,107 @@ pub struct Item {
     pub writable: bool,
     /// The binding of the library that it was shown in. Nothing is done with it in another one.
     pub generation: u64,
+    /// The look for the id that the list did not have, see `Work::look_up`.
+    pub look: IdLook,
+}
+
+/// A look for the id of an [`Item`]. The copies of the item share it, so its answer comes to all of
+/// them. It says nothing about which file it is: two items are the same with and without it.
+#[derive(Clone, Default)]
+pub struct IdLook(Option<Arc<OnceLock<Option<u64>>>>);
+
+impl PartialEq for IdLook {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for IdLook {}
+
+impl IdLook {
+    /// False when it began before.
+    pub(crate) fn begin(&mut self) -> bool {
+        let is_new = self.0.is_none();
+        self.0.get_or_insert_default();
+        is_new
+    }
+
+    /// `None` when there is no such file or folder.
+    pub(crate) fn answer(&self, id: Option<u64>) {
+        if let Some(look) = &self.0 {
+            let _ = look.set(id);
+        }
+    }
+
+    fn found(&self) -> Option<Option<u64>> {
+        self.0.as_ref()?.get().copied()
+    }
+
+    /// What it found stays when the item is at another path or in another binding. An answer that did
+    /// not come yet, or that found nothing, was for the old one.
+    pub(crate) fn go_on(&mut self) {
+        if self.found().flatten().is_none() {
+            self.0 = None;
+        }
+    }
 }
 
 impl Item {
-    /// For `Library::within` of the core. Without an id only the kind can say that it is not another
-    /// one by now.
+    pub(crate) fn entry_kind(&self) -> EntryKind {
+        match self.kind {
+            RowKind::Folder => EntryKind::Folder,
+            RowKind::Note | RowKind::File => EntryKind::File,
+        }
+    }
+
+    /// The look said that there is no such file or folder.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.id.is_none() && self.look.found() == Some(None)
+    }
+
+    /// Whether what a list has in its place now is not it, as far as somebody can say. `now` is the id
+    /// there.
+    pub(crate) fn is_other_than(&self, now: Option<u64>) -> bool {
+        let known = self.id.or(self.look.found().flatten());
+        self.is_gone() || known.zip(now).is_some_and(|(id, now)| id != now)
+    }
+
+    /// Says that it is not there any more, or that something else is.
+    pub(crate) fn gone(&self) -> &'static str {
+        match self.kind {
+            RowKind::Folder => NO_FOLDER,
+            RowKind::Note | RowKind::File => NO_FILE,
+        }
+    }
+
+    /// The library bound again for the same account.
+    pub(crate) fn goes_on_in(&mut self, generation: u64) {
+        self.generation = generation;
+        self.look.go_on();
+    }
+
+    /// Follows a change of its path. False when it is gone.
+    pub(crate) fn follow(&mut self, change: &Change) -> bool {
+        let Some(now) = change.after(self.path.clone()) else {
+            return false;
+        };
+        if now != self.path {
+            self.path = now;
+            self.look.go_on();
+        }
+        true
+    }
+
+    /// For `Library::within` of the core. Without an id, and before a look found one, only the kind
+    /// can say that it is not another one by now.
     pub fn which(&self) -> Which {
-        match self.id {
-            Some(id) => Which::Id(id),
-            None => Which::At {
-                path: self.path.clone(),
-                kind: match self.kind {
-                    RowKind::Folder => EntryKind::Folder,
-                    RowKind::Note | RowKind::File => EntryKind::File,
-                },
-            },
+        if let Some(id) = self.id {
+            return Which::Id(id);
+        }
+        let (path, kind) = (self.path.clone(), self.entry_kind());
+        match self.look.found().flatten() {
+            Some(id) => Which::Found { id, path, kind },
+            None => Which::At { path, kind },
         }
     }
 }
@@ -76,7 +168,7 @@ pub struct FolderAt {
     pub generation: u64,
 }
 
-silent!(FolderAt, Menu);
+silent!(FolderAt, Menu, IdLook);
 
 /// Without its path.
 impl std::fmt::Debug for Item {

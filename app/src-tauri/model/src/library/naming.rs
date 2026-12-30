@@ -8,7 +8,7 @@
 use notedown_app_core::library::Key;
 
 use super::Library;
-use crate::actions::{Action, FolderAt, Item};
+use crate::actions::{Action, FolderAt, IdLook, Item, NO_FOLDER};
 use crate::command::Command;
 use crate::file_command::{CHANGED, GONE};
 use crate::names::{End, NameField};
@@ -17,10 +17,6 @@ use crate::paths::{is_in, name_of, parent_of, takes_files};
 use crate::place::{At, Change};
 use crate::rows::{RowId, RowKind};
 use crate::text::silent;
-
-/// Says of a file that is not there any more, or that is another one now.
-const NO_FILE: &str = "This file is not there anymore.";
-const NO_FOLDER: &str = "This folder is not there anymore.";
 
 /// A name that was typed.
 #[derive(Clone, PartialEq, Eq)]
@@ -105,6 +101,7 @@ impl Library {
             kind: rows.kind(row)?,
             writable: entry.is_none_or(|entry| entry.writable),
             generation: rows.generation().unwrap_or(self.generation),
+            look: IdLook::default(),
         })
     }
 
@@ -123,6 +120,7 @@ impl Library {
             kind: RowKind::Folder,
             writable: listed.is_none_or(|(entry, _)| entry.writable),
             generation: listed.map_or(self.generation, |(_, generation)| generation),
+            look: IdLook::default(),
         }
     }
 
@@ -179,7 +177,12 @@ impl Library {
 
     /// Types a new name for the picked row.
     pub fn begin_rename(&mut self) -> Vec<Command> {
+        self.begin_rename_with(IdLook::default())
+    }
+
+    fn begin_rename_with(&mut self, look: IdLook) -> Vec<Command> {
         if let Some(item) = self.item_for(Action::Rename) {
+            let item = Item { look, ..item };
             let field = NameField::rename(name_of(&item.path));
             self.begin_name(For::Row(item), field);
         }
@@ -191,10 +194,11 @@ impl Library {
         if !self.is_in_time(item) {
             return Vec::new();
         }
-        match self.row_of(item) {
+        let is_it = |row: &usize| !item.is_other_than(self.rows().server_id(*row));
+        match self.row_of(item).filter(is_it) {
             Some(row) => {
                 self.pick_row(row);
-                self.begin_rename()
+                self.begin_rename_with(item.look.clone())
             }
             None => {
                 self.is_not_there(item);
@@ -256,8 +260,7 @@ impl Library {
         if !self.is_in_time(item) {
             return false;
         }
-        let now = self.tree_item(&item.path).id;
-        let is_other = item.id.is_some() && now.is_some() && now != item.id;
+        let is_other = item.is_other_than(self.tree_item(&item.path).id);
         if is_other {
             self.is_not_there(item);
         }
@@ -265,9 +268,7 @@ impl Library {
     }
 
     fn is_not_there(&mut self, item: &Item) {
-        let is_folder = item.kind == RowKind::Folder;
-        let text = if is_folder { NO_FOLDER } else { NO_FILE };
-        self.notice = Some(text.to_owned());
+        self.notice = Some(item.gone().to_owned());
     }
 
     /// The same place again changes nothing: its text stays.
@@ -285,6 +286,14 @@ impl Library {
     pub fn name_field(&mut self) -> Option<(NameAt, &mut NameField)> {
         let naming = self.naming.as_mut()?;
         Some((naming.of.at(), &mut naming.field))
+    }
+
+    /// What gets the name that is typed, for `Work::look_up`. `None` for a new folder.
+    pub(crate) fn named_item(&mut self) -> Option<&mut Item> {
+        match &mut self.naming.as_mut()?.of {
+            For::NewFolder(_) => None,
+            For::Row(item) | For::TreeRow(item) => Some(item),
+        }
     }
 
     pub(super) fn is_naming_folder(&self) -> bool {
@@ -363,12 +372,12 @@ impl Library {
         if let Some(naming) = &mut self.naming {
             match &mut naming.of {
                 For::NewFolder(folder) => folder.generation = generation,
-                For::Row(item) | For::TreeRow(item) => item.generation = generation,
+                For::Row(item) | For::TreeRow(item) => item.goes_on_in(generation),
             }
         }
         for named in &mut self.named {
             match named {
-                Named::Rename { item, .. } => item.generation = generation,
+                Named::Rename { item, .. } => item.goes_on_in(generation),
                 Named::NewFolder { parent, .. } => parent.generation = generation,
             }
         }
@@ -376,24 +385,17 @@ impl Library {
 
     /// Something was renamed, moved or deleted here.
     pub(super) fn names_follow(&mut self, change: &Change) {
-        let follow = |path: &mut String| match change.after(std::mem::take(path)) {
-            Some(now) => {
-                *path = now;
-                true
-            }
-            None => false,
-        };
         let is_there = self
             .naming
             .as_mut()
             .is_none_or(|naming| match &mut naming.of {
-                For::NewFolder(folder) => follow(&mut folder.path),
-                For::Row(item) | For::TreeRow(item) => follow(&mut item.path),
+                For::NewFolder(folder) => change.takes_along(&mut folder.path),
+                For::Row(item) | For::TreeRow(item) => item.follow(change),
             });
         let before = self.named.len();
         self.named.retain_mut(|named| match named {
-            Named::Rename { item, .. } => follow(&mut item.path),
-            Named::NewFolder { parent, .. } => follow(&mut parent.path),
+            Named::Rename { item, .. } => item.follow(change),
+            Named::NewFolder { parent, .. } => change.takes_along(&mut parent.path),
         });
         if self.named.len() < before {
             self.notice = Some(GONE.to_owned());

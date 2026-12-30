@@ -28,8 +28,8 @@ use crate::bin::{Bin, BinPage, Question};
 use crate::command::{Binding, Command, Run};
 use crate::drag::file_target;
 use crate::file_command::{
-    BinAsk, CHANGED, ChangeAsk, Doing, DownloadAsk, Ended, FileCommand, Files, GONE, LookAsk,
-    PressAsk, RevealAsk, SendAsk, Sent,
+    BinAsk, CHANGED, ChangeAsk, Doing, DownloadAsk, Ended, EntryAsk, FileCommand, Files, GONE,
+    LookAsk, PressAsk, RevealAsk, SendAsk, Sent,
 };
 use crate::jobs::{AskChoice, InBin, JobAction, Jobs, Press, Waiting};
 use crate::library::{Library, Named};
@@ -266,9 +266,6 @@ impl Work {
         if library.account() != self.account.as_deref() {
             return told;
         }
-        if let Some(why) = self.notice.take() {
-            library.say(why);
-        }
         for news in std::mem::take(&mut self.news) {
             told.library.extend(match news {
                 News::Follow(change) => library.follow(&change),
@@ -280,6 +277,13 @@ impl Work {
             for named in library.take_named() {
                 told.files.extend(self.name(named));
             }
+            if let Some(item) = library.named_item() {
+                told.files.extend(self.look_up(item));
+            }
+        }
+        // After the names: there can be no other frame soon.
+        if let Some(why) = self.notice.take() {
+            library.say(why);
         }
         let is_shown = library.shows_bin();
         if !is_shown || library.take_bin_again() {
@@ -305,6 +309,10 @@ impl Work {
 
     fn change(&mut self, generation: u64, what: Doing) -> Vec<FileCommand> {
         if !self.is_in_time(generation) || self.changes().any(|one| *one == what) {
+            return Vec::new();
+        }
+        if let Some(gone) = what.gone() {
+            self.say(gone);
             return Vec::new();
         }
         let asked = Asked { generation, what };
@@ -345,6 +353,8 @@ impl Work {
         for one in std::mem::take(&mut self.waiting) {
             if self.changes().any(|before| before.meets(&one.asked.what)) {
                 self.waiting.push(one);
+            } else if let Some(gone) = one.asked.what.gone() {
+                self.give_up(one, JobState::Failed, Some(gone));
             } else {
                 // The core gives it a row of its own.
                 self.jobs.forget(one.row);
@@ -522,12 +532,48 @@ impl Work {
         }
     }
 
+    // The look for an id.
+
+    /// Looks for the id of an item that a list shows without one. Say it when a menu or a dialog
+    /// opens, with the item that is kept there; a field for a name does it by itself. An item with
+    /// an id, or one that is looked for already, needs nothing.
+    ///
+    /// Its actions wait for nothing: until the answer is there they go by the path.
+    #[must_use = "run them"]
+    pub fn look_up(&mut self, item: &mut Item) -> Vec<FileCommand> {
+        if item.id.is_some() || item.generation < self.generation || !item.look.begin() {
+            return Vec::new();
+        }
+        let item = item.clone();
+        vec![FileCommand::LookUp(EntryAsk { item })]
+    }
+
+    /// The answer to [`FileCommand::LookUp`]: the id, or none when there is no such file or folder.
+    /// A look that failed says nothing.
+    #[must_use = "run them"]
+    pub fn looked_up(
+        &mut self,
+        ask: EntryAsk,
+        answer: Result<Option<u64>, String>,
+    ) -> Vec<FileCommand> {
+        if let Ok(id) = answer
+            && ask.item.generation >= self.generation
+        {
+            ask.item.look.answer(id);
+        }
+        Vec::new()
+    }
+
     // Uploads and downloads.
 
     /// Loads a file. It is loaded once at a time, also after a double click.
     #[must_use = "run them"]
     pub fn download(&mut self, item: &Item) -> Vec<FileCommand> {
         if !self.is_in_time(item.generation) {
+            return Vec::new();
+        }
+        if item.is_gone() {
+            self.say(item.gone());
             return Vec::new();
         }
         let jobs = &self.jobs;

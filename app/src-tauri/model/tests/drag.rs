@@ -17,6 +17,7 @@ fn item(path: &str, kind: RowKind) -> Item {
         kind,
         writable: true,
         generation: 1,
+        look: Default::default(),
     }
 }
 

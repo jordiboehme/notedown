@@ -48,6 +48,17 @@ pub struct Change {
 }
 
 impl Change {
+    /// Puts the path where it is after it. False when it is gone.
+    pub(crate) fn takes_along(&self, path: &mut String) -> bool {
+        match self.after(std::mem::take(path)) {
+            Some(now) => {
+                *path = now;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Where something is after it that was at `path`. `None` when it is gone.
     pub(crate) fn after(&self, path: String) -> Option<String> {
         if !is_in(&path, &self.from) {

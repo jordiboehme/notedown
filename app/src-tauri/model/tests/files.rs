@@ -67,6 +67,7 @@ fn l43_a_folder_of_the_device_only_takes_files() {
             kind: RowKind::Folder,
             writable: true,
             generation: 1,
+            look: Default::default(),
         })
     });
 }

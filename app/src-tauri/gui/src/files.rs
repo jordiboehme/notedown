@@ -18,13 +18,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use egui::{Context, ViewportId};
 use notedown_app_core::app::AppCore;
 use notedown_app_core::library::{
-    Binding, Choice, Job, LibraryError, RecyclePage, UploadAsk, Which,
+    Binding, Choice, EntryKind, Job, LibraryError, RecyclePage, UploadAsk, Which,
 };
 use notedown_app_core::name_order::places;
 use notedown_app_model::bin::BinPage;
 use notedown_app_model::file_command::{
-    BinAsk, ChangeAsk, Doing, DownloadAsk, Ended, FileCommand, Files, LookAsk, PressAsk, RevealAsk,
-    SendAsk, Sent,
+    BinAsk, ChangeAsk, Doing, DownloadAsk, Ended, EntryAsk, FileCommand, Files, LookAsk, PressAsk,
+    RevealAsk, SendAsk, Sent,
 };
 use notedown_app_model::work::{Heard, Work};
 
@@ -48,6 +48,8 @@ pub trait FileCore: Send + Sync + 'static {
     fn restore(&self, of: u64, key: &str, to: Option<&str>) -> Job;
     fn empty_bin(&self, of: u64) -> Job;
     fn recycle(&self, of: u64, cursor: Option<&str>) -> Result<RecyclePage, LibraryError>;
+    /// The id of what is at `path`, or none when nothing of this kind is there.
+    fn look_up(&self, of: u64, path: &str, kind: EntryKind) -> Result<Option<u64>, String>;
     /// Gives the number of the job.
     fn download(&self, of: u64, which: &Which) -> Result<u64, String>;
     /// Gives the number of the drop.
@@ -103,6 +105,10 @@ impl FileCore for AppCore {
 
     fn recycle(&self, of: u64, cursor: Option<&str>) -> Result<RecyclePage, LibraryError> {
         self.library.within(of).recycle(cursor)
+    }
+
+    fn look_up(&self, of: u64, path: &str, kind: EntryKind) -> Result<Option<u64>, String> {
+        self.library.within(of).look_up(path, kind)
     }
 
     fn download(&self, of: u64, which: &Which) -> Result<u64, String> {
@@ -162,6 +168,7 @@ enum Finding {
     Heard(Heard),
     Changed(ChangeAsk, Result<Ended, String>),
     Looked(LookAsk, Option<String>),
+    LookedUp(EntryAsk, Result<Option<u64>, String>),
     Downloaded(DownloadAsk, Result<u64, String>),
     Uploaded(SendAsk, Result<Sent, String>),
     Pressed(PressAsk, Result<(), String>),
@@ -183,6 +190,7 @@ impl FileAnswer {
             Finding::Heard(heard) => work.heard(heard, now_ms),
             Finding::Changed(ask, answer) => work.changed(ask, answer, now_ms),
             Finding::Looked(ask, key) => work.looked(ask, key, now_ms),
+            Finding::LookedUp(ask, answer) => work.looked_up(ask, answer),
             Finding::Downloaded(ask, answer) => work.downloaded(ask, answer),
             Finding::Uploaded(ask, answer) => work.uploaded(ask, answer),
             Finding::Pressed(ask, answer) => work.pressed(ask, answer),
@@ -199,8 +207,9 @@ pub struct FileWorker {
 }
 
 impl FileWorker {
-    /// Each answer and each event wakes `viewport` of `ctx`: the one that is there as long as the app.
-    /// The first thing that comes is the binding of the library with its account. The error is a thread that the system did not give.
+    /// Each answer and each event wakes `viewport` of `ctx`: the one that is there as long as the
+    /// app. The first thing that comes is the binding of the library with its account. The error is
+    /// a thread that the system did not give.
     pub fn start(
         core: Arc<dyn FileCore>,
         events: &Events,
@@ -296,6 +305,11 @@ impl Desk {
                 // The window goes on while the bin is read.
                 desk.say(ended);
                 Finding::Looked(look, attempt(find).flatten())
+            }),
+            FileCommand::LookUp(ask) => self.alone(ask, |desk, ask| {
+                let look = || desk.core.look_up(ask.generation(), ask.path(), ask.kind());
+                let answer = attempt(look).unwrap_or_else(|| Err(ask.failed()));
+                Finding::LookedUp(ask, answer)
             }),
             FileCommand::Download(ask) => self.alone(ask, |desk, ask| {
                 let answer = attempt(|| desk.core.download(ask.generation(), &ask.item().which()));

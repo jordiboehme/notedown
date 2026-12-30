@@ -16,8 +16,8 @@ use egui::{Context, ViewportId};
 use facts::office::{Office, change, deleted, done, failed, into, item, upload};
 use facts::window::{ACCOUNT, binding};
 use notedown_app_core::library::{
-    Binding, Choice, Job, JobState, LibraryError, LibraryEvent, LibraryState, RecycleItem,
-    RecyclePage, StateView, UploadAsk, Which,
+    Binding, Choice, EntryKind, Job, JobState, LibraryError, LibraryEvent, LibraryState,
+    RecycleItem, RecyclePage, StateView, UploadAsk, Which,
 };
 use notedown_app_model::actions::Item;
 use notedown_app_model::file_command::{CHANGED, FileCommand};
@@ -79,6 +79,7 @@ impl Held {
 /// What a change is for, in short.
 fn said(which: &Which) -> String {
     match which {
+        Which::Found { id, path, kind } => format!("{id} as {kind:?} {path}"),
         Which::Id(id) => id.to_string(),
         Which::At { path, kind } => format!("{kind:?} {path}"),
     }
@@ -133,6 +134,11 @@ impl FileCore for Held {
             items: pages.remove(0),
             next: None,
         })
+    }
+
+    fn look_up(&self, of: u64, path: &str, kind: EntryKind) -> Result<Option<u64>, String> {
+        self.call(format!("{of}: look up {kind:?} {path}"));
+        Ok(Some(5))
     }
 
     fn download(&self, of: u64, which: &Which) -> Result<u64, String> {
@@ -318,6 +324,36 @@ fn the_binding_comes_first() {
     let _ = library.show(At::Bin);
     let told = rig.work.tell(Some(&mut library));
     assert_eq!(told.files.len(), 1);
+}
+
+/// A menu of a list without ids. Its action waits for nothing, and takes the answer that is there.
+#[test]
+fn a_look_for_an_id_answers_its_item() {
+    let mut rig = Rig::ready();
+    let mut item = Item {
+        id: None,
+        ..item("INBOX/b.note")
+    };
+    rig.act(|w| w.look_up(&mut item));
+    let look = rig.expect("1: look up File INBOX/b.note");
+    assert_ne!(look.thread, std::thread::current().id());
+    rig.act(|w| w.download(&item));
+    rig.expect("1: download File INBOX/b.note").go();
+    rig.step();
+    look.go();
+    rig.step();
+    rig.act(|w| w.rename(&item, "n.note"));
+    rig.expect("1: rename 5 as File INBOX/b.note to n.note")
+        .go();
+    // One that ends without an answer says nothing.
+    let mut rig = Rig::ready();
+    item.look = Default::default();
+    rig.act(|w| w.look_up(&mut item));
+    drop(rig.expect("1: look up File INBOX/b.note"));
+    rig.step();
+    assert_eq!(rig.work.notice(), None);
+    rig.act(|w| w.delete(&item));
+    rig.expect("1: delete File INBOX/b.note").go();
 }
 
 #[test]

@@ -348,9 +348,10 @@ fn what_cannot_be_done_is_off_and_the_keys_leave_it_out() {
     });
     app.right_click("Locked.pdf");
     assert_eq!(app.menu(), ["(Rename)", "Download", "(Delete)"]);
-    assert_eq!(app.focused(), "Download");
-    app.key(Key::ArrowDown);
-    assert_eq!(app.focused(), "Download");
+    for _ in 0..2 {
+        app.key(Key::ArrowDown);
+        assert_eq!(app.focused(), "Download");
+    }
     // A click on one that is off does nothing.
     let off = app
         .window
@@ -1131,6 +1132,7 @@ fn the_bin_is_a_place_with_restore_and_empty() {
     // It has the same in its menu, and for the keys.
     app.right_click("Offsite.note");
     assert_eq!(app.menu(), ["Restore"]);
+    app.key(Key::ArrowDown);
     app.key(Key::Enter);
     assert!(app.files()[0].ends_with("/NOTE/Note/Work/Offsite.note"));
 }
@@ -1333,6 +1335,12 @@ fn picture_of_a_menu() {
     picture_of(&mut results, "library-menu", |theme| {
         let mut app = App::new(theme, WIDE, at_home());
         app.right_click("Garden plan.note");
+        app
+    });
+    picture_of(&mut results, "library-menu-keys", |theme| {
+        let mut app = App::new(theme, WIDE, at_home());
+        app.click("Seeds.pdf");
+        app.keys(Modifiers::CTRL, Key::Enter);
         app
     });
 }

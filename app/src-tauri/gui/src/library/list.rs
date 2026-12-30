@@ -13,7 +13,8 @@ use notedown_app_model::sort::ListKind;
 use super::drop::View;
 use super::{Frame, alone, cards, put, results, table};
 use crate::icons::{self, Icon};
-use crate::{bidi, metrics, theme, widgets};
+use crate::widgets::{self, OpenedBy};
+use crate::{bidi, metrics, theme};
 
 #[derive(Debug)]
 pub(super) struct ListUi {
@@ -164,7 +165,7 @@ impl Frame<'_> {
         if widgets::right_clicked(&response) {
             response.request_focus();
             let at = response.interact_pointer_pos();
-            self.open_list_menu(at.unwrap_or(place.min));
+            self.open_list_menu(at.unwrap_or(place.min), OpenedBy::Pointer);
         }
         let is_searching = self.is_searching();
         let is_folder = self.library.kind() == ListKind::Folder;
@@ -264,7 +265,7 @@ impl Frame<'_> {
             }
             Did::RightClick(at) => {
                 self.act(|library| library.right_click(row));
-                self.open_row_menu(at);
+                self.open_row_menu(at, OpenedBy::Pointer);
             }
             Did::Restore => {
                 if let RowId::Bin(key) = row {

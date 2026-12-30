@@ -10,7 +10,7 @@ use notedown_app_model::place::At;
 use notedown_app_model::rows::{RowId, RowKind};
 
 use super::{Action, Frame, Part};
-use crate::widgets::{self, MenuStep};
+use crate::widgets::{ContextMenu, MenuEntry, MenuStep, OpenedBy};
 
 /// What a menu is about.
 #[derive(Clone, PartialEq, Eq)]
@@ -30,7 +30,8 @@ struct Open {
     at: Pos2,
     items: Vec<MenuItem>,
     item: Option<Item>,
-    is_new: bool,
+    /// In the frame that opens it.
+    opened: Option<OpenedBy>,
 }
 
 #[derive(Default)]
@@ -54,6 +55,17 @@ impl MenuUi {
     }
 }
 
+/// The keys that do the same as an entry, where the menu was opened. They are for the picked row of the
+/// list or the marked folder of the tree. [`Frame::file_keys`] and the tree know them.
+fn keys_for(action: Do, of: &Of) -> Option<&'static str> {
+    match (action, of) {
+        (Do::Open, Of::Row | Of::Tree) => Some("Return"),
+        (Do::Rename, Of::Row | Of::Tree) => Some("F2"),
+        (Do::Delete, Of::Row) => Some("Cmd+Backspace"),
+        _ => None,
+    }
+}
+
 /// Whether a key asks for the menu: Ctrl and Return as on a Mac, or Shift and F10.
 pub(super) fn menu_key(ctx: &Context) -> bool {
     ctx.input_mut(|input| {
@@ -67,7 +79,8 @@ impl Frame<'_> {
         self.root.with("menu")
     }
 
-    fn open_menu(&mut self, of: Of, at: Pos2, items: Vec<MenuItem>, mut item: Option<Item>) {
+    fn open_menu(&mut self, of: Of, at: Pos2, by: OpenedBy, menu: Menu) {
+        let Menu { items, mut item } = menu;
         if items.is_empty() || self.window.drop.drag.is_on() {
             return;
         }
@@ -79,7 +92,7 @@ impl Frame<'_> {
             at,
             items,
             item,
-            is_new: true,
+            opened: Some(by),
         });
         self.acted = true;
     }
@@ -93,27 +106,27 @@ impl Frame<'_> {
     }
 
     /// The menu of the picked row, or of the list without one.
-    pub(super) fn open_row_menu(&mut self, at: Pos2) {
+    pub(super) fn open_row_menu(&mut self, at: Pos2, by: OpenedBy) {
         let rows = self.library.rows();
         let id = rows.picked().and_then(|row| rows.id(row));
-        let Some(Menu { items, item }) = self.library.row_menu() else {
-            return self.open_list_menu(at);
+        let Some(menu) = self.library.row_menu() else {
+            return self.open_list_menu(at, by);
         };
         let of = match id {
             Some(RowId::Bin(key)) => Of::Bin(key),
             _ => Of::Row,
         };
-        self.open_menu(of, at, items, item);
+        self.open_menu(of, at, by, menu);
     }
 
-    pub(super) fn open_list_menu(&mut self, at: Pos2) {
+    pub(super) fn open_list_menu(&mut self, at: Pos2, by: OpenedBy) {
         let items = self.library.list_menu();
-        self.open_menu(Of::List, at, items, None);
+        self.open_menu(Of::List, at, by, Menu { items, item: None });
     }
 
-    pub(super) fn open_tree_menu(&mut self, path: &str, at: Pos2) {
-        let Menu { items, item } = self.library.tree_menu(path);
-        self.open_menu(Of::Tree, at, items, item);
+    pub(super) fn open_tree_menu(&mut self, path: &str, at: Pos2, by: OpenedBy) {
+        let menu = self.library.tree_menu(path);
+        self.open_menu(Of::Tree, at, by, menu);
     }
 
     /// Draws the open menu. Call it after all that it lies on.
@@ -122,18 +135,28 @@ impl Frame<'_> {
         let Some(open) = &mut self.window.menu.0 else {
             return;
         };
-        let is_new = std::mem::take(&mut open.is_new);
-        let texts: Vec<_> = open.items.iter().map(|item| item.text).collect();
-        let items = open.items.iter().enumerate();
-        let off: Vec<_> = items.filter(|(_, item)| !item.enabled).collect();
-        let off: Vec<_> = off.into_iter().map(|(at, _)| at).collect();
+        let opened = open.opened.take();
+        let entries = open.items.iter().map(|item| MenuEntry {
+            text: item.text,
+            keys: keys_for(item.action, &open.of).filter(|_| item.enabled),
+            is_on: item.enabled,
+            is_apart: item.action == Do::Delete,
+        });
+        let entries: Vec<_> = entries.collect();
         let name = match open.of {
             Of::Row | Of::Bin(_) => "Row",
             Of::List => "List",
             Of::Tree => "Folder",
         };
-        let (ctx, layer) = (ui.ctx(), ui.layer_id());
-        let step = widgets::context_menu(ctx, layer, id, open.at, name, &texts, &off, is_new);
+        let ctx = ui.ctx();
+        let menu = ContextMenu {
+            id,
+            layer: ui.layer_id(),
+            at: open.at,
+            name,
+            entries: &entries,
+        };
+        let step = menu.show(ctx, opened);
         if step == MenuStep::Stays {
             return;
         }
@@ -248,7 +271,7 @@ impl Frame<'_> {
             self.acted = true;
         }
         if menu_key(ctx) {
-            self.open_row_menu(at);
+            self.open_row_menu(at, OpenedBy::Keys);
         }
     }
 }

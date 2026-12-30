@@ -16,7 +16,7 @@ use super::file_menu::menu_key;
 use super::{Frame, put};
 use crate::bidi::{self, Start};
 use crate::icons::{self, Icon};
-use crate::widgets::{self, group_name, nav_row};
+use crate::widgets::{self, OpenedBy, group_name, nav_row};
 use crate::{metrics, theme};
 
 #[derive(Debug, Default)]
@@ -275,7 +275,7 @@ impl Frame<'_> {
         }
         if let Some(Did::Menu(path)) = dids.first() {
             let at = ui.input(|input| input.pointer.interact_pos());
-            self.open_tree_menu(path, at.unwrap_or(place.min));
+            self.open_tree_menu(path, at.unwrap_or(place.min), OpenedBy::Pointer);
         }
         self.do_all(&mut dids);
     }
@@ -391,7 +391,7 @@ impl Frame<'_> {
         let at = pos2(view.place.left() + words_x(row), y.min(view.place.bottom()));
         let path = row.path.clone();
         self.window.tree.at = Some(path.clone());
-        self.open_tree_menu(&path, at);
+        self.open_tree_menu(&path, at, OpenedBy::Keys);
     }
 }
 

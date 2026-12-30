@@ -9,6 +9,8 @@ mod drops;
 mod facts;
 #[path = "library/files.rs"]
 mod files;
+#[path = "library/menus.rs"]
+mod menus;
 #[path = "library/names.rs"]
 mod names;
 #[path = "library/questions.rs"]

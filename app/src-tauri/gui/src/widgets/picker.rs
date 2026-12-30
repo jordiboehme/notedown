@@ -285,6 +285,7 @@ fn rows(
     let ids: Vec<Id> = (0..entries.len()).map(|i| id.with(i)).collect();
     let mut chosen = None;
     let mut focused = None;
+    theme::fade_nothing(ui);
     ScrollArea::vertical()
         .max_height(metrics::MENU_MAX_H)
         .show(ui, |ui| {

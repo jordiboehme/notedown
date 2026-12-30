@@ -161,6 +161,12 @@ pub fn palette_for(theme: Theme) -> &'static Palette {
     Palette::of(theme)
 }
 
+/// Nothing gets weaker at the edge of what scrolls in `ui`. The fade of egui lies over the row there,
+/// also over the one that is picked or has the focus.
+pub(crate) fn fade_nothing(ui: &mut Ui) {
+    ui.spacing_mut().scroll.fade.strength = 0.0;
+}
+
 /// Says that `ui` stands on another ground than `background`, a sidebar for example. The controls
 /// in it then take the edge that can be seen there.
 pub fn set_ground(ui: &mut Ui, ground: Color32) {

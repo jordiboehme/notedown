@@ -970,6 +970,27 @@ fn the_focus_stays_in_view_when_the_whole_window_scrolls() {
     assert!(row.top() >= 0.0 && row.bottom() <= foot, "{row:?}");
 }
 
+/// The row of the focus stands at the edge of what scrolls. Nothing fades over it there.
+#[test]
+fn nothing_lies_over_the_row_in_focus() {
+    let mut facts = Facts::new(facts::unreachable);
+    facts.notes = many_notes(12);
+    let mut small = Small::open_on(facts, 280.0);
+    for _ in 0..12 {
+        small.press(Key::Tab);
+        let name = small.focused();
+        let row = small.rect(&name);
+        for shape in &small.window.output().shapes {
+            if let egui::Shape::Mesh(mesh) = &shape.shape {
+                let place = mesh.calc_bounds();
+                // The icons are meshes too.
+                let is_wide = place.width() > metrics::PANEL_W * 0.5;
+                assert!(!(is_wide && place.intersects(row)), "a fade over {name}");
+            }
+        }
+    }
+}
+
 /// After the first key or click the window stays where the person has it.
 #[test]
 fn a_new_height_does_not_scroll_back() {

@@ -1114,3 +1114,29 @@ fn the_list_of_an_icon_stays_open_when_its_text_changes() {
     window.run();
     window.get_by_label("For 1 Hour");
 }
+
+/// The entry of the keys stands at the edge of a long list. Nothing fades over it there.
+#[test]
+fn nothing_lies_over_the_marked_entry_of_a_long_list() {
+    let names: Vec<_> = (0..40).map(|i| format!("Entry {i}")).collect();
+    let mut chosen = 0;
+    let mut window = light(move |ui| {
+        let entries: Vec<_> = names.iter().map(String::as_str).collect();
+        drop_down(ui, "Long", &mut chosen, &entries);
+    });
+    focus(&mut window, "Long");
+    press(&mut window, Key::ArrowDown);
+    for _ in 0..20 {
+        press(&mut window, Key::ArrowDown);
+    }
+    let entry = window.get_by_label("Entry 20").rect();
+    assert_eq!(focused(&window).as_deref(), Some("Entry 20"));
+    for shape in &window.output().shapes {
+        if let egui::Shape::Mesh(mesh) = &shape.shape {
+            let place = mesh.calc_bounds();
+            // The icons are meshes too.
+            let is_wide = place.width() > entry.width() * 0.5;
+            assert!(!(is_wide && place.intersects(entry)), "{place} {entry}");
+        }
+    }
+}

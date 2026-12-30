@@ -119,6 +119,7 @@ impl Panel {
             StrokeKind::Inside,
         );
         ui.spacing_mut().item_spacing = vec2(metrics::SPACE_8, 0.0);
+        theme::fade_nothing(ui);
         let focus = self.start(ui, view);
         widgets::live_text_unseen(ui, "state of Notedown", &view.live);
 

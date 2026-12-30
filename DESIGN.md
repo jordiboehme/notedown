@@ -263,8 +263,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   note. Save as PDF... stands only in More. When the name and its folder have no room beside them, Save
   Markdown... goes there too, above it. When the title would get less than 120 points, the zoom goes there,
   and Info last.
-  While the note opens the zoom has its room already, so no button moves when the pages come. An entry of
-  More that is off says why.
+  While the note opens the zoom has its room already, and it keeps it after an error, so no button moves when
+  the pages come or at Try Again. An entry of More that is off says why.
 - A page is as wide as its side, with its number below it. Until its picture is there its place has the
   right shape and says so. A page that failed says why in its place, with Try Again. When no picture is on
   its way, because the note is not up to date, its place stays empty.

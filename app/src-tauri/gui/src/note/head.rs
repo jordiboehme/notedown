@@ -106,9 +106,9 @@ impl Frame<'_> {
     /// the path needs `folder`.
     pub(crate) fn note_head(&self, ui: &Ui, width: f32, title: f32, folder: Option<f32>) -> Head {
         // While the note opens the zoom has its room already, so that no button changes its place when
-        // the pages come.
+        // the pages come. After an error it keeps it: the user can try again.
         let note = self.library.note();
-        let has_zoom = note.is_none_or(|note| note.is_opening() || note.count() > 0);
+        let has_zoom = note.is_none_or(|note| note.text().is_none() || note.count() > 0);
         let head = |zoom, save, info| Head {
             zoom: zoom && has_zoom,
             save,

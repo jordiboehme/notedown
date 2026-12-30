@@ -302,6 +302,31 @@ fn the_buttons_keep_their_place_while_the_note_opens() {
     }
 }
 
+/// Try Again must not move what is beside it.
+#[test]
+fn the_buttons_keep_their_place_when_a_note_fails() {
+    for wide in [WIDE.x, 1_300.0, 1_400.0, metrics::LIBRARY_MIN.x] {
+        let mut model = garden_with(Err(CUT));
+        model.holding_note = true;
+        model.click("Garden plan.note");
+        let mut app = App::noted(vec2(wide, WIDE.y), model);
+        let places = |app: &App| {
+            ["Save Markdown...", "More", "Info", "Close"].map(|name| {
+                let button = app.window.query_by_role_and_label(Role::Button, name);
+                button.map(|button| button.rect())
+            })
+        };
+        let before = places(&app);
+        app.change(|state| state.model.reads(Err(CUT)));
+        app.window.run_steps(4);
+        assert!(app.has(CUT));
+        assert_eq!(places(&app), before, "{wide}");
+        app.press("Try Again");
+        assert!(app.has("Opening the note..."));
+        assert_eq!(places(&app), before, "{wide}");
+    }
+}
+
 /// Where all has its room only the PDF is in the menu, and there is nothing to make it of.
 #[test]
 fn a_note_without_pages_has_no_zoom_and_no_pdf() {

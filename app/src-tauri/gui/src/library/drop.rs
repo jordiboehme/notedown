@@ -67,6 +67,8 @@ pub(super) struct DropUi {
     /// The folder below files in the last frame, `None` when they were not there. The inner `None` is a
     /// place that is no folder.
     below: Option<Option<FolderAt>>,
+    /// The binding of the library that the last frame showed.
+    drawn: Option<u64>,
 }
 
 impl DropUi {
@@ -179,6 +181,7 @@ impl Frame<'_> {
         };
         let place = over.map(|(_, place)| place);
         self.files(ui, folder.as_ref(), is_closed, place);
+        self.window.drop.drawn = Some(self.library.generation());
         let counts = self.dragged_row(ui, folder.as_ref(), is_closed, place);
         if self.pointed.are_files || self.window.drop.drag.is_on() {
             self.scroll_at_edges(ui);
@@ -191,8 +194,11 @@ impl Frame<'_> {
         if !self.pointed.dropped.is_empty() {
             let dropped = std::mem::take(&mut self.pointed.dropped);
             // They go to what was marked. The pointer can be somewhere else by the time of this frame.
+            // Without a mark they go to what is below them, when the user saw that folder.
             let below = self.window.drop.below.take();
-            let folder = below.as_ref().map_or(folder, Option::as_ref);
+            let was_drawn = self.window.drop.drawn == Some(self.library.generation());
+            let seen = folder.filter(|_| was_drawn);
+            let folder = below.as_ref().map_or(seen, Option::as_ref);
             // Then the menu of a row goes too.
             Popup::close_all(ui.ctx());
             self.commands

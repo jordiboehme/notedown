@@ -5,6 +5,7 @@ use std::time::Duration;
 use notedown_app_model::library::Library;
 
 use crate::facts::office::{clash, upload};
+use crate::facts::window::ACCOUNT;
 
 use super::files::*;
 use super::*;
@@ -38,6 +39,16 @@ impl App {
             _ => None,
         });
         marks.collect()
+    }
+
+    /// The core binds the library again, for this account or for another one.
+    fn binds(&mut self, is_other: bool) {
+        let state = &mut *self.state.borrow_mut();
+        let generation = state.model.generation.max(state.office.generation) + 1;
+        (state.model.generation, state.office.generation) = (generation, generation);
+        let account = if is_other { "somebody else" } else { ACCOUNT };
+        state.model.hears(generation, is_other, account);
+        state.office.binds(generation, is_other, account);
     }
 
     fn right_press(&mut self, at: Pos2) {
@@ -463,5 +474,43 @@ fn files_that_come_with_another_account_go_nowhere() {
     assert!(
         !asked.iter().any(|line| line.starts_with("upload")),
         "{asked:?}"
+    );
+}
+
+/// The same without a frame before it in which the files were over the window. Nothing was marked.
+#[test]
+fn a_drop_without_a_frame_before_it_needs_the_library_that_was_drawn() {
+    for is_other in [true, false] {
+        let mut app = App::light(garden());
+        let at = app.folder("Inbox").rect().center();
+        app.binds(is_other);
+        app.files();
+        app.slips_to(at);
+        app.drop(&["/tmp/a"]);
+        let asked = app.files();
+        assert!(
+            !asked.iter().any(|line| line.starts_with("upload")),
+            "{asked:?}"
+        );
+        assert_eq!(app.notice().as_deref(), Some(NO_FOLDER));
+        // The library was drawn now.
+        app.drop(&["/tmp/a"]);
+        assert_eq!(app.files(), ["upload 1 paths to INBOX"]);
+    }
+}
+
+/// The folder was marked, and the same one can be another one now.
+#[test]
+fn a_drop_on_a_mark_of_the_library_before_says_so() {
+    let mut app = App::light(garden());
+    let at = app.folder("Inbox").rect().center();
+    app.hover(at);
+    app.binds(false);
+    app.files();
+    app.drop(&["/tmp/a"]);
+    assert!(app.files().iter().all(|line| !line.starts_with("upload")));
+    assert_eq!(
+        app.notice().as_deref(),
+        Some("The library changed. Try again.")
     );
 }

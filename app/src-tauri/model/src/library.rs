@@ -342,7 +342,8 @@ impl Library {
         self.account.as_deref()
     }
 
-    pub(crate) fn generation(&self) -> u64 {
+    /// The number of the binding that it shows. A higher one is a newer binding.
+    pub fn generation(&self) -> u64 {
         self.generation
     }
 

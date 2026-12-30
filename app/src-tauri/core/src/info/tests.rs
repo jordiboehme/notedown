@@ -160,7 +160,12 @@ fn the_server_says_the_size_and_the_store_the_rest() {
         file_id: Some(ID.to_owned()),
     };
     assert_eq!(s.read(true, Some(PLAN)), wanted);
-    // What the list has already is not asked for. The server would answer with an error.
+    // What the list has already is not asked for.
+    let looks = || {
+        let all = s.server.received().into_iter();
+        all.filter(|one| LOOK.ends_with(&one.target)).count()
+    };
+    assert_eq!(looks(), 1);
     let wanted = Info {
         size: None,
         changed_ms: None,
@@ -168,6 +173,7 @@ fn the_server_says_the_size_and_the_store_the_rest() {
     };
     assert_eq!(s.read(false, Some(PLAN)), wanted);
     assert_eq!(s.read(false, None), Info::default());
+    assert_eq!(looks(), 0);
 }
 
 #[test]

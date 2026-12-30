@@ -258,6 +258,11 @@ fn a_menu_does_what_it_says_with_what_it_was_opened_for() {
     app.change(|state| state.model.click("Seeds.pdf"));
     app.choose_entry("Delete");
     assert_eq!(app.files(), ["delete NOTE/Note/Home/Garden plan.note"]);
+    app.right_click("Reading list.note");
+    app.change(|state| state.model.click("Seeds.pdf"));
+    app.choose_entry("Open");
+    let note = "NOTE/Note/Home/Reading list.note";
+    assert_eq!(app.note().as_deref(), Some(note));
     app.right_click("Old");
     app.choose_entry("Open");
     assert_eq!(app.at(), At::Folder("NOTE/Note/Home/Old".to_owned()));
@@ -599,6 +604,9 @@ fn cmd_backspace_deletes_the_picked_row_only_from_the_list() {
         app.window.event(press(true));
         app.window.run();
     }
+    app.click("Knots.epub");
+    app.window.event(press(true));
+    app.window.run();
     assert_eq!(app.files(), [format!("delete {DOCUMENTS}/City map.pdf")]);
 }
 
@@ -629,6 +637,20 @@ fn a_dragged_note_does_not_open_and_a_click_does() {
     app.drag(from, from + vec2(40.0, 2.0));
     app.pointer(from, None);
     app.pointer(from, Some(false));
+    app.window.run_steps(4);
+    assert_eq!((app.note(), app.files()), (None, vec![]));
+    // Also a drag that is so short that egui takes it for a click.
+    for pressed in [true, false] {
+        let pos = if pressed { from } else { from + vec2(5.0, 0.0) };
+        app.window.event(Event::PointerMoved(pos));
+        app.window.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        app.window.run_steps(1);
+    }
     app.window.run_steps(4);
     assert_eq!((app.note(), app.files()), (None, vec![]));
     app.click("Garden plan.note");
@@ -835,6 +857,8 @@ fn hovering_marks_the_folder_and_asks_for_frames_only_while_it_lasts() {
     let at = app.rect("Recipes").center();
     app.hover(at);
     assert_eq!(rings(&app), before + 1);
+    // egui asks for them, also after all that moved has come to its end.
+    app.window.run_steps(30);
     assert!(
         app.rests() <= Duration::from_millis(50),
         "{:?}",
@@ -1147,6 +1171,41 @@ fn a_restore_asks_in_its_job_when_the_bin_is_not_shown() {
             .any(|line| line.ends_with("to NOTE/Note/Home/Terrace.note")),
         "{asked:?}"
     );
+}
+
+#[test]
+fn a_small_window_has_room_for_names_in_the_bin() {
+    let width = |size| in_bin(Theme::Light, size).painted("Timetable.pdf")[0].width();
+    assert_eq!(width(metrics::LIBRARY_MIN), width(WIDE));
+}
+
+#[test]
+fn the_field_of_a_restore_leaves_room_for_the_reason() {
+    let width = |size| {
+        let mut app = in_bin(Theme::Light, size);
+        app.press_of("Restore", "Balcony.note");
+        is_taken(&mut app);
+        let field = app.window.get_by_label("Another name").rect();
+        field.width()
+    };
+    assert_eq!(width(WIDE), metrics::FIELD_W);
+    let small = width(metrics::LIBRARY_MIN);
+    assert!((metrics::SHORT_FIELD_W..metrics::FIELD_W).contains(&small));
+}
+
+#[test]
+fn the_jobs_take_at_most_half_of_a_low_window() {
+    let size = metrics::LIBRARY_MIN;
+    let mut app = asked_app(Theme::Light, size);
+    app.change(|state| {
+        for id in 1..=20 {
+            let job = clash(upload(id, JobState::Asking), true);
+            state.office.hear(job);
+        }
+    });
+    app.window.run_steps(4);
+    let head = app.window.get_by_role_and_label(Role::Heading, "Jobs");
+    assert!(head.rect().top() >= size.y * 0.5, "{}", head.rect());
 }
 
 #[test]

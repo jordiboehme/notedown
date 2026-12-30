@@ -1,10 +1,10 @@
 //! Dragging a row onto a folder, and files that come from the Finder.
 //!
 //! While files hover, macOS tells egui neither that the pointer moves nor where it is. So the window
-//! asks macOS itself, a few times in a second, and only as long as they hover.
+//! asks macOS itself in each frame. egui draws one after the other as long as they hover, and then no
+//! more.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use egui::{Context, CursorIcon, Id, LayerId, Order, Pos2, Rect, Ui, pos2, vec2};
 use notedown_app_model::actions::FolderAt;
@@ -18,9 +18,6 @@ use objc2_app_kit::{NSEvent, NSScreen};
 
 use super::Frame;
 use crate::{bidi, metrics, theme, widgets};
-
-/// How long the window waits until it looks again where the pointer is.
-const LOOK_AGAIN: Duration = Duration::from_millis(33);
 
 /// Where the pointer is in the window that `ctx` draws now, also while files hover. `None` when macOS
 /// does not say where the window is.
@@ -205,7 +202,6 @@ impl Frame<'_> {
         {
             widgets::paint_ring(ui, place, metrics::RADIUS);
         }
-        ui.ctx().request_repaint_after(LOOK_AGAIN);
     }
 
     fn dragged_row(

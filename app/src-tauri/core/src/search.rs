@@ -29,7 +29,7 @@ pub const MIN_CHARS: usize = 2;
 pub const NOT_SEARCHED: &str = "Notedown could not search the text of the notes.";
 
 /// One block of the sidecar's answer, as `pipeline search` prints it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct RawHit {
     /// `notedown://<slug>/<key>/<pageId>#<blockId>`.
     pub anchor: String,
@@ -41,8 +41,15 @@ pub struct RawHit {
     pub context: String,
 }
 
+/// Without the texts: they are handwriting.
+impl std::fmt::Debug for RawHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RawHit(..)")
+    }
+}
+
 /// One note that holds the query, at its first block that does.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentHit {
     pub key: String,
@@ -54,6 +61,13 @@ pub struct ContentHit {
     pub page_id: String,
     pub block_id: String,
     pub context: String,
+}
+
+/// Without the texts, as [`RawHit`].
+impl std::fmt::Debug for ContentHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ContentHit(..)")
+    }
 }
 
 /// True when `q` has a letter or a digit: the pipeline's search splits words at every other
@@ -302,6 +316,22 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         process::spawn_program(path)
+    }
+
+    #[test]
+    fn a_hit_says_nothing_of_the_note_in_a_log() {
+        let raw = raw("notedown://me/F1/P1#b1", 1, "a secret line");
+        let hit = ContentHit {
+            key: "F1".into(),
+            path: "NOTE/Note/secret.note".into(),
+            title: "secret".into(),
+            page: 1,
+            page_id: "P1".into(),
+            block_id: "b1".into(),
+            context: "a secret line".into(),
+        };
+        let words = format!("{raw:?} {hit:?}");
+        assert!(!words.contains("secret"), "{words}");
     }
 
     #[test]

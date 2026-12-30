@@ -40,9 +40,25 @@ impl Library {
     /// the main thread.
     pub fn find(&self, text: &str, under: &str, limit: usize) -> Result<Found, LibraryError> {
         let mine = self.begin_find();
+        let is_newest = || self.inner.finds.load(Ordering::SeqCst) == mine;
+        self.find_while(text, under, limit, &is_newest)
+    }
+
+    /// As [`find`](Self::find), for a caller that numbers its searches itself: the walk goes on only
+    /// while it is `wanted`, and another find does not end it.
+    pub fn find_while(
+        &self,
+        text: &str,
+        under: &str,
+        limit: usize,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Found, LibraryError> {
         let mut found = Found::default();
         if text.is_empty() {
             return Ok(found);
+        }
+        if !wanted() {
+            return Err(LibraryError::Changed);
         }
         let session = self.session()?;
         let mut cursor: Option<String> = None;
@@ -57,7 +73,7 @@ impl Library {
             let stale = self
                 .session()
                 .map_or(true, |now| now.generation() != session.generation());
-            if stale || session.is_cancelled() || self.inner.finds.load(Ordering::SeqCst) != mine {
+            if stale || session.is_cancelled() || !wanted() {
                 return Err(LibraryError::Changed);
             }
             for entry in page.entries {

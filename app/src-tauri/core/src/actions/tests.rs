@@ -652,6 +652,12 @@ fn a_find_in_no_library_says_why() {
     let why = started.core.library_find("plan", None).unwrap_err();
     let text = crate::library::LibraryState::NotSetUp.text().unwrap();
     assert_eq!(why, text);
+    // The newest search says it too, an older one does not look.
+    let older = started.core.searches.begin();
+    let newer = started.core.searches.begin();
+    let ended = |number| started.core.find_names(number, "plan", None).unwrap_err();
+    assert_eq!(ended(older), crate::library::LibraryError::Changed);
+    assert_eq!(ended(newer).to_string(), text);
 }
 
 #[test]

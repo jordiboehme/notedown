@@ -160,3 +160,35 @@ fn a_newer_find_stops_an_older_walk() {
     );
     assert_eq!(s.targets().len(), 1);
 }
+
+/// Whoever numbers its searches itself is not in the row of the other finds.
+#[test]
+fn a_walk_goes_on_only_while_it_is_wanted() {
+    let pages = || {
+        vec![
+            tree(10, &[file(1, "NOTE/plan.note", MD5_A)], Some("t1:a")),
+            tree(10, &[file(2, "NOTE/plan2.note", MD5_A)], None),
+        ]
+    };
+    let s = setup_hooked(pages(), |_, _, library| {
+        library.begin_find();
+    });
+    let found = s.library.find_while("plan", "", 200, &|| true).unwrap();
+    assert_eq!(names(&found), ["plan.note", "plan2.note"]);
+
+    let s = setup(pages());
+    let looks = std::cell::Cell::new(0);
+    let once = || looks.replace(looks.get() + 1) == 0;
+    let ended = s.library.find_while("plan", "", 200, &once).unwrap_err();
+    assert_eq!(ended, LibraryError::Changed);
+    assert_eq!(s.targets().len(), 1);
+
+    // One that is not wanted any more when its turn comes asks nothing.
+    let s = setup(pages());
+    let ended = s
+        .library
+        .find_while("plan", "", 200, &|| false)
+        .unwrap_err();
+    assert_eq!(ended, LibraryError::Changed);
+    assert!(s.targets().is_empty());
+}

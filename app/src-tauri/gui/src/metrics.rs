@@ -73,8 +73,11 @@ pub const PANEL_MIN_H: f32 = 60.0;
 pub const PANEL_TEXT_X: f32 = 34.0;
 /// The part at the foot of the small window.
 pub const PANEL_FOOT: f32 = 52.0;
-/// What stays of the new notes while they scroll. With less room all above the foot scrolls.
+/// What stays of the part of the new notes when it has one note or none. With less room all above the
+/// foot scrolls. More notes measure it themselves.
 pub const PANEL_NOTES_MIN: f32 = 120.0;
+/// A height in whole points can be less than what it was made for, but by no more than this.
+pub const PANEL_ROUNDING: f32 = 1.0;
 /// The library when it opens for the first time, and its smallest size.
 pub const LIBRARY_SIZE: Vec2 = vec2(1180.0, 760.0);
 pub const LIBRARY_MIN: Vec2 = vec2(880.0, 560.0);
@@ -113,7 +116,7 @@ pub const SIZE_W: f32 = 128.0;
 pub const PAGES_W: f32 = 64.0;
 /// Where the lines of a card start, below its top edge.
 pub const CARD_TEXT_Y: f32 = 30.0;
-/// The folder of a card without a text. With two lines of text it stands at the same height.
+/// The folder of a card whose text is still to come. With two lines of text it stands at the same height.
 pub const CARD_FOLDER_Y: f32 = 68.0;
 /// The mark of a new note, which stands before its name.
 pub const NEW_DOT: f32 = SPACE_6;

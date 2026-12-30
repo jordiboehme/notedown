@@ -142,7 +142,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   stays where you put it.
 - What has the focus never goes away without the main button taking it over.
 - VoiceOver reads out the title on top and the last failure when they change, never a time.
-- When the screen is too low the new notes scroll and what needs you stays. The foot always stays.
+- When the screen is too low the new notes scroll and what needs you stays. The foot always stays. The
+  last note in view is cut at its middle then, so you see that more follows.
 - The title of a problem is a sentence that says what is wrong. The reason stands below it.
 - A note has its title and time, below them the folder and the first words in `muted`, with a middle
   dot between the lines. The folder Note is left out. The tooltip has the whole path.

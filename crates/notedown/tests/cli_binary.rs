@@ -1953,6 +1953,47 @@ fn render_pdf_writes_one_pdf_and_no_pngs() {
     assert_eq!(names.len(), 1, "{names:?}");
 }
 
+/// The Mac app runs exactly this for "Save as PDF...": the pages are the same pictures that it shows,
+/// without the template, and the first line is where the PDF is.
+#[test]
+fn render_pdf_as_the_app_asks_for_it() {
+    for name in ["test1.note", "test2.note"] {
+        let note = std::path::Path::new(NOTE).with_file_name(name);
+        let dir = tempfile::tempdir().unwrap();
+        let out = render_run(&note, dir.path(), &["--pdf", "--allow-unknown-version"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let printed = std::path::PathBuf::from(stdout(&out).lines().next().unwrap());
+        assert_eq!(printed.parent(), Some(dir.path()));
+        let pdf = std::fs::read(&printed).unwrap();
+        let read = notedown_note::Notebook::open(&note, notedown_note::VersionPolicy::Strict);
+        let read = read.unwrap();
+        let pictures = notedown_note::RenderOptions::default();
+        assert!(!pictures.include_background);
+        assert!(pdf == read.render_pdf(&pictures).unwrap(), "{name}");
+        let count = format!("/Count {}", read.pages.len());
+        assert!(String::from_utf8_lossy(&pdf).contains(&count), "{name}");
+    }
+}
+
+/// The app looks here for a note without pages first, and makes no PDF of it.
+#[test]
+fn render_info_of_a_note_without_pages_is_an_empty_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("empty.note");
+    std::fs::write(&note, blank_note(0, "SN_FILE_VER_20230015")).unwrap();
+    let out = render_info(&note, &["--allow-unknown-version"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout(&out).trim(), r#"{"pages":[]}"#);
+}
+
 /// A data folder with account `acc` and test1 at `NOTE/Note/a.note`.
 fn render_fixture() -> tempfile::TempDir {
     let data = tempfile::tempdir().unwrap();

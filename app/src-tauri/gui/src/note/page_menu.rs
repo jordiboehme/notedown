@@ -1,6 +1,6 @@
 //! The menu of a page.
 
-use egui::{Id, Pos2, Ui};
+use egui::{Pos2, Ui};
 use notedown_app_core::page_image::{COPY_TEXT, PageAction, SAVE_TEXT, SHARE_TEXT, image_name};
 use notedown_app_model::note::Note;
 use notedown_app_model::page_images::{Look, Png};
@@ -43,8 +43,6 @@ pub(super) struct Open {
     name: String,
     at: Pos2,
     opened: Option<OpenedBy>,
-    /// What gets the focus after it.
-    back: Id,
 }
 
 impl Frame<'_> {
@@ -60,16 +58,11 @@ impl Frame<'_> {
         let Some((png, title)) = png.cloned().zip(self.library.note_title()) else {
             return;
         };
-        let back = match &self.window.note.alone {
-            Some(alone) => alone.close,
-            None => self.note_id(),
-        };
         self.window.note.menu = Some(Open {
             png,
             name: image_name(&title, page),
             at,
             opened: Some(by),
-            back,
         });
         self.acted = true;
     }
@@ -77,6 +70,7 @@ impl Frame<'_> {
     /// Draws the open menu. Call it after all that it lies on.
     pub(crate) fn page_menu(&mut self, ui: &Ui) {
         let id = self.root.with("page menu");
+        let back = self.note_id();
         let Some(open) = &mut self.window.note.menu else {
             return;
         };
@@ -100,7 +94,8 @@ impl Frame<'_> {
         // A click beside the menu can have given the focus to something else.
         let is_beside = step == MenuStep::Closed && ctx.input(|input| input.pointer.any_click());
         if !is_beside || ctx.memory(|memory| memory.focused().is_none()) {
-            ctx.memory_mut(|memory| memory.request_focus(open.back));
+            // In the large view the pages are not there, and then its own button has the focus.
+            ctx.memory_mut(|memory| memory.request_focus(back));
         }
         if let MenuStep::Chosen(entry) = step
             && let Some((_, action)) = ENTRIES.get(entry)

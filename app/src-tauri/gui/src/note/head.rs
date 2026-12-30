@@ -105,7 +105,8 @@ impl Frame<'_> {
         let head = |zoom, save| Head {
             zoom: zoom && has_pages,
             save,
-            more: !save || (has_pages && !zoom),
+            // Without pages the first one fits before this one does.
+            more: !save || !zoom,
             zoom_now: self.window.note.zoom(),
         };
         let all = [head(true, true), head(false, true)];

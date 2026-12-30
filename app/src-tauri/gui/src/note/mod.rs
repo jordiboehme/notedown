@@ -149,9 +149,6 @@ impl NoteUi {
             in_body: self.in_body,
             ..Self::default()
         };
-        // The scroll areas still know where the note before was.
-        self.pages.is_set = true;
-        self.text.is_set = true;
     }
 
     /// Whether the pages stand beside the text.
@@ -569,7 +566,7 @@ impl Frame<'_> {
             Side::Pages => self.note_id(),
             Side::Text => self.text_id(),
         };
-        if !ctx.memory(|memory| memory.has_focus(id)) || Popup::is_any_open(ctx) {
+        if !ctx.memory(|memory| memory.has_focus(id)) {
             return false;
         }
         let filter = EventFilter {

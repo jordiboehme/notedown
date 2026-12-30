@@ -189,21 +189,17 @@ impl Frame<'_> {
         }
         let is_other_page = std::mem::replace(&mut alone.page, page) != page;
         let (at, content) = sheet(place.size(), note.shape(page), alone.zoom);
-        let set = match alone.sheet.replace(at) {
-            // The scroll area can still know the place of a page that was shown alone before.
-            None => Some(Vec2::ZERO),
-            Some(old) if old == at && !is_other_page => None,
-            Some(old) => {
-                // What is below the pointer stays there, else what is in the middle.
-                let point = hand.map_or(place.size() * 0.5, |(_, pointer)| pointer - place.min);
-                let share = (alone.at + point - old.min.to_vec2()) / old.size();
-                let mut to = at.min.to_vec2() + share * at.size() - point;
-                if is_other_page {
-                    to.y = 0.0;
-                }
-                Some(to.clamp(Vec2::ZERO, (content - place.size()).max(Vec2::ZERO)))
+        let before = alone.sheet.replace(at);
+        let set = before.filter(|old| *old != at || is_other_page).map(|old| {
+            // What is below the pointer stays there, else what is in the middle.
+            let point = hand.map_or(place.size() * 0.5, |(_, pointer)| pointer - place.min);
+            let share = (alone.at + point - old.min.to_vec2()) / old.size();
+            let mut to = at.min.to_vec2() + share * at.size() - point;
+            if is_other_page {
+                to.y = 0.0;
             }
-        };
+            to.clamp(Vec2::ZERO, (content - place.size()).max(Vec2::ZERO))
+        });
 
         let builder = UiBuilder::new()
             .scope_id(self.root.with("large page"))

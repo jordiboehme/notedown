@@ -250,7 +250,7 @@ fn what_stands_in_place_of_a_note() {
     let app = App::noted(WIDE, slow());
     assert!(app.has("Opening the note..."));
     let without = |app: &App| {
-        for name in ["Zoom In", "Zoom Out", "Actual Size"] {
+        for name in ["Zoom In", "Zoom Out", "Actual Size", "More"] {
             let button = app.window.query_by_role_and_label(Role::Button, name);
             assert!(button.is_none(), "{name}");
         }
@@ -329,6 +329,13 @@ fn a_page_that_waits_and_one_that_failed() {
         Some("Drawing the page...")
     );
     assert_eq!(value(&app, "Page 2 of 3").as_deref(), Some(CUT));
+    // Only a page with its picture has a menu, also for VoiceOver.
+    let has_menu = |page: usize| {
+        let name = format!("Page {page} of 3");
+        let node = app.node(Role::ListBoxOption, &name);
+        node.supports_action(NodeAction::ShowContextMenu)
+    };
+    assert_eq!([1, 2, 3].map(has_menu), [false, false, true]);
     app.change(|state| state.model.page = |_| Some(Ok(())));
     assert!(app.has(CUT), "it is not tried by itself");
     app.press("Try Again");
@@ -644,6 +651,81 @@ fn the_keys_scroll_the_side_with_the_focus() {
     app.key(Key::Escape);
     assert_eq!(app.focused(), "New notes");
     assert!(app.note().is_some());
+}
+
+/// A clicked page is the one that the foot, VoiceOver and Return mean, until the pages are scrolled.
+#[test]
+fn a_clicked_page_is_meant_until_the_pages_scroll() {
+    let mut app = App::noted(WIDE, noted(pages(5)));
+    let meant = |app: &App| app.focus().1;
+    let second = app.page_at("Page 2 of 5").intersect(app.side(PAGES));
+    app.click_at(second.center(), PointerButton::Primary);
+    assert_eq!(meant(&app).as_deref(), Some("Page 2 of 5"));
+    assert!(app.has("Page 2 of 5") && !app.has("Page 1 of 5"));
+    app.key(Key::Enter);
+    assert!(in_large(&app) && app.has("Page 2 of 5"));
+
+    let mut app = App::noted(WIDE, noted(pages(5)));
+    app.click_at(second.center(), PointerButton::Secondary);
+    assert_eq!(app.menu().len(), 3);
+    app.key(Key::Escape);
+    assert_eq!(meant(&app).as_deref(), Some("Page 2 of 5"));
+    // Both are in view all the time.
+    let middle = app.side(PAGES).center();
+    app.wheel(middle, vec2(0.0, -30.0), Modifiers::NONE);
+    assert!(app.page("Page 2 of 5").is_some());
+    assert_eq!(meant(&app).as_deref(), Some("Page 1 of 5"));
+}
+
+#[test]
+fn the_end_of_the_text_does_not_hold_it() {
+    let mut app = App::noted(WIDE, noted(long(12)));
+    let text = app.side(TEXT).center();
+    app.click_at(text, PointerButton::Primary);
+    assert_eq!(app.focused(), TEXT);
+    let is_at_end = |app: &App| {
+        let side = app.side(TEXT);
+        let names = app.painted("Page 12");
+        names.into_iter().any(|name| side.contains_rect(name))
+    };
+    app.key(Key::End);
+    assert!(is_at_end(&app));
+    app.wheel(text, vec2(0.0, 1_500.0), Modifiers::NONE);
+    assert!(!is_at_end(&app));
+}
+
+/// The arrows are for the menu, also when it was opened with the pointer.
+#[test]
+fn an_open_menu_has_the_keys() {
+    let mut app = App::noted(WIDE, noted(pages(5)));
+    app.right_click_page("Page 1 of 5");
+    let before = app.page_at("Page 1 of 5");
+    for key in [Key::ArrowDown, Key::PageDown, Key::End, Key::ArrowDown] {
+        app.key(key);
+    }
+    app.keys(Modifiers::COMMAND, Key::Plus);
+    assert_eq!(app.page_at("Page 1 of 5"), before);
+    assert_eq!(app.menu().len(), 3);
+    app.key(Key::Escape);
+    app.key(Key::Enter);
+    assert!(in_large(&app));
+    app.keys(Modifiers::SHIFT, Key::F10);
+    for key in [Key::ArrowDown, Key::ArrowRight, Key::PageDown] {
+        app.key(key);
+    }
+    app.key(Key::Escape);
+    assert!(in_large(&app) && app.has("Page 1 of 5"));
+}
+
+/// The height of a long text is found out in small parts, and then nothing asks for a frame.
+#[test]
+fn a_long_text_is_laid_out_over_some_frames() {
+    let mut model = garden_with(Ok(long(200)));
+    model.page = |_| None;
+    let mut app = App::noted(WIDE, model);
+    app.state.borrow_mut().model.click("Garden plan.note");
+    assert!(app.window.run() > 10);
+    assert!(app.window.run() <= 3);
 }
 
 #[test]
@@ -1031,6 +1113,14 @@ fn a_note_is_seen_when_its_text_was_on_the_screen() {
     assert!(!seen(&app));
     app.window.run_steps(20);
     assert!(seen(&app));
+    // A page that is shown alone has no text.
+    let mut app = App::noted(WIDE, garden_with(Ok(pages(2))));
+    app.change(|state| {
+        state.model.click("Garden plan.note");
+        state.model.library.show_alone(0);
+    });
+    app.window.run_steps(40);
+    assert!(in_large(&app) && !seen(&app));
     // Only the pages.
     let mut app = App::noted(vec2(960.0, 700.0), noted(pages(2)));
     app.window.run_steps(40);
@@ -1115,6 +1205,7 @@ fn a_page_fills_the_window() {
     }
     // The button that had the focus is off now, and the keys still work.
     assert!(!app.is_on("Next Page"));
+    assert_eq!(app.focused(), "Close");
     app.key(Key::ArrowLeft);
     assert!(app.has("Page 4 of 5"));
     // Escape ends the large view and nothing else, and the pages are where it was.
@@ -1253,11 +1344,24 @@ fn the_large_view_has_a_zoom_of_its_own() {
     assert!((place(&app) - before).abs() < 0.01);
     app.press("Actual Size");
     assert!(close_to(page(&app, 2).width(), whole.width()));
-    app.press("Zoom In");
+    // The next page begins at its top, and so does the next large view.
+    for _ in 0..3 {
+        app.press("Zoom In");
+    }
+    let top = page(&app, 2).top();
+    app.wheel(at, vec2(0.0, -400.0), Modifiers::NONE);
+    assert!(page(&app, 2).top() < top - 300.0);
+    app.key(Key::ArrowRight);
+    assert!(page(&app, 3).top() > metrics::TOP_BAR);
+    app.wheel(at, vec2(0.0, -400.0), Modifiers::NONE);
     app.key(Key::Escape);
-    assert_eq!(app.page_at("Page 2 of 5").width(), small);
+    assert_eq!(app.page_at("Page 3 of 5").width(), small);
     app.key(Key::Enter);
-    assert_eq!(page(&app, 2).width(), whole.width(), "it starts anew");
+    assert_eq!(page(&app, 3).size(), whole.size(), "it starts anew");
+    for _ in 0..3 {
+        app.press("Zoom In");
+    }
+    assert!(close_to(page(&app, 3).center().x, whole.center().x));
 }
 
 #[test]
@@ -1349,6 +1453,26 @@ fn the_menu_in_the_large_view_and_without_a_picture() {
     app.key(Key::Enter);
     app.click_at(Pos2::new(600.0, 400.0), PointerButton::Secondary);
     assert_eq!(app.menu().len(), 3);
+    // It is about the page that shows, not about the one in the note below.
+    app.key(Key::Escape);
+    for _ in 0..3 {
+        app.key(Key::ArrowRight);
+    }
+    app.keys(Modifiers::SHIFT, Key::F10);
+    app.choose_entry("Copy Image");
+    let asked = app.asked();
+    let [Action::Page(page)] = &asked[..] else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(
+        (page.png.bytes(), &*page.name),
+        ([3].as_slice(), "Garden plan page 4.png")
+    );
+    assert_eq!(app.focused(), "Close");
+    for _ in 0..3 {
+        app.key(Key::ArrowLeft);
+    }
+    app.click_at(Pos2::new(600.0, 400.0), PointerButton::Secondary);
     // Escape is for the menu first.
     app.key(Key::Escape);
     assert!(app.menu().is_empty() && in_large(&app));

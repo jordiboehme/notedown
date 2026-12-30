@@ -26,11 +26,23 @@ pub const THEMES: [(Theme, &str); 2] = [(Theme::Light, "light"), (Theme::Dark, "
 
 /// A window of `size` points at 2x with the look of the app. `draw` gets all of it, without the
 /// room that egui_kittest leaves at the edges.
-pub fn window<'a>(theme: Theme, size: Vec2, mut draw: impl FnMut(&mut Ui) + 'a) -> Harness<'a> {
+pub fn window<'a>(theme: Theme, size: Vec2, draw: impl FnMut(&mut Ui) + 'a) -> Harness<'a> {
+    // As long as a motion takes, so that a test sees its end.
+    window_with_frames_of(0.25, theme, size, draw)
+}
+
+/// The same, with `seconds` between two frames.
+pub fn window_with_frames_of<'a>(
+    seconds: f32,
+    theme: Theme,
+    size: Vec2,
+    mut draw: impl FnMut(&mut Ui) + 'a,
+) -> Harness<'a> {
     let mut ready = false;
     let mut harness = Harness::builder()
         .with_size(size)
         .with_pixels_per_point(2.0)
+        .with_step_dt(seconds)
         .with_os(egui::os::OperatingSystem::Mac)
         .renderer(CpuRenderer::default())
         .build_ui(move |ui| {

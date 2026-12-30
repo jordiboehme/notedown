@@ -22,23 +22,33 @@ const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
 pub(crate) const DAY: u64 = 24 * HOUR;
 
+/// Two clocks that do not agree are no more apart than this.
+const CLOCKS: u64 = 5 * MINUTE;
+
 /// When something was, seen from `now_ms`: "just now", "4 min ago", "2 h ago", "yesterday",
-/// "3 days ago", then the date. Yesterday counts hours, not days of the calendar.
+/// "3 days ago", then the date. Yesterday counts hours, not days of the calendar. What is far in the
+/// future has its date: some clock is wrong.
 pub fn ago(at_ms: u64, now_ms: u64, local: &dyn LocalTime) -> Said {
+    if at_ms > now_ms.saturating_add(CLOCKS) {
+        return Said {
+            text: local.date(at_ms),
+            until_ms: Some(at_ms - CLOCKS),
+        };
+    }
     let ago = now_ms.saturating_sub(at_ms);
     let days = ago / DAY;
     let (text, holds) = if ago < MINUTE {
         ("just now".to_owned(), MINUTE)
     } else if ago < HOUR {
         let n = ago / MINUTE;
-        (format!("{n} min ago"), (n + 1) * MINUTE)
+        (format!("{n}\u{a0}min ago"), (n + 1) * MINUTE)
     } else if ago < DAY {
         let n = ago / HOUR;
-        (format!("{n} h ago"), (n + 1) * HOUR)
+        (format!("{n}\u{a0}h ago"), (n + 1) * HOUR)
     } else if days == 1 {
         ("yesterday".to_owned(), 2 * DAY)
     } else if days < 7 {
-        (format!("{days} days ago"), (days + 1) * DAY)
+        (format!("{days}\u{a0}days ago"), (days + 1) * DAY)
     } else {
         return Said {
             text: local.date(at_ms),

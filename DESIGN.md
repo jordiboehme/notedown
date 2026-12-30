@@ -133,6 +133,10 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - It has one main button: the one that helps, or Open Library when nothing is wrong. That button has
   the focus when the window opens.
 - A line shows at most four rows of an error. The tooltip has all of it.
+- It opens at the top, with the whole entry of the main button in view. After the first key or click it
+  stays where you put it.
+- What has the focus never goes away without the main button taking it over.
+- VoiceOver reads out the title on top and the last failure when they change, never a time.
 - When the screen is too low the new notes scroll and what needs you stays. The foot always stays.
 - The title of a problem is a sentence that says what is wrong. The reason stands below it.
 - A note has its title and time, below them the folder and the first words in `muted`, with a middle

@@ -40,13 +40,16 @@ pub use button::{Button, Kind, button, icon_button, link};
 pub use code_box::{code_box, notes_box};
 pub use field::{TextField, entered, labelled, text_field};
 pub use focus::name_clashes;
-pub(crate) use focus::{escape, install};
+pub(crate) use focus::{
+    escape, focus_is_lost, forget_focus, install, keep_view, look_again, scrolls_to,
+};
 pub use note_rows::{NoteLine, note_rows};
 pub use password::{Secret, password_field};
 pub use picker::{drop_down, icon_menu_button, menu_button, segmented};
 pub use progress::progress;
 pub use row::{
-    Line, banner, footer, group_name, live_text, nav_row, page_title, rule, settings_row,
+    Line, banner, footer, group_name, live_text, live_text_unseen, nav_row, page_title, rule,
+    settings_row,
 };
 pub use sheet::{Answer, SheetResponse, question, question_in, sheet};
 pub use state_mark::{State, state_line, state_mark};

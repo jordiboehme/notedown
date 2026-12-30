@@ -51,6 +51,12 @@ pub fn grouped(n: u64) -> String {
     text
 }
 
+/// A count with its word, which stay in one line: "1 note", "1,204 notes".
+pub fn count(n: u64, one: &str, many: &str) -> String {
+    let word = if n == 1 { one } else { many };
+    format!("{}\u{a0}{word}", grouped(n))
+}
+
 /// Handwriting that was read. It never shows in a log: `Debug` says only that there is text.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Handwriting(String);

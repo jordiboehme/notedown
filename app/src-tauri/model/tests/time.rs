@@ -21,9 +21,14 @@ fn how_long_ago_in_words() {
         (7 * DAY, "day 20793"),
         (400 * DAY, "day 20400"),
     ] {
-        assert_eq!(ago(NOW - before, NOW, &Utc).text, text, "{before}");
+        let said = ago(NOW - before, NOW, &Utc).text;
+        assert_eq!(said.replace('\u{a0}', " "), text, "{before}");
     }
-    assert_eq!(ago(NOW + 5_000, NOW, &Utc).text, "just now");
+    assert_eq!(ago(NOW - 4 * MINUTE, NOW, &Utc).text, "4\u{a0}min ago");
+    // A clock that is a little off, and one that is far off.
+    assert_eq!(ago(NOW + 5 * MINUTE, NOW, &Utc).text, "just now");
+    assert_eq!(ago(NOW + 5 * MINUTE + 1, NOW, &Utc).text, "day 20800");
+    assert_eq!(ago(NOW + DAY, NOW, &Utc).text, "day 20801");
 }
 
 /// `until_ms` is the first ms with other words, never one too early or too late.
@@ -56,7 +61,10 @@ fn ago_knows_when_it_changes() {
     ] {
         holds(|now| ago(NOW - before, now, &Utc), NOW);
     }
-    holds(|now| ago(NOW + 5_000, now, &Utc), NOW);
+    for after in [5_000, 5 * MINUTE, 5 * MINUTE + 1, 3 * DAY] {
+        assert!(ago(NOW + after, NOW, &Utc).until_ms.is_some());
+        holds(|now| ago(NOW + after, now, &Utc), NOW);
+    }
 }
 
 #[test]

@@ -5,15 +5,15 @@
 
 use egui::accesskit::HasPopup;
 use egui::{
-    CornerRadius, FontId, Frame, Id, Label, Margin, Pos2, Rect, Response, RichText, ScrollArea,
-    Stroke, StrokeKind, Ui, UiBuilder,
+    CornerRadius, Event, FontId, Frame, Id, InputState, Label, Margin, Pos2, Rangef, Rect,
+    Response, RichText, ScrollArea, Stroke, StrokeKind, Ui, UiBuilder, scroll_area,
+    scroll_area::ScrollAreaOutput,
     text::{LayoutJob, TextWrapping},
     vec2,
 };
 use notedown_app_model::SettingsPage;
 use notedown_app_model::panel::{
-    Action, Button, Entry, Mark, NOTES_NOT_READ, NoteRow, NotesPart, PanelView, Pause,
-    QUIT_QUESTION,
+    Action, Button, Entry, Mark, NoteRow, NotesPart, PanelView, Pause, QUIT_QUESTION,
 };
 use notedown_app_model::text::Handwriting;
 
@@ -33,6 +33,16 @@ const QUIET_LINES: usize = 2;
 #[derive(Debug, Default)]
 pub struct Panel {
     opening: bool,
+    /// Nobody pressed a key or clicked since it opened. So long the window says what is in view.
+    untouched: bool,
+    /// The main button gets the focus as soon as it is there.
+    wants_focus: bool,
+    /// Where the entry of the main button is in what scrolls, from the last frame.
+    helps_at: Option<Rangef>,
+    /// Only the notes scrolled in the last frame, not the whole window.
+    notes_scroll: bool,
+    /// The scroll areas of the last frames.
+    scrolls: [Option<Id>; 2],
     /// The height of what stands above the notes, from the last frame.
     above_notes: f32,
     /// What was asked for in a pass that egui draws again.
@@ -48,6 +58,10 @@ pub struct Shown {
     /// egui can draw a frame in two passes, and only the first one sees the key or the click. The
     /// window keeps the action until the pass that shows. So it is right to look at every pass, and
     /// also to look at the last one only.
+    ///
+    /// That holds as long as nothing after [`Panel::show`] in the same frame calls
+    /// `request_discard`: this pass is then drawn again too, and the window cannot know it. Look at
+    /// every pass in that case.
     pub action: Option<Action>,
     /// The height at which nothing has to scroll, in whole points. The window takes it, or the
     /// height of the screen when that is less.
@@ -57,10 +71,41 @@ pub struct Shown {
 }
 
 impl Panel {
-    /// The window opens. In the next frame the focus goes to the first button of a problem, or to
-    /// Open Library.
+    /// The window opens. In the next frame it stands at the top, and the focus goes to the first
+    /// button of a problem, or to Open Library. With the question about Quit it goes to Cancel.
+    ///
+    /// Call it each time the window opens, also when it opens to ask that question. Without it
+    /// Return could answer a question of the last time.
     pub fn opened(&mut self) {
         self.opening = true;
+    }
+
+    /// Starts anew after [`opened`](Self::opened). Gives whether the main button gets the focus.
+    fn start(&mut self, ui: &Ui, view: &PanelView) -> bool {
+        let ctx = ui.ctx();
+        let opening = std::mem::take(&mut self.opening);
+        if opening {
+            widgets::forget_focus(ctx);
+            for id in self.scrolls.into_iter().flatten() {
+                scroll_area::State::default().store(ctx, id);
+            }
+            self.untouched = true;
+            self.wants_focus = true;
+            self.helps_at = None;
+        } else if ui.input(touched) {
+            self.untouched = false;
+        }
+        widgets::keep_view(ctx, self.untouched);
+        let lost = widgets::focus_is_lost(ctx);
+        if view.quit_asked {
+            if lost {
+                // The question gives the focus to its safe answer when it is new.
+                widgets::forget_focus(ctx);
+            }
+            return false;
+        }
+        let nothing = ctx.memory(|memory| memory.focused().is_none());
+        lost || self.wants_focus && nothing
     }
 
     /// Draws the window into all of `ui`.
@@ -75,6 +120,8 @@ impl Panel {
             StrokeKind::Inside,
         );
         ui.spacing_mut().item_spacing = vec2(metrics::SPACE_8, 0.0);
+        let focus = self.start(ui, view);
+        widgets::live_text_unseen(ui, "state of Notedown", &view.live);
 
         let helps = view
             .entries
@@ -84,8 +131,10 @@ impl Panel {
             action: None,
             // The question has the focus and the main button while it is there.
             main: !view.quit_asked,
-            focus: std::mem::take(&mut self.opening) && !view.quit_asked,
+            focus,
+            focus_given: false,
             helps,
+            helps_at: None,
             pause_menu_at: window.left_bottom(),
             above_id: ui.scope_id().with("above the notes"),
             notes_id: ui.scope_id().with("notes"),
@@ -95,19 +144,33 @@ impl Panel {
         let room = (window.height() - foot).max(0.0);
         let fits = |above: f32| above + metrics::PANEL_NOTES_MIN <= room;
         let notes_scroll = fits(self.above_notes);
+        if std::mem::replace(&mut self.notes_scroll, notes_scroll) != notes_scroll {
+            widgets::look_again(ui.ctx());
+        }
         // What stands above the notes and the notes themselves, both without scrolling.
         let (above, notes) = if notes_scroll {
             let above = draw.above_notes(ui, view);
             let left = room - above;
-            (above, scroll(ui, left, |ui| draw.notes(ui, view)).0)
+            let top = self.untouched.then_some(0.0);
+            let shown = scroll(ui, "notes", left, top, |ui| draw.notes(ui, view));
+            self.scrolls[0] = Some(shown.id);
+            (above, shown.content_size.y)
         } else {
-            let (whole, above) = scroll(ui, room, |ui| {
+            let first = |helps_at| first_offset(helps_at, room);
+            let offset = first(self.helps_at);
+            let forced = self.untouched.then_some(offset);
+            let shown = scroll(ui, "all", room, forced, |ui| {
                 let above = draw.above_notes(ui, view);
                 draw.notes(ui, view);
                 above
             });
-            (above, whole - above)
+            self.scrolls[1] = Some(shown.id);
+            if self.untouched && first(draw.helps_at) != offset {
+                ui.ctx().request_discard("the main button is elsewhere");
+            }
+            (shown.inner, shown.content_size.y - shown.inner)
         };
+        self.helps_at = draw.helps_at;
         self.above_notes = above;
         if fits(above) != notes_scroll {
             // egui draws this frame again before anybody sees it.
@@ -118,6 +181,9 @@ impl Panel {
         let bottom = Rect::from_min_max(window.left_bottom() - vec2(0.0, foot), window.max);
         ui.scope_builder(UiBuilder::new().max_rect(bottom), |ui| draw.foot(ui, view));
 
+        if draw.focus_given {
+            self.wants_focus = false;
+        }
         if draw.action.is_none() && widgets::escape(ui.ctx()) {
             draw.action = Some(Action::Close);
         }
@@ -148,16 +214,45 @@ fn part(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui)) -> f32 {
     ui.scope_builder(builder, add).response.rect.height()
 }
 
-/// Shows `add` in at most `room` points, and gives the height it wants.
-fn scroll<R>(ui: &mut Ui, room: f32, add: impl FnOnce(&mut Ui) -> R) -> (f32, R) {
-    let shown = ScrollArea::vertical()
+/// Shows `add` in at most `room` points. With `offset` it is scrolled to there.
+fn scroll<R>(
+    ui: &mut Ui,
+    name: &str,
+    room: f32,
+    offset: Option<f32>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> ScrollAreaOutput<R> {
+    let mut area = ScrollArea::vertical()
+        .id_salt(name)
         .max_height(room)
-        .min_scrolled_height(0.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        });
-    (shown.content_size.y, shown.inner)
+        .min_scrolled_height(0.0);
+    if let Some(offset) = offset {
+        area = area.vertical_scroll_offset(offset);
+    }
+    area.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    })
+}
+
+/// How far the window is scrolled when it opens: not at all, or so far that the whole entry of the
+/// main button is in view. Its title is more important than its button.
+fn first_offset(helps_at: Option<Rangef>, room: f32) -> f32 {
+    helps_at.map_or(0.0, |at| (at.max - room).clamp(0.0, at.min.max(0.0)))
+}
+
+/// Whether somebody did something in this frame. A pointer that only moves does not count.
+fn touched(input: &InputState) -> bool {
+    input.events.iter().any(|event| {
+        matches!(
+            event,
+            Event::Key { .. }
+                | Event::PointerButton { .. }
+                | Event::MouseWheel { .. }
+                | Event::Touch { .. }
+                | Event::AccessKitActionRequest(_)
+        )
+    })
 }
 
 fn state_of(mark: Mark) -> State {
@@ -172,12 +267,15 @@ fn state_of(mark: Mark) -> State {
 /// One frame: what is still to be done in it, and what was asked for.
 struct Draw {
     action: Option<Action>,
-    /// The one main button is still to be drawn.
+    /// The window has a main button. While the question is there it is the one in the question.
     main: bool,
-    /// Its button has to get the focus.
+    /// It has to get the focus.
     focus: bool,
+    focus_given: bool,
     /// The entry whose first button is the main one.
     helps: Option<usize>,
+    /// Where that entry is, from the top of what stands above the notes.
+    helps_at: Option<Rangef>,
     pause_menu_at: Pos2,
     /// The parts keep their ids, and so the focus, when another part of the window scrolls.
     above_id: Id,
@@ -195,6 +293,7 @@ impl Draw {
     fn main_button(&mut self, ui: &mut Ui, button: widgets::Button<'_>) -> Response {
         let response = button.show(ui);
         if std::mem::take(&mut self.focus) {
+            self.focus_given = true;
             response.request_focus();
         }
         response
@@ -206,6 +305,7 @@ impl Draw {
     }
 
     fn states(&mut self, ui: &mut Ui, view: &PanelView) {
+        let top = ui.max_rect().top();
         if view.quit_asked {
             self.quit_question(ui);
         }
@@ -221,7 +321,16 @@ impl Draw {
                 if i > 0 {
                     ui.add_space(metrics::SPACE_16);
                 }
-                ui.push_id(entry.id, |ui| self.entry(ui, entry, self.helps == Some(i)));
+                let helps = self.helps == Some(i);
+                let shown = ui.push_id(entry.id, |ui| self.entry(ui, entry, helps));
+                let around = shown.response.rect.expand(metrics::SPACE_8);
+                if helps && !view.quit_asked {
+                    self.helps_at = Some(Rangef::new(around.top() - top, around.bottom() - top));
+                }
+                // The words around the button in focus say what it is for.
+                if shown.inner && around.height() <= ui.clip_rect().height() {
+                    ui.scroll_to_rect(around, None);
+                }
             }
             self.quiet_lines(ui, view);
         });
@@ -241,8 +350,9 @@ impl Draw {
         rule(ui);
     }
 
-    /// A state: its mark, its words, and the buttons that help.
-    fn entry(&mut self, ui: &mut Ui, entry: &Entry, helps: bool) {
+    /// A state: its mark, its words, and the buttons that help. Gives whether the window scrolls to
+    /// one of them.
+    fn entry(&mut self, ui: &mut Ui, entry: &Entry, helps: bool) -> bool {
         let p = theme::palette(ui);
         let width = ui.available_width();
         let when = entry.when.as_ref().map(|when| {
@@ -280,11 +390,13 @@ impl Draw {
             ui.add_space(metrics::SPACE_4);
             some_lines(ui, text, metrics::secondary(), TEXT_LINES);
         }
+        let mut scrolls = false;
         if !entry.buttons.is_empty() {
             ui.add_space(metrics::SPACE_12);
             ui.horizontal_wrapped(|ui| {
                 for (i, button) in entry.buttons.iter().enumerate() {
-                    self.button(ui, button, helps && i == 0);
+                    let id = self.button(ui, button, helps && i == 0);
+                    scrolls |= widgets::scrolls_to(ui.ctx(), id);
                 }
             });
         }
@@ -292,9 +404,10 @@ impl Draw {
             ui.add_space(metrics::SPACE_8);
             state_line(ui, State::Problem, reason);
         }
+        scrolls
     }
 
-    fn button(&mut self, ui: &mut Ui, button: &Button, helps: bool) {
+    fn button(&mut self, ui: &mut Ui, button: &Button, helps: bool) -> Id {
         let kind = if helps && self.main {
             Kind::Main
         } else {
@@ -314,6 +427,7 @@ impl Draw {
             shown.show(ui)
         };
         self.ask(&response, &button.action);
+        response.id
     }
 
     /// What nobody has to do anything about.
@@ -335,12 +449,16 @@ impl Draw {
         if let Some(update) = &view.update {
             ui.add_space(metrics::SPACE_12);
             ui.horizontal(|ui| {
-                let font = metrics::secondary();
-                ui.add(Label::new(RichText::new(update).font(font)).selectable(false));
+                // The button first, so that a long version does not push it out.
                 let right = egui::Layout::right_to_left(egui::Align::Center);
                 ui.with_layout(right, |ui| {
                     let about = Action::OpenSettings(Some(SettingsPage::About));
                     self.ask(&widgets::button(ui, "Show", Kind::Plain), &about);
+                    let left = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.with_layout(left, |ui| {
+                        let text = RichText::new(update).font(metrics::secondary());
+                        ui.add(Label::new(text).truncate().selectable(false));
+                    });
                 });
             });
         }
@@ -357,12 +475,6 @@ impl Draw {
         let sides = |space: f32| Frame::new().inner_margin(Margin::symmetric(space as i8, 0));
         sides(metrics::SPACE_16).show(ui, |ui| {
             group_name(ui, "New notes");
-            if let Some(again) = &notes.not_read {
-                ui.add_space(metrics::SPACE_8);
-                state_line(ui, State::Problem, NOTES_NOT_READ);
-                ui.add_space(metrics::SPACE_8);
-                ui.push_id("notes", |ui| self.button(ui, again, false));
-            }
         });
         ui.add_space(metrics::SPACE_8);
         sides(metrics::SPACE_8).show(ui, |ui| self.rows(ui, notes));
@@ -433,6 +545,9 @@ impl Draw {
         let response = ui.add_enabled_ui(why.is_none(), icon).inner;
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_has_popup(HasPopup::Menu);
+            if let Some(why) = why {
+                node.set_description(why);
+            }
         });
         self.pause_menu_at = response.rect.left_bottom() + vec2(0.0, metrics::SPACE_2);
         self.ask(&response, &Action::PauseMenu);

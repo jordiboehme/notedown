@@ -29,6 +29,12 @@ struct Window {
     last: Option<Id>,
     /// What has the focus and was brought into view.
     in_view: Option<Id>,
+    /// What was scrolled to in this pass.
+    scrolled_to: Option<Id>,
+    /// See [`keep_view`].
+    keep_view: bool,
+    /// What had the focus is gone or off, and nothing has it since.
+    lost: bool,
     /// What had the focus in a pass that was thrown away and did not draw it.
     left_out: Option<Id>,
     /// The open sheets and questions, the last one opened at the end.
@@ -134,10 +140,56 @@ pub(super) fn bring_into_view(ui: &Ui, id: Id, rect: Rect, scroll: bool) {
     if ui.is_sizing_pass() {
         return;
     }
-    let is_new = with(ui.ctx(), |window| window.in_view.replace(id) != Some(id));
-    if is_new && scroll {
+    let scroll = with(ui.ctx(), |window| {
+        let is_new = window.in_view.replace(id) != Some(id);
+        let scroll = is_new && scroll && !window.keep_view;
+        if scroll {
+            window.scrolled_to = Some(id);
+        }
+        scroll
+    });
+    if scroll {
         ui.scroll_to_rect(rect, None);
     }
+}
+
+/// Whether this pass scrolls to the control `id` because the focus is new there. Who draws words
+/// that belong to the control can show them too.
+pub(crate) fn scrolls_to(ctx: &Context, id: Id) -> bool {
+    with(ctx, |window| window.scrolled_to == Some(id))
+}
+
+/// While `keep` is set nothing scrolls to the focus: the caller says what is in view.
+pub(crate) fn keep_view(ctx: &Context, keep: bool) {
+    with(ctx, |window| window.keep_view = keep);
+}
+
+/// Scrolls to what has the focus once more, because another part of the window scrolls now.
+pub(crate) fn look_again(ctx: &Context) {
+    with(ctx, |window| window.in_view = None);
+}
+
+/// Whether what had the focus is gone or was turned off, and nothing else has the focus since. A
+/// window that knows a good place gives it the focus.
+pub(crate) fn focus_is_lost(ctx: &Context) -> bool {
+    with(ctx, |window| window.lost)
+}
+
+/// Forgets the focus and the open questions of this window, for one that was closed and opens again.
+/// Nothing was drawn meanwhile, so nobody noticed that they were gone.
+pub(crate) fn forget_focus(ctx: &Context) {
+    with(ctx, |window| {
+        window.last = None;
+        window.in_view = None;
+        window.left_out = None;
+        window.lost = false;
+        window.dialogs.clear();
+    });
+    ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
 }
 
 // Sheets and questions
@@ -227,6 +279,7 @@ impl Plugin for Windows {
     fn on_begin_pass(&mut self, ui: &mut Ui) {
         let window = self.0.entry(ui.ctx().viewport_id()).or_default();
         window.asked.clear();
+        window.scrolled_to = None;
         // egui took the focus away, because its control was not there.
         if let Some(id) = window.left_out.take() {
             ui.ctx().memory_mut(|memory| {
@@ -259,6 +312,13 @@ impl Plugin for Windows {
             }
         }
         window.dialogs.retain(|dialog| dialog.pass == pass);
+        let had_focus = window.lost || window.last.is_some();
+        let lost = had_focus && !focused.is_some_and(|id| is_there(ctx, id));
+        if lost && !window.lost {
+            // Once, for the window that gives the focus to something else.
+            ctx.request_repaint();
+        }
+        window.lost = lost;
         window.last = focused;
         if focused.is_none() {
             window.in_view = None;

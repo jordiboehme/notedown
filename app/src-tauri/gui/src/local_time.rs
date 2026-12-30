@@ -28,20 +28,21 @@ impl LocalTime for MacTime {
     }
 
     fn midnight(&self, ms: u64, days: i32) -> u64 {
-        autoreleasepool(|_| {
-            let calendar = NSCalendar::currentCalendar();
-            let today = calendar.startOfDayForDate(&date_of(ms));
-            let there = calendar.dateByAddingUnit_value_toDate_options(
-                NSCalendarUnit::Day,
-                days as isize,
-                &today,
-                NSCalendarOptions::empty(),
-            );
-            // On a day whose clock changes at midnight, the day starts at one.
-            let start = calendar.startOfDayForDate(&there.unwrap_or(today));
-            (start.timeIntervalSince1970() * SECOND).max(0.0) as u64
-        })
+        autoreleasepool(|_| midnight_in(&NSCalendar::currentCalendar(), ms, days))
     }
+}
+
+fn midnight_in(calendar: &NSCalendar, ms: u64, days: i32) -> u64 {
+    let today = calendar.startOfDayForDate(&date_of(ms));
+    let there = calendar.dateByAddingUnit_value_toDate_options(
+        NSCalendarUnit::Day,
+        days as isize,
+        &today,
+        NSCalendarOptions::empty(),
+    );
+    // From a day that starts at one it leads to one o'clock.
+    let start = calendar.startOfDayForDate(&there.unwrap_or(today));
+    (start.timeIntervalSince1970() * SECOND).max(0.0) as u64
 }
 
 /// A second in ms.
@@ -53,6 +54,8 @@ fn date_of(ms: u64) -> Retained<NSDate> {
 
 #[cfg(test)]
 mod tests {
+    use objc2_foundation::{NSCalendarIdentifierGregorian, NSString, NSTimeZone};
+
     use super::*;
 
     const HOUR: u64 = 3_600_000;
@@ -75,6 +78,45 @@ mod tests {
             assert_eq!(MacTime.midnight(today, 0), today);
             assert_eq!(MacTime.midnight(today - 1, 1), today);
         }
+    }
+
+    /// The calendar of a place, so that the test is the same on every Mac.
+    fn calendar_in(zone: &str) -> Retained<NSCalendar> {
+        let calendar = NSCalendar::calendarWithIdentifier(unsafe { NSCalendarIdentifierGregorian });
+        let calendar = calendar.unwrap();
+        let zone = NSTimeZone::timeZoneWithName(&NSString::from_str(zone));
+        calendar.setTimeZone(&zone.unwrap());
+        calendar
+    }
+
+    #[test]
+    fn a_day_with_another_length_starts_at_midnight_too() {
+        // The clocks go forward in the night to 30 March 2025, at two.
+        let berlin = calendar_in("Europe/Berlin");
+        let noon = 1_743_246_000_000;
+        let start = 1_743_202_800_000;
+        for (days, wanted) in [
+            (-1, start - 24 * HOUR),
+            (0, start),
+            (1, start + 24 * HOUR),
+            // The 30th has 23 hours.
+            (2, start + 47 * HOUR),
+        ] {
+            assert_eq!(midnight_in(&berlin, noon, days), wanted, "{days}");
+        }
+    }
+
+    /// In Sao Paulo the clocks went forward at midnight: 4 November 2018 begins at one.
+    #[test]
+    fn a_day_can_begin_at_one() {
+        let sao_paulo = calendar_in("America/Sao_Paulo");
+        let noon_before = 1_541_257_200_000;
+        let one = 1_541_300_400_000;
+        assert_eq!(midnight_in(&sao_paulo, noon_before, 1), one);
+        assert_eq!(midnight_in(&sao_paulo, one + HOUR, 0), one);
+        // The next day begins at midnight again, and that is 23 hours later.
+        assert_eq!(midnight_in(&sao_paulo, one + HOUR, 1), one + 23 * HOUR);
+        assert_eq!(midnight_in(&sao_paulo, noon_before, 2), one + 23 * HOUR);
     }
 
     #[test]

@@ -239,6 +239,16 @@ pub fn live_text(ui: &mut Ui, name: &str, text: &str) {
         .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
 }
 
+/// The same for a window whose words are all on the screen, but not in one text that stays. Nobody
+/// sees it and it takes no room.
+pub fn live_text_unseen(ui: &Ui, name: &str, text: &str) {
+    let corner = Rect::from_min_size(ui.max_rect().min, Vec2::splat(metrics::LINE));
+    let response = ui.interact(corner, id_of(ui, name), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
+}
+
 /// Something about the whole page, on top of it.
 pub fn banner(ui: &mut Ui, state: State, text: &str) {
     let p = theme::palette(ui);

@@ -396,8 +396,8 @@ fn a_click_that_answers_nothing_leaves_the_focus_in_the_question() {
 /// The press took the focus, and then there is no question any more.
 #[test]
 fn the_list_has_the_focus_after_the_last_answer() {
+    // The click has all the frames that the window asks for, and no other ones.
     let goes_on = |app: &mut App| {
-        app.window.run_steps(4);
         assert_eq!(app.focused(), "Files and folders");
         app.key(Key::ArrowDown);
         assert_eq!(app.picked().as_deref(), Some("Manuals"));
@@ -421,6 +421,7 @@ fn the_list_has_the_focus_after_the_last_answer() {
     app.pointer(skip, Some(true));
     app.hear(upload(1, JobState::Done));
     app.pointer(skip, Some(false));
+    app.window.run();
     assert!(app.files().is_empty());
     goes_on(&mut app);
 }
@@ -496,6 +497,44 @@ fn a_click_beside_the_answers_does_not_stop_return_before_the_bin_is_emptied() {
     app.key(Key::Enter);
     assert!(app.files().is_empty());
     assert!(app.state.borrow().office.work.bin.question().is_none());
+}
+
+/// Each question gets its own focus back.
+#[test]
+fn a_click_in_one_question_is_not_for_the_other() {
+    let mut app = asked_app(Theme::Light, WIDE);
+    app.change(|state| state.model.act(|library| library.show(At::Bin)));
+    app.bin_has(&trash());
+    app.press("Empty Recycle Bin");
+    app.files();
+    app.after(REST);
+    let words = app.painted("Upload 1,200 files to Document?")[0].center();
+    // The focus is in the other one at first, and then in this one.
+    for _ in 0..2 {
+        app.click_at(words, PointerButton::Primary);
+    }
+    app.key(Key::Escape);
+    assert_eq!(app.files(), ["cancel drop 5"]);
+    assert!(app.state.borrow().office.work.bin.question().is_some());
+}
+
+/// It is not for what lies behind the question.
+#[test]
+fn an_early_escape_closes_no_note() {
+    let mut app = in_bin(Theme::Light, WIDE);
+    app.press_of("Restore", "Balcony.note");
+    app.press("New, 3");
+    app.click("Garden plan");
+    app.files();
+    is_taken(&mut app);
+    assert_eq!(app.focused(), "Another name");
+    let note = app.note();
+    assert!(note.is_some());
+    for _ in 0..2 {
+        app.key(Key::Escape);
+    }
+    assert_eq!(app.note(), note);
+    assert!(app.files().is_empty());
 }
 
 /// It can be for what was there before, as every other answer.
@@ -596,25 +635,19 @@ fn an_answer_counts_after_the_clock_was_set_back() {
     assert_eq!(app.files(), ["skip 1"]);
 }
 
-/// The right click opens the menu of the row, and Escape comes with the next frame.
+/// VoiceOver can go to an answer while a menu lies above it.
 #[test]
 fn escape_closes_a_menu_before_it_is_for_a_question() {
     let mut app = asked_app(Theme::Light, WIDE);
     app.after(REST);
-    assert_eq!(app.focused(), "Cancel");
-    let at = app.rect("City map.pdf").center();
-    app.window.event(Event::PointerMoved(at));
-    for pressed in [true, false] {
-        app.window.event(Event::PointerButton {
-            pos: at,
-            button: PointerButton::Secondary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        });
-    }
-    app.window.step();
-    app.window.key_press(Key::Escape);
+    app.right_click("City map.pdf");
+    app.window
+        .get_by_role_and_label(Role::Button, "Cancel")
+        .focus();
     app.window.run_steps(4);
+    assert_eq!(app.focused(), "Cancel");
+    assert!(!app.menu().is_empty());
+    app.key(Key::Escape);
     assert!(app.menu().is_empty());
     assert!(app.files().is_empty());
     assert!(app.asks_of_drop());
@@ -630,7 +663,9 @@ fn a_double_click_in_a_long_list_is_for_one_job() {
     app.press("Show All");
     app.after(REST);
     let at = app.button_of("Clear", "file 1.pdf");
-    app.twice(at.center());
+    for _ in 0..2 {
+        app.click_at(at.center(), PointerButton::Primary);
+    }
     assert!(!app.has("file 1.pdf"));
     assert_eq!(app.button_of("Clear", "file 2.pdf"), at);
     app.after(REST);
@@ -648,9 +683,9 @@ fn a_double_click_on_the_last_answer_is_not_for_a_job_below() {
     }
     // Who opened the list has it open after the answer.
     app.press("Show All");
-    app.hear(clash(upload(1, JobState::Asking), true));
+    app.hear(clash(upload(50, JobState::Asking), true));
     app.after(REST);
-    let cancel = app.button_of("Cancel", "file 1.pdf");
+    let cancel = app.button_of("Cancel", "file 50.pdf");
     let mut other = App::with_frames_of(0.05, Theme::Light, metrics::LIBRARY_MIN, in_document());
     for id in 11..40 {
         other.hear(failed(change(id, JobState::Failed), "No."));
@@ -662,8 +697,10 @@ fn a_double_click_on_the_last_answer_is_not_for_a_job_below() {
     };
     let below = (11..14).find(is_over).expect("a button at its place");
     let place = other.button_of("Clear", &format!("file {below}.pdf"));
-    app.twice(place.intersect(cancel).center());
-    assert_eq!(app.files(), ["cancel 1"]);
+    for _ in 0..2 {
+        app.click_at(place.intersect(cancel).center(), PointerButton::Primary);
+    }
+    assert_eq!(app.files(), ["cancel 50"]);
     assert!(app.has(&format!("file {below}.pdf")));
 }
 

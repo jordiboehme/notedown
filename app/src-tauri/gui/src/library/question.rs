@@ -221,10 +221,8 @@ impl Frame<'_> {
         self.window.questions.push((name, place));
         let is_free = ctx.memory(|memory| memory.focused().is_none())
             && !ctx.input(|input| input.pointer.any_down());
-        let comes_back = is_free
-            && self.window.clicked == Some(name)
-            && self.window.wants.is_none()
-            && self.comes(ctx).takes_focus;
+        let comes_back =
+            is_free && self.window.clicked == Some(name) && self.comes(ctx).takes_focus;
         if comes_back {
             self.window.clicked = None;
         }

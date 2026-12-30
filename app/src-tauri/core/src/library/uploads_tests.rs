@@ -549,6 +549,7 @@ fn more_than_500_files_asks() {
         ("SCREENSHOT/", "Screenshot"),
         ("NOTE/MyStyle", "MyStyle"),
         ("INBOX/INBOX", "INBOX"),
+        ("NOTE/Note/Trip/", "Trip"),
     ] {
         let asks = ask_for(&plan, folder, false, None).unwrap().text;
         assert_eq!(asks, format!("Upload 1,234 files to {name}?"));

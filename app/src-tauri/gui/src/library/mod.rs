@@ -133,8 +133,8 @@ pub struct LibraryUi {
     /// The questions of the page that are drawn, and those of the frame before.
     questions: Vec<(&'static str, Rect)>,
     were_questions: Vec<(&'static str, Rect)>,
-    /// The question in which the mouse was pressed last, until something has the focus again. A click
-    /// takes the focus from the answer that is marked.
+    /// The question in which the mouse was pressed last, while it shows. A click takes the focus from the
+    /// answer that is marked, and it comes back.
     clicked: Option<&'static str>,
 }
 
@@ -622,23 +622,14 @@ impl Frame<'_> {
         }
         // After the last control Tab leaves nothing focused for a frame, and then the first one is.
         let nothing = ctx.memory(|memory| memory.focused().is_none());
-        let is_down = ctx.input(|input| input.pointer.any_down());
-        if !nothing && !is_down {
-            self.window.clicked = None;
+        let window = &mut *self.window;
+        // In the frame after a question what had the focus before it gets it back by itself.
+        let mut questions = window.questions.iter().chain(&window.were_questions);
+        if !questions.any(|(name, _)| window.clicked == Some(name)) {
+            window.clicked = None;
         }
-        if let Some(name) = self.window.clicked {
-            let is_it = |(other, _): &(&str, Rect)| *other == name;
-            let is_drawn = self.window.questions.iter().any(is_it);
-            let was_drawn = self.window.were_questions.iter().any(is_it);
-            if !is_drawn && !was_drawn && !is_down {
-                // Nothing had the focus before the question, so nothing got it back.
-                self.window.clicked = None;
-                self.window.wants = self.window.wants.or(Some(Part::List));
-            } else if nothing && !is_down && (!is_drawn || self.comes(ctx).takes_focus) {
-                ctx.request_repaint();
-            }
-        } else if self.lost && nothing && self.window.wants.is_none() {
-            self.window.wants = Some(Part::List);
+        if self.lost && nothing && window.clicked.is_none() && window.wants.is_none() {
+            window.wants = Some(Part::List);
         }
         // What was asked for in this frame can change which parts are there. Then the next one knows.
         if !self.acted {

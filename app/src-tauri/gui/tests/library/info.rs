@@ -172,13 +172,7 @@ fn the_button_opens_it_and_a_second_click_closes_it() {
 fn the_keys_open_it_and_the_focus_goes_back_to_the_button() {
     let mut app = App::light(open());
     app.window.run();
-    for _ in 0..40 {
-        if app.focused() == "Info" {
-            break;
-        }
-        app.key(Key::Tab);
-    }
-    assert_eq!(app.focused(), "Info");
+    focus_on(&mut app, "Info");
     app.key(Key::Enter);
     assert_eq!(app.focused(), "Info: Garden plan");
     app.key(Key::Escape);
@@ -308,6 +302,243 @@ fn it_goes_with_the_note_of_its_button() {
     app.window.run();
     assert!(app.note().is_none() && app.panel().is_none());
     assert_eq!(app.focused(), LIST);
+}
+
+const READING: &str = "NOTE/Note/Home/Reading list.note";
+
+/// Tab until this has the focus.
+fn focus_on(app: &mut App, name: &str) {
+    for _ in 0..40 {
+        if app.focused() == name {
+            break;
+        }
+        app.key(Key::Tab);
+    }
+    assert_eq!(app.focused(), name);
+}
+
+fn follow(app: &mut App, from: &str, to: Option<&str>) {
+    let change = notedown_app_model::place::Change {
+        from: from.to_owned(),
+        to: to.map(str::to_owned),
+    };
+    app.change(|state| state.model.act(|library| library.follow(&change)));
+    app.window.run_steps(4);
+}
+
+/// The small window or a notification opens it. The keys are for the new note.
+#[test]
+fn it_ends_when_another_note_opens() {
+    for by_key in [false, true] {
+        let mut model = open();
+        let view = note_view(READING, &["The Overstory"]);
+        model.views.insert(READING.to_owned(), Ok(view));
+        let mut app = App::light(model);
+        app.press("Info");
+        if by_key {
+            app.key(Key::Escape);
+            focus_on(&mut app, "Info");
+            app.key(Key::Enter);
+        }
+        assert_eq!(app.focused(), "Info: Garden plan");
+        app.change(|state| {
+            let model = &mut state.model;
+            model.act(|library| library.open_note(READING, None));
+        });
+        app.window.run_steps(4);
+        assert_eq!(app.note().as_deref(), Some(READING));
+        assert!(app.panel().is_none() && app.facts().is_empty());
+        assert!(app.model(|model| model.library.info().is_none()));
+        assert_eq!(app.focused(), "Pages");
+        let button = app.node(Role::Button, "Info");
+        assert_eq!(button.is_expanded(), Some(false));
+        // It is for the new note now.
+        app.press("Info");
+        assert_eq!(app.focused(), "Info: Reading list");
+    }
+}
+
+#[test]
+fn it_stays_with_a_note_that_is_renamed() {
+    let next = "NOTE/Note/Work/Beds.note";
+    let from_button: fn(&mut App) = |app| app.press("Info");
+    let from_menu: fn(&mut App) = |app| app.info_of("Garden plan.note");
+    for (model, show) in [(open(), from_button), (home(), from_menu)] {
+        let mut app = App::light(model);
+        show(&mut app);
+        let panel = app.panel().unwrap();
+        follow(&mut app, PLAN, Some(next));
+        assert_eq!(app.focused(), "Info: Beds");
+        assert_eq!(app.panel(), Some(panel));
+        assert_eq!(app.facts()[0], MADE);
+        assert_eq!(app.facts().last().unwrap(), "Folder: Note / Work");
+        app.key(Key::Escape);
+        assert!(app.panel().is_none());
+    }
+}
+
+#[test]
+fn a_panel_from_the_menu_whose_row_goes_away() {
+    // It is deleted here, so there is nothing to say about it.
+    let mut app = App::light(home());
+    app.info_of("Garden plan.note");
+    follow(&mut app, PLAN, None);
+    assert!(app.panel().is_none() && app.facts().is_empty());
+    assert_eq!(app.focused(), LIST);
+    // The server lists it no more. What it said stays until it is closed.
+    let mut app = App::light(home());
+    app.info_of("Garden plan.note");
+    let facts = app.facts();
+    app.change(|state| {
+        let model = &mut state.model;
+        model.folder("NOTE/Note/Home", vec![file("NOTE/Note/Home/Seeds.pdf")]);
+        model.relist(false);
+    });
+    assert_eq!(app.names(), ["Seeds.pdf"]);
+    assert_eq!(app.facts(), facts);
+    app.key(Key::Escape);
+    assert_eq!((app.focused().as_str(), app.panel()), (LIST, None));
+}
+
+/// There it stands above the pointer. Two of its lines go when nothing is found.
+#[test]
+fn it_keeps_its_place_at_the_lower_edge() {
+    let mut app = App::new(Theme::Light, vec2(WIDE.x, 300.0), slow());
+    let last = app.names().pop().unwrap().replace(".note", "");
+    app.info_of(&last);
+    app.window.run_steps(4);
+    let (panel, row) = (app.panel().unwrap(), app.row(&last).rect());
+    assert!(panel.bottom() <= row.center().y + 1.0, "{panel} {row}");
+    let folder = |app: &App| *app.painted("Folder").last().unwrap();
+    let title = |app: &App| {
+        let is_it = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
+            node.role() == Role::Heading && node.value().as_deref() == Some(last.as_str())
+        };
+        app.window.get_by(is_it).rect()
+    };
+    let (above, below) = (title(&app), folder(&app));
+    app.change(|state| state.model.release());
+    app.window.run_steps(4);
+    assert!(!app.facts().iter().any(|fact| fact.starts_with("Size")));
+    assert_eq!(title(&app), above);
+    assert_eq!(app.panel().unwrap().min, panel.min);
+    assert!(folder(&app).top() < below.top());
+}
+
+/// A longer name makes it higher. It goes up only as far as it has to.
+#[test]
+fn a_higher_panel_does_not_jump_above_the_row() {
+    let mut app = App::light(home());
+    app.info_of("Garden plan.note");
+    let room = app.panel().unwrap().bottom() + 12.0;
+    let mut app = App::new(Theme::Light, vec2(WIDE.x, room), home());
+    app.info_of("Garden plan.note");
+    let panel = app.panel().unwrap();
+    follow(&mut app, PLAN, Some(&format!("NOTE/Note/Home/{LONG}.note")));
+    let higher = app.panel().unwrap();
+    assert!(higher.height() > panel.height() + 12.0, "{higher} {panel}");
+    assert!(higher.bottom() > panel.bottom() && higher.bottom() <= room);
+}
+
+#[test]
+fn it_goes_along_with_its_button() {
+    let is_below = |app: &App, button: Rect| {
+        let panel = app.panel().expect("the panel");
+        let beside = (panel.right() - button.right()).abs();
+        assert!(beside < 16.0, "{panel} {button}");
+        assert!(panel.top() >= button.bottom() && panel.top() < button.bottom() + 24.0);
+    };
+    let mut app = App::light(open());
+    app.press("Info");
+    for wide in [1_600.0, 900.0, WIDE.x] {
+        app.window.set_size(vec2(wide, WIDE.y));
+        app.window.run_steps(6);
+        is_below(&app, app.info_button());
+    }
+    // The same from the menu "More", as long as Info is in it. Then it has a button.
+    let mut app = App::new(Theme::Light, metrics::LIBRARY_MIN, open());
+    app.press("Show Sidebar");
+    app.press("More");
+    app.choose_entry("Info");
+    app.window.set_size(metrics::LIBRARY_MIN + vec2(20.0, 0.0));
+    app.window.run_steps(6);
+    let more = app.window.get_by_role_and_label(Role::Button, "More");
+    let more = more.rect();
+    is_below(&app, more);
+    app.window.set_size(WIDE);
+    app.window.run_steps(6);
+    is_below(&app, app.info_button());
+    // By keys the focus goes back to the button that is there now.
+    app.key(Key::Escape);
+    app.window.set_size(metrics::LIBRARY_MIN);
+    app.window.run_steps(6);
+    app.press("Show Sidebar");
+    focus_on(&mut app, "More");
+    app.key(Key::Enter);
+    app.key(Key::End);
+    app.key(Key::Enter);
+    assert_eq!(app.focused(), "Info: Garden plan");
+    app.window.set_size(WIDE);
+    app.window.run_steps(6);
+    app.key(Key::Escape);
+    assert_eq!(app.focused(), "Info");
+}
+
+/// The tooltip is the only place where all of it can be read.
+#[test]
+fn a_very_long_name_has_four_lines_and_a_tooltip() {
+    let name = "Beds and seeds for the garden ".repeat(9);
+    let name = name[..250].trim_end();
+    let folder = "A folder with a very long name ".repeat(8);
+    let folder = format!("NOTE/Note/{}", folder.trim_end());
+    let path = format!("{folder}/{name}.note");
+    let mut model = garden();
+    model.folder(&folder, vec![file(&path)]);
+    model.act(|library| library.show(At::Folder(folder.clone())));
+    let mut app = App::light(model);
+    let row = app.window.get_by_role(Role::ListBoxOption).rect();
+    app.click_at(row.center(), PointerButton::Secondary);
+    app.choose_entry("Info");
+    let panel = app.panel().unwrap();
+    // The window cuts a name that is longer than this.
+    let name = app.model(|model| model.library.info().unwrap().title().to_owned());
+    assert!(name.starts_with("Beds and seeds") && name.len() > 190);
+    let texts = |app: &App, start: &str| {
+        let shapes = &app.window.output().shapes;
+        let texts = shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if panel.contains(text.pos) => Some(text.galley.clone()),
+            _ => None,
+        });
+        let mut texts = texts.filter(|text| text.job.text.starts_with(start));
+        texts.next().expect("the text")
+    };
+    let label = notedown_app_model::paths::folder_label(&path);
+    for (text, start) in [
+        (name.as_str(), "Beds and seeds"),
+        (label.as_str(), "Note / A folder"),
+    ] {
+        let lines = texts(&app, start);
+        assert!(lines.elided && lines.rows.len() == 4, "{start}");
+        let ends = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
+            node.value().is_some_and(|value| value.ends_with(text))
+        };
+        let mut places = app.window.query_all_by(ends).map(|node| node.rect());
+        let place = places.find(|place| panel.contains_rect(*place)).unwrap();
+        drop(places);
+        let whole = |app: &App| {
+            let shapes = app.window.output().shapes.iter();
+            let is_it = |shape: &&egui::epaint::ClippedShape| match &shape.shape {
+                egui::Shape::Text(one) => one.galley.job.text == text && !one.galley.elided,
+                _ => false,
+            };
+            shapes.filter(is_it).count()
+        };
+        let before = whole(&app);
+        app.texts_after_a_rest_at(place.center());
+        assert_eq!(whole(&app), before + 1, "{start}");
+        app.window.event(Event::PointerMoved(Pos2::new(4.0, 4.0)));
+        app.window.run_steps(6);
+    }
 }
 
 /// Names that need some lines, and names from right to left, which are read as they are.

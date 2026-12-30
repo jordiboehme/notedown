@@ -206,6 +206,9 @@ impl Frame<'_> {
         let is_there = self.shows_pages();
         let (out, further) = ways(self.window.note.zoom());
         let can_save = self.library.note_to_save().is_some();
+        if !head.info {
+            self.info_stays_below(&button);
+        }
         let Some(more) = &mut self.window.note.more else {
             return;
         };

@@ -11,6 +11,7 @@ use egui::{
 };
 use notedown_app_model::actions::Item;
 use notedown_app_model::info::Info;
+use notedown_app_model::place::Opening;
 use notedown_app_model::time::LocalTime;
 
 use super::{Frame, Part};
@@ -29,11 +30,19 @@ const LINES: usize = 4;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum From {
     Menu(Part),
-    Button { id: Id, by_key: bool },
+    /// In the head of this opening of a note.
+    Button {
+        id: Id,
+        opening: Opening,
+        by_key: bool,
+    },
 }
 
 struct Open {
+    /// Below it the panel stands. From a menu it is the upper left corner once `is_placed`.
     at: Pos2,
+    /// It has its place and keeps it, also when it gets shorter.
+    is_placed: bool,
     from: From,
     /// In the frame that opens it.
     is_new: bool,
@@ -71,6 +80,7 @@ impl Frame<'_> {
     fn open_info(&mut self, at: Pos2, from: From) {
         self.window.info.0 = Some(Open {
             at,
+            is_placed: false,
             from,
             is_new: true,
         });
@@ -81,6 +91,7 @@ impl Frame<'_> {
         let mut part = self.part(ui, "info button", place);
         part.set_clip_rect(place.expand(metrics::SPACE_6));
         let button = icon_button(&mut part, Icon::Info, INFO);
+        self.info_stays_below(&button);
         let is_open = self.window.info.is_from_button();
         part.ctx().accesskit_node_builder(button.id, |node| {
             node.set_has_popup(HasPopup::Dialog);
@@ -90,7 +101,7 @@ impl Frame<'_> {
             return;
         }
         if is_open {
-            self.end_info(ui, self.button_with(&button));
+            self.end_info(ui);
         } else {
             self.info_below(&button);
         }
@@ -98,21 +109,34 @@ impl Frame<'_> {
 
     /// Opens it for the open note, below the button that was pressed for it.
     pub(crate) fn info_below(&mut self, button: &Response) {
+        let Some(opening) = self.library.place().note().map(|note| note.opening) else {
+            return;
+        };
         let now_ms = self.around.now_ms;
         self.act(|library| library.show_note_info(now_ms));
-        let at = button.rect.right_bottom() + vec2(0.0, metrics::SPACE_4);
-        self.open_info(at, self.button_with(button));
+        let from = From::Button {
+            id: button.id,
+            opening,
+            by_key: self.window.by_key,
+        };
+        self.open_info(below(button), from);
     }
 
-    fn button_with(&self, button: &Response) -> From {
-        From::Button {
-            id: button.id,
-            by_key: self.window.by_key,
+    /// The open panel goes along with its button. In a window of another width that can be the other
+    /// one: "Info" itself, or the menu that has it.
+    pub(crate) fn info_stays_below(&mut self, button: &Response) {
+        if let Some(open) = &mut self.window.info.0
+            && let From::Button { id, .. } = &mut open.from
+        {
+            *id = button.id;
+            open.at = below(button);
         }
     }
 
-    fn end_info(&mut self, ui: &Ui, from: From) {
-        self.window.info.0 = None;
+    fn end_info(&mut self, ui: &Ui) {
+        let Some(Open { from, .. }) = self.window.info.0.take() else {
+            return;
+        };
         Popup::close_id(ui.ctx(), self.info_id());
         self.act(|library| {
             library.end_info();
@@ -120,7 +144,9 @@ impl Frame<'_> {
         });
         match from {
             From::Menu(part) => self.window.wants = Some(part),
-            From::Button { id, by_key: true } => {
+            From::Button {
+                id, by_key: true, ..
+            } => {
                 ui.memory_mut(|memory| memory.request_focus(id));
             }
             From::Button { .. } => self.window.wants = Some(Part::Note),
@@ -132,29 +158,39 @@ impl Frame<'_> {
         let Some(open) = &mut self.window.info.0 else {
             return;
         };
-        let (at, from) = (open.at, open.from);
+        if let From::Button {
+            opening, by_key, ..
+        } = &mut open.from
+        {
+            let now = self.library.place().note().map(|note| note.opening);
+            if now != Some(*opening) {
+                // The keys are for the other note, not for its button.
+                *by_key = false;
+                return self.end_info(ui);
+            }
+        }
+        let (at, is_placed) = (open.at, open.is_placed);
         let is_new = std::mem::take(&mut open.is_new);
-        let is_there = match from {
-            From::Menu(_) => true,
-            From::Button { .. } => self.library.place().note().is_some(),
+        let align = match open.from {
+            From::Menu(_) => RectAlign::BOTTOM_START,
+            From::Button { .. } => RectAlign::BOTTOM_END,
         };
-        let Some(info) = self.library.info().filter(|_| is_there) else {
-            return self.end_info(ui, from);
+        let Some(info) = self.library.info() else {
+            return self.end_info(ui);
         };
         let (ctx, id) = (ui.ctx(), self.info_id());
         if is_new {
             Popup::open_id(ctx, id);
         }
-        let align = match from {
-            From::Menu(_) => RectAlign::BOTTOM_START,
-            From::Button { .. } => RectAlign::BOTTOM_END,
-        };
         let itself = id.with("itself");
         let local = self.around.local;
-        Popup::new(id, ctx.clone(), at, ui.layer_id())
+        let mut popup = Popup::new(id, ctx.clone(), at, ui.layer_id()).align(align);
+        if is_placed {
+            popup = popup.align_alternatives(&[]);
+        }
+        let shown = popup
             .kind(PopupKind::Popup)
             .open_memory(None)
-            .align(align)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .accessible_name(INFO)
             .show(|ui| {
@@ -169,6 +205,16 @@ impl Frame<'_> {
                     .inner_margin(Margin::same(metrics::SPACE_8 as i8))
                     .show(ui, |ui| facts(ui, info, local));
             });
+        // At the lower edge egui puts it above the pointer and would hold its lower edge. In the first
+        // frame it does not know how high it is.
+        if let (Some(shown), Some(open)) = (shown, &mut self.window.info.0)
+            && matches!(open.from, From::Menu(_))
+            && !is_new
+            && !is_placed
+        {
+            open.at = shown.response.rect.min;
+            open.is_placed = true;
+        }
         let wants_search = self.window.wants == Some(Part::Search);
         let by_key = !widgets::keys(ctx, &[Key::Escape, Key::Tab]).is_empty();
         if !by_key && !wants_search && Popup::is_id_open(ctx, id) {
@@ -184,13 +230,18 @@ impl Frame<'_> {
         // A click beside it can have given the focus to something else.
         let focused = ctx.memory(|memory| memory.focused());
         let is_taken = !by_key && focused.is_some_and(|focused| focused != itself);
-        self.end_info(ui, from);
+        self.end_info(ui);
         if wants_search {
             self.window.wants = Some(Part::Search);
         } else if is_taken {
             self.window.wants = None;
         }
     }
+}
+
+/// The upper right corner of a panel below its button.
+fn below(button: &Response) -> Pos2 {
+    button.rect.right_bottom() + vec2(0.0, metrics::SPACE_4)
 }
 
 /// The name, and below it a line for each fact: the word on the left and the value right of it.

@@ -351,6 +351,23 @@ fn the_next_folder_starts_at_its_top() {
     assert_eq!(app.rect("Archive").top(), top);
 }
 
+/// The place of the tree that is not shown takes no files, so nothing there pulls it.
+#[test]
+fn a_tree_that_comes_back_is_where_it_was() {
+    let mut app = App::light(deep());
+    let at = app.painted("Folder 10");
+    // The lower end of the tree.
+    let edge = app.window.get_by_role(Role::Tree).rect().center_bottom() - Vec2::new(0.0, 12.0);
+    app.change(|state| state.model.state(LibraryState::LoggedOut));
+    assert!(app.window.query_by_role(Role::Tree).is_none());
+    app.hover(edge);
+    app.window.run_steps(4);
+    app.window.input_mut().hovered_files.clear();
+    app.state.borrow_mut().model.state(LibraryState::Ready);
+    app.window.run_steps(4);
+    assert_eq!((at.len(), app.painted("Folder 10")), (1, at));
+}
+
 /// Tab can go to a question during a drag.
 #[test]
 fn escape_during_a_drag_is_not_for_the_question() {

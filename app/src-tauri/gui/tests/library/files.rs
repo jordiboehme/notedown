@@ -8,6 +8,7 @@ use std::time::Duration;
 use notedown_app_core::library::{Ask, Clash, Job, JobState, RecycleItem, RecyclePage, UploadAsk};
 use notedown_app_model::bin::BinPage;
 use notedown_app_model::file_command::{FileCommand, Sent};
+use notedown_app_model::jobs::Asks;
 use notedown_app_model::rows::RowKind;
 
 use super::facts::office::{change, clash, deleted, failed, upload};
@@ -164,6 +165,13 @@ impl App {
             let page = BinPage::new(&ask, page, &places);
             state.office.act(|work| work.bin_listed(ask, Ok(page)));
         });
+    }
+
+    /// Whether the question that shows is the one before an upload.
+    fn asks_of_drop(&self) -> bool {
+        let jobs = &mut self.state.borrow_mut().office.work.jobs;
+        let asking = jobs.asking().map(|asking| &asking.asks);
+        matches!(asking, Some(Asks::Drop(_)))
     }
 
     /// The core asks before an upload.
@@ -1034,7 +1042,7 @@ fn thousands_of_jobs_draw_only_what_can_be_seen() {
 fn many_files() -> UploadAsk {
     UploadAsk {
         ask: Ask::Many,
-        text: "There are 1,200 files in it. Upload all of them?".to_owned(),
+        text: "Upload 1,200 files to Document?".to_owned(),
     }
 }
 
@@ -1052,16 +1060,12 @@ fn asked_app(theme: Theme, size: Vec2) -> App {
 #[test]
 fn a_question_before_an_upload_has_the_safe_answer_for_return() {
     let mut app = asked_app(Theme::Light, WIDE);
-    let question = app.state.borrow().office.work.jobs.question().unwrap();
-    let safe = question
-        .buttons
-        .iter()
-        .find(|(choice, _)| *choice == question.default);
-    assert_eq!(app.focused(), safe.unwrap().1);
+    assert!(app.asks_of_drop());
+    assert_eq!(app.focused(), "Cancel");
     assert_eq!(app.rests(), app_rest(&app));
     app.key(Key::Enter);
     assert!(!app.files().iter().any(|line| line.starts_with("upload")));
-    assert!(app.state.borrow().office.work.jobs.question().is_none());
+    assert!(!app.asks_of_drop());
 }
 
 #[test]
@@ -1079,7 +1083,7 @@ fn a_question_before_an_upload_does_not_take_the_keys_of_who_types() {
     // Escape is for the field, and the question stays.
     app.key(Key::Escape);
     assert_eq!(app.typed(), None);
-    assert!(app.state.borrow().office.work.jobs.question().is_some());
+    assert!(app.asks_of_drop());
 }
 
 #[test]

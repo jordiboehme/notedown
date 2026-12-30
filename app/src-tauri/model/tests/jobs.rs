@@ -9,7 +9,7 @@ use notedown_app_model::actions::FolderAt;
 use notedown_app_model::drag::{NO_FOLDER, NOT_WRITABLE};
 use notedown_app_model::file_command::{CHANGED, FileCommand, Sent};
 use notedown_app_model::jobs::{
-    AskChoice, CLEAR_AFTER_MS, DOWNLOAD_CLEAR_AFTER_MS, JobAction, JobLine, Tone,
+    AskChoice, Asks, CLEAR_AFTER_MS, DOWNLOAD_CLEAR_AFTER_MS, JobAction, JobLine, Question, Tone,
 };
 
 const NONE: [&str; 0] = [];
@@ -39,6 +39,24 @@ fn lines(o: &mut Office) -> Vec<String> {
             JobLine::More(text) => text.clone(),
         })
         .collect()
+}
+
+/// The question before an upload, when it is the one that shows.
+fn question(o: &mut Office) -> Option<Question> {
+    match &o.work.jobs.asking()?.asks {
+        Asks::Drop(question) => Some(question.clone()),
+        Asks::Job(_) => None,
+    }
+}
+
+/// The job whose question shows, and how many ask.
+fn asking(o: &mut Office) -> Option<(Option<u64>, usize)> {
+    let asking = o.work.jobs.asking()?;
+    let job = match &asking.asks {
+        Asks::Drop(_) => None,
+        Asks::Job(row) => Some(row.id),
+    };
+    Some((job, asking.count))
 }
 
 // What a row says.
@@ -463,7 +481,7 @@ fn sent(o: &mut Office, answer: Result<Sent, String>) -> Vec<String> {
 
 fn asks(drop: u64, ask: Ask) -> Result<Sent, String> {
     let text = match ask {
-        Ask::Many => "Upload 1,234 files?",
+        Ask::Many => "Upload 1,234 files to INBOX?",
         Ask::Packages => "X is a package. Upload what is in it too?",
     };
     let text = text.to_owned();
@@ -482,7 +500,7 @@ fn l58_a_drop_goes_to_the_folder_below_it() {
     assert_eq!(o.work.notice(), Some(NOT_WRITABLE));
     assert_eq!(send(&mut o, Some("INBOX/a")), ["upload 2 paths to INBOX/a"]);
     assert_eq!(sent(&mut o, Ok(Sent { drop: 5, ask: None })), NONE);
-    assert_eq!(o.work.jobs.question(), None);
+    assert_eq!(question(&mut o), None);
     assert_eq!(
         o.act(|w| w.add_files(Vec::new(), Some(&into("INBOX")))),
         NONE
@@ -494,33 +512,33 @@ fn l60_the_questions_before_an_upload() {
     let mut o = Office::new();
     send(&mut o, Some("INBOX"));
     sent(&mut o, asks(5, Ask::Packages));
-    let question = o.work.jobs.question().unwrap();
-    assert_eq!(question.text, "X is a package. Upload what is in it too?");
+    let asked = question(&mut o).unwrap();
+    assert_eq!(asked.text, "X is a package. Upload what is in it too?");
     assert_eq!(
-        question.buttons,
+        asked.buttons,
         [
             (AskChoice::Yes, "Upload them too"),
             (AskChoice::No, "Leave them out"),
             (AskChoice::Cancel, "Cancel")
         ]
     );
-    assert_eq!(question.default, AskChoice::Cancel);
+    assert_eq!(asked.default, AskChoice::Cancel);
     let no = AskChoice::No;
     let next = o.act(|w| w.answer_upload(5, no));
     assert_eq!(next, ["upload drop 5 to INBOX no packages"]);
     assert_eq!(o.act(|w| w.answer_upload(5, no)), NONE, "a double click");
     sent(&mut o, asks(5, Ask::Many));
-    let question = o.work.jobs.question().unwrap();
+    let asked = question(&mut o).unwrap();
     assert_eq!(
-        question.buttons,
+        asked.buttons,
         [(AskChoice::Yes, "Upload"), (AskChoice::Cancel, "Cancel")]
     );
-    assert_eq!(question.default, AskChoice::Cancel);
+    assert_eq!(asked.default, AskChoice::Cancel);
     // The answer of before is sent again.
     let next = o.act(|w| w.answer_upload(5, AskChoice::Yes));
     assert_eq!(next, ["upload drop 5 to INBOX no packages many"]);
     sent(&mut o, Ok(Sent { drop: 5, ask: None }));
-    assert_eq!(o.work.jobs.question(), None);
+    assert_eq!(question(&mut o), None);
 }
 
 #[test]
@@ -530,11 +548,11 @@ fn the_oldest_question_shows_first() {
         send(&mut o, Some(folder));
         sent(&mut o, asks(drop, Ask::Many));
     }
-    let shown = |o: &Office| o.work.jobs.question().map(|question| question.drop);
-    assert_eq!(shown(&o), Some(5));
+    let shown = |o: &mut Office| question(o).map(|question| question.drop);
+    assert_eq!(shown(&mut o), Some(5));
     let cancel = o.act(|w| w.answer_upload(5, AskChoice::Cancel));
     assert_eq!(cancel, ["cancel drop 5"]);
-    assert_eq!(shown(&o), Some(6));
+    assert_eq!(shown(&mut o), Some(6));
 }
 
 #[test]
@@ -547,7 +565,7 @@ fn an_upload_that_fails_says_why() {
     );
     let text = "There is nothing in the drop to upload.";
     assert_eq!(o.work.notice(), Some(text));
-    assert_eq!(o.work.jobs.question(), None);
+    assert_eq!(question(&mut o), None);
     // The others that have no job.
     let mut o = Office::new();
     o.act(|w| w.download(&item("INBOX/a.pdf")));
@@ -668,14 +686,19 @@ fn l71_what_the_line_shows() {
     let asks = |id| clash(upload(id, JobState::Queued), true);
     shows(asks(8), Tone::Question, 8, there, "");
     shows(asks(9), Tone::Question, 8, there, "1 more");
-    // The question before an upload comes before them.
+    // The line never answers, so it has no buttons for it.
+    assert!(o.work.jobs.line().unwrap().actions.is_empty());
+    // The question before an upload waits for its turn.
     send(&mut o, Some("INBOX"));
     sent(&mut o, many());
+    assert_eq!(o.work.jobs.line().unwrap().job, Some(8));
+    o.press(8, Skip);
+    o.press(9, Skip);
     let line = o.work.jobs.line().unwrap();
     assert_eq!((line.tone, line.job), (Tone::Question, None));
     assert_eq!(
         (line.label.as_str(), line.text.as_str()),
-        ("", "Upload 1,234 files?")
+        ("", "Upload 1,234 files to INBOX?")
     );
 }
 
@@ -740,6 +763,65 @@ fn a_question_that_is_answered_by_itself_opens_nothing() {
     assert!(!o.work.jobs.is_open());
 }
 
+/// One question shows at a time, and a new one never takes the place of the one that is read.
+#[test]
+fn the_question_that_came_first_shows_until_its_answer() {
+    let asks = |id| clash(upload(id, JobState::Queued), true);
+    let mut o = one(asks(7));
+    o.hear(asks(3));
+    send(&mut o, Some("INBOX"));
+    sent(&mut o, many());
+    assert_eq!(asking(&mut o), Some((Some(7), 3)));
+    let first = o.work.jobs.asking().unwrap().number;
+    // It is told again.
+    o.hear(asks(7));
+    assert_eq!(asking(&mut o), Some((Some(7), 3)));
+    assert_eq!(o.work.jobs.asking().unwrap().number, first);
+    o.press(7, Skip);
+    assert_eq!(asking(&mut o), Some((Some(3), 2)));
+    assert_ne!(o.work.jobs.asking().unwrap().number, first);
+    // The next question about the same file waits behind the others.
+    o.hear(asks(7));
+    o.press(3, Skip);
+    assert_eq!(asking(&mut o), Some((None, 2)));
+    let of_drop = o.work.jobs.asking().unwrap().number;
+    o.act(|w| w.answer_upload(5, AskChoice::Yes));
+    assert_eq!(asking(&mut o), Some((Some(7), 1)));
+    // The second question of a drop is another one.
+    sent(&mut o, many());
+    o.press(7, Skip);
+    assert_ne!(o.work.jobs.asking().unwrap().number, of_drop);
+    o.act(|w| w.answer_upload(5, AskChoice::Cancel));
+    assert_eq!(asking(&mut o), None);
+}
+
+/// The row of an item in the bin asks for its name itself.
+#[test]
+fn what_is_asked_elsewhere_is_not_asked_here() {
+    let mut o = one(clash(change(1, JobState::Queued), false));
+    assert!(o.work.jobs.is_open());
+    let elsewhere = |o: &mut Office, jobs: &[u64]| o.work.jobs.asked_elsewhere(jobs);
+    elsewhere(&mut o, &[1]);
+    assert!(o.work.jobs.line().is_none() && o.work.jobs.lines().is_empty());
+    assert!(!o.work.jobs.is_open());
+    assert_eq!(asking(&mut o), None);
+    let version = o.work.jobs.version();
+    elsewhere(&mut o, &[1]);
+    assert_eq!(o.work.jobs.version(), version, "nothing is built anew");
+    // The others are asked.
+    o.hear(clash(upload(2, JobState::Queued), true));
+    assert_eq!(asking(&mut o), Some((Some(2), 1)));
+    assert!(o.work.jobs.is_open());
+    o.press(2, Skip);
+    elsewhere(&mut o, &[]);
+    assert_eq!(asking(&mut o), Some((Some(1), 1)));
+    assert!(o.work.jobs.is_open());
+    // Only while it asks.
+    elsewhere(&mut o, &[1]);
+    o.hear(failed(change(1, JobState::Failed), "no"));
+    assert_eq!(o.work.jobs.line().unwrap().text, "no");
+}
+
 // The library binds again.
 
 #[test]
@@ -750,12 +832,12 @@ fn a_new_binding_of_the_same_account() {
     send(&mut o, Some("INBOX"));
     // The core forgot the drops, so it need not hear of them.
     assert_eq!(o.relist(false), NONE);
-    assert_eq!(o.work.jobs.question(), None);
+    assert_eq!(question(&mut o), None);
     assert_eq!(o.act(|w| w.answer_upload(5, AskChoice::Yes)), NONE);
     assert!(!o.work.jobs.is_open());
     // A question of the binding of before.
     sent(&mut o, many());
-    assert_eq!(o.work.jobs.question(), None);
+    assert_eq!(question(&mut o), None);
     // What failed can still be read.
     assert_eq!(o.ids(), [1]);
 }
@@ -774,7 +856,7 @@ fn nothing_of_another_account_stays() {
     assert_eq!(o.relist(true), NONE);
     let is_clean = |o: &mut Office| {
         assert!(o.work.jobs.lines().is_empty());
-        assert!(o.work.jobs.line().is_none() && o.work.jobs.question().is_none());
+        assert!(o.work.jobs.line().is_none() && question(o).is_none());
         assert_eq!((o.work.notice(), o.work.jobs.is_open()), (None, false));
         assert_eq!(o.work.next_change_ms(), None);
     };
@@ -881,7 +963,8 @@ fn no_log_has_a_name() {
     send(&mut o, Some("INBOX/file"));
     let mut said = format!("{:?}", o.held);
     said += &format!("{:?}", o.rows());
-    said += &format!("{:?} {:?}", o.work, o.work.jobs.question());
+    said += &format!("{:?}", o.work.jobs.asking());
+    said += &format!("{:?}", o.work);
     said += &format!("{:?}", o.work.jobs.lines());
     said += &format!("{:?}", o.work.jobs.line());
     for word in ["file", "INBOX", "package"] {

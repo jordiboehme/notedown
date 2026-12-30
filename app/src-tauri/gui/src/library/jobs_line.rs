@@ -91,9 +91,10 @@ impl Frame<'_> {
             return metrics::JOB_LINE;
         }
         let in_bin = self.shows_bin();
+        let asks = self.drop_asks().is_some();
         let jobs = &mut self.window.jobs;
         jobs.ends.fit(&mut self.work.jobs, in_bin);
-        let question = if self.work.jobs.question().is_some() {
+        let question = if asks {
             jobs.question.max(metrics::JOB_ROW)
         } else {
             0.0
@@ -177,9 +178,16 @@ impl Frame<'_> {
         self.job_list(ui, below);
     }
 
+    fn drop_asks(&mut self) -> Option<notedown_app_model::jobs::Question> {
+        match &self.work.jobs.asking()?.asks {
+            notedown_app_model::jobs::Asks::Drop(question) => Some(question.clone()),
+            notedown_app_model::jobs::Asks::Job(_) => None,
+        }
+    }
+
     /// The question before an upload. Gives where it ends.
     fn drop_question(&mut self, ui: &mut Ui, place: Rect) -> f32 {
-        let Some(question) = self.work.jobs.question() else {
+        let Some(question) = self.drop_asks() else {
             self.window.jobs.asked = None;
             return place.top();
         };

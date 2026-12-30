@@ -131,7 +131,26 @@ pub struct Question {
     pub default: AskChoice,
 }
 
-silent!(JobRow, JobLine, Summary, Question);
+/// What asks.
+#[derive(Clone, PartialEq)]
+pub enum Asks {
+    /// The question before an upload.
+    Drop(Question),
+    /// The question of a job, with its answers.
+    Job(JobRow),
+}
+
+/// The question that shows. There is one at a time, and the one that came first is the first.
+#[derive(Clone, PartialEq)]
+pub struct Asking {
+    /// Every question has another one, also the second one of the same drop or job.
+    pub number: u64,
+    pub asks: Asks,
+    /// How many questions wait, with this one.
+    pub count: usize,
+}
+
+silent!(JobRow, JobLine, Summary, Question, Asks, Asking);
 
 /// A job as the core told it last.
 struct Kept {
@@ -145,6 +164,8 @@ struct Kept {
     /// Its item is looked for in the bin. The row stays until that is known.
     looks: bool,
     undo: Option<InBin>,
+    /// The number of its question, while it asks.
+    asks: u64,
 }
 
 /// A deleted item: its key in the bin and where it was.
@@ -186,6 +207,7 @@ enum Open {
 struct Built {
     lines: Vec<JobLine>,
     summary: Option<Summary>,
+    asking: Option<Asking>,
 }
 
 /// All jobs, and the questions before an upload. They live as long as the app.
@@ -200,8 +222,12 @@ pub struct Jobs {
     totals: HashMap<u64, u64>,
     /// The answers for all files of a drop.
     answers: HashMap<u64, Choice>,
-    /// The oldest first.
-    waiting: VecDeque<Waiting>,
+    /// The oldest first, with the number of the question.
+    waiting: VecDeque<(u64, Waiting)>,
+    /// The number of the last question.
+    last_asks: u64,
+    /// See [`Jobs::asked_elsewhere`].
+    elsewhere: Vec<u64>,
     open: Open,
     now_ms: u64,
     built: Option<Built>,
@@ -354,6 +380,7 @@ impl Jobs {
             is_stuck: false,
             looks: false,
             undo: None,
+            asks: before.map_or(0, |kept| kept.asks),
             job,
         };
         let mut answer = None;
@@ -361,9 +388,13 @@ impl Jobs {
             let for_all = kept.job.drop_id.and_then(|drop| self.answers.get(&drop));
             answer = for_all.and_then(|choice| answer_with(&mut kept, *choice));
         }
-        let asks = kept.job.state == JobState::Asking;
+        let asks = kept.job.state == JobState::Asking && !was_asking;
+        if asks {
+            self.last_asks += 1;
+            kept.asks = self.last_asks;
+        }
         self.jobs.insert(id, kept);
-        self.settle_open(asks && !was_asking);
+        self.settle_open(asks);
         answer
     }
 
@@ -473,7 +504,8 @@ impl Jobs {
     }
 
     pub(crate) fn asks(&mut self, waiting: Waiting) {
-        self.waiting.push_back(waiting);
+        self.last_asks += 1;
+        self.waiting.push_back((self.last_asks, waiting));
         self.changed();
         self.settle_open(true);
     }
@@ -481,7 +513,7 @@ impl Jobs {
     /// The core forgot the drops before this binding, and says of each job that it ends.
     pub(crate) fn relist(&mut self, generation: u64) {
         let waiting = &mut self.waiting;
-        waiting.retain(|one| one.folder.generation >= generation);
+        waiting.retain(|(_, one)| one.folder.generation >= generation);
         self.changed();
         self.settle_open(false);
     }
@@ -496,6 +528,18 @@ impl Jobs {
         }
     }
 
+    /// These jobs ask for a name in a place of their own, which the window shows now. Here nothing is said
+    /// of them until they are not in `jobs` any more.
+    pub fn asked_elsewhere(&mut self, jobs: &[u64]) {
+        if self.elsewhere == jobs {
+            return;
+        }
+        let was = std::mem::replace(&mut self.elsewhere, jobs.to_vec());
+        self.changed();
+        let asks = self.asking_here().any(|kept| was.contains(&kept.job.id));
+        self.settle_open(asks);
+    }
+
     // What the user does.
 
     /// Opens or closes the list.
@@ -508,22 +552,23 @@ impl Jobs {
 
     /// The answer to the question of a drop: how to go on, once. `None` for a question that is gone.
     pub(crate) fn answer_drop(&mut self, drop: u64) -> Option<Waiting> {
-        let at = self.waiting.iter().position(|one| one.drop == drop)?;
-        let waiting = self.waiting.remove(at);
+        let at = self.waiting.iter().position(|(_, one)| one.drop == drop)?;
+        let (_, waiting) = self.waiting.remove(at)?;
         self.changed();
         self.settle_open(false);
-        waiting
+        Some(waiting)
     }
 
     /// Only a button that the row has now does something.
     pub(crate) fn press(&mut self, id: u64, action: JobAction, for_all: bool) -> Vec<Press> {
-        let kept = self.jobs.get_mut(&id);
-        let Some(kept) = kept.filter(|kept| kept.actions().contains(&action)) else {
+        let has_it = |kept: &Kept| kept.actions().contains(&action);
+        if !self.jobs.get(&id).is_some_and(has_it) {
+            return Vec::new();
+        }
+        self.changed();
+        let Some(kept) = self.jobs.get_mut(&id) else {
             return Vec::new();
         };
-        self.version += 1;
-        self.built = None;
-        self.due_ms = None;
         let choice = match action {
             JobAction::Replace => Choice::Replace,
             JobAction::KeepBoth => Choice::KeepBoth,
@@ -632,8 +677,20 @@ impl Jobs {
     }
 
     fn has_question(&self) -> bool {
-        let mut jobs = self.jobs.values();
-        !self.waiting.is_empty() || jobs.any(|kept| kept.job.state == JobState::Asking)
+        !self.waiting.is_empty() || self.asking_here().next().is_some()
+    }
+
+    fn is_elsewhere(&self, kept: &Kept) -> bool {
+        kept.tone() == Tone::Question && self.elsewhere.contains(&kept.job.id)
+    }
+
+    /// The jobs that this has a word for.
+    fn here(&self) -> impl DoubleEndedIterator<Item = &Kept> {
+        self.jobs.values().filter(|kept| !self.is_elsewhere(kept))
+    }
+
+    fn asking_here(&self) -> impl Iterator<Item = &Kept> {
+        self.here().filter(|kept| kept.tone() == Tone::Question)
     }
 
     /// Whether the list is open and not only its line.
@@ -641,27 +698,14 @@ impl Jobs {
         self.open != Open::Closed
     }
 
-    /// The question before an upload. Of several the oldest shows.
-    pub fn question(&self) -> Option<Question> {
-        let waiting = self.waiting.front()?;
-        let buttons = match waiting.ask.ask {
-            Ask::Packages => vec![
-                (AskChoice::Yes, "Upload them too"),
-                (AskChoice::No, "Leave them out"),
-                (AskChoice::Cancel, "Cancel"),
-            ],
-            Ask::Many => vec![(AskChoice::Yes, "Upload"), (AskChoice::Cancel, "Cancel")],
-        };
-        Some(Question {
-            drop: waiting.drop,
-            text: one_line(&waiting.ask.text, ERROR),
-            buttons,
-            default: AskChoice::Cancel,
-        })
+    /// The question that shows, `None` when nothing asks. The next one shows after its answer.
+    pub fn asking(&mut self) -> Option<&Asking> {
+        self.built().asking.as_ref()
     }
 
     /// The open list: the jobs in the order they started, those of one drop together where the first
-    /// one is. The question of [`Jobs::question`] stands above it.
+    /// one is. The question of [`Jobs::asking`] stands above it, and
+    /// only that one is answered.
     pub fn lines(&mut self) -> &[JobLine] {
         &self.built().lines
     }
@@ -677,16 +721,20 @@ impl Jobs {
     }
 
     fn built(&mut self) -> &Built {
-        let built = self.built.take().unwrap_or_else(|| Built {
-            lines: self.build_lines(),
-            summary: self.build_summary(),
+        let built = self.built.take().unwrap_or_else(|| {
+            let asking = self.build_asking();
+            Built {
+                lines: self.build_lines(),
+                summary: self.build_summary(asking.as_ref()),
+                asking,
+            }
         });
         self.built.insert(built)
     }
 
     fn build_lines(&self) -> Vec<JobLine> {
         let mut drops: HashMap<u64, OfDrop> = HashMap::new();
-        for kept in self.jobs.values() {
+        for kept in self.here() {
             let Some(drop) = kept.job.drop_id else {
                 continue;
             };
@@ -696,14 +744,10 @@ impl Jobs {
             drop.queued += usize::from(state == JobState::Queued);
             drop.live += usize::from(kept.tone() != Tone::Done);
             drop.failed += usize::from(kept.actions().contains(&JobAction::Retry));
-            let can_ask = matches!(
-                state,
-                JobState::Asking | JobState::Queued | JobState::Waiting
-            );
-            drop.can_ask += usize::from(can_ask);
+            drop.can_ask += usize::from(can_ask(state));
         }
         let mut lines = Vec::new();
-        for kept in self.jobs.values() {
+        for kept in self.here() {
             let Some(id) = kept.job.drop_id else {
                 lines.push(JobLine::Job(kept.row(false)));
                 continue;
@@ -743,24 +787,55 @@ impl Jobs {
         }
     }
 
-    fn build_summary(&self) -> Option<Summary> {
-        let of = |tone| self.jobs.values().filter(move |kept| kept.tone() == tone);
-        let asking = self.waiting.len() + of(Tone::Question).count();
-        if let Some(question) = self.question() {
+    /// Whether another file of its drop asks or can still ask.
+    fn others_ask(&self, job: &Kept) -> bool {
+        let of_drop = |kept: &&Kept| kept.job.drop_id == job.job.drop_id;
+        let mut all = self.jobs.values().filter(of_drop);
+        let others = all.any(|kept| kept.job.id != job.job.id && can_ask(kept.job.state));
+        job.job.drop_id.is_some() && others
+    }
+
+    fn build_asking(&self) -> Option<Asking> {
+        let count = self.waiting.len() + self.asking_here().count();
+        let job = self.asking_here().min_by_key(|kept| kept.asks);
+        let drop = self.waiting.front();
+        let drop = drop.filter(|(number, _)| job.is_none_or(|job| *number < job.asks));
+        let (number, asks) = match (drop, job) {
+            (Some((number, waiting)), _) => (*number, Asks::Drop(question(waiting))),
+            (None, job) => {
+                let job = job?;
+                let row = job.row(self.others_ask(job));
+                (job.asks, Asks::Job(row))
+            }
+        };
+        Some(Asking {
+            number,
+            asks,
+            count,
+        })
+    }
+
+    /// The line only says that something asks. The open list has the answers.
+    fn build_summary(&self, asking: Option<&Asking>) -> Option<Summary> {
+        if let Some(Asking { asks, count, .. }) = asking {
+            let (job, label, text) = match asks {
+                Asks::Drop(question) => (None, String::new(), question.text.clone()),
+                Asks::Job(row) => (Some(row.id), row.label.clone(), row.text.clone()),
+            };
             return Some(Summary {
                 tone: Tone::Question,
-                label: String::new(),
-                text: question.text,
+                label,
+                text,
                 progress: None,
-                job: None,
+                job,
                 actions: Vec::new(),
-                more: more(asking),
+                more: more(*count),
             });
         }
+        let of = |tone| self.here().filter(move |kept| kept.tone() == tone);
         let moves = |kept: &&Kept| kept.job.state != JobState::Queued;
-        let kept = of(Tone::Question)
-            .next()
-            .or_else(|| of(Tone::Failed).next_back())
+        let kept = of(Tone::Failed)
+            .next_back()
             .or_else(|| of(Tone::Running).find(moves))
             .or_else(|| of(Tone::Running).next())
             .or_else(|| of(Tone::Done).max_by_key(|kept| (kept.ended_ms, kept.job.id)))?;
@@ -774,6 +849,31 @@ impl Jobs {
             actions: row.actions,
             more: more(of(row.tone).count()),
         })
+    }
+}
+
+fn can_ask(state: JobState) -> bool {
+    matches!(
+        state,
+        JobState::Asking | JobState::Queued | JobState::Waiting
+    )
+}
+
+/// The question before an upload.
+fn question(waiting: &Waiting) -> Question {
+    let buttons = match waiting.ask.ask {
+        Ask::Packages => vec![
+            (AskChoice::Yes, "Upload them too"),
+            (AskChoice::No, "Leave them out"),
+            (AskChoice::Cancel, "Cancel"),
+        ],
+        Ask::Many => vec![(AskChoice::Yes, "Upload"), (AskChoice::Cancel, "Cancel")],
+    };
+    Question {
+        drop: waiting.drop,
+        text: one_line(&waiting.ask.text, ERROR),
+        buttons,
+        default: AskChoice::Cancel,
     }
 }
 

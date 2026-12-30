@@ -217,7 +217,7 @@ fn only_a_pdf_from_the_folder_of_the_run_is_taken() {
 fn only_what_begins_as_a_pdf_is_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Plan.pdf");
-    let mut opened = |bytes: &[u8]| {
+    let opened = |bytes: &[u8]| {
         fs::write(&path, bytes).unwrap();
         crate::review::pdf::open_pdf(&path).is_ok()
     };

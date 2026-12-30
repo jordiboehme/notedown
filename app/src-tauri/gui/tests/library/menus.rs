@@ -55,13 +55,13 @@ fn keys_of(entries: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
 fn a_menu_of_the_pointer_marks_nothing_until_it_moves() {
     let mut app = App::light(at_home());
     app.right_click("Garden plan.note");
-    assert_eq!(app.menu().len(), 6);
+    assert_eq!(app.menu().len(), 7);
     assert_eq!(app.marked_entry(), None);
     // The keys are for the menu.
     assert_eq!(app.focused(), "Row");
     // Return is not for the entry that nobody marked.
     app.key(Key::Enter);
-    assert_eq!((app.menu().len(), app.note()), (6, None));
+    assert_eq!((app.menu().len(), app.note()), (7, None));
     let rename = app.entry_at("Rename").center();
     app.pointer(rename, None);
     assert_eq!(app.marked_entry().as_deref(), Some("Rename"));

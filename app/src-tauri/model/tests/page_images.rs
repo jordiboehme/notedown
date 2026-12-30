@@ -492,6 +492,34 @@ fn a_picture_that_comes_late_is_not_shown() {
     assert_eq!(pages.draw_all(), [6]);
 }
 
+/// One picture goes to the graphics card in a frame, so the next one waits until it is there.
+#[test]
+fn the_next_picture_waits_until_the_window_took_the_one_before() {
+    let mut pages = Pages::new(12);
+    pages.see(0..=1);
+    pages.arrive(0);
+    pages.arrive(1);
+    let ask = pages.draws.pop().unwrap();
+    let size = fitted(PAGE, ask.size(), ask.limit());
+    pages.images.drawn(ask, Ok(picture(PAGE, size)));
+    let of = Of {
+        path: PATH,
+        count: 12,
+        is_current: true,
+    };
+    let sight = |pages| {
+        Some(Sight {
+            pages,
+            size: Size::Wide(700),
+            limit: LIMIT,
+        })
+    };
+    assert!(pages.images.visible(of, sight(0..=1), NOW).is_empty());
+    // It is far away before a frame took it.
+    pages.images.visible(of, sight(3..=3), NOW);
+    assert!(pages.images.take_picture().is_none());
+}
+
 // Another version of the note
 
 #[test]

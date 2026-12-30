@@ -582,8 +582,10 @@ fn the_pages_of_a_renamed_note_end_in_the_real_core() {
         let said = std::fs::read_to_string(real.dir.path().join("drawing")).ok()?;
         Some(said.strip_suffix(" .\n")?.to_owned())
     };
-    until(&|| drawing().is_some());
-    let process = drawing().unwrap();
+    // Read once: the program for the next page writes the file anew, and it is empty for a moment.
+    let process = std::cell::OnceCell::new();
+    until(&|| drawing().is_some_and(|said| process.set(said).is_ok()));
+    let process = process.into_inner().unwrap();
     let runs = || {
         let mut asks = std::process::Command::new("ps");
         asks.args(["-o", "stat=", "-p", &process]);

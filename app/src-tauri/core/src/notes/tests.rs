@@ -828,6 +828,26 @@ fn new_notes_without_the_markers_are_not_known() {
     assert_eq!(f.notes.read_new(), Ok(Vec::new()));
 }
 
+/// A note that was never read is missing in the list, so the list is not all of the new notes.
+#[test]
+fn a_new_note_that_cannot_be_read_is_told() {
+    let f = after_baseline();
+    f.write(&note(A, "NOTE/Note/a.note", &[("P1", Some(4), true)]), 10);
+    assert_eq!(f.notes.read_new().unwrap().len(), 1);
+    f.write(&note(B, "NOTE/Note/b.note", &[("P1", Some(5), true)]), 11);
+    let b = f.notes_dir().join(format!("{B}.json"));
+    if unreadable(&b).is_none() {
+        return;
+    }
+    assert_eq!(f.notes.read_new(), Err(NOTES_NOT_READ.to_owned()));
+    readable(&b);
+    assert_eq!(f.notes.read_new().unwrap().len(), 2);
+    // One that was read before stays in the list as it was.
+    f.write(&note(B, "NOTE/Note/b.note", &[("P1", Some(6), true)]), 12);
+    unreadable(&b);
+    assert_eq!(f.notes.read_new().unwrap().len(), 2);
+}
+
 #[test]
 fn a_store_that_disappears_empties_the_index() {
     let f = after_baseline();

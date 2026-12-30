@@ -243,7 +243,8 @@ struct State {
     place: Option<(PathBuf, String)>,
     /// By file name.
     files: BTreeMap<String, Indexed>,
-    /// The last scan could not read the folder of the notes, so `files` is what was there before.
+    /// The last scan could not read the folder of the notes or a note that is not in `files`, so a
+    /// new note can be missing there.
     not_read: bool,
     /// Loaded at the first use; `None` also while seen.json cannot be read (nothing is written
     /// then, and every scan tries to load it again).
@@ -337,7 +338,7 @@ impl Notes {
     }
 
     /// [`new_notes`](Self::new_notes), or why nobody can say which notes are new: the folder of the
-    /// notes or the seen markers cannot be read. Scans first.
+    /// notes, a note that was never read before or the seen markers cannot be read. Scans first.
     pub fn read_new(&self) -> Result<Vec<NoteSummary>, String> {
         let mut state = lock(&self.inner.state);
         self.scan(&mut state);
@@ -618,6 +619,7 @@ impl Notes {
         let mut complete = true;
         for entry in read {
             let Ok(entry) = entry else {
+                state.not_read = true;
                 complete = false;
                 continue;
             };
@@ -637,6 +639,8 @@ impl Notes {
                 Err(_) => {
                     if let Some(known) = old.remove(name) {
                         files.insert(name.to_owned(), known);
+                    } else {
+                        state.not_read = true;
                     }
                     complete = false;
                     continue;
@@ -671,7 +675,10 @@ impl Notes {
                         complete = false;
                         match known {
                             Some(known) => known,
-                            None => continue,
+                            None => {
+                                state.not_read = true;
+                                continue;
+                            }
                         }
                     }
                 },

@@ -530,7 +530,7 @@ fn an_entry_that_is_off_says_why() {
     let mut app = App::noted(WIDE, noted(pending(pages(2))));
     app.press("More");
     let node = app.node(Role::MenuItem, "Save Markdown...");
-    assert!(node.is_disabled() && node.description().as_deref() == Some(why));
+    assert!(node.is_disabled() && node.description() == Some(why));
     let entry = app
         .window
         .get_by_role_and_label(Role::MenuItem, "Save Markdown...");

@@ -30,8 +30,17 @@ use notedown_app_model::panel::{Known, NewNotes, view};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::Heights;
 use notedown_gui::library::{Around, Saved, Window};
-use notedown_gui::worker::{Answer, Core, Events, THREADS, Worker};
+use notedown_gui::worker::{Answer, Core, Events, LISTS, THREADS, Worker};
 
+/// Folders that the tree and the list show without another one above them.
+const ROOTS: [&str; 6] = [
+    "INBOX",
+    "EXPORT",
+    "SCREENSHOT",
+    "NOTE/Note",
+    "NOTE/MyStyle",
+    "DOCUMENT/Document",
+];
 const GUARD: Duration = Duration::from_secs(60);
 const SECRET: &str = "the-word-nobody-may-see";
 
@@ -123,6 +132,10 @@ struct Rig {
 impl Rig {
     /// The state and the first read of the notes wait.
     fn new() -> Self {
+        Self::with(Memory::default())
+    }
+
+    fn with(memory: Memory) -> Self {
         let (send, calls) = mpsc::channel();
         let core = Arc::new(Held {
             calls: Mutex::new(send),
@@ -130,7 +143,7 @@ impl Rig {
         let events = Events::default();
         let (ctx, frames) = context();
         let worker = Worker::start(core, &events, ctx, ViewportId::ROOT).unwrap();
-        let (mut library, first) = Library::new(Memory::default(), Some(ACCOUNT), true);
+        let (mut library, first) = Library::new(memory, Some(ACCOUNT), true);
         library.set_heights(Heights {
             row: 36.0,
             card: 100.0,
@@ -182,6 +195,17 @@ impl Rig {
 
     fn show(&mut self, path: &str) {
         self.act(|library| library.show(At::Folder(path.to_owned())));
+    }
+
+    /// Shows a folder. Gives the call that lists it.
+    fn listing(&mut self, path: &str) -> Call {
+        self.show(path);
+        let shown = self.call();
+        assert_eq!(shown.name, format!("shown {path}"));
+        shown.go();
+        let list = self.call();
+        assert_eq!(list.name, format!("list {path}"));
+        list
     }
 }
 
@@ -296,36 +320,159 @@ fn what_is_shown_is_told_in_order_by_one_thread() {
 #[test]
 fn a_server_that_is_silent_does_not_hold_the_notes() {
     let mut rig = Rig::ready();
-    let mut waiting = Vec::new();
-    // More folders than threads for them.
-    for path in [
-        "INBOX",
-        "EXPORT",
-        "SCREENSHOT",
-        "NOTE/Note",
-        "NOTE/MyStyle",
-        "DOCUMENT/Document",
-    ] {
-        rig.show(path);
-        let shown = rig.call();
-        assert!(shown.name.starts_with("shown"), "{shown:?}");
-        shown.go();
-        if waiting.len() < 4 {
-            waiting.push(rig.call());
-        }
-    }
-    assert!(waiting.iter().all(|call| call.name.starts_with("list")));
+    let mut waiting: Vec<_> = (0..LISTS).map(|n| rig.listing(ROOTS[n % 6])).collect();
     rig.events.notes(NotesChanged::default());
     rig.step();
     let notes = rig.call();
     assert_eq!(notes.name, "notes");
+    waiting.push(notes);
     let threads: BTreeSet<_> = waiting
         .iter()
-        .chain([&notes])
         .map(|call| format!("{:?}", call.thread))
         .collect();
-    assert_eq!(threads.len(), 5);
-    const { assert!(THREADS <= 8) };
+    assert_eq!(threads.len(), LISTS + 1);
+    const { assert!(THREADS <= 16) };
+}
+
+/// Nobody waits any more for a folder that was left, so its call does not keep the next one back.
+#[test]
+fn a_folder_does_not_wait_for_the_ones_that_were_left() {
+    let mut rig = Rig::ready();
+    let _silent = ROOTS.map(|path| rig.listing(path));
+    // The first one again: its call of before is for an ask that is gone.
+    rig.listing("INBOX").go();
+    rig.until(|library| library.rows().path(0) == Some("INBOX/a.note"));
+}
+
+#[test]
+fn a_new_account_does_not_wait_for_the_calls_of_before() {
+    let mut rig = Rig::ready();
+    let silent: Vec<_> = ROOTS[..4]
+        .iter()
+        .map(|path| {
+            rig.act(|library| library.toggle(path));
+            rig.call().go();
+            rig.call()
+        })
+        .collect();
+    assert!(silent.iter().all(|call| call.name.starts_with("list")));
+    rig.events.library(LibraryEvent::Relist { leave: true });
+    rig.call().go();
+    rig.until(|library| library.rows().is_empty());
+    // The folders of the device are still open in the tree.
+    let mut listed = BTreeSet::new();
+    while listed.len() < 4 {
+        let call = rig.call();
+        if let Some(path) = call.name.strip_prefix("list ") {
+            listed.insert(path.to_owned());
+        }
+        call.go();
+    }
+    assert_eq!(
+        listed,
+        ROOTS[..4].iter().map(|path| path.to_string()).collect()
+    );
+}
+
+/// Four folders are listed at once. The one that was asked for last is the one a person looks at.
+#[test]
+fn the_newest_folder_is_listed_first() {
+    let mut rig = Rig::ready();
+    let mut silent = Vec::new();
+    for path in &ROOTS[..5] {
+        rig.act(|library| library.toggle(path));
+        rig.call().go();
+        if silent.len() < 4 {
+            silent.push(rig.call());
+        }
+    }
+    rig.show(ROOTS[5]);
+    let shown = rig.call();
+    assert!(shown.name.starts_with("shown"), "{shown:?}");
+    shown.go();
+    // So the threads have both before one of them is free.
+    rig.worker.run([Command::Seen {
+        key: "after".to_owned(),
+    }]);
+    let seen = rig.call();
+    assert_eq!(seen.name, "seen after");
+    seen.go();
+    for name in [ROOTS[5], ROOTS[4]] {
+        silent.remove(0).go();
+        let next = rig.call();
+        assert_eq!(next.name, format!("list {name}"));
+        silent.push(next);
+    }
+}
+
+/// A window that opens asks for all of them in one go.
+#[test]
+fn the_folder_of_the_list_comes_before_the_tree() {
+    let mut rig = Rig::with(Memory {
+        account: Some(ACCOUNT.to_owned()),
+        at: At::Folder(ROOTS[5].to_owned()),
+        open: ROOTS[..5].iter().map(|path| path.to_string()).collect(),
+        ..Memory::default()
+    });
+    for _ in 0..3 {
+        rig.call().go();
+    }
+    rig.until(|library| library.sidebar().tree.is_some());
+    let first: Vec<_> = (0..4).map(|_| rig.call()).collect();
+    let list = format!("list {}", ROOTS[5]);
+    assert!(first.iter().any(|call| call.name == list), "{first:?}");
+}
+
+/// So many calls wait that no thread is left. What was left before its turn is never asked.
+#[test]
+fn a_folder_that_was_left_before_its_turn_is_not_listed() {
+    let mut rig = Rig::ready();
+    let mut silent: Vec<_> = (0..LISTS).map(|n| rig.listing(ROOTS[n % 6])).collect();
+    for path in ["INBOX", "EXPORT", "INBOX", "SCREENSHOT"] {
+        rig.show(path);
+        let shown = rig.call();
+        assert_eq!(shown.name, format!("shown {path}"));
+        shown.go();
+    }
+    // Each ask that was dropped has its answer, and the model takes none of them.
+    let mut answers = 0;
+    while answers < 3 {
+        for answer in rig.frames.answers(&rig.worker) {
+            assert_eq!(format!("{answer:?}"), "Answer(Listed)");
+            answers += 1;
+            rig.act(|library| answer.tell(library));
+        }
+    }
+    assert_eq!(rig.library.list().error, None);
+    silent.remove(0).go();
+    let list = rig.call();
+    assert_eq!(list.name, "list SCREENSHOT");
+    list.go();
+    rig.until(|library| library.rows().path(0) == Some("SCREENSHOT/a.note"));
+    // The folder that lost its ask is asked for again when it is shown again.
+    rig.listing("INBOX").go();
+    rig.until(|library| library.rows().path(0) == Some("INBOX/a.note"));
+}
+
+#[test]
+fn a_window_that_closes_lists_nothing_more() {
+    let mut rig = Rig::ready();
+    let mut silent = Vec::new();
+    for path in &ROOTS[..5] {
+        rig.act(|library| library.toggle(path));
+        rig.call().go();
+        if silent.len() < 4 {
+            silent.push(rig.call());
+        }
+    }
+    let Rig { worker, calls, .. } = rig;
+    drop(worker);
+    silent.into_iter().for_each(Call::go);
+    let after = calls.recv_timeout(GUARD);
+    assert!(
+        matches!(after, Err(mpsc::RecvTimeoutError::Disconnected)),
+        "{after:?}"
+    );
 }
 
 #[test]
@@ -456,6 +603,60 @@ fn the_account_is_asked_when_the_library_binds() {
     }
     call.go();
     rig.until(|library| library.rows().is_empty());
+}
+
+/// The rows of the old account must go, also when nobody can say whose library it is now.
+#[test]
+fn the_old_account_goes_also_after_a_panic() {
+    let mut rig = Rig::ready();
+    rig.events.library(LibraryEvent::Relist { leave: true });
+    let call = rig.call();
+    assert_eq!(call.name, "account");
+    call.panic();
+    rig.until(|library| library.rows().is_empty());
+    // The next window opens without a place of somebody else.
+    assert_eq!(rig.library.memory().account, None);
+}
+
+#[test]
+fn the_state_is_asked_for_again_after_a_panic() {
+    let mut rig = Rig::new();
+    let mut asked = 0;
+    while asked < 2 {
+        let call = rig.call();
+        let is_state = call.name == "state";
+        asked += usize::from(is_state);
+        if is_state && asked == 1 {
+            call.panic();
+        } else {
+            call.go();
+        }
+    }
+    rig.until(|library| library.sidebar().tree.is_some());
+}
+
+#[test]
+fn a_state_that_nobody_can_say_is_said() {
+    let mut rig = Rig::new();
+    let mut asked = 0;
+    while asked < 2 {
+        let call = rig.call();
+        if call.name == "state" {
+            asked += 1;
+            call.panic();
+        } else {
+            call.go();
+        }
+    }
+    let looking = rig.library.sidebar().state.unwrap();
+    rig.until(|library| library.sidebar().state.as_ref() != Some(&looking));
+    let state = rig.library.sidebar().state.unwrap();
+    assert!(state.text.contains("Close this window"), "{state:?}");
+    assert_eq!(state.settings, None);
+    // The core says it as soon as it knows.
+    let ready = StateView::of(LibraryState::Ready);
+    rig.events.library(LibraryEvent::State(ready));
+    rig.until(|library| library.sidebar().tree.is_some());
 }
 
 /// A thread that looks at a clock or a wake without an answer would ask for more.
@@ -657,8 +858,10 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
 #[ignore = "only a part of the next test"]
 fn child_with_a_panic() {
     let rig = Rig::new();
-    rig.call().panic();
-    rig.call().panic();
+    // The state twice, what is shown, and the notes.
+    for _ in 0..4 {
+        rig.call().panic();
+    }
     rig.frames.next();
     // Another thread of the app keeps the words of its panic.
     let _ = std::thread::spawn(|| panic!("not from a worker")).join();

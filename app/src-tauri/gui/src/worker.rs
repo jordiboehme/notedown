@@ -5,23 +5,27 @@
 //!
 //! - One thread takes the commands in their order. It runs [`Command::Shown`] itself and hands on the
 //!   others, so a command starts only after every `Shown` before it returned.
-//! - [`SERVER`] threads list folders. They can wait long for a server that does not answer, so the
-//!   notes on this Mac have [`STORE`] threads of their own.
+//! - [`LISTS`] threads list folders, [`AT_ONCE`] of those that are shown at once and the newest first:
+//!   see [`Folders`]. They can wait long for a server that does not answer, so the notes on this Mac
+//!   have [`STORE`] threads of their own.
 //! - One thread takes the events of the core in their order.
 //!
-//! Every command with an answer gets one, also when its call panics. The text of a panic can have a
+//! Every command with an answer gets one, also when its call panics or when nobody wants it any more. The text of a panic can have a
 //! path or handwriting in it, so nobody sees it: see [`quiet_panics`].
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 
 use egui::{Context, ViewportId};
 use notedown_app_core::actions::ShownListing;
 use notedown_app_core::app::AppCore;
-use notedown_app_core::library::{Key, LibraryError, LibraryEvent, Listed, StateView};
+use notedown_app_core::library::{
+    Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
+};
 use notedown_app_core::name_order::places;
 use notedown_app_core::notes::{NotesChanged, ReadLists};
 use notedown_app_core::token::token_key;
@@ -33,12 +37,15 @@ use notedown_app_model::text::LINES;
 
 use crate::fonts;
 
-/// How many folders are listed at once.
-const SERVER: usize = 4;
+/// How many of the shown folders are listed at once.
+const AT_ONCE: usize = 4;
+/// The threads that list folders. The calls for folders that were left hold some of them until the
+/// server answers.
+pub const LISTS: usize = 3 * AT_ONCE;
 /// How many calls read the notes on this Mac at once.
 const STORE: usize = 2;
 /// All threads of a worker.
-pub const THREADS: usize = 1 + SERVER + STORE + 1;
+pub const THREADS: usize = 1 + LISTS + STORE + 1;
 
 /// What the window needs of the core. Every call can block, and none is made on the thread that
 /// draws.
@@ -176,13 +183,15 @@ impl Events {
 
 /// The threads of one window.
 ///
-/// Dropping it ends them without waiting: what was asked before is still done, and its answers go
-/// nowhere. So run the commands of `Library::close` first.
+/// Dropping it ends them without waiting: what was asked before is still done, but no folder is listed
+/// any more, and the answers go nowhere. So run the commands of `Library::close` first.
 pub struct Worker {
-    commands: Sender<Command>,
+    commands: Sender<Vec<Command>>,
     answers: Receiver<Answer>,
     events: Events,
     ear: Ear,
+    /// Ends the threads that list folders.
+    _folders: Lister,
 }
 
 impl Worker {
@@ -202,22 +211,15 @@ impl Worker {
             answer,
             ctx,
             viewport,
+            look_up: fonts::ensure,
         };
-        let server = desk.pool("server", SERVER)?;
+        let folders = desk.listers()?;
         let store = desk.pool("store", STORE)?;
-        let (commands, asked) = mpsc::channel::<Command>();
-        let order = desk.clone();
+        let (commands, asked) = mpsc::channel::<Vec<Command>>();
+        let (order, lists) = (desk.clone(), folders.0.clone());
         spawn("order", move || {
-            for command in asked {
-                let lane = match command {
-                    Command::Shown { listings, bin } => {
-                        attempt(|| order.core.shown(&listings, bin));
-                        continue;
-                    }
-                    Command::List(_) => &server,
-                    _ => &store,
-                };
-                let _ = lane.send(command);
+            for commands in asked {
+                order.hand_on(commands, &lists, &store);
             }
         })?;
         let (told, news) = mpsc::channel();
@@ -238,13 +240,15 @@ impl Worker {
             answers,
             events: events.clone(),
             ear,
+            _folders: folders,
         })
     }
 
     /// Runs the commands in their order. It waits for nothing.
     pub fn run(&self, commands: impl IntoIterator<Item = Command>) {
-        for command in commands {
-            let _ = self.commands.send(command);
+        let commands: Vec<_> = commands.into_iter().collect();
+        if !commands.is_empty() {
+            let _ = self.commands.send(commands);
         }
     }
 
@@ -264,6 +268,105 @@ impl Drop for Worker {
     }
 }
 
+/// The folders that wait to be listed.
+///
+/// A silent server holds each call for a long time. So a call for a folder that was left does not
+/// count: another one can start at once, as long as there is a thread. And of what waits the newest
+/// goes first, because a person looks at what was opened last.
+#[derive(Default)]
+struct Folders {
+    row: Mutex<Row>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Row {
+    /// The newest at the end.
+    waiting: Vec<ListAsk>,
+    /// The calls that run for a folder that is still wanted, each with its number.
+    running: Vec<(u64, Key)>,
+    last: u64,
+    closed: bool,
+}
+
+impl Row {
+    /// Forgets what is not wanted, and gives what waited of it.
+    fn keep(&mut self, wanted: impl Fn(&Key) -> bool) -> Vec<ListAsk> {
+        self.running.retain(|(_, key)| wanted(key));
+        self.waiting
+            .extract_if(.., |ask| !wanted(ask.key()))
+            .collect()
+    }
+}
+
+impl Folders {
+    fn row(&self) -> MutexGuard<'_, Row> {
+        self.row.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Only these are shown now. Gives the asks that are dropped.
+    #[must_use = "each needs its answer"]
+    fn shown(&self, listings: &[ShownListing]) -> Vec<ListAsk> {
+        let is_shown = |key: &Key| {
+            let mut all = listings.iter();
+            all.any(|one| one.path == key.path && one.folders_only == key.folders_only)
+        };
+        let dropped = self.row().keep(is_shown);
+        self.changed.notify_all();
+        dropped
+    }
+
+    /// Lists these too. The model asks for a folder again only when it forgot the ask of before, so
+    /// that one is dropped.
+    #[must_use = "each needs its answer"]
+    fn add(&self, asks: Vec<ListAsk>) -> Vec<ListAsk> {
+        let keys: BTreeSet<_> = asks.iter().map(|ask| ask.key().clone()).collect();
+        let mut row = self.row();
+        let dropped = row.keep(|key| !keys.contains(key));
+        row.waiting.extend(asks);
+        drop(row);
+        self.changed.notify_all();
+        dropped
+    }
+
+    /// Waits for the next one. `None` when the window is closed.
+    fn next(&self) -> Option<(u64, ListAsk)> {
+        let mut row = self.row();
+        loop {
+            if row.closed {
+                return None;
+            }
+            if row.running.len() < AT_ONCE
+                && let Some(ask) = row.waiting.pop()
+            {
+                row.last += 1;
+                let number = row.last;
+                row.running.push((number, ask.key().clone()));
+                return Some((number, ask));
+            }
+            row = self
+                .changed
+                .wait(row)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn done(&self, number: u64) {
+        self.row().running.retain(|(running, _)| *running != number);
+        self.changed.notify_all();
+    }
+}
+
+/// Its threads end with it, and no folder is listed any more.
+struct Lister(Arc<Folders>);
+
+impl Drop for Lister {
+    fn drop(&mut self) {
+        self.0.row().closed = true;
+        self.0.changed.notify_all();
+    }
+}
+
 /// What every thread has.
 #[derive(Clone)]
 struct Desk {
@@ -271,9 +374,56 @@ struct Desk {
     answer: Sender<Answer>,
     ctx: Context,
     viewport: ViewportId,
+    /// Finds the fonts for a text.
+    look_up: fn(&Context, &str),
 }
 
 impl Desk {
+    /// Runs or hands on what the model asked for in one go.
+    fn hand_on(&self, commands: Vec<Command>, folders: &Folders, store: &Sender<Command>) {
+        let mut asks = Vec::new();
+        for command in commands {
+            match command {
+                Command::Shown { listings, bin } => {
+                    // Asked for before this one, so they may be gone with it.
+                    self.drop_asks(folders.add(std::mem::take(&mut asks)));
+                    self.drop_asks(folders.shown(&listings));
+                    attempt(|| self.core.shown(&listings, bin));
+                }
+                // Together, so that the newest goes first and not the one that is here first.
+                Command::List(ask) => asks.push(ask),
+                other => {
+                    let _ = store.send(other);
+                }
+            }
+        }
+        self.drop_asks(folders.add(asks));
+    }
+
+    /// Answers what nobody waits for any more. The model forgot these asks, so the answer changes
+    /// nothing there, and the folder is asked for again when it is shown again.
+    fn drop_asks(&self, asks: Vec<ListAsk>) {
+        for ask in asks {
+            let answer = Err(ask.failed());
+            self.say(Found::Listed(ask, answer));
+        }
+    }
+
+    /// The threads that list folders.
+    fn listers(&self) -> Result<Lister, String> {
+        let folders = Lister(Arc::default());
+        for _ in 0..LISTS {
+            let (desk, folders) = (self.clone(), folders.0.clone());
+            spawn("lists", move || {
+                while let Some((number, ask)) = folders.next() {
+                    desk.run(Command::List(ask));
+                    folders.done(number);
+                }
+            })?;
+        }
+        Ok(folders)
+    }
+
     /// `count` threads that take the next command as soon as they are free.
     fn pool(&self, name: &str, count: usize) -> Result<Sender<Command>, String> {
         let (send, asked) = mpsc::channel();
@@ -344,34 +494,56 @@ impl Desk {
         }
     }
 
-    /// An event whose handling panics is lost, as there is nobody to tell. The next one for the same
-    /// folder has all of it again.
+    /// Tells the model what the core says.
+    ///
+    /// What the window needs to be right is told also after a panic: that the account changed, and
+    /// why there is no state. Another event is lost then. The next one for the same folder has all of
+    /// it again.
     fn hear(&self, told: Told) {
-        let found = attempt(|| match told {
-            Told::FirstState => Some(Found::State(self.core.state())),
-            Told::Library(event) => {
-                let account = match event {
-                    LibraryEvent::Relist { .. } => self.core.account(),
-                    _ => None,
-                };
-                let news = News::of(event, account.as_deref(), &places);
+        let found = match told {
+            Told::FirstState => {
+                let state = attempt(|| self.core.state()).or_else(|| attempt(|| self.core.state()));
+                Some(Found::State(state.unwrap_or_else(|| Some(no_state()))))
+            }
+            Told::Library(LibraryEvent::Relist { leave }) => {
+                // Without an account the window is of nobody, and it saves no place for the next one.
+                let account = attempt(|| self.core.account()).flatten();
+                Some(Found::News(News::Relist { leave, account }))
+            }
+            Told::Library(event) => attempt(|| {
+                let news = News::of(event, None, &places);
                 if let News::Folder { read, .. } = &news {
                     self.fonts(read.texts());
                 }
-                Some(Found::News(news))
-            }
+                Found::News(news)
+            }),
             Told::Notes(changed) => Some(Found::Notes(changed)),
             Told::End => None,
-        });
-        if let Some(found) = found.flatten() {
+        };
+        if let Some(found) = found {
             self.say(found);
         }
     }
 
+    /// Without its fonts a text still shows: egui looks for them when it draws. So a panic here takes
+    /// nothing else with it.
     fn fonts<'a>(&self, texts: impl Iterator<Item = &'a str>) {
-        for text in texts {
-            fonts::ensure(&self.ctx, text);
-        }
+        attempt(|| {
+            for text in texts {
+                (self.look_up)(&self.ctx, text);
+            }
+        });
+    }
+}
+
+/// The state when the core cannot say it. No page of Settings helps, so there is no button: the name
+/// of none is empty.
+fn no_state() -> StateView {
+    const TEXT: &str =
+        "Notedown could not look at the library. Close this window and open it again.";
+    StateView {
+        page: Some(String::new()),
+        ..StateView::with_text(LibraryState::Unreachable, TEXT)
     }
 }
 
@@ -414,4 +586,85 @@ fn quiet_panics() {
             }
         }));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use notedown_app_core::library::{Entry, EntryKind, FolderState};
+
+    use super::*;
+
+    /// A core that nobody asks.
+    struct Silent;
+
+    impl Core for Silent {
+        fn account(&self) -> Option<String> {
+            unreachable!()
+        }
+
+        fn state(&self) -> Option<StateView> {
+            unreachable!()
+        }
+
+        fn shown(&self, _listings: &[ShownListing], _bin: bool) {
+            unreachable!()
+        }
+
+        fn list(&self, _key: &Key, _cursor: Option<&str>) -> Result<Listed, LibraryError> {
+            unreachable!()
+        }
+
+        fn read_notes(&self) -> Result<ReadLists, String> {
+            unreachable!()
+        }
+
+        fn seen(&self, _key: &str) -> Result<(), String> {
+            unreachable!()
+        }
+
+        fn seen_all(&self) -> Result<(), String> {
+            unreachable!()
+        }
+
+        fn first_lines(&self, _path: &str) -> Option<String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_folder_comes_also_when_its_fonts_fail() {
+        let (answer, answers) = mpsc::channel();
+        let desk = Desk {
+            core: Arc::new(Silent),
+            answer,
+            ctx: Context::default(),
+            viewport: ViewportId::ROOT,
+            look_up: |_, _| panic!("no fonts"),
+        };
+        let entry = Entry {
+            id: 1,
+            path: "INBOX/会議.pdf".to_owned(),
+            name: "会議.pdf".to_owned(),
+            kind: EntryKind::File,
+            size: None,
+            md5: None,
+            mtime_ms: 0,
+            writable: true,
+        };
+        let folder = FolderState {
+            path: "INBOX".to_owned(),
+            entries: vec![entry],
+            complete: true,
+            loading: false,
+            error: None,
+        };
+        desk.hear(Told::Library(LibraryEvent::Folder {
+            folder,
+            folders_only: false,
+            next: None,
+            revision: 1,
+        }));
+        let news = answers.try_iter().next().map(|answer| answer.0);
+        assert!(matches!(news, Some(Found::News(News::Folder { .. }))));
+    }
 }

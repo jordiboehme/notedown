@@ -61,7 +61,7 @@ pub struct McpInfo {
 }
 
 /// A listing the library window shows: a folder, or only its folders (the tree).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShownListing {
     pub path: String,

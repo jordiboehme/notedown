@@ -89,8 +89,9 @@ gets the text as it was written. The lines stay at the left edge, so that a list
 ## Icons
 
 [Lucide](https://lucide.dev), in one colour. They are 16 points in rows and 12 points for the small
-arrows. An icon without a word beside it is a control with a name for VoiceOver and a tooltip. The menu
-bar and file dialogs come from macOS.
+arrows. A folder looks closed, in the lists and in the tree. Only a folder that is open in the tree looks
+open, and not when it is known to have no folders in it. An icon without a word beside it is a control
+with a name for VoiceOver and a tooltip. The menu bar and file dialogs come from macOS.
 
 ## Controls
 

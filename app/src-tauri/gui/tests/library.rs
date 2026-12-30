@@ -41,6 +41,7 @@ use notedown_app_model::place::At;
 use notedown_app_model::rows::Form;
 use notedown_app_model::sort::Column;
 use notedown_app_model::time::LocalTime;
+use notedown_gui::icons::Icon;
 use notedown_gui::library::{Action, Around, Columns, Commands, LibraryUi, show};
 use notedown_gui::metrics;
 use notedown_gui::widgets::name_clashes;
@@ -350,6 +351,28 @@ impl App {
             _ => None,
         });
         places.collect()
+    }
+
+    /// The names of the icons left of a text, for each place where it is painted.
+    fn icons_before(&self, text: &str) -> Vec<Vec<String>> {
+        let textures = self.window.ctx.tex_manager();
+        let shapes = &self.window.output().shapes;
+        let icons = shapes.iter().filter_map(|shape| {
+            let name = textures.read().meta(shape.shape.texture_id())?.name.clone();
+            let (icon, _) = name.split_once(' ')?;
+            let is_icon = Icon::ALL.iter().any(|one| one.file() == icon);
+            is_icon.then(|| (shape.shape.visual_bounding_rect(), icon.to_owned()))
+        });
+        let icons: Vec<_> = icons.collect();
+        let before = |text: Rect| {
+            let near = icons.iter().filter(move |(at, _)| {
+                at.y_range().contains(text.center().y)
+                    && at.right() <= text.left()
+                    && at.left() > text.left() - 60.0
+            });
+            near.map(|(_, icon)| icon.clone()).collect()
+        };
+        self.painted(text).into_iter().map(before).collect()
     }
 
     fn has(&self, text: &str) -> bool {
@@ -1314,6 +1337,27 @@ fn the_state_at_the_foot_opens_the_small_window() {
     assert_eq!(says, format!("{more} Opens the small window."));
     let texts = app.texts_after_a_rest_at(node.rect().center());
     assert!(texts.iter().any(|text| text.contains(&more)), "{texts:?}");
+}
+
+#[test]
+fn only_an_open_folder_of_the_tree_looks_open() {
+    let mut app = App::light(in_document());
+    let closed = ["chevron-right", "folder"];
+    let open = ["chevron-down", "folder-open"];
+    assert_eq!(app.icons_before("Note"), [open]);
+    assert_eq!(app.icons_before("Home"), [closed]);
+    let toggle = |app: &mut App, path: &str| {
+        app.change(|state| state.model.act(|library| library.toggle(path)));
+    };
+    toggle(&mut app, "NOTE/Note/Home");
+    assert_eq!(app.icons_before("Home"), [open]);
+    toggle(&mut app, "NOTE/Note/Home");
+    assert_eq!(app.icons_before("Home"), [closed]);
+    // Open, but no folder is in it that could show.
+    toggle(&mut app, "NOTE/Note/Work");
+    assert_eq!(app.icons_before("Work"), [["folder"]]);
+    // In a list all are closed.
+    assert_eq!(app.icons_before("Recipes"), [["folder"]]);
 }
 
 // What is not there

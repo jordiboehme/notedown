@@ -57,7 +57,9 @@ icons! {
     /// The page OCR.
     Eye = "eye",
     File = "file",
-    Folder = "folder-open",
+    Folder = "folder",
+    /// An open folder of the tree.
+    FolderOpen = "folder-open",
     /// The page About.
     Heart = "heart",
     /// The page Notifications.

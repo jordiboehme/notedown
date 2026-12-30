@@ -535,13 +535,12 @@ fn folder(ui: &Ui, tree: Id, line: Rect, row: &TreeRow, ring: bool, is_named: bo
     }
     let icon_x = arrow.left() + metrics::SPACE_16 + metrics::SPACE_6 + metrics::ICON * 0.5;
     let colour = if row.selected { p.ink } else { second };
-    icons::paint(
-        ui,
-        Icon::Folder,
-        pos2(icon_x, middle),
-        metrics::ICON,
-        colour,
-    );
+    let icon = if row.open && !row.empty {
+        Icon::FolderOpen
+    } else {
+        Icon::Folder
+    };
+    icons::paint(ui, icon, pos2(icon_x, middle), metrics::ICON, colour);
 
     let painter = ui.painter_at(line);
     let left = line.left() - metrics::SPACE_8 + words_x(row);

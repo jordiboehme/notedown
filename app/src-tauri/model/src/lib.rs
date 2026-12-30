@@ -24,6 +24,7 @@ pub mod notes_lists;
 pub mod page_images;
 pub mod panel;
 pub mod paths;
+pub mod pdfs;
 pub mod place;
 pub mod rows;
 pub mod search;

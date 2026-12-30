@@ -9,6 +9,7 @@ use notedown_app_core::library::{Ask, Clash, Job, JobState, RecycleItem, Recycle
 use notedown_app_model::bin::BinPage;
 use notedown_app_model::file_command::{FileCommand, Sent};
 use notedown_app_model::jobs::Asks;
+use notedown_app_model::pdfs::SAVES;
 use notedown_app_model::rows::RowKind;
 
 use super::facts::office::{change, clash, deleted, failed, upload};
@@ -246,6 +247,7 @@ fn each_row_has_its_menu() {
     let note = [
         "Open",
         "Save Markdown...",
+        "Save as PDF...",
         "Rename",
         "Download",
         "Info",
@@ -305,11 +307,36 @@ fn the_menu_of_a_note_opens_it_and_saves_its_text() {
     let said = format!("{asked:?}");
     assert!(!said.contains("Garden"), "{said}");
     app.right_click("Garden plan.note");
+    app.choose_entry("Save as PDF...");
+    let asked = std::mem::take(&mut app.state.borrow_mut().asked);
+    assert!(matches!(&asked[..], [Action::SavePdf(item)]
+            if item.path == "NOTE/Note/Home/Garden plan.note" && item.kind == RowKind::Note));
+    let said = format!("{asked:?}");
+    assert!(!said.contains("Garden"), "{said}");
+    app.right_click("Garden plan.note");
     app.choose_entry("Open");
     assert_eq!(
         app.note().as_deref(),
         Some("NOTE/Note/Home/Garden plan.note")
     );
+}
+
+/// The entries of a row and those of the open note say the same.
+#[test]
+fn an_entry_of_a_row_that_is_off_says_why() {
+    let mut app = App::light(at_home());
+    app.right_click("Garden plan.note");
+    app.key(Key::Escape);
+    app.change(|state| {
+        let item = state.model.library.row_menu().unwrap().item.unwrap();
+        let save = state.office.work.save_pdf(&item);
+        assert!(save.is_some());
+    });
+    app.right_click("Garden plan.note");
+    let node = app.node(Role::MenuItem, "Save as PDF...");
+    assert!(node.is_disabled() && node.description() == Some(SAVES));
+    let node = app.node(Role::MenuItem, "Save Markdown...");
+    assert!(!node.is_disabled() && node.description().is_none());
 }
 
 #[test]

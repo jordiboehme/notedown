@@ -1024,7 +1024,7 @@ fn l43_the_menus() {
     };
     assert_eq!(
         menu(&mut w, "b.note"),
-        "Open, Save Markdown..., Rename, Download, Info, Delete"
+        "Open, Save Markdown..., Save as PDF..., Rename, Download, Info, Delete"
     );
     assert_eq!(menu(&mut w, "c.pdf"), "Rename, Download, Info, Delete");
     assert_eq!(
@@ -1035,12 +1035,12 @@ fn l43_the_menus() {
     w.show("INBOX/a");
     assert_eq!(
         menu(&mut w, "x.note"),
-        "Open, (Save Markdown...), Rename, Download, Info, Delete"
+        "Open, (Save Markdown...), Save as PDF..., Rename, Download, Info, Delete"
     );
     w.act(|l| l.show(At::New));
     assert_eq!(
         menu(&mut w, "Plan.note"),
-        "Open, Save Markdown..., Rename, Download, Info, Delete"
+        "Open, Save Markdown..., Save as PDF..., Rename, Download, Info, Delete"
     );
     // The empty part of the list.
     assert!(w.library.list_menu().is_empty());

@@ -9,6 +9,7 @@ use notedown_app_core::notes::NotesChanged;
 use notedown_app_core::page_image::PageAction;
 use notedown_app_core::review::{BlockView, NoteView, PageState};
 use notedown_app_model::page_images::Pixels;
+use notedown_app_model::pdfs::SAVES;
 use notedown_app_model::place::{Block, Change};
 use notedown_gui::library::PageDo;
 
@@ -301,18 +302,22 @@ fn the_buttons_keep_their_place_while_the_note_opens() {
     }
 }
 
-/// Where all has its room there is nothing for a menu.
+/// Where all has its room only the PDF is in the menu, and there is nothing to make it of.
 #[test]
-fn a_note_without_pages_has_no_empty_menu() {
-    let app = App::noted(vec2(1_400.0, WIDE.y), noted(pages(0)));
+fn a_note_without_pages_has_no_zoom_and_no_pdf() {
+    let mut app = App::noted(vec2(1_400.0, WIDE.y), noted(pages(0)));
     let has = |name| {
         let button = app.window.query_by_role_and_label(Role::Button, name);
         button.is_some()
     };
     assert_eq!(
         ["Save Markdown...", "Info", "More", "Zoom In"].map(has),
-        [true, true, false, false]
+        [true, true, true, false]
     );
+    app.press("More");
+    assert_eq!(app.menu(), ["(Save as PDF...)"]);
+    let node = app.node(Role::MenuItem, "Save as PDF...");
+    assert_eq!(node.description(), Some("This note has no pages."));
 }
 
 /// Beside a text of before a page is not asked for, so the button reads the note.
@@ -543,6 +548,40 @@ fn an_entry_that_is_off_says_why() {
     assert!(!node.is_disabled() && node.description().is_none());
 }
 
+#[test]
+fn more_saves_a_note_as_a_pdf() {
+    // It needs no text.
+    let mut app = App::noted(WIDE, noted(pending(pages(2))));
+    app.press("More");
+    app.choose_entry("Save as PDF...");
+    let asked = app.asked();
+    assert!(
+        matches!(&asked[..], [Action::SavePdf(item)] if item.path == PLAN),
+        "{asked:?}"
+    );
+    // As long as it runs the entry says so, and the other one is as it was.
+    let Some(Action::SavePdf(item)) = asked.first() else {
+        unreachable!()
+    };
+    let mut save = None;
+    app.change(|state| save = state.office.work.save_pdf(item));
+    app.press("More");
+    let node = app.node(Role::MenuItem, "Save as PDF...");
+    assert!(node.is_disabled() && node.description() == Some(SAVES));
+    app.key(Key::Escape);
+    app.change(|state| {
+        let work = &mut state.office.work;
+        work.pdf_saved(
+            save.unwrap(),
+            Err("There is not enough free space.".to_owned()),
+        );
+    });
+    let said = "\"Garden plan\" was not saved as a PDF. There is not enough free space.";
+    assert!(app.has(said));
+    app.press("More");
+    assert!(!app.node(Role::MenuItem, "Save as PDF...").is_disabled());
+}
+
 /// The title keeps 120 points as long as something can go into a menu, and its folder can be read as long
 /// as the button to save can go there. A narrower window never has more buttons.
 #[test]
@@ -570,7 +609,7 @@ fn a_narrow_head_puts_its_buttons_into_a_menu() {
                 button.is_some()
             };
             let (zoom, save) = (has("Zoom In"), has("Save Markdown..."));
-            assert_eq!(has("More"), !zoom || !save, "{wide} {unfolded}");
+            assert!(has("More"), "{wide} {unfolded}");
             assert!(has("Close"), "{wide} {unfolded}");
             assert!(has("Info") || !zoom, "it stays longer");
             let folder = has("Home");
@@ -583,10 +622,15 @@ fn a_narrow_head_puts_its_buttons_into_a_menu() {
             before = now;
         }
     }
-    // Only the button to save is in the menu.
+    // All has its room.
+    let mut app = App::noted(vec2(1400.0, 700.0), noted(pages(3)));
+    app.press("More");
+    assert_eq!(app.menu(), ["Save as PDF..."]);
+    app.key(Key::Escape);
+    // Only the button to save is in the menu beside it.
     let mut app = App::noted(vec2(1200.0, 700.0), noted(pages(3)));
     app.press("More");
-    assert_eq!(app.menu(), ["Save Markdown..."]);
+    assert_eq!(app.menu(), ["Save Markdown...", "Save as PDF..."]);
     app.key(Key::Escape);
     let size = metrics::LIBRARY_MIN;
     let mut app = App::noted(size, noted(pages(3)));
@@ -595,7 +639,7 @@ fn a_narrow_head_puts_its_buttons_into_a_menu() {
     let entries = app.menu();
     let zoom = ["Zoom In", "(Zoom Out)", "(Fit Width)"];
     assert_eq!(entries[..3], zoom);
-    assert_eq!(entries[3..], ["Save Markdown...", "Info"]);
+    assert_eq!(entries[3..], ["Save Markdown...", "Save as PDF...", "Info"]);
     let before = app.page_at("Page 1 of 3").width();
     let zoom = app.window.get_by_role_and_label(Role::MenuItem, "Zoom In");
     zoom.click();
@@ -2048,6 +2092,13 @@ fn picture_of_the_menu_of_a_page() {
     take("note-menu", WIDE, short, |app| {
         app.right_click_page("Page 1 of 5")
     });
+}
+
+/// Without a text only the pages can be saved.
+#[test]
+fn picture_of_the_menu_of_the_head() {
+    let without_text = || noted(pending(pages(5)));
+    take("note-more", WIDE, without_text, |app| app.press("More"));
 }
 
 #[test]

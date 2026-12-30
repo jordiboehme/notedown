@@ -1,5 +1,7 @@
 //! Which buttons are on, and the menus.
 
+use notedown_app_core::save_markdown::NO_TEXT;
+
 use super::Library;
 use crate::actions::{Action, Menu, MenuItem, menu, of_row};
 use crate::notes_lists::List;
@@ -83,12 +85,21 @@ impl Library {
             let delete = actions.iter().position(|one| *one == Action::Delete);
             actions.insert(delete.unwrap_or(actions.len()), Action::ShowInFolder);
         }
-        let items = menu(&actions, |action| match action {
+        let mut items = menu(&actions, |action| match action {
             // This is for the folder of the row, not for the shown one.
             Action::NewFolder | Action::AddFiles => self.is_ready() && takes_files(path),
-            Action::SaveMarkdown => self.has_text(path) && !self.is_shared(row),
+            Action::SaveMarkdown | Action::SavePdf => !self.is_shared(row),
             action => can.contains(&action),
         });
+        for item in items.iter_mut().filter(|item| item.enabled) {
+            item.why_off = match item.action {
+                Action::SaveMarkdown if !self.has_text(path) => Some(NO_TEXT),
+                Action::SaveMarkdown => self.why_no_save(),
+                Action::SavePdf => self.why_no_pdf_of(path),
+                _ => None,
+            };
+            item.enabled = item.why_off.is_none();
+        }
         let item = Some(item);
         Some(Menu { items, item })
     }

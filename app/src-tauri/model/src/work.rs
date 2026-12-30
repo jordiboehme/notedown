@@ -33,6 +33,8 @@ use crate::file_command::{
 };
 use crate::jobs::{AskChoice, InBin, JobAction, Jobs, Press, Waiting};
 use crate::library::{Library, Named};
+use crate::paths::note_title;
+use crate::pdfs::{PdfSave, SAVES};
 use crate::place::Change;
 use crate::text::{ERROR, one_line, silent};
 
@@ -103,6 +105,8 @@ pub struct Work {
     /// Those that wait for one that runs or that waits longer.
     waiting: Vec<Queued>,
     downloads: Vec<Loading>,
+    /// The notes that are saved as a PDF now.
+    pdfs: Vec<PdfSave>,
     notice: Option<String>,
     /// What the window does not know yet.
     news: Vec<News>,
@@ -153,6 +157,7 @@ impl Work {
             running: HashMap::new(),
             waiting: Vec::new(),
             downloads: Vec::new(),
+            pdfs: Vec::new(),
             notice: None,
             news: Vec::new(),
             told_bin: None,
@@ -200,6 +205,7 @@ impl Work {
         self.running.retain(|_, one| one.generation >= since);
         self.waiting.retain(|one| one.asked.generation >= since);
         self.downloads.retain(|one| one.item.generation >= since);
+        self.pdfs.retain(|one| one.item.generation >= since);
         self.jobs.leave(since);
         self.bin.leave(since);
         self.news.clear();
@@ -299,6 +305,7 @@ impl Work {
         if let Some(why) = self.notice.take() {
             library.say(why);
         }
+        library.saves_pdfs(self.pdfs.iter().map(|one| one.item.path.as_str()));
         let is_shown = library.shows_bin();
         if !is_shown || library.take_bin_again() {
             self.bin.is_old();
@@ -524,6 +531,10 @@ impl Work {
         };
         if let News::Follow(change) = &news {
             self.waiting_follows(change);
+            for save in &mut self.pdfs {
+                // One that is deleted here goes on: the core has its pages, or says why not.
+                save.item.follow(change);
+            }
         }
         self.news.push(news);
     }
@@ -621,6 +632,42 @@ impl Work {
             self.downloads.retain(|one| one.item != ask.item);
         }
         self.failed(ask.item.generation, answer.map(|_| ()))
+    }
+
+    /// A note goes into a PDF. Say it before the dialog asks for the place, and then
+    /// [`Work::pdf_saved`] in any case, also after Cancel. `None` when it is not to be saved now; the
+    /// window says why.
+    pub fn save_pdf(&mut self, item: &Item) -> Option<PdfSave> {
+        if !self.is_in_time(item.generation) {
+            return None;
+        }
+        if item.is_gone() {
+            self.say(item.gone());
+            return None;
+        }
+        if self.pdfs.iter().any(|one| one.item.path == item.path) {
+            self.say(SAVES);
+            return None;
+        }
+        let save = PdfSave {
+            run: Run::next(),
+            item: item.clone(),
+        };
+        self.pdfs.push(save.clone());
+        Some(save)
+    }
+
+    /// The end of a save: `Ok` also after Cancel, else the reason of the core.
+    pub fn pdf_saved(&mut self, save: PdfSave, answer: Result<(), String>) {
+        // One of another account is not there any more, and its end says nothing.
+        let Some(at) = self.pdfs.iter().position(|one| one.run == save.run) else {
+            return;
+        };
+        let item = self.pdfs.remove(at).item;
+        if let Err(why) = answer {
+            let title = note_title(&item.path);
+            self.say(&format!("\"{title}\" was not saved as a PDF. {why}"));
+        }
     }
 
     /// Files from a drop or from the dialog for the folder `over`. `None` when none is below them.

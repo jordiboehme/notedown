@@ -142,7 +142,7 @@ impl Frame<'_> {
             text: item.text,
             keys: keys_for(item.action, &open.of).filter(|_| item.enabled),
             is_on: item.enabled,
-            why_off: None,
+            why_off: item.why_off,
             is_apart: item.action == Do::Delete,
         });
         let entries: Vec<_> = entries.collect();
@@ -207,6 +207,7 @@ impl Frame<'_> {
             (Do::SaveMarkdown, Some(item)) => {
                 self.commands.app.push(Action::SaveMarkdown(item.clone()));
             }
+            (Do::SavePdf, Some(item)) => self.commands.app.push(Action::SavePdf(item.clone())),
             (Do::Rename, Some(item)) if *of == Of::Tree => {
                 self.act(|library| library.begin_rename_in_tree(item));
             }
@@ -224,6 +225,7 @@ impl Frame<'_> {
             (
                 Do::Open
                 | Do::SaveMarkdown
+                | Do::SavePdf
                 | Do::Rename
                 | Do::Download
                 | Do::Delete

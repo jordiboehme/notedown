@@ -1,10 +1,11 @@
-//! The buttons in the head of the note: the zoom and "Save Markdown...". In a narrow window they go into
-//! a menu, one after the other, so that the title and its folder keep their room. "Info" stands behind
-//! them and is the last one that goes.
+//! The buttons in the head of the note: the zoom, "Save Markdown..." and the menu "More" with "Save as
+//! PDF...". In a narrow window they go into that menu, one after the other, so that the title and its
+//! folder keep their room. "Info" stands behind them and is the last one that goes.
 
 use egui::{Align, Layout, Pos2, Rect, Ui, UiBuilder};
-use notedown_app_core::page_image::SAVE_OPEN;
-use notedown_app_model::note::Note;
+use notedown_app_core::review::pdf;
+use notedown_app_core::save_markdown;
+use notedown_app_model::actions::Item;
 use notedown_app_model::note_scroll::{ZOOMS, Zoom};
 
 use super::PERCENT;
@@ -13,18 +14,16 @@ use crate::library::{Action, Frame, INFO, Part};
 use crate::widgets::{Button, ContextMenu, Kind, MenuEntry, MenuStep, OpenedBy};
 use crate::{metrics, widgets};
 
-const SAVE: &str = "Save Markdown...";
+const SAVE: &str = save_markdown::MENU_TEXT;
 const MORE: &str = "More";
 const IN: &str = "Zoom In";
 const OUT: &str = "Zoom Out";
 const FIT_WIDTH: &str = "Fit Width";
 
-/// Which buttons stand in the head. The others are in the menu.
+/// Which buttons stand in the head, beside the menu. The others are in it.
 pub(crate) struct Head {
     zoom: bool,
     save: bool,
-    /// Something has no room, so the menu is there for it, behind the zoom.
-    more: bool,
     pub(crate) info: bool,
     zoom_now: f32,
 }
@@ -34,6 +33,7 @@ pub(crate) struct Head {
 enum Does {
     Zoom(Zoom),
     Save,
+    Pdf,
     Info,
 }
 
@@ -47,7 +47,7 @@ impl Head {
     pub(crate) fn width(&self, ui: &Ui) -> f32 {
         let gap = metrics::SPACE_8;
         let zoom = self.zoom.then(|| zoom_width(ui, self.zoom_now));
-        let more = self.more.then(|| Button::new(MORE, Kind::Quiet).width(ui));
+        let more = Some(Button::new(MORE, Kind::Quiet).width(ui));
         let save = self.save.then(|| Button::new(SAVE, Kind::Plain).width(ui));
         // The button that closes the note is as near to it as the buttons of the zoom are to each other.
         let nearer = metrics::SPACE_8 - metrics::SPACE_4;
@@ -112,7 +112,6 @@ impl Frame<'_> {
         let head = |zoom, save, info| Head {
             zoom: zoom && has_zoom,
             save,
-            more: !save || (has_zoom && !zoom),
             info,
             zoom_now: self.window.note.zoom(),
         };
@@ -135,9 +134,6 @@ impl Frame<'_> {
         let mut row = part.new_child(UiBuilder::new().max_rect(place).layout(layout));
         row.spacing_mut().item_spacing.x = metrics::SPACE_8;
         let zoom = self.window.note.zoom();
-        if !head.more {
-            self.window.note.more = None;
-        }
         let has_pages = self.library.note().is_some_and(|note| note.count() > 0);
         if head.zoom && !has_pages {
             row.add_space(zoom_width(&row, zoom) + metrics::SPACE_8);
@@ -146,9 +142,7 @@ impl Frame<'_> {
         {
             self.zoom_note(by);
         }
-        if head.more {
-            self.more(&mut row, head);
-        }
+        self.more(&mut row, head);
         if head.save {
             let is_on = self.library.note_to_save().is_some();
             let button = Button::new(SAVE, Kind::Plain);
@@ -156,7 +150,7 @@ impl Frame<'_> {
             if save.clicked() {
                 self.save_markdown();
             }
-            if let Some(why) = self.why_not_saved() {
+            if let Some(why) = self.library.why_not_saved() {
                 save.on_disabled_hover_text(why);
             }
         }
@@ -169,20 +163,18 @@ impl Frame<'_> {
         has_pages && (it.is_split || it.shows == super::Side::Pages)
     }
 
-    fn why_not_saved(&self) -> Option<&'static str> {
-        let read = self.library.note().and_then(Note::text)?;
-        let has_text = read.texts().next().is_some();
-        Some(if has_text {
-            SAVE_OPEN
-        } else {
-            "This note has no text yet."
-        })
+    fn save_markdown(&mut self) {
+        self.save(self.library.note_to_save(), Action::SaveMarkdown);
     }
 
-    fn save_markdown(&mut self) {
-        if let Some(mut item) = self.library.note_to_save() {
+    fn save_pdf(&mut self) {
+        self.save(self.library.note_for_pdf(), Action::SavePdf);
+    }
+
+    fn save(&mut self, note: Option<Item>, action: fn(Item) -> Action) {
+        if let Some(mut item) = note {
             self.commands.files.extend(self.work.look_up(&mut item));
-            self.commands.app.push(Action::SaveMarkdown(item));
+            self.commands.app.push(action(item));
             self.acted = true;
         }
     }
@@ -212,7 +204,8 @@ impl Frame<'_> {
         let is_there = self.shows_pages();
         let (out, further) = ways(self.window.note.zoom());
         let can_save = self.library.note_to_save().is_some();
-        let why_off = self.why_not_saved();
+        let no_text = self.library.why_not_saved();
+        let no_pdf = self.library.why_no_pdf();
         if !head.info {
             self.info_stays_below(&button);
         }
@@ -235,12 +228,19 @@ impl Frame<'_> {
         if !head.save {
             entries.push(MenuEntry {
                 is_on: can_save,
-                why_off,
+                why_off: no_text,
                 is_apart: has_zoom,
                 ..MenuEntry::new(SAVE)
             });
             does.push(Does::Save);
         }
+        entries.push(MenuEntry {
+            is_on: no_pdf.is_none(),
+            why_off: no_pdf,
+            is_apart: has_zoom && head.save,
+            ..MenuEntry::new(pdf::MENU_TEXT)
+        });
+        does.push(Does::Pdf);
         if !head.info {
             entries.push(MenuEntry::new(INFO));
             does.push(Does::Info);
@@ -269,6 +269,7 @@ impl Frame<'_> {
             MenuStep::Chosen(entry) => match does[entry] {
                 Does::Zoom(by) => self.zoom_note(by),
                 Does::Save => self.save_markdown(),
+                Does::Pdf => self.save_pdf(),
                 Does::Info => self.info_below(&button),
             },
             MenuStep::Closed | MenuStep::Stays => {}

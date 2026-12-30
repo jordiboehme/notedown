@@ -94,12 +94,12 @@ fn l43_the_menu_of_a_hit() {
     // One by its text.
     assert_eq!(
         hit_menu(&mut w, "INBOX/b.note"),
-        "Open, Save Markdown..., Rename, Download, Info, Show in Folder, Delete"
+        "Open, Save Markdown..., Save as PDF..., Rename, Download, Info, Show in Folder, Delete"
     );
     // The folder behind the results takes nothing now.
     assert!(w.library.list_menu().is_empty());
     w.state(LibraryState::Unreachable);
-    let off = "Open, Save Markdown..., (Rename), (Download), Info, (Show in Folder), (Delete)";
+    let off = "Open, Save Markdown..., (Save as PDF...), (Rename), (Download), Info, (Show in Folder), (Delete)";
     assert_eq!(hit_menu(&mut w, "INBOX/b.note"), off);
 }
 

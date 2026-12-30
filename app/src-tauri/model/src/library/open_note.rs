@@ -3,6 +3,10 @@
 //! In a frame the window takes [`Library::take_picture`] for the graphics card, says
 //! [`Library::pages_in_view`] and [`Library::note_on_screen`], and draws [`Library::note`].
 
+use notedown_app_core::page_image::SAVE_OPEN;
+use notedown_app_core::review::pdf::NO_PAGES;
+use notedown_app_core::save_markdown::NO_TEXT;
+
 use super::Library;
 use crate::actions::{IdLook, Item};
 use crate::command::{Command, DrawAsk, OpenAsk, PageAsk};
@@ -10,6 +14,7 @@ use crate::note::{Note, NoteRead, Target, Where};
 use crate::note_scroll::Step;
 use crate::page_images::{Picture, PictureId, Png, Sight};
 use crate::paths;
+use crate::pdfs::{NOT_READY, SAVES};
 use crate::rows::RowKind;
 
 impl Library {
@@ -177,6 +182,55 @@ impl Library {
         let has_text = |note: &&Note| note.text().is_some_and(|read| read.has_text());
         self.note.as_ref().filter(has_text)?;
         self.open_item().filter(|_| !self.is_saving)
+    }
+
+    /// The note that "Save as PDF..." is for, or `None` when that is off. More and the File menu both
+    /// ask here.
+    pub fn note_for_pdf(&self) -> Option<Item> {
+        self.open_item().filter(|_| self.why_no_pdf().is_none())
+    }
+
+    /// Why "Save Markdown..." is off for the open note. Until the note is read nobody knows.
+    pub fn why_not_saved(&self) -> Option<&'static str> {
+        let read = self.note.as_ref()?.text()?;
+        if read.has_text() {
+            self.why_no_save()
+        } else {
+            Some(NO_TEXT)
+        }
+    }
+
+    /// Why "Save as PDF..." is off for the open note.
+    pub fn why_no_pdf(&self) -> Option<&'static str> {
+        let is_empty = |note: &Note| note.text().is_some() && note.count() == 0;
+        if self.note.as_ref().is_some_and(is_empty) {
+            return Some(NO_PAGES);
+        }
+        self.why_no_pdf_of(&self.place.note()?.path)
+    }
+
+    /// Why nothing can be saved: the dialog of another save is open.
+    pub(super) fn why_no_save(&self) -> Option<&'static str> {
+        self.is_saving.then_some(SAVE_OPEN)
+    }
+
+    /// The same for the note at `path`. Its pages are on the server, and it needs no text.
+    pub(super) fn why_no_pdf_of(&self, path: &str) -> Option<&'static str> {
+        if self.pdfs.iter().any(|one| one == path) {
+            return Some(SAVES);
+        }
+        if !self.is_ready() {
+            let state = self.state.as_ref().and_then(|view| view.state.text());
+            return Some(state.unwrap_or(NOT_READY));
+        }
+        self.why_no_save()
+    }
+
+    /// The notes that are saved as a PDF now, see `Work::tell`.
+    pub(crate) fn saves_pdfs<'a>(&mut self, paths: impl Iterator<Item = &'a str> + Clone) {
+        if !paths.clone().eq(self.pdfs.iter().map(String::as_str)) {
+            self.pdfs = paths.map(str::to_owned).collect();
+        }
     }
 
     /// The open note as something that can be done something with.

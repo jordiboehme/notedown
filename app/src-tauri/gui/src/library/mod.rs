@@ -86,6 +86,8 @@ pub enum Action {
     AddFiles(FolderAt),
     /// Asks where the text of this note goes. Say [`Work::look_up`] was done for it already.
     SaveMarkdown(Item),
+    /// Asks where the PDF of this note goes: see `Work::save_pdf`, then `AppCore::save_pdf`.
+    SavePdf(Item),
     /// Something from the menu of a page.
     Page(PageDo),
 }

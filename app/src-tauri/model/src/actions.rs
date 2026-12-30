@@ -3,6 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use notedown_app_core::library::{EntryKind, Which};
+use notedown_app_core::review::pdf;
 use notedown_app_core::save_markdown;
 
 use crate::place::Change;
@@ -18,6 +19,7 @@ pub enum Action {
     AddFiles,
     Open,
     SaveMarkdown,
+    SavePdf,
     Rename,
     Download,
     Delete,
@@ -34,6 +36,7 @@ impl Action {
             Self::AddFiles => "Add Files...",
             Self::Open => "Open",
             Self::SaveMarkdown => save_markdown::MENU_TEXT,
+            Self::SavePdf => pdf::MENU_TEXT,
             Self::Rename => "Rename",
             Self::Download => "Download",
             Self::Delete => "Delete",
@@ -187,6 +190,8 @@ pub struct MenuItem {
     pub action: Action,
     pub text: &'static str,
     pub enabled: bool,
+    /// Why it is off, when the user cannot see it.
+    pub why_off: Option<&'static str>,
 }
 
 /// A menu and what it is about. Its actions are for this item, whatever the list shows by the time
@@ -204,6 +209,7 @@ pub(crate) fn menu(actions: &[Action], can: impl Fn(Action) -> bool) -> Vec<Menu
         action: *action,
         text: action.text(),
         enabled: can(*action),
+        why_off: None,
     };
     actions.iter().map(item).collect()
 }
@@ -214,6 +220,7 @@ pub(crate) fn of_row(kind: RowKind) -> &'static [Action] {
         RowKind::Note => &[
             Action::Open,
             Action::SaveMarkdown,
+            Action::SavePdf,
             Action::Rename,
             Action::Download,
             Action::Info,

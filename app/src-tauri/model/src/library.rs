@@ -133,7 +133,10 @@ pub struct Library {
     seen: SeenTimer,
     /// The window shows neither a text nor a page of the note, so nothing counts.
     note_is_hidden: bool,
+    /// The dialog of a save is open.
     is_saving: bool,
+    /// The paths of the notes that are saved as a PDF.
+    pdfs: Vec<String>,
     sorts: Sorts,
     /// All pages of the list are loaded: a head was clicked since it opened, or a file is looked for.
     loads_all: bool,
@@ -185,6 +188,7 @@ impl Library {
             seen: SeenTimer::default(),
             note_is_hidden: false,
             is_saving: false,
+            pdfs: Vec::new(),
             sorts: memory.sorts,
             loads_all: false,
             rest: None,

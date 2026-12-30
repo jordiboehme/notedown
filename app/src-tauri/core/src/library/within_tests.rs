@@ -11,7 +11,7 @@ use super::listing_tests::{
     setup_watched, tree,
 };
 use super::uploads::NOTHING;
-use super::within::found_in_bin;
+use super::within::{Within, found_in_bin};
 use super::*;
 use crate::rest::test_http::{Request, answer};
 
@@ -211,6 +211,72 @@ fn another_kind_of_thing_at_the_path_is_left_alone() {
     assert_eq!(answer.unwrap_err(), gone);
     // Only the looks went out.
     assert_eq!(requests(&s).len(), 4);
+}
+
+#[test]
+fn a_look_finds_the_id_at_a_path() {
+    let is_file = EntryKind::File;
+    let s = setup(vec![
+        entry(&file(5, PATH, MD5_A)),
+        not_found(),
+        entry(&folder(5, PATH)),
+        // Another spelling: then it goes by its path as before.
+        entry(&file(5, "NOTE/Note/B.note", MD5_A)),
+        answer("500 Internal Server Error", r#"{"error":"internal"}"#),
+        entry(&folder(6, "NOTE/Note/a")),
+    ]);
+    let here = s.library.within(1);
+    assert_eq!(here.look_up(PATH, is_file), Ok(Some(5)));
+    assert_eq!(here.look_up(PATH, is_file), Ok(None));
+    assert_eq!(here.look_up(PATH, is_file), Ok(None));
+    assert!(here.look_up(PATH, is_file).is_err());
+    assert!(here.look_up(PATH, is_file).is_err());
+    let folder = here.look_up("NOTE/Note/a", EntryKind::Folder);
+    assert_eq!(folder, Ok(Some(6)));
+    let asked = requests(&s);
+    assert_eq!(asked[0], "GET /entries?path=NOTE%2FNote%2Fb.note");
+    assert_eq!(asked.len(), 6);
+    s.library.relogin();
+    assert_eq!(here.look_up(PATH, is_file), Err(CHANGED.to_owned()));
+    assert_eq!(requests(&s), [""; 0]);
+}
+
+/// The user saw a file at a path. Something else there, or the same one elsewhere, is not it.
+#[test]
+fn what_a_look_found_counts_only_at_its_path() {
+    let found = Which::Found {
+        id: 5,
+        path: PATH.to_owned(),
+        kind: EntryKind::File,
+    };
+    let acts: [(&str, fn(&Within<'_>, &Which) -> Option<String>); 4] = [
+        ("rename", |l, which| l.rename(which, "c.note").text),
+        ("move", |l, which| l.move_to(which, "NOTE/Note/a").text),
+        ("delete", |l, which| l.delete(which).0.text),
+        ("download", |l, which| l.download(which).err()),
+    ];
+    for (name, act) in acts {
+        let s = setup(vec![
+            entry(&file(5, "NOTE/Note/a/b.note", MD5_A)),
+            entry(&folder(5, PATH)),
+            not_found(),
+        ]);
+        let here = s.library.within(1);
+        for _ in 0..3 {
+            let why = act(&here, &found);
+            let gone = "This file is not there anymore.";
+            assert_eq!(why.as_deref(), Some(gone), "{name}");
+        }
+        assert_eq!(requests(&s), ["GET /entries/5"; 3], "{name}");
+    }
+    let s = setup(vec![
+        entry(&file(5, PATH, MD5_A)),
+        ok(json!({"id": 5, "path": "NOTE/Note/c.note", "seqs": [30], "removed": []})),
+    ]);
+    let job = s.library.within(1).rename(&found, "c.note");
+    assert_eq!(job.state, JobState::Done);
+    assert_eq!(requests(&s), ["GET /entries/5", "POST /move"]);
+    assert_eq!(format!("{found:?}"), "Found(..)");
 }
 
 #[test]

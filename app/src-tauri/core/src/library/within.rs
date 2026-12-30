@@ -31,6 +31,12 @@ pub enum Which {
         path: String,
         kind: EntryKind,
     },
+    /// What [`Within::look_up`] found at `path`. It counts only as long as it is there.
+    Found {
+        id: u64,
+        path: String,
+        kind: EntryKind,
+    },
 }
 
 /// Without the path.
@@ -39,6 +45,7 @@ impl fmt::Debug for Which {
         f.write_str(match self {
             Self::Id(_) => "Id(..)",
             Self::At { .. } => "At(..)",
+            Self::Found { .. } => "Found(..)",
         })
     }
 }
@@ -90,6 +97,13 @@ impl Within<'_> {
     /// As [`Library::recycle`].
     pub fn recycle(&self, cursor: Option<&str>) -> Result<RecyclePage, LibraryError> {
         self.library.recycle_with(&self.session()?, cursor)
+    }
+
+    /// The id of what is at `path`. `None` when nothing of this kind is there. An error says nothing
+    /// about it.
+    pub fn look_up(&self, path: &str, kind: EntryKind) -> Result<Option<u64>, String> {
+        let session = self.session().map_err(said)?;
+        self.library.look_up_with(&session, path, kind)
     }
 
     /// As [`Library::download`].
@@ -145,20 +159,51 @@ impl Library {
         }
     }
 
+    fn look_up_with(
+        &self,
+        session: &Session,
+        path: &str,
+        kind: EntryKind,
+    ) -> Result<Option<u64>, String> {
+        let result = entry_at(session, path);
+        self.settle(session, &result);
+        match result {
+            Ok(entry) if entry.kind != kind => Ok(None),
+            // In another spelling it would never be at this path.
+            Ok(entry) if entry.path != path => Err("The path has another spelling.".to_owned()),
+            Ok(entry) => Ok(Some(entry.id)),
+            Err(RestError::NotFound) => Ok(None),
+            Err(why) => Err(why.to_string()),
+        }
+    }
+
     /// The entry of `which` as the server has it now.
     pub(super) fn find_entry(&self, session: &Session, which: &Which) -> Result<Entry, String> {
-        let rest = session.rest();
         let result = match which {
-            Which::Id(id) => rest.get_json::<Entry>(&format!("/entries/{id}"), &[]),
-            Which::At { path, .. } => rest.get_json("/entries", &[("path", path)]),
+            Which::Id(id) | Which::Found { id, .. } => {
+                session.rest().get_json(&format!("/entries/{id}"), &[])
+            }
+            Which::At { path, .. } => entry_at(session, path),
         };
         self.settle(session, &result);
+        let is_it = |entry: &Entry| match which {
+            Which::Id(_) => true,
+            Which::At { kind, .. } => entry.kind == *kind,
+            Which::Found { path, kind, .. } => entry.kind == *kind && entry.path == *path,
+        };
         match (which, result) {
-            (Which::At { kind, .. }, Ok(entry)) if entry.kind != *kind => Err(gone(*kind)),
-            (Which::At { kind, .. }, Err(RestError::NotFound)) => Err(gone(*kind)),
+            (_, Ok(entry)) if is_it(&entry) => Ok(entry),
+            (
+                Which::At { kind, .. } | Which::Found { kind, .. },
+                Ok(_) | Err(RestError::NotFound),
+            ) => Err(gone(*kind)),
             (_, result) => result.map_err(|e| e.to_string()),
         }
     }
+}
+
+fn entry_at(session: &Session, path: &str) -> Result<Entry, RestError> {
+    session.rest().get_json("/entries", &[("path", path)])
 }
 
 /// What is said of something that is not at its path.

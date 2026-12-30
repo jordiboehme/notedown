@@ -128,8 +128,9 @@ impl NewNotes {
         }
     }
 
-    /// The same notes after a read that failed as a whole, with the `reason` the core gave. After a change of
-    /// the account start with `NewNotes::default()` instead, so that no note of the old one stays.
+    /// The same notes after a read that failed as a whole, with the `reason` the core gave. After a
+    /// change of the account start with `NewNotes::default()` instead, so that no note of the old one
+    /// stays.
     #[must_use]
     pub fn read_failed(self, reason: &str) -> Self {
         Self {

@@ -424,7 +424,7 @@ impl Library {
         let job = self.run_change(Some(of), "Delete".to_owned(), None, |run, session| {
             let session = session?;
             let entry = self.read_entry(&session, which)?;
-            let before = Look::before(&session);
+            let before = Look::before(&session, self.inner.look_limit);
             let path = self.deleted(run, &session, &entry)?;
             look = before.map(|before| Look::new(session, before, path.clone()));
             Ok(Ended {

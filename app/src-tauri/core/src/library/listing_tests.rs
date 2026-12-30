@@ -57,8 +57,18 @@ pub(super) fn setup_hooked(
 /// the event.
 pub(super) fn setup_watched(
     answers: Vec<String>,
+    hook: impl FnMut(usize, &crate::rest::test_http::Request, &Library) + Send + 'static,
+    watch: impl Fn(&LibraryEvent, &Library) + Send + Sync + 'static,
+) -> Setup {
+    setup_limited(answers, hook, watch, super::within::LOOK_LIMIT)
+}
+
+/// [`setup_watched`], and a delete waits no longer than `look_limit` for the bin.
+pub(super) fn setup_limited(
+    answers: Vec<String>,
     mut hook: impl FnMut(usize, &crate::rest::test_http::Request, &Library) + Send + 'static,
     watch: impl Fn(&LibraryEvent, &Library) + Send + Sync + 'static,
+    look_limit: Duration,
 ) -> Setup {
     let slot: Arc<Mutex<Option<Library>>> = Arc::default();
     let hooked = slot.clone();
@@ -87,7 +97,10 @@ pub(super) fn setup_watched(
             watch(&event, &Library { inner });
         }
     });
-    let library = Library::with_timing(store, place.func(), emit, time.clock(), sleeper);
+    let mut library = Library::with_timing(store, place.func(), emit, time.clock(), sleeper);
+    let inner = Arc::get_mut(&mut library.inner).unwrap();
+    assert_eq!(inner.look_limit, Duration::from_secs(2));
+    inner.look_limit = look_limit;
     library.refresh();
     assert_eq!(library.state().unwrap().state, LibraryState::Ready);
     *watched.lock().unwrap() = Arc::downgrade(&library.inner);

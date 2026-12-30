@@ -19,7 +19,7 @@ use crate::rest::RestError;
 
 /// The answer to a call for a binding that is over.
 pub const CHANGED: &str = "The library changed. Try again.";
-/// How long a delete waits for the bin before it goes on without it.
+/// See [`super::Inner::look_limit`].
 pub(super) const LOOK_LIMIT: Duration = Duration::from_secs(2);
 
 /// A file or a folder that something is done with.
@@ -196,8 +196,12 @@ impl Look {
     }
 
     /// What is in the bin before a delete.
-    pub(super) fn before(session: &Session) -> Option<Vec<RecycleItem>> {
-        before_within(session, LOOK_LIMIT)
+    /// An answer that comes after `limit` says nothing about the server, so it does not change the
+    /// state.
+    pub(super) fn before(session: &Session, limit: Duration) -> Option<Vec<RecycleItem>> {
+        let rest = session.rest();
+        let page = rest.get_json_within::<RecyclePage>("/recycle", &[], limit);
+        page.ok().map(|page| page.items)
     }
 
     /// The key of what was deleted, when it is sure. Blocking.
@@ -208,13 +212,6 @@ impl Look {
         let after: RecyclePage = self.session.rest().get_json("/recycle", &[]).ok()?;
         found_in_bin(&self.before, &after.items, &self.path)
     }
-}
-
-/// An answer that comes too late says nothing about the server, so it does not change the state.
-pub(super) fn before_within(session: &Session, limit: Duration) -> Option<Vec<RecycleItem>> {
-    let rest = session.rest();
-    let page = rest.get_json_within::<RecyclePage>("/recycle", &[], limit);
-    page.ok().map(|page| page.items)
 }
 
 /// The key of what was deleted at `path` just now. `before` and `after` are the first pages of the

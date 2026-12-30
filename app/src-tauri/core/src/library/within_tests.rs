@@ -7,12 +7,13 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::listing_tests::{
-    MD5_A, NOTE, Setup, entry, file, folder, not_found, setup, setup_hooked, setup_watched, tree,
+    MD5_A, NOTE, Setup, entry, file, folder, not_found, setup, setup_hooked, setup_limited,
+    setup_watched, tree,
 };
 use super::uploads::NOTHING;
-use super::within::{LOOK_LIMIT, before_within, found_in_bin};
+use super::within::found_in_bin;
 use super::*;
-use crate::rest::test_http::answer;
+use crate::rest::test_http::{Request, answer};
 
 const PATH: &str = "NOTE/Note/b.note";
 const KEY: &str = "1763290000000/NOTE/Note/b.note";
@@ -44,7 +45,7 @@ fn deleted(path: &str) -> String {
 
 /// Method and target of the requests so far.
 fn requests(s: &Setup) -> Vec<String> {
-    let line = |r: crate::rest::test_http::Request| {
+    let line = |r: Request| {
         let target = r.target.trim_start_matches("/rest/v1").to_owned();
         format!("{} {target}", r.method)
     };
@@ -214,10 +215,11 @@ fn another_kind_of_thing_at_the_path_is_left_alone() {
 
 #[test]
 fn a_delete_says_where_it_was_and_finds_it_in_the_bin() {
-    // It was moved since the window listed it: the path of the answer counts.
+    // It was moved since the window listed it, and once more before the delete: the path of the
+    // answer counts.
     let now_at = "NOTE/Note/a/b.note";
     let s = setup(vec![
-        entry(&file(5, now_at, MD5_A)),
+        entry(&file(5, "NOTE/Note/c/b.note", MD5_A)),
         bin(&[item("EXPORT/x.pdf", 3)]),
         deleted(now_at),
         bin(&[item(PATH, 9), item(now_at, 9), item("EXPORT/x.pdf", 3)]),
@@ -264,18 +266,28 @@ fn no_look_into_the_bin_holds_a_delete_back() {
     assert_eq!(requests(&s), [""; 0]);
 }
 
+/// The bin does not answer before the delete goes on.
 #[test]
 fn the_look_before_a_delete_does_not_wait_long() {
-    assert_eq!(LOOK_LIMIT, Duration::from_secs(2));
+    let answers = vec![entry(&file(5, PATH, MD5_A)), bin(&[]), deleted(PATH)];
     let (go, wait) = channel::<()>();
-    let s = setup_hooked(vec![bin(&[])], move |_, _, _| {
-        let _ = wait.recv_timeout(Duration::from_secs(20));
-    });
-    let session = s.library.session().unwrap();
-    assert_eq!(before_within(&session, Duration::from_millis(20)), None);
+    let hook = move |n: usize, _: &Request, _: &Library| {
+        if n == 1 {
+            let _ = wait.recv_timeout(Duration::from_secs(20));
+        }
+    };
+    let watch = move |event: &LibraryEvent, _: &Library| {
+        // The job has its name after the look.
+        if matches!(event, LibraryEvent::Job { job } if job.label == "Delete b.note") {
+            let _ = go.send(());
+        }
+    };
+    let s = setup_limited(answers, hook, watch, Duration::from_millis(20));
+    let (job, look) = s.library.within(1).delete(&Which::Id(5));
+    assert_eq!(job.state, JobState::Done);
+    assert!(look.is_none());
     // A slow bin says nothing about the server.
     assert_eq!(s.library.state().unwrap().state, LibraryState::Ready);
-    go.send(()).unwrap();
 }
 
 #[test]

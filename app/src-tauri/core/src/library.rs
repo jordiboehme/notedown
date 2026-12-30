@@ -21,6 +21,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -345,6 +346,8 @@ struct Inner {
     emit: Emit,
     clock: Clock,
     sleeper: Sleeper,
+    /// How long a delete waits for the bin before it goes on without it.
+    look_limit: Duration,
     /// One binding at a time, held across the Keychain read; the place is read under it, so
     /// the newest place always wins.
     rebinding: Mutex<()>,
@@ -445,6 +448,7 @@ impl Library {
                 emit,
                 clock,
                 sleeper,
+                look_limit: within::LOOK_LIMIT,
                 rebinding: Mutex::new(()),
                 bound: Mutex::new(Bound {
                     place: None,

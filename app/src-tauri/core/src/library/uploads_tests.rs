@@ -255,6 +255,10 @@ fn an_upload_takes_only_paths_of_a_drop() {
     assert_eq!(jobs.first().unwrap().state, JobState::Queued);
     // Every event of the job names its drop: the window's Cancel all for the drop.
     assert!(jobs.iter().all(|job| job.drop_id == Some(id)));
+    // And its binding, so that the window knows whose job it is.
+    let generation = s.library.binding().generation;
+    assert_ne!(generation, 0);
+    assert!(jobs.iter().all(|job| job.generation == generation));
 
     // A drop is used once.
     assert_eq!(
@@ -1261,6 +1265,23 @@ impl Drop for Mode {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
     }
+}
+
+/// The binding ends while the folder is walked: no job of it starts in the next one.
+#[test]
+fn an_upload_makes_no_job_after_its_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = write(dir.path(), "a.txt", b"hello");
+    let s = setup(Vec::new());
+    let session = s.library.session().unwrap();
+    s.library.relogin();
+    let id = s.library.add_files(vec![a]).unwrap();
+    take(&s);
+    let answer = s.library.upload_with(Ok(session), id, NOTE, false, None);
+    assert_eq!(answer, Err(LibraryError::Changed.to_string()));
+    s.library.join_uploads();
+    assert!(take(&s).is_empty());
+    assert!(s.server.received().is_empty());
 }
 
 #[test]

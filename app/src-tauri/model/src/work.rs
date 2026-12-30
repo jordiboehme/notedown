@@ -204,7 +204,7 @@ impl Work {
         self.bin.leave(since);
         self.news.clear();
         self.notice = None;
-        self.bin_fills();
+        self.bin_moves();
     }
 
     /// Whether something of this binding may be done. Says it when not.
@@ -311,7 +311,7 @@ impl Work {
         if self.changes().any(|one| one.meets(&asked.what)) {
             let row = self.jobs.waits(asked.what.label(), generation);
             self.waiting.push(Queued { row, asked });
-            self.bin_fills();
+            self.bin_moves();
             return Vec::new();
         }
         vec![self.start(asked)]
@@ -331,7 +331,7 @@ impl Work {
             what: what.clone(),
         };
         self.running.insert(run, asked);
-        self.bin_fills();
+        self.bin_moves();
         FileCommand::Change(ChangeAsk {
             generation,
             run,
@@ -351,7 +351,7 @@ impl Work {
                 commands.push(self.start(one.asked));
             }
         }
-        self.bin_fills();
+        self.bin_moves();
         commands
     }
 
@@ -372,10 +372,9 @@ impl Work {
         }
     }
 
-    fn bin_fills(&mut self) {
-        let is_delete = |what: &Doing| matches!(what, Doing::Delete { .. });
-        let fills = self.changes().any(is_delete);
-        self.bin.fills(fills);
+    fn bin_moves(&mut self) {
+        let moves = self.changes().any(Doing::uses_bin);
+        self.bin.moves(moves);
     }
 
     /// A name that was typed in the window.
@@ -490,6 +489,7 @@ impl Work {
             }
             (Doing::Restore { key, from, .. }, to) => {
                 self.bin.end(&key);
+                self.bin.is_old();
                 let to = to.unwrap_or_else(|| from.clone());
                 News::Restored { from, to }
             }
@@ -503,23 +503,23 @@ impl Work {
         self.news.push(news);
     }
 
-    /// The bin can be another one than it seems.
+    /// Nobody knows how far it came, so the bin can be another one than it seems.
     fn did_not_work(&mut self, what: &Doing) {
-        if self.frees_bin(what) {
+        self.frees_bin(what);
+        if what.uses_bin() {
             self.bin.is_old();
         }
     }
 
-    /// What the change holds in the bin can be used again. False when it is not about the bin.
-    fn frees_bin(&mut self, what: &Doing) -> bool {
+    /// What the change holds in the bin can be used again.
+    fn frees_bin(&mut self, what: &Doing) {
         match what {
             Doing::Restore { key, .. } => {
                 self.bin.end(key);
             }
             Doing::EmptyBin => self.bin.emptied(),
-            _ => return false,
+            _ => {}
         }
-        true
     }
 
     // Uploads and downloads.

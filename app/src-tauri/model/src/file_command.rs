@@ -85,17 +85,20 @@ impl Doing {
         }
     }
 
+    /// Whether something comes into the bin or out of it.
+    pub(crate) fn uses_bin(&self) -> bool {
+        matches!(
+            self,
+            Self::Delete { .. } | Self::Restore { .. } | Self::EmptyBin
+        )
+    }
+
     /// Whether one must wait for the other: they are about the same thing or about a folder above it,
-    /// or one of them empties the bin.
+    /// or one of them empties the bin. Empty itself never waits: it is off while one of the others is
+    /// there.
     pub(crate) fn meets(&self, other: &Self) -> bool {
-        let uses_bin = |one: &Self| {
-            matches!(
-                one,
-                Self::Delete { .. } | Self::Restore { .. } | Self::EmptyBin
-            )
-        };
         if matches!(self, Self::EmptyBin) || matches!(other, Self::EmptyBin) {
-            return uses_bin(self) && uses_bin(other);
+            return self.uses_bin() && other.uses_bin();
         }
         if let (Some(one), Some(two)) = (self.item(), other.item())
             && (one.id.is_some() && one.id == two.id

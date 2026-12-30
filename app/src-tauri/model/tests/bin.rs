@@ -258,6 +258,7 @@ fn l77_a_restore() {
     assert_eq!(b.asked(), ["restore 2/INBOX/2.pdf"]);
     b.ends(done(1, Some("INBOX/1.pdf")), None);
     assert!(b.o.work.bin.restoring(&key(1)).is_none());
+    assert_eq!(b.asked(), ["bin first"]);
     // It did not work: the bin can be another one.
     b.ends(failed(change(2, JobState::Failed), "gone"), None);
     assert_eq!(b.asked(), ["bin first"]);
@@ -584,9 +585,11 @@ fn l79_nothing_is_emptied_while_a_delete_runs() {
     assert_eq!(b.asked(), ["bin first"]);
     b.page(&items([2, 1]), None);
     assert!(b.o.work.bin.can_empty());
-    // One that did not work changed nothing.
+    // One that failed can have come as far as the bin.
     b.act(|w| w.delete(&item("INBOX/c.pdf")));
     b.ends(failed(change(2, JobState::Failed), "no"), None);
+    assert!(!b.o.work.bin.can_empty());
+    b.page(&items([2, 1]), None);
     assert!(b.o.work.bin.can_empty());
 }
 

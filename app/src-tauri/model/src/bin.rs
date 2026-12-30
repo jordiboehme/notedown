@@ -110,8 +110,8 @@ pub struct Bin {
     is_fresh: bool,
     /// And it came. Only then the user sees what Empty deletes.
     is_current: bool,
-    /// Something is deleted now, and nobody knows when it is in the bin.
-    is_filling: bool,
+    /// Something is deleted, restored or emptied now, or waits for that.
+    is_moving: bool,
     restores: BTreeMap<String, Restoring>,
     question: Option<Question>,
     /// Another number when something of [`BinNow`] is another.
@@ -162,10 +162,11 @@ impl Bin {
         self.question = None;
     }
 
-    /// Whether something is deleted now.
-    pub(crate) fn fills(&mut self, is_filling: bool) {
-        self.is_filling = is_filling;
-        if is_filling {
+    /// Whether a change of the app moves something into the bin or out of it. The user saw the bin
+    /// before it, so what is asked ends.
+    pub(crate) fn moves(&mut self, is_moving: bool) {
+        self.is_moving = is_moving;
+        if is_moving {
             self.question = None;
         }
     }
@@ -321,11 +322,12 @@ impl Bin {
 
     // Empty.
 
-    /// Whether the button is on: the list is the bin as it is now, and has something in it.
+    /// Whether the button is on: the list is the bin as it is now, it has something in it, and no
+    /// change of the app is about to make it another one.
     pub fn can_empty(&self) -> bool {
         let is_empty = |read: &Arc<BinRead>| read.items().is_empty() && self.next.is_none();
         self.is_current
-            && !self.is_filling
+            && !self.is_moving
             && self.now.error.is_none()
             && !self.now.is_emptying
             && self.read().is_some_and(|read| !is_empty(read))

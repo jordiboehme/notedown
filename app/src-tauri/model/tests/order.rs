@@ -243,7 +243,7 @@ fn what_waits_can_be_cancelled() {
 }
 
 #[test]
-fn a_restore_and_empty_wait_too() {
+fn a_restore_waits_too() {
     let key = "1/INBOX/a/x.pdf";
     let with = || Both::with(&[deleted("INBOX/a/x.pdf", 1)]);
     // Its folder is renamed.
@@ -259,13 +259,150 @@ fn a_restore_and_empty_wait_too() {
     b.act(|w| w.restore(key));
     b.ends(done(1, Some("INBOX/b")), None);
     assert_eq!(b.asked(), [format!("restore {key}")]);
-    // Empty takes what comes back.
-    b.empties(AskChoice::Yes);
-    assert_eq!(b.asked(), NONE);
-    assert!(b.o.work.bin.is_emptying());
-    let row = *b.o.ids().last().unwrap();
-    b.act(|w| w.press(row, JobAction::Cancel, false));
-    assert!(!b.o.work.bin.is_emptying());
+}
+
+/// Empty would delete for good what the question did not name. So it is off while something can
+/// change the bin, it never waits, and a question that is open ends.
+#[test]
+fn nothing_is_emptied_while_the_bin_changes() {
+    let (x, y) = (deleted("INBOX/x.pdf", 1), deleted("INBOX/y.pdf", 2));
+    let undo = |b: &mut Both| {
+        b.act(|w| w.delete(&other("INBOX/z.pdf", 9)));
+        b.ends(done(1, None), Some("3/INBOX/z.pdf"));
+        b.page(
+            &[deleted("INBOX/z.pdf", 3), deleted("INBOX/x.pdf", 1)],
+            None,
+        );
+        b.asked();
+    };
+    type Act = fn(&mut Both);
+    // The change that is done before, and the one that changes the bin.
+    let changes: [(&str, Act, Act); 5] = [
+        (
+            "a restore",
+            |_| {},
+            |b| b.act(|w| w.restore("1/INBOX/x.pdf")),
+        ),
+        (
+            "a restore that waits",
+            |b| b.act(|w| w.rename(&other("INBOX", 3), "IN")),
+            |b| b.act(|w| w.restore("1/INBOX/x.pdf")),
+        ),
+        (
+            "a delete",
+            |_| {},
+            |b| {
+                b.act(|w| w.delete(&other("INBOX/a.pdf", 4)));
+            },
+        ),
+        (
+            "a delete that waits",
+            |b| b.act(|w| w.rename(&other("INBOX/a.pdf", 4), "b.pdf")),
+            |b| b.act(|w| w.delete(&other("INBOX/a.pdf", 4))),
+        ),
+        (
+            "an undo",
+            |_| {},
+            |b| {
+                b.act(|w| w.press(1, JobAction::Undo, false));
+            },
+        ),
+    ];
+    for (name, before, change) in changes {
+        let mut b = Both::with(&[y.clone(), x.clone()]);
+        if name == "an undo" {
+            undo(&mut b);
+        }
+        before(&mut b);
+        assert!(b.o.work.bin.can_empty(), "{name}");
+        b.o.work.ask_empty();
+        let question = b.question().expect(name);
+        change(&mut b);
+        assert_eq!(b.question(), None, "{name}");
+        assert!(!b.o.work.bin.can_empty(), "{name}");
+        b.o.work.ask_empty();
+        assert_eq!(b.question(), None, "{name}");
+        b.asked();
+        // An answer that was on its way.
+        b.act(|w| w.answer_empty(&question, AskChoice::Yes));
+        assert!(!b.o.work.bin.is_emptying(), "{name}");
+        // A list that comes meanwhile does not bring it back.
+        b.recycle();
+        b.page(&[deleted("INBOX/new.pdf", 8), y.clone(), x.clone()], None);
+        assert!(!b.o.work.bin.can_empty(), "{name}");
+        assert!(!b.asked().contains(&"empty".to_owned()), "{name}");
+    }
+}
+
+/// The list is the one of before until it came anew, also when the core says nothing of its own.
+#[test]
+fn empty_is_on_again_with_the_list_after_the_change() {
+    let (x, y) = (deleted("INBOX/x.pdf", 1), deleted("INBOX/y.pdf", 2));
+    let lost = |b: &mut Both| {
+        let (ask, now) = (b.o.change(), b.o.now);
+        b.act(|w| w.changed(ask, Err("no".to_owned()), now));
+    };
+    type Act = Box<dyn Fn(&mut Both)>;
+    let restore = || -> Act { Box::new(|b| b.act(|w| w.restore("1/INBOX/x.pdf"))) };
+    let delete = || -> Act { Box::new(|b| b.act(|w| w.delete(&other("INBOX/a.pdf", 4)))) };
+    let ways: [(&str, Act, Act); 5] = [
+        (
+            "restored",
+            restore(),
+            Box::new(|b| b.ends(done(1, Some("INBOX/x.pdf")), None)),
+        ),
+        ("a restore without an answer", restore(), Box::new(lost)),
+        (
+            "deleted",
+            delete(),
+            Box::new(|b| b.ends(done(1, None), None)),
+        ),
+        ("a delete without an answer", delete(), Box::new(lost)),
+        (
+            "a delete that failed",
+            delete(),
+            Box::new(|b| b.ends(failed(change(1, JobState::Failed), "no"), None)),
+        ),
+    ];
+    for (name, begin, end) in ways {
+        let mut b = Both::with(&[y.clone(), x.clone()]);
+        begin(&mut b);
+        b.asked();
+        end(&mut b);
+        assert!(!b.o.work.bin.can_empty(), "{name}");
+        assert_eq!(b.asked(), ["bin first"], "{name}");
+        b.page(&[deleted("INBOX/new.pdf", 8), y.clone()], None);
+        b.o.work.ask_empty();
+        let text = b.question().expect(name).text;
+        assert_eq!(text, "Delete 2\u{a0}items for good? This cannot be undone.");
+    }
+}
+
+/// A restore that asks for a name does nothing until the user goes on.
+#[test]
+fn a_restore_that_asks_does_not_hold_empty_back() {
+    let key = "1/INBOX/x.pdf";
+    let mut b = Both::with(&[deleted("INBOX/x.pdf", 1)]);
+    b.act(|w| w.restore(key));
+    let asks = notedown_app_core::library::Job {
+        state: JobState::Asking,
+        ..change(1, JobState::Running)
+    };
+    b.ends(asks, None);
+    assert!(b.o.work.bin.restoring(key).unwrap().field.is_some());
+    b.o.work.ask_empty();
+    assert!(b.question().is_some());
+    b.o.work
+        .bin
+        .restoring(key)
+        .unwrap()
+        .field
+        .as_mut()
+        .unwrap()
+        .text = "z.pdf".to_owned();
+    b.act(|w| w.name_restored(key));
+    assert_eq!(b.question(), None);
+    assert!(!b.o.work.bin.can_empty());
 }
 
 /// A delete that waits for Empty comes into the bin after it.

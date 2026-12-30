@@ -10,7 +10,7 @@ use notedown_app_core::page_image::SAVE_OPEN;
 use notedown_app_core::review::pdf::NO_PAGES;
 use notedown_app_core::save_markdown::NO_TEXT;
 use notedown_app_model::actions::{Action, MenuItem};
-use notedown_app_model::file_command::CHANGED;
+use notedown_app_model::file_command::{CHANGED, FileCommand};
 use notedown_app_model::pdfs::{PdfSave, SAVES};
 use notedown_app_model::place::At;
 
@@ -128,6 +128,22 @@ fn a_note_is_saved_once_at_a_time() {
     both.w.library.dismiss_notice();
     assert_eq!(ends(&mut both, save, Ok(())), None, "it is quiet");
     assert!(both_entries(&mut both)[1].0);
+}
+
+/// Another note at its path is not taken for it.
+#[test]
+fn a_note_that_is_gone_is_not_saved() {
+    let mut both = in_all();
+    let mut item = both.w.library.note_for_pdf().unwrap();
+    let mut looks = both.o.work.look_up(&mut item);
+    let Some(FileCommand::LookUp(ask)) = looks.pop() else {
+        panic!("a look");
+    };
+    let _ = both.o.work.looked_up(ask, Ok(None));
+    assert!(both.o.work.save_pdf(&item).is_none());
+    both.tell();
+    let said = both.w.library.notice();
+    assert_eq!(said, Some("This file is not there anymore."));
 }
 
 #[test]

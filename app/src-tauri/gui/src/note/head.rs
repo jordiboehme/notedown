@@ -237,7 +237,6 @@ impl Frame<'_> {
         entries.push(MenuEntry {
             is_on: no_pdf.is_none(),
             why_off: no_pdf,
-            is_apart: has_zoom && head.save,
             ..MenuEntry::new(pdf::MENU_TEXT)
         });
         does.push(Does::Pdf);

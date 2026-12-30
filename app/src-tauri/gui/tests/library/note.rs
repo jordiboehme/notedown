@@ -552,6 +552,7 @@ fn an_entry_that_is_off_says_why() {
 fn more_saves_a_note_as_a_pdf() {
     // It needs no text.
     let mut app = App::noted(WIDE, noted(pending(pages(2))));
+    app.files();
     app.press("More");
     app.choose_entry("Save as PDF...");
     let asked = app.asked();
@@ -559,6 +560,8 @@ fn more_saves_a_note_as_a_pdf() {
         matches!(&asked[..], [Action::SavePdf(item)] if item.path == PLAN),
         "{asked:?}"
     );
+    // The dialog can take long, and another note can come to this path.
+    assert_eq!(app.files(), [format!("look up {PLAN}")]);
     // As long as it runs the entry says so, and the other one is as it was.
     let Some(Action::SavePdf(item)) = asked.first() else {
         unreachable!()

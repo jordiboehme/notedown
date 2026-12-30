@@ -16,6 +16,7 @@ pub mod info;
 pub mod jobs;
 pub mod library;
 pub mod listings;
+pub mod markdown;
 mod marks;
 pub mod names;
 pub mod note;

@@ -36,6 +36,8 @@ use std::time::Duration;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
+mod first_lines;
+
 /// The event that tells the panel and the library window that the notes changed. It carries
 /// [`NotesChanged`]: the windows ask `notes_new` or `notes_all` again, and an open review reads
 /// its note again when its path is named.
@@ -58,6 +60,12 @@ const SEEN_FILE: &str = "seen.json";
 const SEEN_TEMP: &str = "seen.json.tmp";
 const SEEN_BROKEN: &str = "seen.json.broken";
 
+/// What [`Notes::read_new`] says when it could read no note.
+pub const NOTES_NOT_READ: &str = "The notes could not be read.";
+
+/// What [`Notes::read_new`] says when it could read some of the notes but not all.
+pub const SOME_NOT_READ: &str = "Some notes could not be read.";
+
 /// What `note_seen` says for a key that is not in the index.
 pub const NOTE_GONE: &str = "This note is not there anymore.";
 /// What `note_seen` says while the markers cannot be read.
@@ -67,6 +75,15 @@ pub const FOLDERS_KEPT: usize = 3;
 
 /// What `note_seen` says when the markers could not be saved.
 pub const SEEN_NOT_SAVED: &str = "Notedown could not save which notes you have seen.";
+
+/// The new notes that could be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadNew {
+    /// Newest first.
+    pub notes: Vec<NoteSummary>,
+    /// Why a new note can be missing in `notes`.
+    pub not_read: Option<String>,
+}
 
 /// One note as the panel and the library list it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -117,6 +134,25 @@ struct StoredPage {
     /// Only counted: a page with blocks has text, as `pipeline status` counts it.
     #[serde(default)]
     blocks: Vec<IgnoredAny>,
+}
+
+/// The texts of a store file, for [`Notes::first_lines`].
+#[derive(Deserialize)]
+struct StoredTexts {
+    #[serde(default)]
+    pages: Vec<StoredTextPage>,
+}
+
+#[derive(Deserialize)]
+struct StoredTextPage {
+    #[serde(default)]
+    blocks: Vec<StoredText>,
+}
+
+#[derive(Deserialize)]
+struct StoredText {
+    #[serde(default)]
+    text: String,
 }
 
 /// A note of the index.
@@ -219,6 +255,11 @@ struct State {
     place: Option<(PathBuf, String)>,
     /// By file name.
     files: BTreeMap<String, Indexed>,
+    /// The last scan could not read the folder of the notes, so `files` is what it was before.
+    folder_not_read: bool,
+    /// The last scan could not read a note that is not in `files` either, so a new note can be
+    /// missing there.
+    file_not_read: bool,
     /// Loaded at the first use; `None` also while seen.json cannot be read (nothing is written
     /// then, and every scan tries to load it again).
     seen: Option<Seen>,
@@ -269,6 +310,8 @@ impl Notes {
                 state: Mutex::new(State {
                     place: None,
                     files: BTreeMap::new(),
+                    folder_not_read: false,
+                    file_not_read: false,
                     seen: None,
                     dirty: false,
                     told: None,
@@ -307,6 +350,30 @@ impl Notes {
         self.save_seen(&mut state);
         self.tell(&mut state);
         new_of(&state)
+    }
+
+    /// [`new_notes`](Self::new_notes), or why nobody can say which notes are new: the folder of the
+    /// notes or the seen markers cannot be read. A note that was never read and cannot be read now
+    /// does not hide the others, [`ReadNew::not_read`] tells it. Scans first.
+    pub fn read_new(&self) -> Result<ReadNew, String> {
+        let mut state = lock(&self.inner.state);
+        self.scan(&mut state);
+        self.save_seen(&mut state);
+        self.tell(&mut state);
+        if state.folder_not_read {
+            return Err(NOTES_NOT_READ.to_owned());
+        }
+        if state.place.is_some() && state.seen.is_none() {
+            return Err(SEEN_NOT_READ.to_owned());
+        }
+        let not_read = state.file_not_read.then(|| {
+            let all = state.files.is_empty();
+            if all { NOTES_NOT_READ } else { SOME_NOT_READ }.to_owned()
+        });
+        Ok(ReadNew {
+            notes: new_of(&state),
+            not_read,
+        })
     }
 
     /// How many notes of [`all`](Self::all) have text with a seq above `seq`, and the newest
@@ -458,20 +525,25 @@ impl Notes {
         self.scan(&mut state);
         self.save_seen(&mut state);
         self.tell(&mut state);
-        let (data_dir, account) = state.place.clone()?;
-        let winner = by_path(&state).remove(path)?;
-        let name = state
-            .files
-            .iter()
-            .find(|(_, f)| f.note.as_ref().is_some_and(|n| std::ptr::eq(n, winner)))
-            .map(|(name, _)| name.clone())?;
-        Some(
-            data_dir
-                .join("pipeline")
-                .join(account)
-                .join("notes")
-                .join(name),
-        )
+        store_file_of(&state, path)
+    }
+
+    /// The first `lines` lines of text of the note at the wire path `path`, without Markdown
+    /// signs and at most 200 characters, for its card. `None` without text. It uses the index as
+    /// it is and reads the one store file of the note. Blocking.
+    pub fn first_lines(&self, path: &str, lines: usize) -> Option<String> {
+        let file = {
+            let state = lock(&self.inner.state);
+            // Until the next scan the index can be of the account before this one.
+            if state.place != self.place_now() {
+                return None;
+            }
+            store_file_of(&state, path)?
+        };
+        let file = io::BufReader::new(fs::File::open(file).ok()?);
+        let note: StoredTexts = serde_json::from_reader(file).ok()?;
+        let texts = note.pages.iter().flat_map(|page| &page.blocks);
+        first_lines::plain(texts.map(|block| block.text.as_str()), lines)
     }
 
     /// A window that shows notes (the panel, the library) was shown or hidden. It never
@@ -513,13 +585,20 @@ impl Notes {
         }
     }
 
+    /// The data folder and the account of now; `None` without an account.
+    fn place_now(&self) -> Option<(PathBuf, String)> {
+        let (data_dir, account) = (self.inner.place)();
+        account
+            .filter(|a| safe_component(a))
+            .map(|account| (data_dir, account))
+    }
+
     /// Brings the index up to the store, then sets the baseline, brings markers along and
     /// prunes them.
     fn scan(&self, state: &mut State) {
-        let (data_dir, account) = (self.inner.place)();
-        let place = account
-            .filter(|a| safe_component(a))
-            .map(|account| (data_dir, account));
+        state.folder_not_read = false;
+        state.file_not_read = false;
+        let place = self.place_now();
         if state.place != place {
             state.place = place.clone();
             state.files.clear();
@@ -552,7 +631,10 @@ impl Notes {
                 }
                 return;
             }
-            Err(_) => return,
+            Err(_) => {
+                state.folder_not_read = true;
+                return;
+            }
         };
         let mut old = std::mem::take(&mut state.files);
         let mut files = BTreeMap::new();
@@ -561,6 +643,7 @@ impl Notes {
         let mut complete = true;
         for entry in read {
             let Ok(entry) = entry else {
+                state.file_not_read = true;
                 complete = false;
                 continue;
             };
@@ -580,6 +663,8 @@ impl Notes {
                 Err(_) => {
                     if let Some(known) = old.remove(name) {
                         files.insert(name.to_owned(), known);
+                    } else {
+                        state.file_not_read = true;
                     }
                     complete = false;
                     continue;
@@ -614,7 +699,10 @@ impl Notes {
                         complete = false;
                         match known {
                             Some(known) => known,
-                            None => continue,
+                            None => {
+                                state.file_not_read = true;
+                                continue;
+                            }
                         }
                     }
                 },
@@ -826,16 +914,37 @@ fn scan_loop(weak: &Weak<Inner>, rx: &Receiver<()>, every: Duration) {
     }
 }
 
-/// For each path the note that wins: one that is not deleted or unscoped over one that is,
-/// then the newer file.
+/// Whether `held` keeps its path against `note`, which comes later in the index: a note that is
+/// not deleted or unscoped wins over one that is, then the newer file.
+fn keeps_path(held: &Note, note: &Note) -> bool {
+    (held.live(), held.summary.changed_ms) >= (note.live(), note.summary.changed_ms)
+}
+
+/// The store file of the note that wins the path `path`.
+fn store_file_of(state: &State, path: &str) -> Option<PathBuf> {
+    let (data_dir, account) = state.place.as_ref()?;
+    let (name, _) = state
+        .files
+        .iter()
+        .filter_map(|(name, f)| Some((name, f.note.as_ref()?)))
+        .filter(|(_, note)| note.summary.path == path)
+        .reduce(|held, new| if keeps_path(held.1, new.1) { held } else { new })?;
+    Some(
+        data_dir
+            .join("pipeline")
+            .join(account)
+            .join("notes")
+            .join(name),
+    )
+}
+
+/// For each path the note that wins it.
 fn by_path(state: &State) -> HashMap<&str, &Note> {
     let mut paths: HashMap<&str, &Note> = HashMap::new();
     for note in state.files.values().filter_map(|f| f.note.as_ref()) {
         let path = note.summary.path.as_str();
         match paths.get(path) {
-            Some(held)
-                if (held.live(), held.summary.changed_ms)
-                    >= (note.live(), note.summary.changed_ms) => {}
+            Some(held) if keeps_path(held, note) => {}
             _ => {
                 paths.insert(path, note);
             }

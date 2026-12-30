@@ -27,6 +27,8 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["blocking
 # The login proves the password with sha256_hex(md5_hex(password) + code), as the device does.
 md-5 = "=0.11.0"
 sha2 = "=0.11.3"
+# Overwrites the password in memory. Already in the tree through reqwest.
+zeroize = "=1.9.2"
 # Reads the `listen` port from the server's `server.toml`.
 toml = "=1.2.3"
 # Names the user types (a new folder, a rename, a restore) are sent in NFC, as the server keeps them.

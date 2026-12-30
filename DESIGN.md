@@ -1,0 +1,148 @@
+# The look of the Notedown app
+
+This is the look of the new Mac app. It is written in Rust with egui and lives in
+`app/src-tauri/gui`. The app you can download today still has the old look.
+
+Paper and ink, as in the Notedown icon. A warm paper ground, dark ink for text, and ink for what is
+selected, as on an e-ink screen. Colour is only for states. The app is quiet: it shows what I need
+and nothing blinks.
+
+The code has these values in two places: colours in `src/theme.rs`, sizes in `src/metrics.rs`. A test
+compares the table below with the code. Another test finds colours, fonts and sizes that are written
+anywhere else.
+
+## Colours
+
+Light and dark follow the system.
+
+| Name | Light | Dark | Use |
+|---|---|---|---|
+| `background` | #F6F4ED | #1D1C1A | The ground of a window |
+| `side` | #E9E6DC | #151412 | The ground of a sidebar |
+| `sheet` | #FFFEFA | #E9E6DC | The paper of a page |
+| `ink` | #1D1C1A | #E9E6DC | Text, icons, the main button, what is selected |
+| `muted` | #625D53 | #A39E92 | Second text: dates, folders, explanations |
+| `rule` | #DDD9CC | #34322E | The line between two parts |
+| `tint` | #D7D3C5 | #35332E | The row under the pointer, the place in the sidebar |
+| `edge` | #8C877A | #7D786C | The edge of a button or a field |
+| `field` | #FFFEFA | #272622 | The ground of a field and of a plain button |
+| `ok` | #2F7D4F | #5CB27E | Fine |
+| `wait` | #9A6412 | #D9A441 | Something waits |
+| `bad` | #B3261E | #E5675F | Something is wrong |
+
+### What stands on what
+
+Text has a contrast of at least 4.5 to 1. Marks and edges have at least 3 to 1. The tests measure
+these pairs in light and dark.
+
+- On `background` and `field`: `ink`, `muted` and the three state colours, also as text. The edge of a
+  control.
+- On `side`: `ink` and `muted` as text. A state only as a mark with a word in `muted` beside it. The
+  edge of a control is `muted`, because `edge` is too weak there.
+- On `tint`: `ink` as text. Second text is `ink` at 82 percent, because `muted` is too weak there. A
+  state only as a mark. The edge of a control is `muted`.
+- On `ink` (a selected row, the main button): `background` as text, second text at 82 percent. No
+  state colours.
+- On `sheet`: only the page itself.
+
+### Rules
+
+- A state is never told by colour alone. There is always a word, and the word says what is going on.
+- Green is fine, amber waits, red is a problem. No other use of these colours.
+- One main button at most. It is filled with ink.
+- Icons have the colour of the text beside them.
+
+## Text
+
+IBM Plex Sans for everything, IBM Plex Mono for code, commands and paths to copy. Sizes are in points.
+
+| Style | Font | Size | Use |
+|---|---|---|---|
+| `body` | Regular | 13.5 | Names and text |
+| `body_medium` | Medium | 13.5 | A selected row, a name above a second line |
+| `body_strong` | SemiBold | 13.5 | The name on a card, the end of a path |
+| `secondary` | Regular | 13 | Dates, sizes, explanations, the lines of a card |
+| `button` | Medium | 13 | Buttons |
+| `small` | Regular | 12 | Times and states |
+| `small_medium` | Medium | 12 | The name of a group, the heads of a table |
+| `title` | SemiBold | 15 | The name of a list, the state in the small window |
+| `display` | SemiBold | 20 | The name of a settings page, the biggest heading of a note |
+| `reading` | Regular | 14 | The text of a note |
+| `heading` | SemiBold | 16 | A heading in a note |
+| `mono` | Mono | 13 | Code and commands |
+
+Letters that IBM Plex does not have, like Japanese or Hebrew, come from the fonts of the Mac. They are
+loaded when a text needs them. Emoji come from there too. You only see a box
+when no font on the Mac has the letter.
+
+## Space
+
+- The steps are 2, 4, 6, 8, 12, 16, 20 and 24 points.
+- A row of the sidebar is 30 points high, a row of a table 34, a control 28.
+- Corners are 6 points round on controls and rows, 12 on windows and 3 on pages.
+- Lines are 1 point. The mark around what has the keyboard focus is 2 points of ink.
+- Shadows only below menus. Windows get theirs from macOS.
+
+## Icons
+
+[Lucide](https://lucide.dev), in one colour. They are 16 points in rows and 12 points for the small
+arrows. An icon without a word beside it is a control with a name for VoiceOver and a tooltip. The menu
+bar and file dialogs come from macOS.
+
+## Controls
+
+Every window uses the controls in `app/src-tauri/gui/src/widgets`.
+
+| State | Look |
+|---|---|
+| At rest | A plain control has the ground `field` and an edge. The main button is filled with `ink` |
+| Pointer on it | The ground is `tint`, what is filled with `ink` is a little weaker. A field keeps its ground and gets an edge in `ink`. The chosen place in the sidebar is a little stronger than `tint` |
+| Pressed | One more step of the same |
+| Keyboard focus | A ring of ink, 2 points away from the control. The control itself stays as it is |
+| Off | No ground, an edge in `rule`, text in `muted` |
+| Busy | The ground is `tint` without an edge, and the text says what is going on. It keeps the focus |
+
+- A button after which something is gone has an edge in `bad` and its text in `ink`. Under the pointer
+  it is filled with `bad`. It is never the first one to have the focus.
+- Tab goes to every control, Space and Return press it. In a list and in a choice the arrows move.
+  Escape closes what is on top, one thing at a time. The focus goes back to where it was.
+- A page or a sheet scrolls to what gets the focus from the keyboard, with its ring. A click never
+  makes it jump.
+- A page has one scroll area. What scrolls inside of it is a box that draws the ring around itself,
+  like the box for notes, because only the inner one of two scroll areas moves.
+- Return and Space press once, however long they are held, and not together with Cmd, Ctrl or Option.
+  A held Escape closes one thing.
+- What comes or goes around a control takes neither its focus nor its open list.
+- A page asks one question at a time.
+- A field in a form has its name above it. A field in a row of the settings or a search does without.
+- Return in a field of a form presses its main button, and does nothing while that is busy.
+- When a setting has a value that this version does not know, nothing is shown as chosen.
+- A question has one safe answer. It has the focus first, and Escape gives it.
+- What is selected in a list is filled with `ink`. Selected text is on `tint`, one step stronger.
+- A control is at least 24 points high and wide. A text that does not fit ends in "..." and the
+  tooltip has all of it. In a narrow window the control of a setting goes below its text.
+- Each state has a shape of its own: a full dot is fine, a ring that is half full waits, a triangle
+  is a problem, an empty ring is off.
+- A progress without a known share is three still dots.
+
+## The small window
+
+- It is 340 points wide and as high as its content. The width stays, whatever it says.
+- On top stands what needs you, then what goes on, then small and quiet what is only good to know.
+  When all is well it says so in one line.
+- It has one main button: the one that helps, or Open Library when nothing is wrong. That button has
+  the focus when the window opens.
+- A line shows at most four rows of an error. The tooltip has all of it.
+- It opens at the top, with the whole entry of the main button in view. After the first key or click it
+  stays where you put it.
+- What has the focus never goes away without the main button taking it over.
+- VoiceOver reads out the title on top and the last failure when they change, never a time.
+- When the screen is too low the new notes scroll and what needs you stays. The foot always stays.
+- The title of a problem is a sentence that says what is wrong. The reason stands below it.
+- A note has its title and time, below them the folder and the first words in `muted`, with a middle
+  dot between the lines. The folder Note is left out. The tooltip has the whole path.
+
+## Motion
+
+Short and rare: a tenth of a second when a control changes. No blinking text cursor and nothing that
+moves without end. When macOS asks for less motion, there is none.

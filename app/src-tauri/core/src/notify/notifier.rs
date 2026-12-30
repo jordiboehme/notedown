@@ -38,6 +38,8 @@ pub enum Msg {
         status: Box<Status>,
         key: Option<String>,
     },
+    /// The wall clock went on without the wait of the thread.
+    ClockMoved,
     /// The app quits: the thread ends without another notice.
     Stop,
 }
@@ -119,7 +121,7 @@ pub struct Reads {
     pub now_ms: Box<dyn Fn() -> u64 + Send>,
 }
 
-/// Says the notifier thread to end; shared with `stop_for_good`.
+/// Tells the notifier thread to end or to look at the clock again.
 #[derive(Clone)]
 pub struct StopNotifier {
     stopped: Arc<AtomicBool>,
@@ -127,6 +129,11 @@ pub struct StopNotifier {
 }
 
 impl StopNotifier {
+    /// The Mac woke or its clock was set: the thread looks again how long it waits.
+    pub fn clock_moved(&self) {
+        let _ = self.tx.send(Msg::ClockMoved);
+    }
+
     /// Ends the thread: no notice after this, also not from a status that waits in the
     /// channel (quitting the children makes statuses that look like problems).
     pub fn stop(&self) {
@@ -201,6 +208,8 @@ impl Notifier {
             };
             match msg {
                 Some(Msg::Stop) => return,
+                // Only the wait is made anew. A round comes when the time did.
+                Some(Msg::ClockMoved) => continue,
                 Some(Msg::Status { status, key }) => last = Some((*status, key)),
                 None => {}
             }
@@ -289,6 +298,7 @@ mod tests {
     use crate::notify::store::SyncCount;
     use crate::notify::tests::{MIN, NOW, base_status};
     use crate::notify::{GAP_MS, Notice};
+    use crate::processes::tests::wait_until;
 
     const KEY: &str = "local|jordi";
 
@@ -598,6 +608,56 @@ mod tests {
         assert_eq!(bodies(&deliver.shown()), ["3 files changed."]);
         stop.stop();
         thread.join().unwrap();
+    }
+
+    /// The Mac slept: the wait did not count that time.
+    #[test]
+    fn withheld_files_show_after_the_clock_moved_over_the_end_of_the_gap() {
+        let now = Arc::new(AtomicU64::new(NOW));
+        let record = KeyRecord {
+            sync_last_notice_ms: Some(NOW),
+            unshown_files: 3,
+            last_count: Some(SyncCount {
+                at_ms: NOW - MIN,
+                files: Some(3),
+                counted_at_ms: None,
+            }),
+            sync_shown_at: Some(NOW - MIN),
+            ..synced()
+        };
+        let mut rig = rig(record);
+        let read = now.clone();
+        rig.notifier.reads.now_ms = Box::new(move || read.load(Ordering::SeqCst));
+        rig.notifier.floor = Duration::from_millis(10);
+        let Rig {
+            notifier,
+            records,
+            deliver,
+            tx,
+            rx,
+            stop,
+            ..
+        } = rig;
+        send(&tx, base_status());
+        let thread = std::thread::spawn(move || notifier.run(rx));
+        assert!(wait_until(|| !records.saves.lock().unwrap().is_empty()));
+        // A clock that moved less changes nothing.
+        now.store(NOW + GAP_MS - MIN, Ordering::SeqCst);
+        stop.clock_moved();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(deliver.shown().is_empty());
+        assert_eq!(
+            records.saves.lock().unwrap().len(),
+            1,
+            "no round of its own"
+        );
+        now.store(NOW + GAP_MS, Ordering::SeqCst);
+        stop.clock_moved();
+        let shown = wait_until(|| !deliver.shown().is_empty());
+        stop.stop();
+        thread.join().unwrap();
+        assert!(shown);
+        assert_eq!(bodies(&deliver.shown()), ["3 files changed."]);
     }
 
     #[test]

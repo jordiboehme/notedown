@@ -4,10 +4,11 @@
 //! Cadence: `pipeline status` every 5 s while a window or the panel is visible and the queue
 //! is not empty, 15 s while visible otherwise, 60 s when hidden; `/account` every 10 s while
 //! visible, 60 s when hidden. A poll never starts while the last one of its kind still runs.
-//! [`Poller::tick`] starts what is due, each call on a thread of its own. [`Poller::run`] ticks
-//! and then sleeps until something is due or something wakes it, so an idle app does nothing.
+//! [`Poller::run`] starts what is due, each call on a thread of its own, and then sleeps until
+//! something is due or something wakes it, so an idle app does nothing.
 
 use reqwest::header::{AUTHORIZATION, HeaderValue};
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -30,9 +31,10 @@ use crate::wake::Wake;
 /// The longest [`Poller::run`] sleeps. The due times are times of the wall clock, but the wait is
 /// not: on a Mac `Condvar::wait_timeout` gives its time to `pthread_cond_timedwait_relative_np`,
 /// and the kernel measures it on the clock of `Instant` (`mach_absolute_time`). That clock stands
-/// still while the Mac sleeps, and nobody can set it. So the poller looks at the wall clock again
-/// at most this long after the Mac woke or the clock was set. A clock that was set back still
-/// moves the polls away by as much.
+/// still while the Mac sleeps, and nobody can set it. The app says when the Mac woke
+/// ([`AppCore::clock_moved`](crate::app::AppCore::clock_moved)); without that word, and after
+/// somebody set the clock, the poller looks at the wall clock again at most this long after it. A
+/// clock that was set back still moves the polls away by as much.
 pub const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// The longest a `pipeline status` call may take before it is ended.
@@ -94,6 +96,10 @@ pub fn rest_base(config: &AppConfig, serve_info: &ServeInfo) -> Option<String> {
 
 /// Where the answers come from: the sidecar and the server, or fakes in the tests.
 pub trait Sources: Send + Sync {
+    /// What the data folder `dir` holds. On a disk that sleeps or on a network it can take long.
+    fn existing_setup(&self, dir: &Path) -> ExistingSetup {
+        config::existing_setup(dir)
+    }
     /// Runs `notedown` with `args` (`pipeline status ...`).
     fn pipeline_status(&self, args: &[String]) -> PipelineCall;
     /// `GET <base>/account`, with the token when there is one.
@@ -158,6 +164,8 @@ struct Inner {
     tokens: Arc<dyn TokenStore>,
     inputs: InputsFn,
     clock: Clock,
+    /// Held for a moment only, never during a call or a look at a file: the thread of the UI
+    /// takes it too.
     state: Mutex<State>,
     /// Taken before `state` while a status is made and handed out, so listeners see the
     /// statuses in order.
@@ -176,13 +184,11 @@ struct Inner {
     hooks: Hooks,
 }
 
-/// What the tests see of [`Poller::run`], and how they end it without a stop.
+/// What the tests see of [`Poller::run`].
 #[cfg(test)]
 #[derive(Default)]
 struct Hooks {
     ticks: std::sync::atomic::AtomicUsize,
-    end_run: AtomicBool,
-    run_over: AtomicBool,
     /// No time ends the sleep of `run`, only a wake.
     only_wakes: AtomicBool,
     /// The calls of [`Poller::refresh`] that are through.
@@ -234,7 +240,7 @@ const COUNT_GIVE_UP_MS: u64 = 5 * 60_000;
 
 /// What the data folder held when it was last looked at.
 struct Existing {
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     setup: ExistingSetup,
     at_ms: u64,
 }
@@ -269,7 +275,7 @@ impl<T> Default for Slot<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Key {
     mode: Mode,
-    data_dir: std::path::PathBuf,
+    data_dir: PathBuf,
     account: Option<String>,
     server_url: Option<String>,
 }
@@ -324,6 +330,12 @@ struct Polls {
 }
 
 impl State {
+    /// Every poll is due now; one that runs is not made again.
+    fn poll_now(&mut self) {
+        self.pipeline.ended_ms = None;
+        self.account.ended_ms = None;
+    }
+
     /// When the next `pipeline status` and the next `/account` are due. The queue and the
     /// visibility of this moment give the cadence. This Mac's server is asked at once when
     /// it `listens` now.
@@ -361,7 +373,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Poller {
-    pub fn new(
+    pub(crate) fn new(
         sources: Arc<dyn Sources>,
         tokens: Arc<dyn TokenStore>,
         inputs: InputsFn,
@@ -386,11 +398,11 @@ impl Poller {
         }
     }
 
-    /// Ticks, then sleeps until [`next_due_ms`](Self::next_due_ms), at most [`MAX_WAIT`], or
+    /// Looks what is due and starts it, then sleeps until the next time, at most [`MAX_WAIT`], or
     /// until something wakes it: a change of the visibility, [`poll_now`](Self::poll_now),
     /// [`refresh`](Self::refresh), the end of a poll, or a [`waker`](Self::waker). Ends after
     /// [`stop`](Self::stop), also while a poll hangs. Run it once, on a thread of its own.
-    pub fn run(self) {
+    pub(crate) fn run(self) {
         let stopped = || self.inner.stopped.load(Ordering::SeqCst);
         while !stopped() {
             let wait = Inner::turn(&self.inner);
@@ -398,29 +410,27 @@ impl Poller {
             if stopped() {
                 break;
             }
-            #[cfg(test)]
-            if self.inner.hooks.end_run.load(Ordering::SeqCst) {
-                break;
-            }
             let wait = Some(wait);
             #[cfg(test)]
             let wait = wait.filter(|_| !self.inner.hooks.only_wakes.load(Ordering::SeqCst));
             self.inner.wake.wait(wait);
         }
-        #[cfg(test)]
-        self.inner.hooks.run_over.store(true, Ordering::SeqCst);
     }
 
-    /// The earliest time at which a tick has something to do: a poll, a look at the data folder
-    /// without a mode, or a status that changes because time passes. A time that is over means
-    /// now. `None` when nothing waits for a time; a poll that runs does not count.
-    pub fn next_due_ms(&self) -> Option<u64> {
+    /// When the next look is due, from now on.
+    #[cfg(test)]
+    pub(crate) fn next_due_ms(&self) -> Option<u64> {
         self.inner.next_due_ms((self.inner.clock)())
+    }
+
+    /// The Mac woke or its clock was set: [`run`](Self::run) looks again what is due.
+    pub(crate) fn clock_moved(&self) {
+        self.inner.wake.wake();
     }
 
     /// Wakes [`run`](Self::run) from outside: the config or an address of the server changed. It
     /// never blocks, takes no lock of the poller and does not keep the poller alive.
-    pub fn waker(&self) -> impl Fn() + Send + Sync + 'static {
+    pub(crate) fn waker(&self) -> impl Fn() + Send + Sync + 'static {
         self.inner.wake.waker()
     }
 
@@ -429,7 +439,7 @@ impl Poller {
     /// after it, as the running one may have been sent too early ([`poll_now`](Self::poll_now)
     /// leaves it at the running one, and polls `pipeline status` too). Blocks and holds as
     /// little as a [`waker`](Self::waker).
-    pub fn listens(&self) -> impl Fn() + Send + Sync + 'static {
+    pub(crate) fn listens(&self) -> impl Fn() + Send + Sync + 'static {
         let (listens, wake) = (self.inner.listens.clone(), self.inner.wake.clone());
         move || {
             listens.store(true, Ordering::SeqCst);
@@ -437,33 +447,38 @@ impl Poller {
         }
     }
 
-    /// Starts every poll that is due, then makes the status again. Never waits for a call.
-    pub fn tick(&self) {
+    /// One look, as [`run`](Self::run) makes it: starts every poll that is due, then makes the
+    /// status again.
+    #[cfg(test)]
+    pub(crate) fn tick(&self) {
         Inner::tick(&self.inner);
     }
 
-    /// A window or the panel became visible or hidden. A poll that is due by the visible
-    /// cadence starts at once.
-    pub fn set_visible(&self, visible: bool) {
-        lock(&self.inner.state).visible = visible;
-        self.tick();
-        self.inner.wake.wake();
+    /// A window or the panel became visible or hidden: [`run`](Self::run) looks what is due by the
+    /// new cadence. When the panel just opened it polls at once, as after
+    /// [`poll_now`](Self::poll_now). Without anything new it wakes nobody.
+    pub(crate) fn set_visible(&self, visible: bool, panel_opened: bool) {
+        let mut state = lock(&self.inner.state);
+        let changed = std::mem::replace(&mut state.visible, visible) != visible;
+        if panel_opened {
+            state.poll_now();
+        }
+        if changed || panel_opened {
+            self.inner.wake.wake();
+        }
     }
 
-    /// Polls at once what is not running (the panel opened).
+    /// Wakes [`run`](Self::run), which polls at once what is not running. It never blocks: no
+    /// call and no look at a file runs under the lock it takes.
     pub fn poll_now(&self) {
-        {
-            let mut state = lock(&self.inner.state);
-            state.pipeline.ended_ms = None;
-            state.account.ended_ms = None;
-        }
-        self.tick();
+        let mut state = lock(&self.inner.state);
+        state.poll_now();
         self.inner.wake.wake();
     }
 
     /// Makes the status again from the last answers and tells the listeners when it changed
     /// (a child changed its state).
-    pub fn refresh(&self) {
+    pub(crate) fn refresh(&self) {
         self.inner.refresh();
         self.inner.wake.wake();
         #[cfg(test)]
@@ -477,14 +492,14 @@ impl Poller {
 
     /// `cb` gets every new status. It runs on a poller thread and must not block or call
     /// [`Poller::on_status`].
-    pub fn on_status(&self, cb: impl Fn(&Status) + Send + Sync + 'static) {
+    pub(crate) fn on_status(&self, cb: impl Fn(&Status) + Send + Sync + 'static) {
         lock(&self.inner.listeners).push(Box::new(cb));
     }
 
     /// `cb` gets the sync mark of an account on another machine: the journal end when a poll
     /// first sees its files imported while the config has no mark for it. It runs on a poller
     /// thread; the config checks again that the mark still belongs to the account.
-    pub fn on_sync_mark(&self, cb: impl Fn(SyncMark) + Send + Sync + 'static) {
+    pub(crate) fn on_sync_mark(&self, cb: impl Fn(SyncMark) + Send + Sync + 'static) {
         *lock(&self.inner.marks) = Some(Box::new(cb));
     }
 
@@ -492,7 +507,7 @@ impl Poller {
     /// belongs to: once, when a poll first sees a device sync after the mark of the login and
     /// the config has no check yet. It runs on a poller thread, before the status with that
     /// sync goes out; the config checks again that the mark is still the login's.
-    pub fn on_sync_checked(&self, cb: impl Fn(String, SyncCheck) + Send + Sync + 'static) {
+    pub(crate) fn on_sync_checked(&self, cb: impl Fn(String, SyncCheck) + Send + Sync + 'static) {
         *lock(&self.inner.checks) = Some(Box::new(cb));
     }
 
@@ -524,17 +539,8 @@ impl Poller {
         self.idle() && self.inner.wake.sleeps().is_some()
     }
 
-    /// Ends [`run`](Self::run) without a stop and waits until it is over: from then on only an
-    /// action polls.
-    #[cfg(test)]
-    pub(crate) fn end_the_run(&self) -> bool {
-        self.inner.hooks.end_run.store(true, Ordering::SeqCst);
-        self.inner.wake.wake();
-        crate::processes::tests::wait_until(|| self.inner.hooks.run_over.load(Ordering::SeqCst))
-    }
-
     /// Starts no poll any more (Quit) and ends [`run`](Self::run). It waits for neither.
-    pub fn stop(&self) {
+    pub(crate) fn stop(&self) {
         self.inner.stopped.store(true, Ordering::SeqCst);
         self.inner.wake.wake();
     }
@@ -558,7 +564,10 @@ impl Inner {
         })
     }
 
-    /// See [`Poller::next_due_ms`]; the status was made at `made_ms` or later.
+    /// The earliest time at which a tick has something to do: a poll, a look at the data folder
+    /// without a mode, or a status that changes because time passes. A time that is over means
+    /// now. `None` when nothing waits for a time; a poll that runs does not count.
+    /// The status was made at `made_ms` or later.
     fn next_due_ms(&self, made_ms: u64) -> Option<u64> {
         let inputs = (self.inputs)();
         let key = Key::of(&inputs.config);
@@ -598,24 +607,23 @@ impl Inner {
         let key = Key::of(&inputs.config);
         let now = (this.clock)();
         let polls = this.polls(&inputs);
-        let (pipeline, account) = {
-            let mut state = lock(&this.state);
+        let due = |state: &mut State| {
             state.pipeline.follow(&key);
             state.account.follow(&key);
             let listens = this.listens.load(Ordering::SeqCst);
             let (pipeline, account) = state.next_polls(&key, &polls, listens);
-            let pipeline = pipeline.is_some_and(|at| now >= at);
-            let account = account.is_some_and(|at| now >= at);
-            state.pipeline.busy |= pipeline;
-            state.account.busy |= account;
-            if account {
-                // This poll is sent after the server said so.
-                this.listens.store(false, Ordering::SeqCst);
-            }
+            (
+                pipeline.is_some_and(|at| now >= at),
+                account.is_some_and(|at| now >= at),
+            )
+        };
+        let dir = &inputs.config.data_dir;
+        let stale = {
+            let mut state = lock(&this.state);
+            let (pipeline, _) = due(&mut state);
             // The data folder is looked at once per `pipeline status` call, and now and then
             // while there is no mode; never on each tick.
-            let dir = &inputs.config.data_dir;
-            let stale = match &state.existing {
+            match &state.existing {
                 None => true,
                 Some(e) if &e.dir != dir => true,
                 Some(e) => {
@@ -623,13 +631,30 @@ impl Inner {
                         || (inputs.config.mode == Mode::NotSet
                             && now >= e.at_ms.saturating_add(EXISTING_EVERY_MS))
                 }
-            };
-            if stale {
-                state.existing = Some(Existing {
-                    dir: dir.clone(),
-                    setup: config::existing_setup(dir),
-                    at_ms: now,
-                });
+            }
+        };
+        // Without the lock: the look can take long. It comes before the polls, so no answer of a
+        // server is shown while the folder is not known (the pages rely on it).
+        if stale {
+            let setup = this.sources.existing_setup(dir);
+            if (this.inputs)().config.data_dir != *dir {
+                // Another folder meanwhile: the next tick is due at once and looks there.
+                return;
+            }
+            lock(&this.state).existing = Some(Existing {
+                dir: dir.clone(),
+                setup,
+                at_ms: now,
+            });
+        }
+        let (pipeline, account) = {
+            let mut state = lock(&this.state);
+            let (pipeline, account) = due(&mut state);
+            state.pipeline.busy |= pipeline;
+            state.account.busy |= account;
+            if account {
+                // This poll is sent after the server said so.
+                this.listens.store(false, Ordering::SeqCst);
             }
             (pipeline, account)
         };
@@ -1001,22 +1026,24 @@ impl Inner {
     /// And why the last check of a first sync failed, with its mark.
     fn parts(&self, inputs: &Inputs) -> (Parts, Option<(SyncMark, String)>) {
         let key = Key::of(&inputs.config);
+        let sync_count = token_key(&inputs.config)
+            .and_then(|k| inputs.notify.read().keys.get(&k).and_then(|r| r.last_count));
         let state = lock(&self.state);
         let parts = Parts {
             config: inputs.config.clone(),
             config_reset: inputs.config_reset,
             existing: match &state.existing {
                 Some(e) if e.dir == inputs.config.data_dir => e.setup,
-                // Only before the first tick after a new folder.
-                _ => config::existing_setup(&inputs.config.data_dir),
+                // Until the first tick looked at a new folder. This may be the thread of the UI,
+                // so it does not look itself.
+                _ => ExistingSetup::default(),
             },
             server: inputs.processes.server.clone(),
             pipeline: inputs.processes.pipeline.clone(),
             device_urls: inputs.serve_info.device_urls.clone(),
             pipeline_status: state.pipeline.of(&key).cloned(),
             account: state.account.of(&key).cloned(),
-            sync_count: token_key(&inputs.config)
-                .and_then(|k| inputs.notify.read().keys.get(&k).and_then(|r| r.last_count)),
+            sync_count,
         };
         (parts, state.check_error.clone())
     }

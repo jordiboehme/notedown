@@ -41,6 +41,7 @@
   import FolderList from "./FolderList.svelte";
   import Jobs from "./Jobs.svelte";
   import NotesList from "./NotesList.svelte";
+  import { NoteLists } from "./notes.svelte";
   import RecycleBin from "./RecycleBin.svelte";
   import Review from "./Review.svelte";
   import SearchLayer from "./SearchLayer.svelte";
@@ -115,10 +116,7 @@
     sorts[kind] = sort;
     saveSort(storage(), kind, sort);
   }
-  let newNotes = $state<NoteSummary[] | null>(null);
-  let allNotes = $state<NoteSummary[] | null>(null);
-  /** Why the last load of New or All notes failed, while that list is still missing. */
-  let listErrors = $state<{ newNotes: string | null; allNotes: string | null }>({ newNotes: null, allNotes: null });
+  const lists = new NoteLists();
   /** The row picked for the file actions: a row of the list, or a file picked in a column. */
   let picked = $state<string | null>(null);
   /** The row whose name is being typed. */
@@ -127,7 +125,7 @@
   let naming = $state(false);
   let now = $state(Date.now());
   /** The search of the toolbar; while it has text, the main area shows its results. */
-  const search = new LibrarySearch(() => searchPlace(library.selection, newNotes, allNotes, listErrors));
+  const search = new LibrarySearch(() => searchPlace(library.selection, lists.newNotes, lists.allNotes, lists.errors));
   const searching = $derived(search.text.trim() !== "");
   let toolbar: Toolbar | undefined = $state();
   /** The clock of the job rows: done rows go after a while. */
@@ -147,7 +145,7 @@
   const columns = $derived(columnsView(columnsAt.path, library.listings, columnsAt.file));
   const inTree = $derived(library.viewMode === "tree");
   const items = $derived(
-    sidebarItems(library.view, { newNotes: newNotes?.length ?? null, allNotes: allNotes?.length ?? null }, library.selection),
+    sidebarItems(library.view, { newNotes: lists.newNotes?.length ?? null, allNotes: lists.allNotes?.length ?? null }, library.selection),
   );
 
   // The file actions work on the picked row; in the columns, without one, on the shown folder.
@@ -207,33 +205,10 @@
   // "This folder" follows the shown place and its list of notes: a search that is on runs
   // again when that changes what it searches.
   $effect(() => {
-    void searchPlace(library.selection, newNotes, allNotes, listErrors);
+    void searchPlace(library.selection, lists.newNotes, lists.allNotes, lists.errors);
     void search.scope;
     untrack(() => search.rerun());
   });
-
-  function loadNotes() {
-    invoke<NoteSummary[]>("notes_new").then(
-      (notes) => {
-        newNotes = notes;
-        listErrors.newNotes = null;
-      },
-      (error) => {
-        report("notes_new")(error);
-        listErrors.newNotes = String(error);
-      },
-    );
-    invoke<NoteSummary[]>("notes_all").then(
-      (notes) => {
-        allNotes = notes;
-        listErrors.allNotes = null;
-      },
-      (error) => {
-        report("notes_all")(error);
-        listErrors.allNotes = String(error);
-      },
-    );
-  }
 
   onMount(() => {
     // A drop goes into the folder under it (the position is physical pixels of the web
@@ -242,7 +217,7 @@
     const stops = [
       startLibrary(),
       startStatus(),
-      listen(NOTES_EVENT, loadNotes),
+      listen(NOTES_EVENT, () => lists.load()),
       listen<string>(MENU_ERROR_EVENT, (event) => (library.notice = String(event.payload))),
       listen(LIBRARY_AT_EVENT, (event) => {
         const at = openAt(event.payload);
@@ -250,7 +225,7 @@
         else if (at) show(at);
       }),
     ];
-    loadNotes();
+    lists.load();
     void loadView();
     const clock = setInterval(() => (now = Date.now()), 30_000);
     const jobsClock = setInterval(() => {
@@ -379,7 +354,7 @@
   }
 
   function markAllSeen() {
-    invoke<number>("notes_seen_all").then(loadNotes).catch((error) => (library.notice = String(error)));
+    invoke<number>("notes_seen_all").then(() => lists.load()).catch((error) => (library.notice = String(error)));
   }
 
   /** A row of the search results: it opens or selects what it names, and the search ends. */
@@ -472,21 +447,25 @@
           {#if library.selection.kind === "new"}
             <NotesList
               title="New notes"
-              notes={newNotes}
+              notes={lists.newNotes}
               empty="No new notes."
               sort={sorts.notes}
               onSort={(next) => sortList("notes", next)}
               onOpen={(note) => openNote(note.path)}
               onMarkAllSeen={markAllSeen}
+              error={lists.errors.newNotes}
+              onRetry={() => lists.retry()}
             />
           {:else if library.selection.kind === "all"}
             <NotesList
               title="All notes"
-              notes={allNotes}
+              notes={lists.allNotes}
               empty="No notes with text yet."
               sort={sorts.notes}
               onSort={(next) => sortList("notes", next)}
               onOpen={(note) => openNote(note.path)}
+              error={lists.errors.allNotes}
+              onRetry={() => lists.retry()}
             />
           {:else if library.selection.kind === "note"}
             {#key `${library.generation}:${openings}:${library.selection.path}`}

@@ -1,6 +1,7 @@
 //! The text of a block, as the lines that were written.
 
-/// HTML tags inside a line. They are removed, so that a word stays whole.
+/// HTML tags inside a line. They are removed, so that a word stays whole. The Mac app has the
+/// same two lists of tags in `app/src-tauri/core/src/notes/first_lines.rs`: change both.
 const INLINE_TAGS: &[&str] = &[
     "a", "b", "br", "code", "del", "em", "i", "img", "input", "mark", "s", "span", "strike",
     "strong", "sub", "sup", "u",

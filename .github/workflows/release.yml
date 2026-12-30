@@ -213,13 +213,13 @@ jobs:
             echo "::error file=$file::$file is missing or empty. Add it to main (a merge releases again), or push the tag again after adding it."
             exit 1
           fi
-          if ! head -1 "$file" | grep -qE '^# .*[^[:space:]]'; then
+          if ! grep -qE '^# .*[^[:space:]]' < <(head -1 "$file"); then
             echo "::error file=$file::$file must open with an H1 (a line starting with '# ' followed by text), the release's motto."
             exit 1
           fi
           # The text after the H1 becomes the notes of latest.json, which
           # refuses an empty one; fail here, before the build.
-          if ! tail -n +2 "$file" | grep -q '[^[:space:]]'; then
+          if ! grep -q '[^[:space:]]' < <(tail -n +2 "$file"); then
             echo "::error file=$file::$file has no text after its H1. It needs the line about the release and the sections."
             exit 1
           fi
@@ -565,7 +565,7 @@ jobs:
           [ "$got" = "$NAME_VER" ] || { echo "::error::$deb has the version '$got', want '$NAME_VER'"; bad=1; }
           got="$(dpkg-deb --field "$deb" Architecture)"
           [ "$got" = "$LEG_ARCH" ] || { echo "::error::$deb has the architecture '$got', want '$LEG_ARCH'"; bad=1; }
-          dpkg-deb --contents "$deb" | awk '{print $NF}' | grep -qxF ./usr/bin/notedown \
+          grep -qxF ./usr/bin/notedown < <(dpkg-deb --contents "$deb" | awk '{print $NF}') \
             || { echo "::error::$deb has no ./usr/bin/notedown"; bad=1; }
           dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/share/doc/notedown/THIRD-PARTY-NOTICES.txt \
             | cmp -s - dist/THIRD-PARTY-NOTICES.txt \
@@ -652,8 +652,8 @@ jobs:
 
       # cargo-cyclonedx writes a file next to every workspace member's
       # Cargo.toml whatever --manifest-path says, so the one of the asked
-      # crate is kept and the rest removed. The diff checks at the end prove
-      # that neither lock file changed.
+      # crate is kept and the rest removed. The diff check proves that the
+      # runs changed neither lock file.
       - name: Generate the Rust SBOMs
         env:
           CARGO_NET_OFFLINE: 'true'
@@ -677,8 +677,17 @@ jobs:
             "sbom/notedown-v${NAME_VER}-linux-amd64.cdx.json" --no-default-features
           gen crates/notedown/Cargo.toml aarch64-unknown-linux-musl \
             "sbom/notedown-v${NAME_VER}-linux-arm64.cdx.json" --no-default-features
-          gen app/src-tauri/Cargo.toml aarch64-apple-darwin "$RUNNER_TEMP/sbom/app-crates.cdx.json"
           git diff --exit-code Cargo.lock app/src-tauri/Cargo.lock
+
+          # The workspace of the app also has crates that are not in the
+          # release. They leave it for this one call, see the script. Cargo
+          # then drops their crates from the lock file; `check` proves that it
+          # did nothing else, and both files go back to what they were.
+          cp app/src-tauri/Cargo.lock "$RUNNER_TEMP/app-Cargo.lock"
+          bash scripts/ci/released-app-workspace.sh cut app/src-tauri
+          gen app/src-tauri/Cargo.toml aarch64-apple-darwin "$RUNNER_TEMP/sbom/app-crates.cdx.json"
+          bash scripts/ci/released-app-workspace.sh check app/src-tauri "$RUNNER_TEMP/app-Cargo.lock"
+          git checkout -- app/src-tauri/Cargo.toml app/src-tauri/Cargo.lock
 
       # npm sbom lists every installed package, dev tools included;
       # app-sbom.sh keeps only the ones built into app/dist. The file stays

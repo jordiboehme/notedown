@@ -783,6 +783,87 @@ fn a_seen_file_that_cannot_be_read_is_never_overwritten() {
     assert_eq!(marks_in(&f.seen_file(), Path::new("/x")), json!({"X": 3}));
 }
 
+/// The new app says it when the notes cannot be read, instead of showing none.
+#[test]
+fn new_notes_that_cannot_be_read_are_not_no_new_notes() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = after_baseline();
+    f.write(&note(A, "NOTE/Note/a.note", &[("P1", Some(4), true)]), 10);
+    assert_eq!(f.notes.read_new().unwrap().notes, f.notes.new_notes());
+    assert_eq!(f.notes.read_new().unwrap().notes.len(), 1);
+
+    // The folder of the notes.
+    let mode = |mode| fs::set_permissions(f.notes_dir(), fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if fs::read_dir(f.notes_dir()).is_err() {
+        assert_eq!(f.notes.read_new(), Err(NOTES_NOT_READ.to_owned()));
+    }
+    mode(0o755);
+    assert_eq!(f.notes.read_new().unwrap().notes.len(), 1);
+
+    // A data folder that is gone, as on a disk that is not there.
+    *lock(&f.data_dir) = f.data.path().join("gone");
+    assert_eq!(f.notes.read_new(), Err(NOTES_NOT_READ.to_owned()));
+    // One without notes yet, and no account, are no failure.
+    fs::create_dir(f.data.path().join("gone")).unwrap();
+    assert_eq!(f.notes.read_new(), Ok(ReadNew::default()));
+    *lock(&f.data_dir) = f.data.path().join("gone too");
+    *lock(&f.account) = None;
+    assert_eq!(f.notes.read_new(), Ok(ReadNew::default()));
+}
+
+#[test]
+fn new_notes_without_the_markers_are_not_known() {
+    let f = Fixture::with_seen(Some(json!({})));
+    let path = f.config.path().join("seen.json");
+    if unreadable(&path).is_none() {
+        return;
+    }
+    assert_eq!(f.notes.read_new(), Err(SEEN_NOT_READ.to_owned()));
+    // Without an account there are no notes to know about.
+    *lock(&f.account) = None;
+    assert_eq!(f.notes.read_new(), Ok(ReadNew::default()));
+    *lock(&f.account) = Some(ACCOUNT.to_owned());
+    readable(&path);
+    assert_eq!(f.notes.read_new(), Ok(ReadNew::default()));
+}
+
+/// The others are there all the same. One file that can never be read must not hide them.
+#[test]
+fn a_new_note_that_cannot_be_read_does_not_hide_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = after_baseline();
+    let read = || {
+        let read = f.notes.read_new().unwrap();
+        let keys: Vec<_> = read.notes.into_iter().map(|n| n.key).collect();
+        (keys, read.not_read)
+    };
+    let some = Some(SOME_NOT_READ.to_owned());
+    f.write(&note(B, "NOTE/Note/b.note", &[("P1", Some(5), true)]), 11);
+    let b = f.notes_dir().join(format!("{B}.json"));
+    if unreadable(&b).is_none() {
+        return;
+    }
+    // It is the only one.
+    assert_eq!(read(), (vec![], Some(NOTES_NOT_READ.to_owned())));
+    f.write(&note(A, "NOTE/Note/a.note", &[("P1", Some(4), true)]), 10);
+    assert_eq!(read(), (vec![A.to_owned()], some.clone()));
+    // Also when it is asked again, and when nothing else is new.
+    f.notes.seen(A).unwrap();
+    assert_eq!(read(), (vec![], some));
+    // Without the folder there is nothing to give.
+    let mode = |mode| fs::set_permissions(f.notes_dir(), fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    assert_eq!(f.notes.read_new(), Err(NOTES_NOT_READ.to_owned()));
+    mode(0o755);
+    readable(&b);
+    assert_eq!(read(), (vec![B.to_owned()], None));
+    // One that was read before stays in the list as it was.
+    f.write(&note(B, "NOTE/Note/b.note", &[("P1", Some(6), true)]), 12);
+    unreadable(&b);
+    assert_eq!(read(), (vec![B.to_owned()], None));
+}
+
 #[test]
 fn a_store_that_disappears_empties_the_index() {
     let f = after_baseline();
@@ -953,4 +1034,87 @@ fn try_at_path_does_not_wait_for_a_scan() {
     let held = f.notes.inner.state.lock().unwrap();
     assert_eq!(f.notes.try_at_path("NOTE/Note/a.note"), None);
     drop(held);
+}
+
+/// `note` with these texts as the blocks of its pages, one list per page.
+fn with_texts(mut note: Value, texts: &[&[&str]]) -> Value {
+    for (page, texts) in note["pages"].as_array_mut().unwrap().iter_mut().zip(texts) {
+        page["blocks"] = texts
+            .iter()
+            .map(|text| json!({"id": "b", "label": "text", "bbox": [1, 2, 3, 4], "text": text}))
+            .collect();
+    }
+    note
+}
+
+#[test]
+fn the_first_lines_of_a_note_are_its_text_without_signs() {
+    let f = Fixture::new();
+    let pages = [
+        ("P1", Some(1), true),
+        ("P2", None, false),
+        ("P3", Some(2), true),
+    ];
+    let plan = with_texts(
+        note("F1", "NOTE/Note/Plan.note", &pages),
+        &[
+            &["# Plan\n", "- [ ] call **Ann**"],
+            &[],
+            &["Page three", "more"],
+        ],
+    );
+    f.write(&plan, 1);
+    f.write(
+        &note("F2", "NOTE/Note/Empty.note", &[("P1", None, false)]),
+        1,
+    );
+    f.notes.refresh();
+    let events = f.events();
+    let lines = |path: &str, lines| f.notes.first_lines(path, lines);
+    assert_eq!(
+        lines("NOTE/Note/Plan.note", 3).as_deref(),
+        Some("Plan\ncall Ann\nPage three")
+    );
+    assert_eq!(lines("NOTE/Note/Plan.note", 1).as_deref(), Some("Plan"));
+    assert_eq!(lines("NOTE/Note/Empty.note", 3), None);
+    assert_eq!(lines("NOTE/Note/Unknown.note", 3), None);
+    assert_eq!(f.events(), events, "a card is no change");
+}
+
+#[test]
+fn the_first_lines_are_of_the_note_that_wins_its_path() {
+    let f = Fixture::new();
+    let path = "NOTE/Note/Plan.note";
+    let page = [("P1", Some(1), true)];
+    let mut gone = with_texts(note("F1", path, &page), &[&["deleted"]]);
+    gone["deleted"] = json!(true);
+    f.write(&with_texts(note("F2", path, &page), &[&["older"]]), 1);
+    f.write(&with_texts(note("F3", path, &page), &[&["newer"]]), 2);
+    f.write(&gone, 3);
+    f.notes.refresh();
+    assert_eq!(f.notes.first_lines(path, 1).as_deref(), Some("newer"));
+}
+
+#[test]
+fn the_first_lines_read_one_file_and_no_other_account() {
+    let f = Fixture::new();
+    let path = "NOTE/Note/Plan.note";
+    let page = [("P1", Some(1), true)];
+    f.write(&with_texts(note("F1", path, &page), &[&["before"]]), 1);
+    f.notes.refresh();
+    // A newer note at the path that no scan saw: the index is used as it is.
+    f.write(&with_texts(note("F2", path, &page), &[&["unseen"]]), 9);
+    f.write(&with_texts(note("F1", path, &page), &[&["now"]]), 2);
+    assert_eq!(f.notes.first_lines(path, 1).as_deref(), Some("now"));
+
+    // After a login of another account, until the next scan.
+    *lock(&f.account) = Some("other".to_owned());
+    assert_eq!(f.notes.first_lines(path, 1), None);
+    *lock(&f.account) = None;
+    assert_eq!(f.notes.first_lines(path, 1), None);
+    *lock(&f.account) = Some(ACCOUNT.to_owned());
+    fs::write(f.file_of("F1"), "{ not json").unwrap();
+    assert_eq!(f.notes.first_lines(path, 1), None);
+    f.remove("F1");
+    assert_eq!(f.notes.first_lines(path, 1), None);
 }

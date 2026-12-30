@@ -5,14 +5,14 @@ pub mod events;
 pub mod menus;
 pub mod save_ui;
 pub mod tray;
+mod wake;
 pub mod windows;
 
 /// Everything that is not UI, under the names the modules here use (`crate::status::...`).
 pub use notedown_app_core::{
     config, hand, identifier, import_job, library, links, login, menu_model, model, notes, notify,
-    page_image, pause, pause_control, pidfile, place, poller, probe, process, processes, quit,
-    rest, review, save_markdown, search, serve_info, setup, state, status, supervisor, token,
-    transfer, update,
+    page_image, pause, pause_control, place, poller, process, processes, quit, rest, review,
+    save_markdown, search, setup, state, status, supervisor, token, update,
 };
 
 use std::sync::{Arc, mpsc};
@@ -90,6 +90,8 @@ pub fn run() {
                 },
                 events::sink(app.handle().clone(), wait),
             )?;
+            let awake = core.clone();
+            wake::on_wake(move || awake.clock_moved());
             manage_core(app.handle(), core);
             drop(managed);
             app.manage(updates_for(app.handle().clone()));

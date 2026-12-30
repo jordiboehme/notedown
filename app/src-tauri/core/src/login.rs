@@ -6,6 +6,7 @@ use std::fmt;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::config::AppConfig;
 use crate::poller::rest_base;
@@ -25,7 +26,7 @@ pub(crate) const LOGOUT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const NOT_ONE_LINE: &str = "The password must be one line.";
 
 /// The password as the settings window sent it. Its `Debug` prints `***`; it has no
-/// `Display`.
+/// `Display`. Its memory is overwritten when it is dropped.
 pub struct Password(String);
 
 impl Password {
@@ -42,6 +43,12 @@ impl Password {
         } else {
             Ok(&self.0)
         }
+    }
+}
+
+impl Drop for Password {
+    fn drop(&mut self) {
+        self.0.zeroize();
     }
 }
 
@@ -134,14 +141,19 @@ impl From<RestError> for LoginError {
 pub fn password_hash(password: &Password, code: &str) -> String {
     use md5::{Digest as _, Md5};
     use sha2::Sha256;
-    let mut inner = hex(&Md5::digest(password.0.as_bytes()));
-    inner.push_str(code);
-    hex(&Sha256::digest(inner.as_bytes()))
+    // Whoever has the MD5 can guess the password from it, so it goes too.
+    let inner = Zeroizing::new(hex(&Md5::digest(password.0.as_bytes())));
+    let outer = Sha256::new()
+        .chain_update(inner.as_bytes())
+        .chain_update(code);
+    hex(&outer.finalize())
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut out, b| {
+    // All room at once: a growing text would leave its old start behind.
+    let room = String::with_capacity(2 * bytes.len());
+    bytes.iter().fold(room, |mut out, b| {
         let _ = write!(out, "{b:02x}");
         out
     })
@@ -264,6 +276,9 @@ pub fn log_in(
     store
         .set(&key, &Token::new(answer.token))
         .map_err(|e| LoginError::Keychain(e.0))?;
+    // The folder the pipeline was set up with, before the pipeline starts again with the account's
+    // `--markdown-dir`. Read before the lock: the data folder can be slow.
+    let seed = next.markdown_seed();
     // Checked under the config's lock: the server must still be the one logged in to (in
     // Local mode the folder is the server, though the key leaves it out), and the key the one
     // of the config, or Log out could never find the token.
@@ -277,9 +292,9 @@ pub fn log_in(
         }
         c.account = Some(answer.slug.clone());
         c.email = Some(email.to_owned());
-        // The folder the pipeline was set up with, before the pipeline starts again with the
-        // account's `--markdown-dir`.
-        c.seed_markdown_dir();
+        if let Some(seed) = seed {
+            c.plant(seed);
+        }
         Ok(())
     });
     let (replaced, saved) = match saved {

@@ -1,0 +1,54 @@
+[package]
+name = "notedown-gui"
+description = "The windows of the Notedown menu bar app for macOS"
+version = "0.3.1"
+edition = "2024"
+rust-version = "1.100.1"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/jordiboehme/notedown"
+publish = false
+
+[lib]
+name = "notedown_gui"
+
+[[bin]]
+name = "notedown-gui"
+path = "src/main.rs"
+
+[dependencies]
+# What the app knows and does. The password of a field goes into its type.
+notedown-app-core = { path = "../core" }
+# What each window shows, as plain data.
+notedown-app-model = { path = "../model" }
+# glow draws the windows, accesskit talks to VoiceOver. Everything else of the defaults is off:
+# wgpu, x11 and wayland are not needed on a Mac, and egui's own fonts bring other licences.
+# clipboard is for Cut, Copy and Paste.
+eframe = { version = "=0.38.1", default-features = false, features = ["glow", "accesskit", "clipboard"] }
+egui = { version = "=0.38.1", default-features = false }
+# The text part of egui. color_fonts draws the emoji of the Mac, which are pictures: without it
+# they would be boxes.
+epaint = { version = "=0.38.1", default-features = false, features = ["color_fonts"] }
+# Draws the icons, which are SVG files. No text, no pictures inside an SVG.
+resvg = { version = "=0.51.0", default-features = false }
+# Reads the font files of the Mac: which face of a file has a letter. The version epaint uses.
+skrifa = { version = "=0.49.0", default-features = false, features = ["std"] }
+# Tells marks and invisible characters from letters. The one egui uses.
+unicode-general-category = "=1.1.0"
+# Overwrites a password in memory.
+zeroize = "=1.9.2"
+# Maps the big font files of macOS instead of reading them into memory.
+memmap2 = "=0.9.12"
+# Asks macOS which font has a letter.
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFString", "CFURL", "CFCGTypes"] }
+objc2-core-text = { version = "=0.3.2", default-features = false, features = ["std", "CTFont", "CTFontDescriptor"] }
+# The setting "Reduce motion" of macOS and the message when it changes, and dates in the form of the
+# user's region.
+block2 = "=0.6.2"
+objc2 = { version = "=0.6.5", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSCalendar", "NSDate", "NSDateFormatter", "NSFormatter", "NSNotification", "NSOperation", "NSString", "NSTimeZone", "block2"] }
+
+[dev-dependencies]
+# Without its wgpu feature: tests/common draws the pictures on the CPU.
+egui_kittest = { version = "=0.38.1", default-features = false, features = ["snapshot"] }
+image = { version = "=0.25.10", default-features = false, features = ["png"] }

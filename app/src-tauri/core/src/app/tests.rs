@@ -10,11 +10,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Instant;
 
 use super::*;
-use crate::config::{AppConfig, Mode, NotificationChoices};
+use crate::config::{AppConfig, Mode, NotificationChoices, StartView};
 use crate::notify::deliver::FakeDeliver;
 use crate::notify::store::{KeyRecord, SyncCount};
 use crate::pause::{OcrPause, PauseChoice};
 use crate::probe::test_server::{TestServer, free_port, notedown_401};
+use crate::processes;
 use crate::processes::tests::{running_pid, wait_until};
 use crate::rest::test_http::{Act, Routed, answer};
 use crate::supervisor::{ChildState, system_clock};
@@ -55,6 +56,15 @@ impl Drop for Rig {
 pub(crate) struct Started {
     pub(crate) core: Arc<AppCore>,
     pub(crate) told: Receiver<Event>,
+}
+
+impl Started {
+    /// Waits until the first start of the children is through. It uses the server until then.
+    pub(crate) fn first_start_is_over(&self) {
+        let server = self.core.jobs.server_use();
+        let over = || self.core.processes.began() && server.hold_for_test().is_some();
+        assert!(wait_until(over), "the first start does not end");
+    }
 }
 
 impl Rig {
@@ -152,21 +162,22 @@ impl Rig {
 
     /// A core that only a wake gets to work, once its start is over: the clock stands still, so
     /// no poll gets due by itself, and no time ends the sleep of the poller. The start is over
-    /// when the poller followed the `changes` of the children's states and sleeps.
-    fn start_asleep(&self, config: &AppConfig, changes: usize) -> Started {
+    /// when the poller made the first status, followed the `changes` of the children's states and
+    /// sleeps.
+    pub(crate) fn start_asleep(&self, config: &AppConfig, changes: usize) -> Started {
         let now = system_clock()();
         let started = self.start_on(config, Arc::new(move || now));
         let poller = &started.core.poller;
         poller.only_wakes();
         assert!(
-            wait_until(|| poller.refreshed() == changes && poller.asleep()),
-            "the start does not end, {} changes",
+            wait_until(|| poller.refreshed() == 1 + changes && poller.asleep()),
+            "the start does not end, {} times",
             poller.refreshed()
         );
         started
     }
 
-    fn start_on(&self, config: &AppConfig, clock: Clock) -> Started {
+    pub(crate) fn start_on(&self, config: &AppConfig, clock: Clock) -> Started {
         let (tx, told) = mpsc::channel();
         let core = self.start_at(
             config,
@@ -194,18 +205,6 @@ impl Rig {
             .map(str::to_owned)
             .collect()
     }
-}
-
-/// Ends the threads that work by themselves and waits until they are gone and no poll runs: from
-/// then on only an action polls.
-pub(crate) fn end_the_ticks(core: &AppCore) {
-    assert!(core.poller.end_the_run(), "the poller still runs");
-    core.ending.end();
-    assert!(
-        wait_until(|| Arc::strong_count(&core.ending) == 1),
-        "a thread still works"
-    );
-    assert!(wait_until(|| core.poller.idle()), "a poll does not end");
 }
 
 impl Started {
@@ -245,6 +244,69 @@ fn a_new_mac_starts_without_children_and_tells_a_status() {
     assert_eq!(core.processes.pipeline().state(), ChildState::Stopped);
     core.stop_for_good();
     assert_eq!(rig.children_called(), Vec::<String>::new());
+}
+
+/// A UI has something to show from its first event on, whatever comes first of the rest.
+#[test]
+fn the_first_event_is_the_status() {
+    for mode in [Mode::NotSet, Mode::Local, Mode::Remote] {
+        // The other threads of the start can be fast or slow.
+        for round in 0..5 {
+            let rig = Rig::new();
+            let started = rig.start(&rig.config(mode));
+            let first = started.told.recv_timeout(HANG_GUARD).expect("no event");
+            let Event::Status(status) = first else {
+                panic!("{mode:?}, round {round}: another event came first");
+            };
+            assert_eq!(status.setup.mode, mode);
+        }
+    }
+}
+
+/// The first status comes from the thread of the UI: it knows nothing of the folder yet.
+#[test]
+fn the_first_status_is_made_without_a_look_at_the_data_folder() {
+    let rig = Rig::new();
+    std::fs::write(rig.data().join("pipeline.toml"), "").unwrap();
+    let started = rig.start(&rig.config(Mode::Remote));
+    let Ok(Event::Status(first)) = started.told.recv_timeout(HANG_GUARD) else {
+        panic!("the status is not the first event");
+    };
+    assert!(!first.existing.pipeline);
+    started.next("the look at the folder", |event| match event {
+        Event::Status(status) => status.existing.pipeline.then_some(()),
+        _ => None,
+    });
+}
+
+/// The folder is on a disk that does not answer: a pipe that nobody writes to stands for it.
+#[test]
+fn a_data_folder_that_hangs_does_not_hold_the_start() {
+    let rig = Rig::new();
+    let file = rig.data().join("pipeline.toml");
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    let mut config = rig.config(Mode::Local);
+    // The app then reads which one the pipeline has.
+    config.markdown_dirs.clear();
+    let start = Instant::now();
+    let release = {
+        let file = file.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            // Ends the read.
+            drop(std::fs::OpenOptions::new().write(true).open(file));
+        })
+    };
+    let started = rig.start(&config);
+    // The thread that starts the children is at the file by now.
+    std::thread::sleep(Duration::from_millis(300));
+    // The app asks this on the thread of the UI right after the start.
+    assert!(!started.core.take_first_start());
+    let took = start.elapsed();
+    release.join().unwrap();
+    drop(started);
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
 #[test]
@@ -669,38 +731,6 @@ fn a_saved_mark_and_a_saved_check_tell_the_setup_record() {
     assert_eq!(records(), 0);
 }
 
-#[test]
-fn the_poller_gets_the_visibility_of_the_moment_in_order() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    let visible = Arc::new(AtomicBool::new(true));
-    let applied = Arc::new(Mutex::new(Vec::new()));
-    let (gate_tx, gate_rx) = mpsc::channel::<()>();
-    let (seen_tx, seen_rx) = mpsc::channel::<()>();
-    let gate = Mutex::new(gate_rx);
-    let read_visible = visible.clone();
-    let log = applied.clone();
-    let tx = visibility_worker(
-        move || read_visible.load(Ordering::SeqCst),
-        move |v, opened| {
-            log.lock().unwrap().push((v, opened));
-            seen_tx.send(()).unwrap();
-            // The first apply waits, as a slow poll start would.
-            if opened {
-                gate.lock().unwrap().recv().unwrap();
-            }
-        },
-    );
-    // The panel opens, then a blur hides it before the first call is through.
-    tx.send(true).unwrap();
-    seen_rx.recv_timeout(HANG_GUARD).unwrap();
-    visible.store(false, Ordering::SeqCst);
-    tx.send(false).unwrap();
-    gate_tx.send(()).unwrap();
-    seen_rx.recv_timeout(HANG_GUARD).unwrap();
-    assert_eq!(*applied.lock().unwrap(), vec![(true, true), (false, false)]);
-}
-
 /// A panel that opens or closes next to the library says nothing new about the library: its
 /// reviews close only when it hides.
 #[test]
@@ -795,14 +825,62 @@ fn a_pause_set_later_wakes_the_watch() {
 
     // The end came: the next saved change of the config makes it look.
     now.fetch_add(MIN, Ordering::SeqCst);
-    core.config.set_last_update_check(1).unwrap();
+    core.config.set_start_view(StartView::Columns).unwrap();
     running_pid(core.processes.pipeline());
     watch_sleeps(core, None);
     assert_eq!(core.config.current().ocr_pause, None);
-    assert_eq!(rig.called("pipeline --data").len(), 2);
+    // The child notes its call only after it runs.
+    assert!(wait_until(|| rig.called("pipeline --data").len() == 2));
     // The start, the pause and its end.
     assert_eq!(pauses_told(started), 3);
     assert_eq!(rig.called("pipeline --data").len(), 2);
+}
+
+/// The waits are real time: without the call each of these would come much later.
+#[test]
+fn a_moved_clock_ends_the_waits_whose_time_came() {
+    let rig = Rig::new();
+    std::fs::write(rig.path("ends"), "").unwrap();
+    let (now, clock) = hand_clock();
+    let started = rig.start_on(&rig.config(Mode::Local), clock);
+    let core = &started.core;
+    running_pid(core.processes.server());
+    let start = Instant::now();
+
+    // The pipeline fails six times: its waits are 1, 2, 4, 8, 16 and 32 seconds, 63 in all.
+    let mut last = 0;
+    for _ in 0..6 {
+        let mut until = 0;
+        assert!(wait_until(|| match core.processes.pipeline().state() {
+            ChildState::Backoff { until_ms, .. } if until_ms > last => {
+                until = until_ms;
+                true
+            }
+            _ => false,
+        }));
+        last = until;
+        now.store(until, Ordering::SeqCst);
+        core.clock_moved();
+    }
+    std::fs::remove_file(rig.path("ends")).unwrap();
+
+    // A pause is looked at twice a minute.
+    core.pause_ocr(PauseChoice::OneMinute).unwrap();
+    watch_sleeps(core, Some(Duration::from_secs(30)));
+    now.fetch_add(MIN, Ordering::SeqCst);
+    core.clock_moved();
+    watch_sleeps(core, None);
+    assert_eq!(core.config.current().ocr_pause, None);
+
+    // The poller sleeps for a minute.
+    core.poller.only_wakes();
+    assert!(wait_until(|| core.poller.asleep()));
+    let polls = rig.called("pipeline status").len();
+    now.fetch_add(MIN, Ordering::SeqCst);
+    core.clock_moved();
+    assert!(wait_until(|| rig.called("pipeline status").len() > polls));
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(25), "{took:?}");
 }
 
 /// Nothing wakes the watch here but the time.
@@ -1022,4 +1100,119 @@ fn a_notedown_outside_the_app_is_still_noticed_when_it_ends() {
         assert!(sleeps, "it still looks");
         assert_eq!(before, after);
     });
+}
+
+// The first start of the children runs on a thread of its own, so everything else can come first.
+
+/// A Local setup whose children have not started yet.
+fn not_started(rig: &processes::tests::Rig) -> (ConfigState, Arc<Processes>) {
+    rig.listen_on(free_port());
+    let dir = rig.dir.path().join("config");
+    crate::config::save(&dir, &rig.config()).unwrap();
+    (ConfigState::load(dir), Arc::new(rig.paused_processes()))
+}
+
+fn pids(p: &Processes) -> (u32, u32) {
+    (running_pid(p.server()), running_pid(p.pipeline()))
+}
+
+#[test]
+fn a_late_first_start_comes_after_a_start_and_starts_nothing_again() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    // A new place, a new login and so on.
+    p.start_with(|| config.current());
+    let before = pids(&p);
+    first_start(&config, &p, &ServerUse::default());
+    assert_eq!(pids(&p), before);
+}
+
+#[test]
+fn a_late_first_start_does_not_undo_a_stop() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    p.stop_all();
+    first_start(&config, &p, &ServerUse::default());
+    let states = p.states();
+    assert_eq!(states.server, ChildState::Stopped);
+    assert_eq!(states.pipeline, ChildState::Stopped);
+}
+
+/// An import stops the children, works in the data folder and starts them again.
+#[test]
+fn a_late_first_start_leaves_an_import_alone() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    let server = ServerUse::default();
+    let held = server.hold_for_test().unwrap();
+    p.stop_all();
+    let before = std::thread::scope(|s| {
+        let first = s.spawn(|| first_start(&config, &p, &server));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(p.states().server, ChildState::Stopped);
+        assert_eq!(p.states().pipeline, ChildState::Stopped);
+        p.start_with(|| config.current());
+        let before = pids(&p);
+        drop(held);
+        first.join().unwrap();
+        before
+    });
+    assert_eq!(pids(&p), before);
+}
+
+/// An import that cannot begin lets the server go and never stopped or started anything.
+#[test]
+fn the_first_start_comes_after_an_import_that_did_not_begin() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    let server = ServerUse::default();
+    let held = server.hold_for_test().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| first_start(&config, &p, &server));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(p.states().server, ChildState::Stopped);
+        drop(held);
+        pids(&p);
+    });
+    // It let the server go, too.
+    assert!(server.hold_for_test().is_some());
+    p.stop_all();
+}
+
+/// No import begins while the children start.
+#[test]
+fn the_first_start_uses_the_server_until_it_is_through() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    let server = ServerUse::default();
+    std::thread::scope(|s| {
+        // In here, so that a failure ends the wait too.
+        let (go, wait) = mpsc::channel::<()>();
+        // A start in work, which the first start has to wait for.
+        let (processes, read) = (&p, &config);
+        s.spawn(move || {
+            processes.start_with(|| {
+                let _ = wait.recv();
+                read.current()
+            });
+        });
+        assert!(wait_until(|| p.starts()));
+        let first = s.spawn(|| first_start(&config, &p, &server));
+        assert!(wait_until(|| server.hold_for_test().is_none()));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(server.hold_for_test().is_none());
+        go.send(()).unwrap();
+        first.join().unwrap();
+        assert!(server.hold_for_test().is_some());
+    });
+}
+
+/// Quit waits for nobody: what comes after it starts nothing.
+#[test]
+fn a_late_first_start_after_quit_starts_nothing() {
+    let rig = processes::tests::Rig::new();
+    let (config, p) = not_started(&rig);
+    p.quit();
+    first_start(&config, &p, &ServerUse::default());
+    assert_eq!(p.states().server, ChildState::Stopped);
 }

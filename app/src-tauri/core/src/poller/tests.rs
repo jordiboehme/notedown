@@ -4,7 +4,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
 use std::sync::Condvar;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::Instant;
@@ -53,7 +52,11 @@ struct Fake {
     changes_answer: Mutex<Option<Result<DeviceChanges, String>>>,
     /// While true, every call waits.
     held: Mutex<bool>,
+    /// While true, a look at the data folder waits; `looking` counts those that began.
+    folder_held: Mutex<bool>,
+    looking: AtomicUsize,
     released: Condvar,
+    released_folder: Condvar,
     running: AtomicUsize,
     most_at_once: AtomicUsize,
 }
@@ -62,6 +65,11 @@ impl Fake {
     fn hold(&self, held: bool) {
         *lock(&self.held) = held;
         self.released.notify_all();
+    }
+
+    fn hold_folder(&self, held: bool) {
+        *lock(&self.folder_held) = held;
+        self.released_folder.notify_all();
     }
 
     fn enter(&self) {
@@ -90,6 +98,18 @@ impl Fake {
 }
 
 impl Sources for Fake {
+    fn existing_setup(&self, dir: &Path) -> ExistingSetup {
+        self.looking.fetch_add(1, Ordering::SeqCst);
+        let mut held = lock(&self.folder_held);
+        while *held {
+            held = self
+                .released_folder
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        config::existing_setup(dir)
+    }
+
     fn pipeline_status(&self, args: &[String]) -> PipelineCall {
         lock(&self.pipeline_args).push(args.to_vec());
         self.enter();
@@ -212,6 +232,18 @@ impl Rig {
         wait_until("the polls to end", || self.poller.idle());
     }
 
+    /// Asks for a poll now. No `run` is there to hear it: its turn is made here.
+    fn poll_now(&self) {
+        self.poller.poll_now();
+        self.poller.tick();
+    }
+
+    /// As [`poll_now`](Self::poll_now).
+    fn set_visible(&self, visible: bool) {
+        self.poller.set_visible(visible, false);
+        self.poller.tick();
+    }
+
     fn calls(&self) -> (usize, usize) {
         (self.fake.pipeline_calls(), self.fake.account_count())
     }
@@ -250,7 +282,7 @@ fn polls_follow_visibility_and_queue() {
     assert_eq!(rig.calls(), (2, 2));
 
     // Visible with an empty queue: 15 s and 10 s.
-    rig.poller.set_visible(true);
+    rig.set_visible(true);
     rig.settle();
     assert_eq!(rig.calls(), (2, 2), "nothing is due yet");
     rig.advance(10 * SEC);
@@ -272,7 +304,7 @@ fn polls_follow_visibility_and_queue() {
     assert_eq!(rig.fake.pipeline_calls(), 5);
 
     // Hidden again: 60 s, also with a queue.
-    rig.poller.set_visible(false);
+    rig.set_visible(false);
     rig.settle();
     rig.advance(30 * SEC);
     rig.tick();
@@ -289,7 +321,7 @@ fn becoming_visible_polls_what_is_overdue() {
     rig.advance(20 * SEC);
     rig.tick();
     assert_eq!(rig.calls(), (1, 1));
-    rig.poller.set_visible(true);
+    rig.set_visible(true);
     rig.settle();
     assert_eq!(rig.calls(), (2, 2), "15 s and 10 s have passed");
 }
@@ -299,7 +331,7 @@ fn poll_now_polls_at_once() {
     let rig = Rig::local();
     rig.tick();
     rig.advance(SEC);
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(rig.calls(), (2, 2));
 }
@@ -308,14 +340,14 @@ fn poll_now_polls_at_once() {
 fn a_slow_poll_is_not_stacked() {
     let rig = Rig::local();
     rig.fake.hold(true);
-    rig.poller.set_visible(true);
+    rig.set_visible(true);
     wait_until("both polls to wait", || {
         rig.fake.running.load(Ordering::SeqCst) == 2
     });
     for _ in 0..20 {
         rig.advance(60 * SEC);
         rig.poller.tick();
-        rig.poller.poll_now();
+        rig.poll_now();
     }
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(rig.calls(), (1, 1), "no second call while the first runs");
@@ -378,7 +410,7 @@ fn account_is_passed_only_when_known() {
 #[test]
 fn nothing_is_polled_without_a_mode() {
     let rig = Rig::new(AppConfig::default());
-    rig.poller.set_visible(true);
+    rig.set_visible(true);
     rig.tick();
     rig.advance(120 * SEC);
     rig.tick();
@@ -413,7 +445,7 @@ fn a_new_config_drops_the_old_answers() {
 fn the_server_counts_as_unreachable_over_polls() {
     let rig = Rig::local();
     *lock(&rig.fake.account_answer) = Some(AccountAnswer::Unreachable("refused".into()));
-    rig.poller.set_visible(true);
+    rig.set_visible(true);
     rig.settle();
     rig.advance(10 * SEC);
     rig.tick();
@@ -473,7 +505,7 @@ fn a_stopped_poller_starts_no_poll() {
     let rig = Rig::local();
     rig.poller.stop();
     rig.tick();
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(rig.calls(), (0, 0));
 }
@@ -820,6 +852,60 @@ fn the_existing_setup_is_looked_at_per_poll() {
     assert!(rig.poller.status().existing.pipeline);
 }
 
+/// A disk that sleeps, or a folder on a network that is gone.
+#[test]
+fn a_look_at_the_folder_that_hangs_blocks_nobody_who_asks() {
+    let rig = Rig::local();
+    rig.fake.hold_folder(true);
+    let over = rig.run();
+    wait_until("the look", || rig.fake.looking.load(Ordering::SeqCst) > 0);
+    let (done, told) = std::sync::mpsc::channel();
+    let poller = rig.poller.clone();
+    std::thread::spawn(move || {
+        poller.poll_now();
+        poller.set_visible(true, true);
+        poller.refresh();
+        let _ = done.send(poller.status().existing);
+    });
+    let asked = told.recv_timeout(Duration::from_secs(5));
+    let polls = rig.calls();
+    rig.fake.hold_folder(false);
+    let nothing = ExistingSetup {
+        server: false,
+        pipeline: false,
+    };
+    assert_eq!(asked.expect("somebody waits for the folder"), nothing);
+    // No answer of the server is there before the look: the pages say that they still check.
+    assert_eq!(polls, (0, 0));
+    wait_until("the polls", || rig.calls() == (1, 1));
+    rig.poller.stop();
+    over.recv_timeout(WAIT).unwrap();
+}
+
+#[test]
+fn a_look_at_a_folder_that_is_not_the_one_any_more_is_dropped() {
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(old.path().join("pipeline.toml"), "").unwrap();
+    std::fs::write(new.path().join("server.toml"), "").unwrap();
+    let mut config = local_config(None);
+    config.data_dir = old.path().to_owned();
+    let rig = Rig::new(config);
+    rig.fake.hold_folder(true);
+    let poller = rig.poller.clone();
+    let tick = std::thread::spawn(move || poller.tick());
+    wait_until("the look", || rig.fake.looking.load(Ordering::SeqCst) > 0);
+    // The tick without the lock lets this through; with it, only the test itself waits.
+    lock(&rig.inputs).config.data_dir = new.path().to_owned();
+    rig.fake.hold_folder(false);
+    tick.join().unwrap();
+    assert_eq!(rig.calls(), (0, 0), "nothing is polled for the old folder");
+    assert!(!rig.poller.status().existing.pipeline);
+    rig.tick();
+    let existing = rig.poller.status().existing;
+    assert!(existing.server && !existing.pipeline);
+    assert_eq!(rig.calls(), (1, 1));
+}
+
 #[test]
 fn an_address_in_a_line_has_no_credentials() {
     assert_eq!(
@@ -866,24 +952,24 @@ fn the_poller_takes_the_mark_of_an_import_on_another_machine() {
     // Not imported yet, or an older server that does not say: no mark.
     for imported in [Some(false), None] {
         *lock(&rig.fake.account_answer) = Some(account(imported));
-        rig.poller.poll_now();
+        rig.poll_now();
         rig.settle();
     }
     assert!(lock(&rig.fake.events_calls).is_empty());
     // A failed call is tried again, but at most once a minute.
     *lock(&rig.fake.account_answer) = Some(account(Some(true)));
     *lock(&rig.fake.events_answer) = Some(Err("no answer".into()));
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert!(lock(&marks).is_empty());
     *lock(&rig.fake.events_answer) = Some(Ok(813));
     rig.advance(30 * SEC);
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert!(lock(&marks).is_empty());
     assert_eq!(lock(&rig.fake.events_calls).len(), 1);
     rig.advance(30 * SEC);
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(
         *lock(&marks),
@@ -905,13 +991,13 @@ fn the_poller_takes_the_mark_of_an_import_on_another_machine() {
         at_ms: T0,
         sync_at_mark: None,
     });
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(lock(&marks).len(), 1);
     // This Mac's server takes its mark when the app imports, not from the poll.
     lock(&rig.inputs).config = local_config(Some("jordi"));
     rig.tokens.set("local|jordi", &Token::new("t")).unwrap();
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(lock(&marks).len(), 1);
     assert_eq!(lock(&rig.fake.events_calls).len(), 2);
@@ -948,7 +1034,7 @@ fn the_remote_mark_is_saved_before_the_status_shows_the_import() {
         imported: Some(true),
         ..AccountInfo::default()
     }));
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(lock(&marks).len(), 1);
     assert_eq!(*lock(&early), 0);
@@ -1004,17 +1090,17 @@ fn the_first_sync_is_checked_once() {
     // No sync yet, or one from before the import: no check.
     for sync in [None, Some(T0 - SEC)] {
         *lock(&rig.fake.account_answer) = Some(synced(sync));
-        rig.poller.poll_now();
+        rig.poll_now();
         rig.settle();
     }
     assert!(lock(&rig.fake.check_calls).is_empty());
     // A failed check is tried again, at most once a minute.
     *lock(&rig.fake.check_answer) = Some(Err("no answer".into()));
     *lock(&rig.fake.account_answer) = Some(synced(Some(T0 + 5 * SEC)));
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     rig.advance(30 * SEC);
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(lock(&rig.fake.check_calls).len(), 1);
     assert!(lock(&saved).is_empty());
@@ -1037,7 +1123,7 @@ fn the_first_sync_is_checked_once() {
     *lock(&rig.fake.check_answer) = Some(Ok(deleted.clone()));
     *lock(&rig.fake.account_answer) = Some(synced(Some(T0 + 6 * SEC)));
     rig.advance(30 * SEC);
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(
         *lock(&rig.fake.check_calls),
@@ -1050,7 +1136,7 @@ fn the_first_sync_is_checked_once() {
     // Checked: later syncs are not checked again.
     *lock(&rig.fake.account_answer) = Some(synced(Some(T0 + 600 * SEC)));
     rig.advance(120 * SEC);
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(lock(&rig.fake.check_calls).len(), 2);
     assert_eq!(lock(&saved).len(), 1);
@@ -1070,7 +1156,7 @@ fn a_mark_of_another_login_is_not_checked() {
     rig.poller.on_sync_checked(|_, _| {});
     *lock(&rig.fake.check_answer) = Some(Ok(SyncCheck::default()));
     *lock(&rig.fake.account_answer) = Some(synced(Some(T0 + 5 * SEC)));
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert!(lock(&rig.fake.check_calls).is_empty());
 }
@@ -1103,18 +1189,18 @@ fn the_first_sync_is_found_by_server_times_only() {
     // The server's clock is far behind the Mac's: its times are all before `at_ms`.
     let server = T0 - 3_600 * SEC;
     *lock(&rig.fake.account_answer) = Some(synced(Some(server)));
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(lock(&marks).len(), 1);
     assert_eq!(lock(&marks)[0].sync_at_mark, Some(server));
     // The same sync again is no first sync.
     rig.advance(120 * SEC);
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert!(lock(&rig.fake.check_calls).is_empty());
     // A later sync by the server's clock is, though it is before the Mac's `at_ms`.
     *lock(&rig.fake.account_answer) = Some(synced(Some(server + SEC)));
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(*lock(&rig.fake.check_calls), vec![(Mode::Remote, 50)]);
     assert_eq!(lock(&checks).len(), 1);
@@ -1135,7 +1221,7 @@ impl Rig {
     }
 
     fn poll(&self) {
-        self.poller.poll_now();
+        self.poll_now();
         self.settle();
     }
 
@@ -1833,7 +1919,7 @@ fn hidden_and_idle_the_next_look_is_a_minute_away() {
 #[test]
 fn visible_with_a_queue_the_next_look_is_in_five_seconds() {
     let rig = Rig::local();
-    rig.poller.set_visible(true);
+    rig.set_visible(true);
     rig.settle();
     assert_eq!(
         rig.poller.next_due_ms(),
@@ -1843,7 +1929,7 @@ fn visible_with_a_queue_the_next_look_is_in_five_seconds() {
     *lock(&rig.fake.pipeline_answer) = Some(PipelineCall::Facts(
         serde_json::from_str(FACTS_BUSY).unwrap(),
     ));
-    rig.poller.poll_now();
+    rig.poll_now();
     rig.settle();
     assert_eq!(rig.poller.next_due_ms(), Some(T0 + 5 * SEC));
 }
@@ -1856,7 +1942,7 @@ fn a_running_poll_is_not_due_again() {
     rig.advance(3_600 * SEC);
     assert_eq!(rig.poller.next_due_ms(), None, "both run");
     // It sleeps meanwhile, also when somebody asks for a poll now.
-    rig.poller.poll_now();
+    rig.poll_now();
     assert_eq!(rig.poller.next_due_ms(), None);
     assert_eq!(Inner::turn(&rig.poller.inner), MAX_WAIT);
     rig.fake.hold(false);
@@ -2107,7 +2193,7 @@ fn a_wake_before_the_wait_is_not_lost() {
         assert!(start.elapsed() < SOON, "{what}");
     };
     let wakes: [(&str, &dyn Fn()); 6] = [
-        ("set_visible", &|| rig.poller.set_visible(true)),
+        ("set_visible", &|| rig.poller.set_visible(true, false)),
         ("poll_now", &|| rig.poller.poll_now()),
         ("refresh", &|| rig.poller.refresh()),
         ("the waker", &rig.poller.waker()),
@@ -2122,14 +2208,42 @@ fn a_wake_before_the_wait_is_not_lost() {
     ];
     for (what, wake) in wakes {
         // Nothing is due: without the wake it would sleep.
-        rig.settle();
-        assert!(
-            Inner::turn(&rig.poller.inner) > Duration::from_secs(4),
-            "{what}"
-        );
-        assert!(!rig.poller.inner.wake.is_woken(), "{what}");
+        // The polls of the wake before start in a turn, and their end is a wake too.
+        wait_until(what, || {
+            let sleeps_long = Inner::turn(&rig.poller.inner) > Duration::from_secs(4);
+            sleeps_long && rig.poller.idle() && !rig.poller.inner.wake.is_woken()
+        });
         wake();
         ends_at_once(what);
+    }
+}
+
+/// Whoever asks only wakes `run`: the looks do not add up, and none is made by the asking thread.
+#[test]
+fn what_is_asked_for_makes_one_look() {
+    type Ask = fn(&Poller);
+    let asks: [(&str, Ask, usize); 5] = [
+        ("poll_now", Poller::poll_now, 1),
+        ("a window shows", |p| p.set_visible(true, false), 1),
+        ("the panel opens", |p| p.set_visible(true, true), 1),
+        ("the panel opens again", |p| p.set_visible(false, true), 1),
+        ("nothing new", |p| p.set_visible(false, false), 0),
+    ];
+    for (what, ask, looks) in asks {
+        let rig = Rig::local();
+        let over = rig.run();
+        let sleeps = || rig.poller.inner.wake.sleeps().is_some();
+        wait_until("the start", || rig.calls() == (1, 1) && rig.poller.asleep());
+        // The polls hang, so their ends make no look of their own.
+        rig.fake.hold(true);
+        let before = rig.ticks();
+        ask(&rig.poller);
+        wait_until("the look", || rig.ticks() >= before + looks && sleeps());
+        assert_eq!(rig.ticks(), before + looks, "{what}");
+        rig.fake.hold(false);
+        rig.poller.stop();
+        over.recv_timeout(WAIT).unwrap();
+        rig.settle();
     }
 }
 

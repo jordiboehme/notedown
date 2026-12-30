@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize as _;
 
 use crate::config::{AppConfig, Mode, SyncCheck, existing_setup, pipeline_server_url};
 use crate::library::Library;
@@ -84,7 +85,11 @@ pub(crate) fn valid_slug(slug: &str) -> bool {
 fn run(spawn: &SpawnFn, args: &[String], password: &Password) -> Result<(), String> {
     let result = match process::run_with_password(spawn, args, password, SETUP_TIMEOUT) {
         Ok(output) if output.status.success() => Ok(()),
-        Ok(output) => Err(process::error_text(&output.stderr, output.status)),
+        Ok(mut output) => {
+            let text = process::error_text(&output.stderr, output.status);
+            output.stderr.zeroize();
+            Err(text)
+        }
         Err(error) => Err(error),
     };
     result.map_err(|text| without_password(text, password))
@@ -92,9 +97,12 @@ fn run(spawn: &SpawnFn, args: &[String], password: &Password) -> Result<(), Stri
 
 /// `text`, or [`COMMAND_FAILED`] when it holds the password. A password that is not one line
 /// never reached the sidecar, so its text cannot be in the answer.
-fn without_password(text: String, password: &Password) -> String {
+fn without_password(mut text: String, password: &Password) -> String {
     match password.one_line() {
-        Ok(line) if text.contains(line) => COMMAND_FAILED.to_owned(),
+        Ok(line) if text.contains(line) => {
+            text.zeroize();
+            COMMAND_FAILED.to_owned()
+        }
         _ => text,
     }
 }

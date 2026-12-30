@@ -85,6 +85,8 @@ pub struct Processes {
     listening: ServeListeners,
     /// Serializes start, probe and stop, so a probe never undoes a stop.
     ops: Mutex<()>,
+    /// Whether anybody started or stopped the children yet. Changed only under `ops`.
+    touched: AtomicBool,
     /// What the pipeline was last told to do; `None` before the first start and after a stop.
     pipeline_launch: Mutex<Option<Launch>>,
     quitting: AtomicBool,
@@ -107,7 +109,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Processes {
-    pub fn new(options: Options) -> Self {
+    pub(crate) fn new(options: Options) -> Self {
         let server = ProcessSupervisor::new(
             ChildKind::Server,
             options.spawn.clone(),
@@ -159,6 +161,7 @@ impl Processes {
             serve_listeners,
             listening,
             ops: Mutex::new(()),
+            touched: AtomicBool::new(false),
             pipeline_launch: Mutex::new(None),
             quitting: AtomicBool::new(false),
             clock: options.clock,
@@ -170,11 +173,11 @@ impl Processes {
         (self.clock)()
     }
 
-    pub fn server(&self) -> &ProcessSupervisor {
+    pub(crate) fn server(&self) -> &ProcessSupervisor {
         &self.server
     }
 
-    pub fn pipeline(&self) -> &ProcessSupervisor {
+    pub(crate) fn pipeline(&self) -> &ProcessSupervisor {
         &self.pipeline
     }
 
@@ -185,8 +188,15 @@ impl Processes {
         }
     }
 
+    /// The Mac woke or its clock was set: a child that waits for its restart looks at the clock
+    /// again.
+    pub(crate) fn clock_moved(&self) {
+        self.server.clock_moved();
+        self.pipeline.clock_moved();
+    }
+
     /// Whether another Notedown does the job of one of the children.
-    pub fn is_outside(&self) -> bool {
+    pub(crate) fn is_outside(&self) -> bool {
         [&self.server, &self.pipeline]
             .iter()
             .any(|sup| matches!(sup.state(), ChildState::Outside { .. }))
@@ -196,7 +206,7 @@ impl Processes {
     /// after the other may make one call. It runs on a thread of its own, so no lock is held and
     /// it may start and stop the children. The thread ends when the children are dropped: `cb`
     /// must not hold them.
-    pub fn on_state(&self, cb: impl Fn() + Send + 'static) {
+    pub(crate) fn on_state(&self, cb: impl Fn() + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         for sup in [&self.server, &self.pipeline] {
             let tx = tx.clone();
@@ -215,18 +225,18 @@ impl Processes {
 
     /// Runs `cb` whenever a start line of the server changed what [`serve_info`](Self::serve_info)
     /// knows (a new address). It runs on the server's output thread, so it must not block.
-    pub fn on_serve_info(&self, cb: impl Fn() + Send + Sync + 'static) {
+    pub(crate) fn on_serve_info(&self, cb: impl Fn() + Send + Sync + 'static) {
         lock(&self.serve_listeners).push(Arc::new(cb));
     }
 
     /// Runs `cb` once per start of the server, when it says that it listens (its first address).
     /// It runs on the server's output thread, so it must not block.
-    pub fn on_listening(&self, cb: impl Fn() + Send + Sync + 'static) {
+    pub(crate) fn on_listening(&self, cb: impl Fn() + Send + Sync + 'static) {
         lock(&self.listening).push(Arc::new(cb));
     }
 
     /// The start lines of the running server; empty while it does not run.
-    pub fn serve_info(&self) -> ServeInfo {
+    pub(crate) fn serve_info(&self) -> ServeInfo {
         if matches!(self.server.state(), ChildState::Running { .. }) {
             lock(&self.serve_info).clone()
         } else {
@@ -238,18 +248,29 @@ impl Processes {
     /// 1. stops both children, so the probes do not find the app's own;
     /// 2. stops what an earlier run of the app left behind (its pid files);
     /// 3. per child, probes for another Notedown: found, the child is `Outside`; else it starts.
-    pub fn start_all(&self, config: &AppConfig) {
-        self.start_with(|| config.clone());
+    ///
+    /// The config is read once the start holds the lock, so an older snapshot cannot win against
+    /// a newer start or a stop. The app passes the live config.
+    pub(crate) fn start_with(&self, read: impl FnOnce() -> AppConfig) {
+        let _ops = lock(&self.ops);
+        self.start_locked(read);
     }
 
-    /// [`start_all`](Self::start_all) with the config read once the start holds the lock, so
-    /// an older snapshot cannot win against a newer start or a stop. The app passes the live
-    /// config.
-    pub fn start_with(&self, read: impl FnOnce() -> AppConfig) {
+    /// [`start_with`](Self::start_with) for the start of the app. It does nothing after another
+    /// start or a stop: that one was asked for later.
+    pub(crate) fn first_start_with(&self, read: impl FnOnce() -> AppConfig) {
         let _ops = lock(&self.ops);
+        if !self.touched.load(Ordering::SeqCst) {
+            self.start_locked(read);
+        }
+    }
+
+    /// Call it with `ops` locked.
+    fn start_locked(&self, read: impl FnOnce() -> AppConfig) {
         if self.quitting.load(Ordering::SeqCst) {
             return;
         }
+        self.touched.store(true, Ordering::SeqCst);
         let config = &read();
         self.stop_both();
         if config.mode == Mode::Local {
@@ -273,13 +294,32 @@ impl Processes {
         self.launch(&self.pipeline, &plan.pipeline, config);
     }
 
-    /// Probes again what is `Outside` and starts it when the other process is gone. Skipped
-    /// while a start or a stop runs.
-    pub fn reprobe(&self, config: &AppConfig) {
+    /// A start, a probe or a stop is in work.
+    #[cfg(test)]
+    pub(crate) fn starts(&self) -> bool {
+        self.ops.try_lock().is_err()
+    }
+
+    /// Somebody started or stopped the children, or does it now.
+    #[cfg(test)]
+    pub(crate) fn began(&self) -> bool {
+        self.touched.load(Ordering::SeqCst)
+    }
+
+    /// [`start_with`](Self::start_with) with a fixed config.
+    #[cfg(test)]
+    pub(crate) fn start_all(&self, config: &AppConfig) {
+        self.start_with(|| config.clone());
+    }
+
+    /// [`reprobe_with`](Self::reprobe_with) with a fixed config.
+    #[cfg(test)]
+    pub(crate) fn reprobe(&self, config: &AppConfig) {
         self.reprobe_with(|| config.clone());
     }
 
-    /// [`reprobe`](Self::reprobe) with the config read inside the lock.
+    /// Probes again what is `Outside` and starts it when the other process is gone. Skipped
+    /// while a start or a stop runs. The config is read inside the lock.
     pub fn reprobe_with(&self, read: impl FnOnce() -> AppConfig) {
         let Ok(_ops) = self.ops.try_lock() else {
             return;
@@ -302,11 +342,48 @@ impl Processes {
         }
     }
 
+    /// Starts the child `kind` now when it waits after a failure, or gave up because another
+    /// Notedown did its job. The other child is left alone. Nothing starts after a stop or after
+    /// Quit. The config is read inside the lock.
+    pub(crate) fn try_again_with(&self, kind: ChildKind, read: impl FnOnce() -> AppConfig) {
+        let _ops = lock(&self.ops);
+        if self.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let sup = match kind {
+            ChildKind::Server => &self.server,
+            ChildKind::Pipeline => &self.pipeline,
+        };
+        if !matches!(
+            sup.state(),
+            ChildState::Backoff { .. } | ChildState::Outside { .. }
+        ) {
+            return;
+        }
+        // Its wait can end right now: the probe would take the app's own child for another
+        // Notedown.
+        sup.stop();
+        // As in a relaunch: a Quit that came during the stop.
+        if self.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let config = &read();
+        let plan = process::plan(config, self.parent, self.now_ms());
+        let launch = match kind {
+            ChildKind::Server => plan.server,
+            ChildKind::Pipeline => {
+                *lock(&self.pipeline_launch) = Some(plan.pipeline.clone());
+                plan.pipeline
+            }
+        };
+        self.launch(sup, &launch, config);
+    }
+
     /// Starts the pipeline again when what it is to run changed (another Markdown folder, a log
     /// in or a log out, an OCR pause or its end), with the config read inside the lock. During
-    /// a pause the plan stays [`Launch::Paused`], so a change of the arguments starts nothing. The server runs on. Nothing
-    /// starts after a stop, before the first start or after Quit.
-    pub fn relaunch_pipeline_with(&self, read: impl FnOnce() -> AppConfig) {
+    /// a pause the plan stays [`Launch::Paused`], so a change of the arguments starts nothing.
+    /// The server runs on. Nothing starts after a stop, before the first start or after Quit.
+    pub(crate) fn relaunch_pipeline_with(&self, read: impl FnOnce() -> AppConfig) {
         let _ops = lock(&self.ops);
         if self.quitting.load(Ordering::SeqCst) {
             return;
@@ -337,15 +414,16 @@ impl Processes {
     }
 
     /// Stops both children at once. They stay stopped until the next start.
-    pub fn stop_all(&self) {
+    pub(crate) fn stop_all(&self) {
         let _ops = lock(&self.ops);
+        self.touched.store(true, Ordering::SeqCst);
         *lock(&self.pipeline_launch) = None;
         self.stop_both();
     }
 
     /// Stops both children for good: nothing starts again after it. Quit, Cmd+Q and the end of
     /// the app all come here.
-    pub fn quit(&self) {
+    pub(crate) fn quit(&self) {
         self.quitting.store(true, Ordering::SeqCst);
         self.stop_all();
     }

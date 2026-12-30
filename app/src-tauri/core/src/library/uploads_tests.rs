@@ -276,6 +276,52 @@ fn an_upload_takes_only_paths_of_a_drop() {
     assert!(s.server.received().is_empty());
 }
 
+#[test]
+fn added_files_go_the_way_of_a_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = write(dir.path(), "a.txt", b"hello");
+    write(dir.path(), "folder/.hidden", b"x");
+    write(dir.path(), "folder/b.txt", b"hello");
+    let (to_a, to_b) = (format!("{NOTE}/a.txt"), format!("{NOTE}/folder/b.txt"));
+    let s = setup(vec![
+        (look(&to_a), not_found()),
+        (look(&to_b), not_found()),
+        (put(&to_a), created(&to_a)),
+        (put(&to_b), created(&to_b)),
+    ]);
+    let paths = vec![a.clone(), dir.path().join("folder")];
+    let id = s.library.add_files(paths).unwrap();
+    // The window knows its own files: no event tells of a drop.
+    assert!(take(&s).is_empty());
+    assert_eq!(s.library.upload(id, NOTE, false, None), Ok(None));
+    wait_for(&s.events, |events| {
+        ["a.txt", "folder/b.txt"]
+            .iter()
+            .all(|name| events.iter().any(|e| is_job(e, name, JobState::Done)))
+    });
+    let sent = lines(&s.server.received());
+    assert_eq!(sent.len(), 4, "{sent:?}");
+
+    // The ids are those of the drops, and as many are kept.
+    take(&s);
+    let first = s.library.add_files(vec![a.clone()]).unwrap();
+    assert_eq!(drop_paths(&s, vec![a.clone()]), first + 1);
+    for _ in 0..15 {
+        s.library.add_files(vec![a.clone()]).unwrap();
+    }
+    assert_eq!(
+        s.library.upload(first, NOTE, false, None),
+        Err(DROP_GONE.to_owned())
+    );
+    let last = s.library.add_files(vec![a]).unwrap();
+    s.library.cancel_drop(last);
+    assert_eq!(
+        s.library.upload(last, NOTE, false, None),
+        Err(DROP_GONE.to_owned())
+    );
+    assert_eq!(s.library.add_files(Vec::new()), None);
+}
+
 #[cfg(unix)]
 fn symlink(target: impl AsRef<Path>, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();

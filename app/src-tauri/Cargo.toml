@@ -11,8 +11,10 @@ publish = false
 # Its own workspace, with its own Cargo.lock and deny.toml: the Tauri tree stays out of the
 # CLI's workspace, its lock file and its dependency audit.
 [workspace]
-# Everything of the app that is not UI. It knows no Tauri.
-members = ["core"]
+# core: everything of the app that is not UI, it knows no Tauri. model: what the
+# windows of the new app show, without a UI. gui: those windows in egui. model and gui are not in a
+# release yet. This package stays the root, so a plain cargo or tauri build leaves them out.
+members = ["core", "model", "gui"]
 
 # Named apart from the binary (main.rs), so the two targets do not clash.
 [lib]
@@ -38,6 +40,10 @@ tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+# The notification of macOS that the Mac woke (wake.rs). All in the tree through Tauri already.
+block2 = "=0.6.2"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWorkspace"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2"] }
 
 [dev-dependencies]
 # The test helpers of the core.
@@ -50,3 +56,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The new app draws its test pictures itself. Without this they take three times as long.
+[profile.dev.package.notedown-gui]
+opt-level = 1

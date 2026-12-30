@@ -33,6 +33,12 @@ use crate::status::OUTSIDE_LINE;
 use crate::supervisor::ChildState;
 use crate::token::token_key;
 
+mod result;
+
+pub use result::{
+    AppDataResult, BackupProblem, BackupResult, ImportFolder, ImportPlan, ResultData, SkippedFile,
+};
+
 pub const SETUP_JOB_PROGRESS_EVENT: &str = "setup-job-progress";
 pub const SETUP_JOB_DONE_EVENT: &str = "setup-job-done";
 pub const SETUP_JOB_FAILED_EVENT: &str = "setup-job-failed";
@@ -40,6 +46,9 @@ pub const SETUP_JOB_PAUSED_EVENT: &str = "setup-job-paused";
 
 /// What a second step hears while one runs.
 pub const ANOTHER_RUNS: &str = "Another step is running.";
+/// What an import hears while the children start or a command uses the server.
+pub const SERVER_IN_USE: &str =
+    "Notedown is still starting or changing the server. Try again in a moment.";
 /// What the commands that touch the server or the login hear while an import runs.
 pub const WAIT_FOR_IMPORT: &str = "Wait until the import is done.";
 /// A backup folder with files that are not the app's backup.
@@ -114,7 +123,8 @@ pub struct JobProgress {
 }
 
 /// How a job with a final line ended. `json` is the content of the final line; when `ok` is
-/// false (exit code 1) it also holds the job's error text as `error`.
+/// false (exit code 1) it also holds the job's error text as `error`. [`JobResult::data`]
+/// reads it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobResult {
@@ -162,10 +172,17 @@ pub trait Host: Send + Sync {
 
 /// Who uses the app's server: the commands that start the children or change the login use
 /// it ([`ServerUse::try_use`]), each for its whole run, and an import holds it alone
-/// ([`ServerUse::try_hold`]). Neither waits: the one that comes second is refused. Cheap to
-/// clone; every clone is the same lock.
+/// ([`ServerUse::try_hold`]). Neither waits: the one that comes second is refused. Only the
+/// first start of the children waits. Cheap to clone; every clone is the same lock.
 #[derive(Clone, Default)]
-pub struct ServerUse(Arc<Mutex<Users>>);
+pub struct ServerUse(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    users: Mutex<Users>,
+    /// Told when an import lets the server go.
+    free: Condvar,
+}
 
 #[derive(Default)]
 struct Users {
@@ -184,7 +201,7 @@ pub(crate) struct HoldGuard(ServerUse);
 impl ServerUse {
     /// Refused with [`WAIT_FOR_IMPORT`] while an import holds the server.
     pub fn try_use(&self) -> Result<UseGuard, String> {
-        let mut users = lock(&self.0);
+        let mut users = lock(&self.0.users);
         if users.held {
             return Err(WAIT_FOR_IMPORT.to_owned());
         }
@@ -192,38 +209,54 @@ impl ServerUse {
         Ok(UseGuard(self.clone()))
     }
 
+    /// [`try_use`](Self::try_use) that waits while an import holds the server, which can take
+    /// long. Only for a thread that has nothing else to do.
+    pub(crate) fn use_when_free(&self) -> UseGuard {
+        let mut users = (self.0.free)
+            .wait_while(lock(&self.0.users), |users| users.held)
+            .unwrap_or_else(PoisonError::into_inner);
+        users.using += 1;
+        UseGuard(self.clone())
+    }
+
     /// Holds the server as an import does; `None` while a command uses it.
     #[cfg(test)]
     pub(crate) fn hold_for_test(&self) -> Option<HoldGuard> {
-        self.try_hold()
+        self.try_hold().ok()
     }
 
     /// An import holds the server.
     fn held(&self) -> bool {
-        lock(&self.0).held
+        lock(&self.0.users).held
     }
 
-    /// `None` while a command uses the server or another import holds it.
-    fn try_hold(&self) -> Option<HoldGuard> {
-        let mut users = lock(&self.0);
-        if users.held || users.using > 0 {
-            return None;
+    /// Refused with [`ANOTHER_RUNS`] while another import holds the server, and with
+    /// [`SERVER_IN_USE`] while a command or the first start of the children uses it.
+    fn try_hold(&self) -> Result<HoldGuard, String> {
+        let mut users = lock(&self.0.users);
+        if users.held {
+            return Err(ANOTHER_RUNS.to_owned());
+        }
+        if users.using > 0 {
+            return Err(SERVER_IN_USE.to_owned());
         }
         users.held = true;
-        Some(HoldGuard(self.clone()))
+        Ok(HoldGuard(self.clone()))
     }
 }
 
 impl Drop for UseGuard {
     fn drop(&mut self) {
-        let mut users = lock(&(self.0).0);
+        let mut users = lock(&(self.0).0.users);
         users.using = users.using.saturating_sub(1);
     }
 }
 
 impl Drop for HoldGuard {
     fn drop(&mut self) {
-        lock(&(self.0).0).held = false;
+        let shared = &(self.0).0;
+        lock(&shared.users).held = false;
+        shared.free.notify_all();
     }
 }
 
@@ -903,11 +936,7 @@ impl Inner {
                 return Err(ANOTHER_RUNS.to_owned());
             }
             let hold = if holds {
-                Some(
-                    self.server
-                        .try_hold()
-                        .ok_or_else(|| ANOTHER_RUNS.to_owned())?,
-                )
+                Some(self.server.try_hold()?)
             } else {
                 None
             };

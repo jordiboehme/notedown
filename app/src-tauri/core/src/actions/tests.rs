@@ -6,9 +6,10 @@ use std::sync::{Arc, OnceLock, mpsc};
 
 use super::*;
 use crate::app::Event;
-use crate::app::tests::{Rig, Started, end_the_ticks};
-use crate::config::{self, AppConfig, Mode, NotificationChoices};
+use crate::app::tests::{Rig, Started};
+use crate::config::{self, AppConfig, Mode, NotificationChoices, StartView};
 use crate::import_job::{BACKUP_TOO_OLD, HoldGuard, SNBAK_TOO_OLD, ServerUse, now_ms};
+use crate::library::{EntryKind, LibraryState};
 use crate::login::Password;
 use crate::notify::deliver::{Authorization, FakeDeliver};
 use crate::pause::PauseChoice;
@@ -73,6 +74,9 @@ fn nothing_touches_the_server_while_an_import_holds_it() {
     let _held = hold_the_server(core);
     let busy = core.jobs.use_server().err().unwrap();
     assert_eq!(core.start_processes().unwrap_err(), busy);
+    for kind in [ChildKind::Server, ChildKind::Pipeline] {
+        assert_eq!(core.try_again(kind).unwrap_err(), busy);
+    }
     // Each of these would be refused for another reason, had it looked at that first.
     assert_eq!(
         core.set_mode(Mode::Remote, None, None, || panic!("no autostart"))
@@ -97,6 +101,24 @@ fn nothing_touches_the_server_while_an_import_holds_it() {
     assert!(core.config.current().ocr_pause.is_none());
     assert_eq!(core.processes.states(), children);
     assert!(!rig.path("password").exists());
+}
+
+#[test]
+fn a_failed_child_is_tried_again_at_once() {
+    let rig = Rig::new();
+    std::fs::write(rig.path("ends"), "").unwrap();
+    // The clock stands still: the pipeline never starts again by itself.
+    let now = now_ms();
+    let started = rig.start_on(&rig.config(Mode::Local), Arc::new(move || now));
+    let core = &started.core;
+    let server = running_pid(core.processes.server());
+    wait_for(core.processes.pipeline(), |s| {
+        matches!(s, ChildState::Backoff { .. })
+    });
+    std::fs::remove_file(rig.path("ends")).unwrap();
+    core.try_again(ChildKind::Pipeline).unwrap();
+    running_pid(core.processes.pipeline());
+    assert_eq!(running_pid(core.processes.server()), server);
 }
 
 /// The import takes the last device sync also from the disk: the status knows none while the
@@ -191,10 +213,11 @@ fn a_pause_and_a_resume_are_told_once_each() {
     assert!(core.config.current().ocr_pause.is_some());
     core.resume_ocr().unwrap();
     assert_eq!(core.config.current().ocr_pause, None);
-    // Nothing is told of a pause that was not saved: a file is where the folder was.
+    core.pause_ocr(PauseChoice::OneHour).unwrap();
+    // Nothing is told of a change that was not saved: a file is where the folder was.
     std::fs::remove_dir_all(rig.config_dir()).unwrap();
     std::fs::write(rig.config_dir(), "").unwrap();
-    assert!(core.pause_ocr(PauseChoice::OneHour).is_err());
+    assert!(core.pause_ocr(PauseChoice::UntilResumed).is_err());
     assert!(core.resume_ocr().is_err());
     // Everything that was told, up to the end of the core.
     drop(core);
@@ -209,7 +232,28 @@ fn a_pause_and_a_resume_are_told_once_each() {
             }
         }
     }
-    assert_eq!(changes, 2);
+    assert_eq!(changes, 3);
+}
+
+/// Such as a second press, or one right after the pause ended by itself.
+#[test]
+fn a_resume_without_a_pause_is_no_failure_and_tells_nothing() {
+    let rig = Rig::new();
+    let Started { core, told } = rig.start(&rig.config(Mode::NotSet));
+    while !matches!(
+        told.recv_timeout(HANG_GUARD).expect("the start tells none"),
+        Event::PauseChanged
+    ) {}
+    // A save would fail: a file is where the folder was.
+    std::fs::remove_dir_all(rig.config_dir()).unwrap();
+    std::fs::write(rig.config_dir(), "").unwrap();
+    core.resume_ocr().unwrap();
+    drop(core);
+    assert!(
+        !told
+            .iter()
+            .any(|event| matches!(event, Event::PauseChanged))
+    );
 }
 
 #[test]
@@ -268,47 +312,92 @@ fn login_routes(slug: &str) -> Vec<(String, Act)> {
     ]
 }
 
-/// `action` polls at once. Nothing else can: the ticks are over, so neither the hidden cadence of
-/// a minute nor the tick that sees another account helps.
-#[track_caller]
-fn polls(rig: &Rig, core: &AppCore, action: impl FnOnce(&AppCore)) {
-    end_the_ticks(core);
-    let before = rig.called("pipeline status").len();
-    assert!(before > 0, "the start did not poll");
-    action(core);
-    assert!(
-        wait_until(|| rig.called("pipeline status").len() > before),
-        "no poll"
-    );
-}
-
 #[test]
-fn a_login_polls_at_once() {
+fn an_entry_is_asked_of_the_server_by_its_path() {
     let rig = Rig::new();
-    let server = Routed::start_with(login_routes("jordi"), |_| {});
+    let mut routes = login_routes("jordi");
+    routes.push((
+        "GET /rest/v1/entries?path=NOTE%2FNote%2FTo+do+%26+more.note".to_owned(),
+        Act::Answer(answer(
+            "200 OK",
+            r#"{"id":9,"path":"NOTE/Note/To do & more.note","name":"To do & more.note",
+                "kind":"file","size":3,"md5":null,"mtimeMs":1,"writable":true,"later":[1]}"#,
+        )),
+    ));
+    routes.push((
+        "GET /rest/v1/entries?path=NOTE%2FNote%2Fgone.note".to_owned(),
+        Act::Answer(answer("404 Not Found", r#"{"error":"not_found"}"#)),
+    ));
+    let server = Routed::start_with(routes, |_| {});
     let started = rig.start(&AppConfig {
         server_url: Some(format!("http://127.0.0.1:{}", server.port)),
         account: None,
         ..rig.config(Mode::Remote)
     });
-    polls(&rig, &started.core, |core| {
-        core.log_in("me@example.org", password()).unwrap();
-    });
+    let core = &started.core;
+    assert!(core.entry_at("NOTE/Note/gone.note").is_err());
+    core.log_in("me@example.org", password()).unwrap();
+    assert!(wait_until(|| {
+        core.library
+            .state()
+            .is_some_and(|view| view.state == LibraryState::Ready)
+    }));
+    let entry = core.entry_at("NOTE/Note/To do & more.note").unwrap();
+    assert_eq!((entry.id, entry.kind), (9, EntryKind::File));
+    assert_eq!(entry.path, "NOTE/Note/To do & more.note");
+    assert_eq!(
+        core.entry_at("NOTE/Note/gone.note").unwrap_err(),
+        "This is not there anymore."
+    );
+}
+
+/// `action` polls at once, with the account `jordi` before and after it. Nothing else can: the
+/// clock stands still, and only a new account or a new place would make a poll due.
+#[track_caller]
+fn polls(config: impl FnOnce(&Rig) -> AppConfig, action: impl FnOnce(&AppCore)) {
+    let rig = Rig::new();
+    // The pipeline is not set up: its only new state.
+    let started = rig.start_asleep(&config(&rig), 1);
+    let core = &started.core;
+    let account = core.config.current().account;
+    let polls = || rig.called("pipeline status").len();
+    let before = polls();
+    // A saved change of the config wakes the poller, and that alone polls nothing.
+    core.config.set_start_view(StartView::Columns).unwrap();
+    assert!(wait_until(|| core.poller.asleep()));
+    assert_eq!(polls(), before);
+    action(core);
+    assert_eq!(core.config.current().account, account);
+    assert!(wait_until(|| polls() > before), "no poll");
+}
+
+#[test]
+fn a_login_polls_at_once() {
+    let server = Routed::start_with(login_routes("jordi"), |_| {});
+    polls(
+        |rig| AppConfig {
+            server_url: Some(format!("http://127.0.0.1:{}", server.port)),
+            ..rig.config(Mode::Remote)
+        },
+        |core| {
+            core.log_in("me@example.org", password()).unwrap();
+        },
+    );
 }
 
 #[test]
 fn a_pause_polls_at_once() {
-    let rig = Rig::new();
-    let started = rig.start(&rig.config(Mode::Remote));
-    polls(&rig, &started.core, |core| {
-        core.pause_ocr(PauseChoice::OneHour).unwrap();
-    });
+    polls(
+        |rig| rig.config(Mode::Remote),
+        |core| core.pause_ocr(PauseChoice::OneHour).unwrap(),
+    );
 }
 
 #[test]
 fn a_failed_login_changes_nothing_and_does_not_name_the_password() {
     let rig = Rig::new();
     let started = rig.start(&rig.config(Mode::Remote));
+    started.first_start_is_over();
     let core = &started.core;
     let before = core.config.current();
     let why = core.log_in("me@example.org", password()).unwrap_err();
@@ -398,6 +487,7 @@ fn a_connected_pipeline_starts() {
 fn a_new_place_starts_the_children_and_the_first_on_this_mac_the_autostart() {
     let rig = Rig::new();
     let started = rig.start(&rig.config(Mode::NotSet));
+    started.first_start_is_over();
     let core = &started.core;
     let mut autostarts = 0;
     let refused = core.set_mode(Mode::Remote, None, None, || autostarts += 1);

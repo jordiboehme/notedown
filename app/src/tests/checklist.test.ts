@@ -134,6 +134,16 @@ describe("checklist", () => {
     expect(byId(checklist(input({ status, config }))).supernote.state).toBe("blocked");
   });
 
+  it("on this Mac an older server is updated here", () => {
+    const { status, config } = beforeImport();
+    expect(config.mode).toBe("local");
+    status.account = { imported: null, appDataImported: null };
+    expect(byId(checklist(input({ status, config }))).import.line).toBe("Update Notedown on this Mac.");
+    // It knows the files but not the digests.
+    status.account = { imported: true, appDataImported: null };
+    expect(byId(checklist(input({ status, config }))).import.line).toBe("Update Notedown on this Mac.");
+  });
+
   it("the agent step is optional and never blocks", () => {
     const status = notSetUp();
     let steps = byId(checklist(input({ status, config: CONFIG_NOT_SET(), hasLogin: false })));
@@ -627,6 +637,16 @@ describe("connectionRows", () => {
     });
     status.existing = { server: false, pipeline: true };
     expect(connectionRows(status, config, true).at(-1)?.value).toBe("Yes");
+    // Before the first answer nobody knows it: the app has not looked at the folder yet.
+    status.existing = { server: false, pipeline: false };
+    status.connection = "unknown";
+    expect(connectionRows(status, config, true).at(-1)).toEqual({
+      title: "The OCR on this Mac reads from the server",
+      value: "Not known yet",
+      tone: "secondary",
+    });
+    status.existing = { server: false, pipeline: true };
+    status.connection = "reached";
     status.ocr.tokenRefused = true;
     expect(connectionRows(status, config, true).at(-1)).toEqual({
       title: "The OCR on this Mac reads from the server",
@@ -647,6 +667,13 @@ describe("ocrConnect", () => {
       note: "The OCR on this Mac logs in to the server with your password.",
       button: "Connect",
     });
+  });
+
+  it("offers nothing before the app looked at the folder", () => {
+    const status = sampleStatus(NOW);
+    status.existing = { server: false, pipeline: false };
+    status.connection = "unknown";
+    expect(ocrConnect(status, remote())).toBeNull();
   });
 
   it("offers to connect again when the server refused the OCR's token", () => {

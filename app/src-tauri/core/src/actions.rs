@@ -14,13 +14,14 @@ use serde::{Deserialize, Serialize};
 use crate::app::{AppCore, Event};
 use crate::config::{AppConfig, Mode, NotificationChoices};
 use crate::import_job::{self, UseGuard};
-use crate::library::{Found, Key};
+use crate::library::{Entry, Found, Key};
 use crate::links::allowed_link;
 use crate::login::{self, Password};
 use crate::notify::deliver::{Authorization, Deliver};
 use crate::pause::PauseChoice;
 use crate::pause_control::{self, pause_ocr_with, resume_ocr_with};
 use crate::place::{log_in_to, log_out_of, set_place};
+use crate::process::ChildKind;
 use crate::processes::ProcessStates;
 use crate::quit::quit_needs_question;
 use crate::search::{self, ContentHit};
@@ -107,6 +108,19 @@ impl AppCore {
         let _server = self.jobs.use_server()?;
         self.processes.start_with(|| self.config.current());
         Ok(self.processes.states())
+    }
+
+    /// Starts one child that waits after a failure, or gave up because another Notedown did its
+    /// job (Try Again). The other child runs on.
+    ///
+    /// It blocks: it waits for a start or a stop in work and for the old child to end, so never
+    /// call it on the thread that draws. `Ok` also comes when there was nothing to do, for example
+    /// because the child runs again already: show the state, not this answer.
+    pub fn try_again(&self, kind: ChildKind) -> Result<(), String> {
+        let _server = self.jobs.use_server()?;
+        self.processes
+            .try_again_with(kind, || self.config.current());
+        Ok(())
     }
 
     /// Stops both children (Stop on the Server page).
@@ -370,6 +384,11 @@ impl AppCore {
         self.library
             .find(text, under.unwrap_or(""), FIND_LIMIT)
             .map_err(|e| e.to_string())
+    }
+
+    /// The file or folder at `path` as the server has it now. Blocking.
+    pub fn entry_at(&self, path: &str) -> Result<Entry, String> {
+        self.library.entry_at(path).map_err(|e| e.to_string())
     }
 
     /// The notes whose text holds `query`, one per note at its first block, by the bundled

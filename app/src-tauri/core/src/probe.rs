@@ -3,7 +3,7 @@
 
 use std::fs::{File, TryLockError};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -42,11 +42,6 @@ pub fn server_at(addr: SocketAddr) -> ServerProbe {
     } else {
         ServerProbe::Other
     }
-}
-
-/// Asks `127.0.0.1:<port>` whether it is a Notedown server.
-pub fn server(port: u16) -> ServerProbe {
-    server_at(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
 }
 
 /// The time left until `deadline`, as a socket timeout; none left is an error.
@@ -293,8 +288,13 @@ pub(crate) mod test_server {
 mod tests {
     use super::test_server::*;
     use super::*;
-    use std::net::TcpListener;
+    use std::net::{Ipv4Addr, TcpListener};
     use std::time::{Duration, Instant};
+
+    /// Asks `127.0.0.1:<port>`.
+    fn server(port: u16) -> ServerProbe {
+        server_at(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+    }
 
     #[test]
     fn a_notedown_server_is_recognised() {

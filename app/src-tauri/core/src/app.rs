@@ -61,7 +61,7 @@ pub struct Paths {
 /// What the core tells the UI. It has no `Debug`: `Hand` holds texts and strokes, which are for
 /// the settings window only and never for a log.
 pub enum Event {
-    /// A new status. Told only when it changed.
+    /// A new status. Told only when it changed. The very first event is one.
     Status(Box<Status>),
     /// A child has a new state. The status that follows from it comes after it.
     Process {
@@ -109,7 +109,9 @@ pub struct AppCore {
     pub jobs: ImportJobs,
     pub searches: Arc<Searches>,
     pub(crate) gate: LoginGate,
-    pub notify: Arc<NotifyStore>,
+    /// For the tests only: the notifier and the poller have their own handles.
+    #[cfg(test)]
+    pub(crate) notify: Arc<NotifyStore>,
     /// Runs the `notedown` program.
     pub sidecar: SpawnFn,
     /// Where that program is, as [`Paths::sidecar`] named it.
@@ -119,11 +121,8 @@ pub struct AppCore {
     pub(crate) deliver: Arc<dyn Deliver>,
     /// To the thread that calls the sink.
     pub(crate) tell: Sender<Event>,
-    /// Any window is visible, for the thread behind `visibility`.
-    visible: Arc<AtomicBool>,
     /// The library was visible at the last [`set_visible`](Self::set_visible).
     library_visible: AtomicBool,
-    visibility: Sender<bool>,
     notifier: StopNotifier,
     ending: Arc<Ending>,
     /// The threads that wait for a [`Nudge`].
@@ -135,8 +134,8 @@ impl AppCore {
     /// single instance check): it stops the children an earlier run left behind, and those of a
     /// running app look the same.
     ///
-    /// It waits for no child, no call and no Keychain read. The error is a thread that the
-    /// system did not give; nothing runs then.
+    /// It waits for no child, no call, no Keychain read and no look at the data folder. The
+    /// error is a thread that the system did not give; nothing runs then.
     pub fn start(paths: Paths, outside: Outside, sink: Sink) -> Result<Arc<AppCore>, String> {
         let Outside {
             deliver,
@@ -145,11 +144,6 @@ impl AppCore {
         } = outside;
         let (tell, told) = mpsc::channel::<Event>();
         let config = ConfigState::load(paths.config_dir.clone());
-        // Before the pipeline first starts with `--markdown-dir`: an account without a
-        // Markdown folder in the app keeps the one the pipeline was set up with.
-        if let Err(why) = config.seed_markdown_dir() {
-            eprintln!("notedown: the Markdown folder was not kept: {why}");
-        }
         // What the notifications remember; the poller writes the count of each device sync.
         let notify = Arc::new(NotifyStore::load(&paths.config_dir));
         let notes = notes_for(&config, paths.config_dir, tell.clone());
@@ -207,6 +201,21 @@ impl AppCore {
         // Before the first thread that nudges, polls or starts a child. The events of the parts
         // above wait in the channel until here.
         tell_the_ui(told, sink)?;
+        let notifier = notify_statuses(
+            &poller,
+            &config,
+            &jobs,
+            &notes,
+            notify.clone(),
+            deliver.clone(),
+            clock,
+        );
+        let statuses = tell.clone();
+        poller.on_status(move |status| {
+            let _ = statuses.send(Event::Status(Box::new(status.clone())));
+        });
+        // The first event is the status: nothing above tells anything yet.
+        poller.refresh();
         let rebind = library_worker(library.clone());
         library.start_following(library::FOLLOW_EVERY);
         let again = rebind.clone();
@@ -221,19 +230,6 @@ impl AppCore {
         let changed = follow_states(&processes, poller.clone(), rebind.clone(), &tell);
         // The first binding reads the Keychain: on the library's own thread.
         let _ = rebind.send(Nudge::Again);
-        let notifier = notify_statuses(
-            &poller,
-            &config,
-            &jobs,
-            &notes,
-            notify.clone(),
-            deliver.clone(),
-            clock,
-        );
-        let statuses = tell.clone();
-        poller.on_status(move |status| {
-            let _ = statuses.send(Event::Status(Box::new(status.clone())));
-        });
         let ending = Arc::new(Ending::default());
         // A pause that is set, moved or ended changes what the watch waits for, and a child that
         // finds another Notedown gives the look outside something to do.
@@ -251,19 +247,6 @@ impl AppCore {
             let poller = poller.clone();
             std::thread::spawn(move || poller.run());
         }
-        let visible = Arc::new(AtomicBool::new(false));
-        let visibility = {
-            let (read, told) = (visible.clone(), poller.clone());
-            visibility_worker(
-                move || read.load(Ordering::SeqCst),
-                move |visible, panel_opened| {
-                    told.set_visible(visible);
-                    if panel_opened {
-                        told.poll_now();
-                    }
-                },
-            )
-        };
         Ok(Arc::new(AppCore {
             config,
             processes,
@@ -276,15 +259,14 @@ impl AppCore {
             jobs,
             searches: Arc::default(),
             gate: LoginGate::default(),
+            #[cfg(test)]
             notify,
             sidecar: spawn,
             sidecar_path: paths.sidecar,
             tokens,
             deliver,
             tell,
-            visible,
             library_visible: AtomicBool::new(false),
-            visibility,
             notifier,
             ending,
             nudged: [changed, rebind],
@@ -292,17 +274,16 @@ impl AppCore {
     }
 
     /// Which windows are visible now, and whether the panel just opened (the status is then
-    /// polled at once). It never blocks: the poller is told on a thread of its own, since a poll
-    /// start reads locks the children's supervisors also hold. Call it for one change at a time.
+    /// polled at once). It waits for no call and no look at the data folder. Call it for one change
+    /// at a time.
     ///
     /// - The poller polls more often while any window is visible.
     /// - The library follows the server's changes while its window is visible. When it hides, its
     ///   reviews close and their renders stop.
     /// - The notes are scanned while the panel or the library is visible.
     pub fn set_visible(&self, panel: bool, library: bool, settings: bool, panel_opened: bool) {
-        self.visible
-            .store(panel || library || settings, Ordering::SeqCst);
-        let _ = self.visibility.send(panel_opened);
+        self.poller
+            .set_visible(panel || library || settings, panel_opened);
         let was = self.library_visible.swap(library, Ordering::SeqCst);
         if library != was {
             self.library.set_visible(library);
@@ -311,6 +292,17 @@ impl AppCore {
             }
         }
         self.notes.set_visible(panel || library);
+    }
+
+    /// The Mac woke, or somebody set its clock: what waits for a time of the clock looks at it
+    /// again now, as the waits do not count the time the Mac is asleep. These are the restart of
+    /// a child that failed, the end of an OCR pause, the next poll and a notice that waits. The
+    /// UI calls it when the system says so. It only wakes threads and never blocks.
+    pub fn clock_moved(&self) {
+        self.processes.clock_moved();
+        self.ending.pause.wake();
+        self.poller.clock_moved();
+        self.notifier.clock_moved();
     }
 
     /// Stops both children, the model download, the handwriting step and the setup's backup or
@@ -322,9 +314,8 @@ impl AppCore {
     /// is outside, the pause watch, the notifier and the two that follow the children. The
     /// others end only when the core and every handle to its parts are dropped: the one that
     /// calls the sink (it still tells what comes, such as the last states of the children), the
-    /// ones behind [`set_visible`](Self::set_visible) and [`Processes::on_state`], the library's
-    /// follower and the scanner of the notes. While a window is visible, the last two go on with
-    /// their work.
+    /// one behind [`Processes::on_state`], the library's follower and the scanner of the notes.
+    /// While a window is visible, the last two go on with their work.
     pub fn stop_for_good(&self) {
         self.poller.stop();
         self.ending.end();
@@ -648,12 +639,28 @@ fn supervise(with: Supervised) {
             }
         };
         watch_the_pause(with.clone(), watch);
+        // Before the pipeline first starts with `--markdown-dir`: an account without a Markdown
+        // folder in the app keeps the one the pipeline was set up with. Here, as it reads a file
+        // in the data folder, which can take long.
+        if let Err(why) = config.seed_markdown_dir() {
+            eprintln!("notedown: the Markdown folder was not kept: {why}");
+        }
         let _ = with.tell.send(Event::PauseChanged);
-        processes.start_with(|| config.current());
+        first_start(config, processes, &with.server);
         look_outside(&with.ending, processes, REPROBE_EVERY, || {
             processes.reprobe_with(|| config.current());
         });
     });
+}
+
+/// Starts the children for the first time, unless somebody did it or stopped them already: this
+/// runs on a thread of its own, and a new place or an import can be quicker.
+///
+/// An import works alone with the data folder, so the start waits for its end. Most imports start
+/// the children themselves then. One that could not begin does not, and nobody else would.
+fn first_start(config: &ConfigState, processes: &Processes, server: &ServerUse) {
+    let _server = server.use_when_free();
+    processes.first_start_with(|| config.current());
 }
 
 /// Calls `probe` after each `every` while something runs outside the app, else it sleeps until
@@ -698,23 +705,6 @@ fn watch_the_pause(with: Supervised, mut watch: PauseWatch) {
             with.ending.pause.wait(wait);
         }
     });
-}
-
-/// One thread tells the poller what is visible, in order, and reads the visibility when it
-/// does so, not when it was asked: a fast show and hide ends on the hidden cadence.
-/// `read` says whether anything is visible; `apply(visible, panel_opened)` tells the poller.
-/// A send of `true` means the panel opened (poll at once).
-fn visibility_worker(
-    read: impl Fn() -> bool + Send + 'static,
-    apply: impl Fn(bool, bool) + Send + 'static,
-) -> Sender<bool> {
-    let (tx, rx) = mpsc::channel::<bool>();
-    std::thread::spawn(move || {
-        for panel_opened in rx {
-            apply(read(), panel_opened);
-        }
-    });
-    tx
 }
 
 #[cfg(test)]

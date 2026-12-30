@@ -1,0 +1,210 @@
+//! Every size of the app: spacing, rows, columns, corners, icons and text. All in points.
+//!
+//! No other module writes such a number, `tests/design_rules.rs` sees to it. The sizes come from
+//! the approved pictures; `DESIGN.md` says what each text style is for.
+
+use egui::{FontId, Vec2, vec2};
+
+use crate::fonts;
+
+// Spacing
+
+pub const SPACE_2: f32 = 2.0;
+pub const SPACE_4: f32 = 4.0;
+pub const SPACE_6: f32 = 6.0;
+pub const SPACE_8: f32 = 8.0;
+pub const SPACE_12: f32 = 12.0;
+pub const SPACE_16: f32 = 16.0;
+pub const SPACE_20: f32 = 20.0;
+pub const SPACE_24: f32 = 24.0;
+
+// Rows and controls
+
+/// A row of the sidebar.
+pub const ROW: f32 = 30.0;
+/// The room between two rows.
+pub const ROW_GAP: f32 = SPACE_2;
+/// A row of the wide table: a file, a folder, a note.
+pub const TABLE_ROW: f32 = 34.0;
+/// The heads of the wide table.
+pub const TABLE_HEAD: f32 = 36.0;
+/// A row with two lines: a new note in the small window.
+pub const DOUBLE_ROW: f32 = 42.0;
+/// The card of a note in the narrow list.
+pub const CARD: f32 = 96.0;
+/// The row of a setting.
+pub const SETTING_ROW: f32 = 76.0;
+/// A button, a field, a drop-down.
+pub const CONTROL: f32 = 28.0;
+/// The room left and right of the text on a button.
+pub const BUTTON_PAD: f32 = 18.0;
+/// The room left and right of the text in a field, a drop-down and a menu.
+pub const FIELD_PAD: f32 = 10.0;
+/// A text field.
+pub const FIELD_W: f32 = 240.0;
+/// A switch, and the radius of its knob.
+pub const SWITCH: Vec2 = vec2(40.0, 22.0);
+pub const SWITCH_KNOB: f32 = 8.0;
+/// The box of a tick box.
+pub const TICK: f32 = 15.0;
+/// The bar of a progress.
+pub const PROGRESS: Vec2 = vec2(120.0, 6.0);
+/// The most height of a menu and of a box with code or a log. More of it scrolls.
+pub const MENU_MAX_H: f32 = 320.0;
+pub const CODE_MAX_H: f32 = 240.0;
+/// The most height of a box with notes, without its edge.
+pub const NOTES_MAX_H: f32 = 114.0;
+/// The least width of the text of a row. With less, the control goes below the text.
+pub const ROW_TEXT_MIN: f32 = 200.0;
+/// The width of a question or a form on top of a window, when the window has the room.
+pub const SHEET_W: f32 = 420.0;
+/// How far a folder is moved to the right for each folder above it.
+pub const INDENT: f32 = SPACE_16;
+
+// Windows and columns
+
+/// The size of the window that shows the look.
+pub const START_SIZE: Vec2 = vec2(940.0, 150.0);
+/// The width of the small window under the menu bar icon.
+pub const PANEL_W: f32 = 340.0;
+/// The least height of the small window.
+pub const PANEL_MIN_H: f32 = 60.0;
+/// From the left edge of the small window to its words. The mark of a state stands before them.
+pub const PANEL_TEXT_X: f32 = 34.0;
+/// The part at the foot of the small window.
+pub const PANEL_FOOT: f32 = 52.0;
+/// What stays of the new notes while they scroll. With less room all above the foot scrolls.
+pub const PANEL_NOTES_MIN: f32 = 120.0;
+/// The library when it opens for the first time, and its smallest size.
+pub const LIBRARY_SIZE: Vec2 = vec2(1180.0, 760.0);
+pub const LIBRARY_MIN: Vec2 = vec2(880.0, 560.0);
+/// The sidebar and the narrow list of the library.
+pub const SIDEBAR_W: f32 = 220.0;
+pub const LIST_W: f32 = 300.0;
+/// The settings window and its sidebar.
+pub const SETTINGS_SIZE: Vec2 = vec2(780.0, 500.0);
+pub const SETTINGS_SIDEBAR_W: f32 = 200.0;
+/// The bar on top of a column: the path, the search field.
+pub const TOP_BAR: f32 = 50.0;
+/// The bar at the foot of a column.
+pub const FOOT_BAR: f32 = 48.0;
+
+// Lines and corners
+
+/// A line between two parts, and the edge of a control.
+pub const LINE: f32 = 1.0;
+/// The mark around what has the keyboard focus.
+pub const FOCUS_LINE: f32 = 2.0;
+/// The room between a control and the mark of the focus around it.
+pub const FOCUS_GAP: f32 = SPACE_2;
+/// The bar that shows where the next letter goes.
+pub const TEXT_CURSOR: f32 = 1.5;
+/// The corners of a control and of a row.
+pub const RADIUS: u8 = 6;
+/// The corners of what stands inside a control: the chosen part of a choice, a tick box.
+pub const RADIUS_INNER: u8 = 4;
+/// The corners of a window and of a menu that Notedown draws itself.
+pub const RADIUS_WINDOW: u8 = 12;
+/// The corners of a page.
+pub const RADIUS_PAGE: u8 = 3;
+/// The shadow of a menu.
+pub const SHADOW_OFFSET: [i8; 2] = [0, 4];
+pub const SHADOW_BLUR: u8 = 16;
+
+// Icons and marks
+
+/// An icon in a row or in a field.
+pub const ICON: f32 = 16.0;
+/// The arrow of a drop-down, of a folder in the tree and between the parts of a path.
+pub const ICON_SMALL: f32 = 12.0;
+/// The dot of a state.
+pub const DOT: f32 = 8.0;
+/// The line of a mark that is not filled.
+pub const MARK_LINE: f32 = 1.5;
+
+// Motion
+
+/// How long a change of a control takes, in seconds.
+pub const MOTION: f32 = 0.1;
+/// How long a copy button says that the text was copied, in seconds.
+pub const COPIED: f64 = 1.5;
+
+// Text
+
+/// The names and the text of the app.
+pub fn body() -> FontId {
+    fonts::regular(13.5)
+}
+
+/// Body text of a selected row, and a name that stands above a second line.
+pub fn body_medium() -> FontId {
+    fonts::medium(13.5)
+}
+
+/// The name on a card and the last part of a path.
+pub fn body_strong() -> FontId {
+    fonts::semibold(13.5)
+}
+
+/// What explains or belongs to a line above or beside it: dates, sizes, the lines of a card.
+pub fn secondary() -> FontId {
+    fonts::regular(13.0)
+}
+
+/// The text on a button.
+pub fn button() -> FontId {
+    fonts::medium(13.0)
+}
+
+/// The smallest text: times and states.
+pub fn small() -> FontId {
+    fonts::regular(12.0)
+}
+
+/// The name of a group of rows, and the heads of a table.
+pub fn small_medium() -> FontId {
+    fonts::medium(12.0)
+}
+
+/// The name of a list or a window, and the state in the small window.
+pub fn title() -> FontId {
+    fonts::semibold(15.0)
+}
+
+/// The name of a page of the settings, and the biggest heading in a note.
+pub fn display() -> FontId {
+    fonts::semibold(20.0)
+}
+
+/// The text of a note.
+pub fn reading() -> FontId {
+    fonts::regular(14.0)
+}
+
+/// A heading in the text of a note.
+pub fn heading() -> FontId {
+    fonts::semibold(16.0)
+}
+
+/// Code, commands and paths to copy.
+pub fn mono() -> FontId {
+    fonts::mono(13.0)
+}
+
+/// Every text style, for the tests and for [`crate::fonts`].
+pub fn text_styles() -> [FontId; 12] {
+    [
+        body(),
+        body_medium(),
+        body_strong(),
+        secondary(),
+        button(),
+        small(),
+        small_medium(),
+        title(),
+        display(),
+        reading(),
+        heading(),
+        mono(),
+    ]
+}

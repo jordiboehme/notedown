@@ -330,6 +330,84 @@ fn an_outside_pipeline_waits_for_the_writer_lock() {
     running_pid(p.pipeline());
 }
 
+/// Both children fail at their first start, on a clock that stands still: neither starts again by
+/// itself. After it both scripts would run.
+fn both_failed(rig: &Rig) -> Processes {
+    rig.listen_on(free_port());
+    for script in ["serve.sh", "pipeline.sh"] {
+        std::fs::write(rig.dir.path().join(script), "echo boom >&2\nexit 3").unwrap();
+    }
+    let p = rig.paused_processes();
+    p.start_all(&rig.config());
+    for sup in [p.server(), p.pipeline()] {
+        wait_for(sup, |s| matches!(s, ChildState::Backoff { .. }));
+    }
+    std::fs::write(rig.dir.path().join("serve.sh"), SERVE).unwrap();
+    std::fs::write(rig.dir.path().join("pipeline.sh"), PIPELINE).unwrap();
+    p
+}
+
+#[test]
+fn only_the_child_that_is_tried_again_starts() {
+    for kind in [ChildKind::Server, ChildKind::Pipeline] {
+        let rig = Rig::new();
+        let p = both_failed(&rig);
+        let (tried, other) = match kind {
+            ChildKind::Server => (p.server(), p.pipeline()),
+            ChildKind::Pipeline => (p.pipeline(), p.server()),
+        };
+        let waits = other.state();
+        p.try_again_with(kind, || rig.config());
+        let pid = running_pid(tried);
+        assert_eq!(other.state(), waits);
+        assert_eq!(rig.spawned.load(Ordering::SeqCst), 3);
+        // A child that runs is left alone.
+        p.try_again_with(kind, || rig.config());
+        assert_eq!(running_pid(tried), pid);
+        // So is one that was stopped.
+        p.stop_all();
+        p.try_again_with(kind, || rig.config());
+        assert_eq!(tried.state(), ChildState::Stopped);
+        assert_eq!(rig.spawned.load(Ordering::SeqCst), 3);
+    }
+}
+
+#[test]
+fn a_try_looks_for_another_notedown_first() {
+    let rig = Rig::new();
+    let p = both_failed(&rig);
+    let other = TestServer::start(Some(notedown_401()));
+    rig.listen_on(other.port);
+    p.try_again_with(ChildKind::Server, || rig.config());
+    assert_eq!(p.server().state(), outside("server"));
+    drop(other);
+    // It gave up its own start. The other one is gone now.
+    p.try_again_with(ChildKind::Server, || rig.config());
+    running_pid(p.server());
+    p.quit();
+    p.try_again_with(ChildKind::Server, || rig.config());
+    assert_eq!(p.server().state(), ChildState::Stopped);
+}
+
+/// A pipeline that is tried again has its new arguments: the next relaunch finds no change.
+#[test]
+fn a_pipeline_that_is_tried_again_is_not_relaunched_for_the_same_config() {
+    let rig = Rig::new();
+    let p = both_failed(&rig);
+    let config = AppConfig {
+        model_idle_minutes: 15,
+        ..rig.config()
+    };
+    p.try_again_with(ChildKind::Pipeline, || {
+        // Its wait is over: it cannot start by itself before the look for another Notedown.
+        assert_eq!(p.pipeline().state(), ChildState::Stopped);
+        config.clone()
+    });
+    let pid = running_pid(p.pipeline());
+    p.relaunch_pipeline_with(|| config.clone());
+    assert_eq!(running_pid(p.pipeline()), pid);
+}
+
 #[test]
 fn a_stop_is_not_undone_by_a_probe() {
     let rig = Rig::new();

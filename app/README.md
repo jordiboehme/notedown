@@ -5,9 +5,14 @@ build it. The app runs the `notedown` program as its sidecar: the server and the
 its children, and every call of the program is made in Rust.
 
 `app/src-tauri` is a Cargo workspace of its own, with its own `Cargo.lock` and `deny.toml`.
-The root workspace does not see it. It has two crates: `notedown-app` is the windows, the menus
+The root workspace does not see it. It has three crates: `notedown-app` is the windows, the menus
 and the commands, `notedown-app-core` in `app/src-tauri/core` is everything else and knows no
-Tauri.
+Tauri. `notedown-gui` in `app/src-tauri/gui` is the start of new windows in egui. It is not in a
+release yet. Its look is in [DESIGN.md](../DESIGN.md).
+
+The tests of `notedown-gui` compare pictures in `gui/tests/pictures`. When a window is meant to
+look different, write them again with `UPDATE_SNAPSHOTS=1 cargo test -p notedown-gui` and look at
+them before you commit. They are drawn on the processor, so the graphics card makes no difference.
 
 ## What you need
 

@@ -487,6 +487,17 @@ impl Uploads {
         }
     }
 
+    /// Keeps `paths` under a new drop id, and only the newest [`KEEP_DROPS`] drops.
+    fn keep_drop(&mut self, paths: Vec<PathBuf>) -> u64 {
+        self.next_drop += 1;
+        self.drops
+            .insert(self.next_drop, (paths, Arc::new(AtomicBool::new(false))));
+        while self.drops.len() > KEEP_DROPS {
+            self.drops.pop_first();
+        }
+        self.next_drop
+    }
+
     /// Ends the job `id` as cancelled, wherever it is.
     fn cancel(&mut self, library: &Library, id: u64) -> bool {
         let Some(mut item) = self.items.remove(&id) else {
@@ -515,13 +526,7 @@ impl Library {
         }
         let count = paths.len();
         let mut up = lock(&self.inner.uploads);
-        up.next_drop += 1;
-        let drop_id = up.next_drop;
-        up.drops
-            .insert(drop_id, (paths, Arc::new(AtomicBool::new(false))));
-        while up.drops.len() > KEEP_DROPS {
-            up.drops.pop_first();
-        }
+        let drop_id = up.keep_drop(paths);
         // Under the lock: the event comes before any job of this drop.
         let position = Position {
             x: x.round() as i64,
@@ -532,6 +537,13 @@ impl Library {
             position,
             count,
         });
+    }
+
+    /// Files or folders the user picked (Add Files): keeps their paths as those of a drop and
+    /// answers the drop id for [`upload`](Self::upload), which asks what it asks after a drop.
+    /// `None` without paths. No event tells it. Never blocks.
+    pub fn add_files(&self, paths: Vec<PathBuf>) -> Option<u64> {
+        (!paths.is_empty()).then(|| lock(&self.inner.uploads).keep_drop(paths))
     }
 
     /// Uploads the drop `drop` into `folder`, or answers what to ask first: packages (answered
@@ -671,11 +683,17 @@ impl Library {
     }
 
     /// Ends the job `job`: an upload or a download wherever it is (a running one drops its
-    /// request), or a restore that asks for a name. A job that is not there is left alone.
+    /// request), a change that waits for a sync, or a restore that asks for a name. A change
+    /// whose request is out is left alone, as the server may have made it, and so is a job that
+    /// is not there.
     pub fn cancel(&self, job: u64) {
         // The upload lock is let go before the downloads are looked at.
         let upload = lock(&self.inner.uploads).cancel(self, job);
         if upload || self.cancel_download(job) {
+            return;
+        }
+        // The change's own thread tells its end within `WAIT_STEP`.
+        if lock(&self.inner.waiting).remove(&job) {
             return;
         }
         let asking = {

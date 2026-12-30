@@ -1,0 +1,5 @@
+# The test pictures. tests/common draws them on the CPU, so they are the same on every Mac and the
+# limit can be close to nothing.
+output_path = "tests/pictures"
+threshold = 0.1
+max_failed_pixels = 0

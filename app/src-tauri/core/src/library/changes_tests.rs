@@ -4,7 +4,8 @@
 use serde_json::{Value, json};
 
 use super::listing_tests::{
-    MD5_A, NOTE, Setup, entry, ev, events, file, folder, gap, setup, setup_hooked, tree,
+    MD5_A, NOTE, Setup, entry, ev, events, file, folder, gap, setup, setup_hooked, setup_watched,
+    tree,
 };
 use super::*;
 use crate::rest::test_http::{answer, answer_with};
@@ -335,6 +336,111 @@ fn a_new_binding_ends_a_waiting_change() {
     assert_eq!(s.server.received().len(), 1);
     // The wait ended at once, not after Retry-After.
     assert!((s.time.clock())() - start < 5_000);
+}
+
+/// Cancels each job of the library in the state `state`, at the event that tells it.
+fn cancel_at(state: JobState) -> impl Fn(&LibraryEvent, &Library) + Send + Sync {
+    move |event, library| {
+        if let LibraryEvent::Job { job } = event
+            && job.state == state
+        {
+            library.cancel(job.id);
+        }
+    }
+}
+
+#[test]
+fn a_waiting_change_that_is_cancelled_is_not_sent_after_the_sync() {
+    // The sync is over at the second request: it would make the folder.
+    let answers = || {
+        vec![
+            syncing("5"),
+            created(json!({"id": 7, "path": "NOTE/Note/projects", "seqs": [20]})),
+        ]
+    };
+    let changes: [fn(&Library) -> Job; 3] = [
+        |library| library.new_folder(NOTE, "projects"),
+        |library| library.restore(KEY, None),
+        |library| library.empty_bin(),
+    ];
+    for change in changes {
+        let s = setup_watched(answers(), |_, _, _| {}, cancel_at(JobState::Waiting));
+        take(&s);
+        let start = (s.time.clock())();
+        let job = change(&s.library);
+        assert_eq!(job.state, JobState::Cancelled);
+        assert_eq!((&job.text, &job.result), (&None, &None));
+        // Told once.
+        assert_eq!(
+            states(&jobs(&s)),
+            [JobState::Running, JobState::Waiting, JobState::Cancelled]
+        );
+        assert_eq!(s.server.received().len(), 1);
+        assert!((s.time.clock())() - start < 5_000, "it waited on");
+        assert!(lock(&s.library.inner.waiting).is_empty());
+        // A cancel of a job that ended says nothing.
+        s.library.cancel(job.id);
+        assert!(take(&s).is_empty());
+    }
+}
+
+#[test]
+fn a_change_that_is_sent_cannot_be_cancelled() {
+    let answers = || {
+        vec![
+            syncing("5"),
+            created(json!({"id": 7, "path": "NOTE/Note/projects", "seqs": [20]})),
+        ]
+    };
+    let made = |s: &Setup| {
+        take(s);
+        let job = s.library.new_folder(NOTE, "projects");
+        assert_eq!(
+            job,
+            done(1, "New folder projects", Some("NOTE/Note/projects"))
+        );
+        assert_eq!(
+            states(&jobs(s)),
+            [
+                JobState::Running,
+                JobState::Waiting,
+                JobState::Running,
+                JobState::Done
+            ]
+        );
+        assert_eq!(s.server.received().len(), 2);
+        assert!(lock(&s.library.inner.waiting).is_empty());
+    };
+    // While a request is out, the first as well as the one after the wait.
+    made(&setup_hooked(answers(), |_, _, library| library.cancel(1)));
+    // The sync just ended: the wait is over and the change goes out.
+    made(&setup_watched(
+        answers(),
+        |_, _, _| {},
+        cancel_at(JobState::Running),
+    ));
+}
+
+#[test]
+fn a_wait_that_ends_by_itself_leaves_nothing_behind() {
+    // Another job's cancel does not end this wait, and a new binding clears it.
+    let s = setup_watched(
+        vec![syncing("5"), syncing("5")],
+        |n, _, library| {
+            if n == 1 {
+                library.relogin();
+            }
+        },
+        |event, library| {
+            if let LibraryEvent::Job { job } = event {
+                library.cancel(job.id + 1);
+            }
+        },
+    );
+    let job = s.library.new_folder(NOTE, "projects");
+    assert_eq!(job.state, JobState::Cancelled);
+    assert_eq!(s.server.received().len(), 2);
+    assert!(lock(&s.library.inner.waiting).is_empty());
 }
 
 #[test]

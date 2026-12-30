@@ -42,6 +42,12 @@ impl Rig {
         self.now.store(ms, Ordering::SeqCst);
     }
 
+    /// Moves the clock and lets `sup` look at it: a wait sleeps in real time.
+    fn move_clock(&self, sup: &ProcessSupervisor, ms: u64) {
+        self.set_now(ms);
+        sup.inner.sleep.wake();
+    }
+
     fn clock(&self) -> Clock {
         let now = self.now.clone();
         Arc::new(move || now.load(Ordering::SeqCst))
@@ -189,7 +195,7 @@ fn a_dead_pipeline_is_restarted_while_serve_runs() {
     unsafe { libc::kill(first as i32, libc::SIGKILL) };
     let until = rig.now() + 1_000;
     wait_for(&pipeline, |s| *s == backoff(until, "ended by signal 9"));
-    rig.set_now(until);
+    rig.move_clock(&pipeline, until);
     let second = running_pid(&pipeline);
 
     assert_ne!(first, second);
@@ -225,7 +231,7 @@ fn a_crashing_child_backs_off() {
         if secs == 60 && i == 7 {
             std::fs::write(rig.path().join("hold"), "").unwrap();
         }
-        rig.set_now(until);
+        rig.move_clock(&sup, until);
     }
 
     // A run of 5 minutes resets the backoff, and an exit 0 without Stop restarts too.
@@ -249,9 +255,53 @@ fn a_short_run_does_not_reset_the_backoff() {
     let until = rig.now() + 1_000;
     wait_for(&sup, |s| *s == backoff(until, "boom"));
     // Four minutes later, a crash at once still counts as the second one.
-    rig.set_now(until + 4 * 60 * 1_000);
+    rig.move_clock(&sup, until + 4 * 60 * 1_000);
     let until = rig.now() + 2_000;
     wait_for(&sup, |s| *s == backoff(until, "boom"));
+}
+
+#[test]
+fn a_wait_of_a_minute_costs_no_wake_and_a_stop_ends_it() {
+    let rig = Rig::new();
+    let script = rig.script("child", "echo boom >&2\nexit 1");
+    let looks = Arc::new(AtomicUsize::new(0));
+    let clock: Clock = {
+        let (now, looks) = (rig.clock(), looks.clone());
+        Arc::new(move || {
+            looks.fetch_add(1, Ordering::SeqCst);
+            now()
+        })
+    };
+    let sup = ProcessSupervisor::new(ChildKind::Server, rig.spawn(&script), clock, GRACE);
+    sup.start(vec![]);
+    for secs in [1, 2, 4, 8, 16, 32] {
+        let until = rig.now() + secs * 1_000;
+        wait_for(&sup, |s| *s == backoff(until, "boom"));
+        rig.move_clock(&sup, until);
+    }
+    let until = rig.now() + 60_000;
+    wait_for(&sup, |s| *s == backoff(until, "boom"));
+    let minute = Some(Some(Duration::from_secs(60)));
+    assert!(wait_until(|| sup.inner.sleep.sleeps() == minute));
+    // It looks at the clock at each wake.
+    let before = looks.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(looks.load(Ordering::SeqCst), before);
+
+    let began = Instant::now();
+    sup.stop();
+    assert!(began.elapsed() < Duration::from_secs(1));
+    assert_eq!(sup.state(), ChildState::Stopped);
+    assert_eq!(rig.spawns(), 7);
+}
+
+#[test]
+fn a_wait_ends_by_itself() {
+    let rig = Rig::new();
+    let script = rig.script("child", "echo boom >&2\nexit 1");
+    let sup = ProcessSupervisor::new(ChildKind::Server, rig.spawn(&script), system_clock(), GRACE);
+    sup.start(vec![]);
+    assert!(wait_until(|| rig.spawns() == 2));
 }
 
 #[test]

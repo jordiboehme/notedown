@@ -93,7 +93,9 @@ impl ConfigState {
         }
     }
 
-    /// `cb` runs after each saved change, on the thread that made it. No lock of the config is
+    /// `cb` runs after each saved change, on the thread that made it, but not after one of the
+    /// updater's own ([`set_last_update_check`](Self::set_last_update_check) and
+    /// [`set_last_update_shown`](Self::set_last_update_shown)). No lock of the config is
     /// held then, so it may read and change the config. All handles of this config share the
     /// callbacks, and a callback stays as long as one of them: it must not hold a handle that
     /// is meant to end them, and it must not block. The callbacks of two saves may run at the same
@@ -123,6 +125,16 @@ impl ConfigState {
         self.reset.load(Ordering::SeqCst)
     }
 
+    /// The user read that the config was reset (OK): the note goes away. Without a reset it does
+    /// nothing. It blocks: it writes the file, so never call it on the thread that draws.
+    pub fn dismiss_reset(&self) -> Result<(), String> {
+        // The save clears the mark, and it replaces a broken file that could not be set aside.
+        match self.try_update(|_| if self.was_reset() { Ok(()) } else { Err(()) }) {
+            Ok(_) | Err(TryUpdateError::Refused(())) => Ok(()),
+            Err(TryUpdateError::NotSaved(why)) => Err(why),
+        }
+    }
+
     /// Keeps `dir` as the folder of the last Save Markdown.
     pub fn set_last_markdown_save_dir(&self, dir: PathBuf) -> Result<(), String> {
         self.update(|c| c.last_markdown_save_dir = Some(dir))
@@ -140,15 +152,12 @@ impl ConfigState {
         self.update(|c| c.ocr_pause = p)
     }
 
-    /// Ends the OCR pause. True when there was one.
+    /// Ends the OCR pause. True when there was one; else nothing is saved.
     pub fn end_ocr_pause(&self) -> Result<bool, String> {
-        match self.try_update(|c| {
-            c.ocr_pause = None;
-            Ok::<(), ()>(())
-        }) {
-            Ok((before, _)) => Ok(before.ocr_pause.is_some()),
+        match self.try_update(|c| c.ocr_pause.take().map(drop).ok_or(())) {
+            Ok(_) => Ok(true),
+            Err(TryUpdateError::Refused(())) => Ok(false),
             Err(TryUpdateError::NotSaved(why)) => Err(why),
-            Err(TryUpdateError::Refused(())) => unreachable!("the change never refuses"),
         }
     }
 
@@ -239,13 +248,13 @@ impl ConfigState {
             return Err(NEEDS_ADDRESS.to_owned());
         }
         let data_dir = data_dir.map(|d| expand_home(&d)).transpose()?;
-        self.try_update(|c| {
+        let change = |c: &mut AppConfig| {
             let before = (c.mode, c.server_url.clone(), c.data_dir.clone());
             c.mode = mode;
-            if let Some(dir) = data_dir {
-                c.data_dir = dir;
+            if let Some(dir) = &data_dir {
+                c.data_dir.clone_from(dir);
             }
-            c.server_url = server_url;
+            c.server_url.clone_from(&server_url);
             let new_server = before.0 != c.mode
                 || before.1 != c.server_url
                 || (c.mode == Mode::Local && before.2 != c.data_dir);
@@ -257,9 +266,17 @@ impl ConfigState {
             if before.0 != Mode::Local && c.mode == Mode::Local && !c.setup.autostart_offered {
                 c.setup.autostart_offered = true;
             }
-            // A kept account without a Markdown folder in the app gets the pipeline's, before
-            // the children start again with `--markdown-dir`.
-            c.seed_markdown_dir();
+        };
+        // A kept account without a Markdown folder in the app gets the pipeline's, before the
+        // children start again with `--markdown-dir`. Read before the lock.
+        let mut there = self.current();
+        change(&mut there);
+        let seed = there.markdown_seed();
+        self.try_update(|c| {
+            change(c);
+            if let Some(seed) = seed {
+                c.plant(seed);
+            }
             Ok::<(), std::convert::Infallible>(())
         })
         .map_err(|e| match e {
@@ -288,18 +305,16 @@ impl ConfigState {
     }
 
     /// Gives the logged-in account the Markdown folder of the pipeline's own config when the
-    /// app has none for it yet ([`AppConfig::seed_markdown_dir`]), and saves it. Runs before
+    /// app has none for it yet ([`AppConfig::markdown_seed`]), and saves it. Runs before
     /// the pipeline starts with `--markdown-dir` (at the start of the app and at a login), so
     /// the flag never replaces a folder the user set up for the pipeline. Nothing is saved
-    /// when there is nothing to add.
+    /// when there is nothing to add. It reads the data folder without a lock, so one that
+    /// hangs holds nobody else.
     pub fn seed_markdown_dir(&self) -> Result<AppConfig, String> {
-        match self.try_update(|c| {
-            if c.seed_markdown_dir() {
-                Ok(())
-            } else {
-                Err(())
-            }
-        }) {
+        let Some(seed) = self.current().markdown_seed() else {
+            return Ok(self.current());
+        };
+        match self.try_update(|c| c.plant(seed).then_some(()).ok_or(())) {
             Ok((_, next)) => Ok(next),
             Err(TryUpdateError::Refused(())) => Ok(self.current()),
             Err(TryUpdateError::NotSaved(why)) => Err(why),
@@ -313,9 +328,18 @@ impl ConfigState {
     /// that reaches into the data folder through a link, which the pipeline would take.
     pub fn set_markdown_dir(&self, dir: PathBuf) -> Result<AppConfig, String> {
         let dir = without_dots(&expand_home(&dir)?);
+        // It looks at the folders for links, so before the lock.
+        let data = self.current().data_dir;
+        let in_data = inside(&dir, &without_dots(&data));
         self.try_update(|c| {
             let slug = c.account_slug().ok_or(NEEDS_ACCOUNT)?.to_owned();
-            if inside(&dir, &without_dots(&c.data_dir)) {
+            // Again only when the data folder changed meanwhile.
+            let in_data = if c.data_dir == data {
+                in_data
+            } else {
+                inside(&dir, &without_dots(&c.data_dir))
+            };
+            if in_data {
                 return Err(OUTSIDE_DATA);
             }
             c.markdown_dirs.insert(slug, dir);
@@ -413,10 +437,15 @@ impl ConfigState {
 
     /// Whether this is the first start that opens Settings at Setup: no mode yet and Setup
     /// not shown before. Answers true once; `setupShown` is saved with it. An error means it
-    /// was due but the save failed.
+    /// was due but the save failed. When it is not due it waits for no other change: the thread
+    /// of the UI asks at every start.
     pub fn take_first_start(&self) -> Result<bool, String> {
+        let due = |c: &AppConfig| c.mode == Mode::NotSet && !c.setup.setup_shown;
+        if !due(&self.current()) {
+            return Ok(false);
+        }
         match self.try_update(|c| {
-            if c.mode != Mode::NotSet || c.setup.setup_shown {
+            if !due(c) {
                 return Err(());
             }
             c.setup.setup_shown = true;
@@ -441,18 +470,16 @@ impl ConfigState {
         self.save_quietly(|c| c.last_update_shown = Some(version.to_owned()))
     }
 
-    /// A change of the updater's own: in memory first, then saved; the reset note stays.
+    /// A change of the updater's own: in memory first, then saved; the reset note stays, and
+    /// [`on_change`](Self::on_change) does not tell it, as nobody waits for it.
     fn save_quietly(&self, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
-        let saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let next = {
             let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
             change(&mut config);
             config.clone()
         };
-        (self.save)(&self.dir, &next).map_err(|e| format!("the config was not saved: {e}"))?;
-        drop(saving);
-        self.tell_change();
-        Ok(())
+        (self.save)(&self.dir, &next).map_err(|e| format!("the config was not saved: {e}"))
     }
 
     /// Both imports are done: the backup folder and the `.snbak` are no longer needed.
@@ -726,6 +753,67 @@ mod tests {
         assert!(!ConfigState::load(dir.path().to_owned()).was_reset());
     }
 
+    /// Counts the saves of a config folder.
+    fn counting(dir: &Path) -> (ConfigState, Arc<std::sync::atomic::AtomicUsize>) {
+        let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = saves.clone();
+        let save: SaveFn = Arc::new(move |dir, config| {
+            count.fetch_add(1, Ordering::SeqCst);
+            config::save(dir, config)
+        });
+        (ConfigState::load_with(dir.to_owned(), save), saves)
+    }
+
+    #[test]
+    fn the_reset_note_goes_away_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+        let (state, saves) = counting(dir.path());
+        // Not set aside, as after a rename that failed: the next start would report it again.
+        std::fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+        let told = Arc::new(AtomicBool::new(false));
+        let tells = told.clone();
+        state.on_change(move || tells.store(true, Ordering::SeqCst));
+        let before = state.current();
+        state.dismiss_reset().unwrap();
+        assert!(!state.was_reset());
+        assert!(!state.reader().was_reset());
+        assert!(told.load(Ordering::SeqCst), "the status does not hear it");
+        assert_eq!(state.current(), before);
+        assert!(!ConfigState::load(dir.path().to_owned()).was_reset());
+        // Without a note there is nothing to save.
+        state.dismiss_reset().unwrap();
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_reset_note_that_is_not_saved_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+        let state = ConfigState::load_with(
+            dir.path().to_owned(),
+            Arc::new(|_, _| Err(std::io::Error::other("no space"))),
+        );
+        assert_eq!(
+            state.dismiss_reset().unwrap_err(),
+            "the config was not saved: no space"
+        );
+        assert!(state.was_reset());
+    }
+
+    #[test]
+    fn a_resume_without_a_pause_saves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, saves) = counting(dir.path());
+        assert_eq!(state.end_ocr_pause(), Ok(false));
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
+        let pause = OcrPause { until_ms: None };
+        state.set_ocr_pause(Some(pause)).unwrap();
+        assert_eq!(state.end_ocr_pause(), Ok(true));
+        assert_eq!(state.current().ocr_pause, None);
+        assert_eq!(saves.load(Ordering::SeqCst), 2);
+    }
+
     #[test]
     fn the_model_idle_time_is_one_of_four() {
         let dir = tempfile::tempdir().unwrap();
@@ -825,6 +913,67 @@ mod tests {
             state.current().markdown_dir(),
             Some(PathBuf::from("/chosen/md"))
         );
+    }
+
+    /// `server.toml` is a pipe: who reads it waits until the test writes it.
+    #[test]
+    fn a_data_folder_that_hangs_holds_no_other_change() {
+        type Work = fn(&ConfigState, &Path);
+        let works: [(&str, Work); 2] = [
+            ("the start", |state, _| {
+                state.seed_markdown_dir().unwrap();
+            }),
+            ("a new place", |state, data| {
+                let to = Some(data.to_owned());
+                state.set_mode(Mode::Local, to, None).unwrap();
+            }),
+        ];
+        for (what, work) in works {
+            for same_account in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let data = dir.path().join("data");
+                std::fs::create_dir_all(&data).unwrap();
+                let pipe = data.join("server.toml");
+                let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+                assert!(made.unwrap().success());
+                let mut config = AppConfig {
+                    mode: Mode::Local,
+                    data_dir: data.clone(),
+                    account: Some("jordi".to_owned()),
+                    ..AppConfig::default()
+                };
+                config.markdown_dirs.clear();
+                config::save(dir.path(), &config).unwrap();
+                let state = ConfigState::load(dir.path().to_owned());
+
+                let (worker, folder) = (state.clone(), data.clone());
+                let working = std::thread::spawn(move || work(&worker, &folder));
+                // It returns once somebody reads the pipe.
+                let mut file = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+                let (done, told) = std::sync::mpsc::channel();
+                let other = state.clone();
+                std::thread::spawn(move || {
+                    if !same_account {
+                        let ann = |c: &mut AppConfig| c.account = Some("ann".to_owned());
+                        other.update(ann).unwrap();
+                    }
+                    other.set_start_view(StartView::Columns).unwrap();
+                    let _ = done.send(());
+                });
+                let changed = told.recv_timeout(std::time::Duration::from_secs(5));
+                let text = "[pipeline.markdown_dirs]\njordi = \"/notes/md\"\nann = \"/ann\"\n";
+                std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+                drop(file);
+                working.join().unwrap();
+                assert!(changed.is_ok(), "{what} holds the other change");
+                let now = state.current();
+                assert_eq!(now.start_view, StartView::Columns);
+                // What was read for an account that is gone is not kept.
+                let kept = now.markdown_dirs.contains_key("jordi");
+                assert_eq!(kept, same_account, "{what}");
+                assert!(!now.markdown_dirs.contains_key("ann"), "{what}");
+            }
+        }
     }
 
     #[test]
@@ -1298,16 +1447,14 @@ mod tests {
     fn a_saved_change_is_told_outside_the_locks() {
         let dir = tempfile::tempdir().unwrap();
         let state = ConfigState::load(dir.path().to_owned());
-        let seen: Arc<Mutex<Vec<Option<u64>>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<StartView>>> = Arc::default();
         // It reads and changes the config itself, once: nothing is locked while it runs.
         let (inner, into) = (state.clone(), seen.clone());
         state.on_change(move || {
-            let shown = inner.current().last_update_shown;
-            into.lock()
-                .unwrap()
-                .push(inner.current().last_update_check_ms);
-            if shown.is_none() {
-                inner.set_last_update_shown("1.0.0").unwrap();
+            let now = inner.current();
+            into.lock().unwrap().push(now.start_view);
+            if now.ocr_pause.is_none() {
+                inner.set_ocr_pause(pause(None)).unwrap();
             }
         });
         let second = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1317,14 +1464,30 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
         });
 
-        state.set_last_update_check(7).unwrap();
-        assert_eq!(*seen.lock().unwrap(), [Some(7), Some(7)]);
+        state.set_start_view(StartView::Columns).unwrap();
+        assert_eq!(*seen.lock().unwrap(), [StartView::Columns; 2]);
         assert_eq!(second.load(Ordering::SeqCst), 2);
         state.set_start_view(StartView::default()).unwrap();
         assert_eq!(second.load(Ordering::SeqCst), 3);
         // Refused: nothing was saved.
         assert!(state.set_markdown_dir("/tmp/md".into()).is_err());
         assert_eq!(second.load(Ordering::SeqCst), 3);
+    }
+
+    /// Nobody waits for them: neither the status nor the pause depends on them.
+    #[test]
+    fn what_the_updater_keeps_wakes_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ConfigState::load(dir.path().to_owned());
+        let told = Arc::new(AtomicBool::new(false));
+        let tell = told.clone();
+        state.on_change(move || tell.store(true, Ordering::SeqCst));
+        state.set_last_update_check(7).unwrap();
+        state.set_last_update_shown("0.2.0").unwrap();
+        assert!(!told.load(Ordering::SeqCst));
+        let saved = config::load(dir.path());
+        assert_eq!(saved.last_update_check_ms, Some(7));
+        assert_eq!(saved.last_update_shown.as_deref(), Some("0.2.0"));
     }
 
     #[test]
@@ -1338,7 +1501,6 @@ mod tests {
         let tell = told.clone();
         state.on_change(move || tell.store(true, Ordering::SeqCst));
         assert!(state.set_start_view(StartView::default()).is_err());
-        assert!(state.set_last_update_check(7).is_err());
         assert!(!told.load(Ordering::SeqCst));
     }
 }

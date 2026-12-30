@@ -563,6 +563,46 @@ fn a_note_whose_bytes_do_not_match_the_md5_is_not_rendered() {
 }
 
 #[test]
+fn a_page_is_given_as_its_png_and_as_its_url() {
+    let s = setup(vec![
+        (look(NOTE), entry()),
+        (FILE.to_owned(), bytes_of(BYTES)),
+        (look(NOTE), entry()),
+        (look(NOTE), entry()),
+    ]);
+    let want = png_of(1, BYTES);
+    // Rendered, then from the cache.
+    assert_eq!(*s.review.page_png(NOTE, 0).unwrap(), *want);
+    assert_eq!(*s.review.page_png(NOTE, 0).unwrap(), *want);
+    // The other form is of the same render.
+    assert_eq!(s.review.page_image(NOTE, 0).unwrap(), data_url(&want));
+    assert_eq!(s.calls().len(), 1);
+    assert_eq!(s.review.page_png(NOTE, 99).unwrap_err(), NO_SUCH_PAGE);
+}
+
+/// The calls that wait for one render get the same bytes, not copies.
+#[test]
+fn the_calls_for_one_page_share_its_bytes() {
+    let s = setup(vec![
+        (look(NOTE), entry()),
+        (FILE.to_owned(), bytes_of(BYTES)),
+        (look(NOTE), entry()),
+    ]);
+    s.flag("hold", "");
+    let ask = || {
+        let review = s.review.clone();
+        std::thread::spawn(move || review.page_png(NOTE, 2))
+    };
+    let first = ask();
+    s.wait_until("the first render", || s.calls().len() == 1);
+    let second = ask();
+    s.wait_until("the second call to join", || s.review.joined() == 1);
+    s.flag("release", "");
+    let (first, second) = (first.join().unwrap(), second.join().unwrap());
+    assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+}
+
+#[test]
 fn a_page_is_rendered_alone() {
     let md5 = md5_hex(BYTES);
     let s = setup(vec![

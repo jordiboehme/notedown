@@ -1,0 +1,16 @@
+[package]
+name = "notedown-app-model"
+description = "What the windows of the Notedown menu bar app show, as plain data"
+version = "0.3.1"
+edition = "2024"
+rust-version = "1.100.1"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/jordiboehme/notedown"
+publish = false
+
+[lib]
+name = "notedown_app_model"
+
+[dependencies]
+# The status, the notes and the kinds of things a window can ask for.
+notedown-app-core = { path = "../core" }

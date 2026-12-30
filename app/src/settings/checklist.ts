@@ -186,6 +186,11 @@ const JOB_LINES: Record<JobKind, string> = {
   appData: "Importing the digests.",
 };
 
+/** What to do when the server is too old to say what is imported. */
+function updateServer(config: AppConfig): string {
+  return config.mode === "remote" ? "Update the server on the other machine." : "Update Notedown on this Mac.";
+}
+
 function importStep({ status, config, job, dryRun, againRuns }: ChecklistInput): Own {
   const working = job !== null ? JOB_LINES[job] : undefined;
   // The server still says imported from the first time: Import again is done only with both.
@@ -194,7 +199,7 @@ function importStep({ status, config, job, dryRun, againRuns }: ChecklistInput):
   }
   const state = status.account;
   if (state === null) return { done: false, line: "Notedown cannot see the import yet.", working };
-  if (state.imported === null) return { done: false, line: "Update the server on the other machine.", working };
+  if (state.imported === null) return { done: false, line: updateServer(config), working };
   if (!state.imported) {
     if (dryRun && dryRun.filesPresent > 0) {
       return { done: false, line: "The last import did not finish. Import again with Replace.", working };
@@ -207,7 +212,7 @@ function importStep({ status, config, job, dryRun, againRuns }: ChecklistInput):
   }
   if (config.mode === "remote") return { done: true, line: "The Supernote is imported.", working };
   if (state.appDataImported === null) {
-    return { done: false, line: "Update the server on the other machine.", working };
+    return { done: false, line: updateServer(config), working };
   }
   if (!state.appDataImported) {
     return { done: false, line: "The files are imported. Import the digests next.", working };
@@ -448,8 +453,11 @@ export function connectionRows(status: Status, config: AppConfig, hasLogin: bool
   if (config.mode === "remote") {
     rows.push({
       title: "The OCR on this Mac reads from the server",
+      // Before the first answer the app may not have looked at the data folder yet.
       ...(!status.existing.pipeline
-        ? { value: "Not connected yet", tone: "bad" as const }
+        ? c === "unknown"
+          ? UNKNOWN
+          : { value: "Not connected yet", tone: "bad" as const }
         : status.ocr.tokenRefused
           ? { value: "No. Connect again.", tone: "bad" as const }
           : YES),
@@ -479,6 +487,8 @@ export interface OcrConnect {
 export function ocrConnect(status: Status | null, config: AppConfig | null): OcrConnect | null {
   if (status === null || config?.mode !== "remote") return null;
   if (!status.existing.pipeline) {
+    // Before the first answer the app may not have looked at the data folder yet.
+    if (status.connection === "unknown") return null;
     return { again: false, note: "The OCR on this Mac logs in to the server with your password.", button: "Connect" };
   }
   if (status.ocr.tokenRefused) return { again: true, note: RECONNECT_NOTE, button: "Connect again" };

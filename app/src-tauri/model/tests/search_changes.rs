@@ -584,6 +584,32 @@ fn the_picked_file_stays_picked_after_two_renames() {
     assert_eq!(w.picked(), None);
 }
 
+/// As above, with nothing picked: what holds the list in its place is the first row in view.
+#[test]
+fn the_list_does_not_jump_to_the_file_that_took_an_old_name() {
+    let path = |n: usize| format!("INBOX/plan {n}.pdf");
+    let (seen, other) = (path(140), path(105));
+    let renamed = "INBOX/plan 140 b.pdf".to_owned();
+    let mut paths: Vec<_> = (100..160).map(path).collect();
+    let mut w = window();
+    w.folder("INBOX", paths.iter().map(|path| file(path)).collect());
+    search(&mut w, "plan");
+    let top = w.library.rows().offset(40);
+    w.scroll(top);
+    assert_eq!(w.library.rows().path(40), Some(&*seen));
+    change(&mut w, &seen, Some(&renamed));
+    change(&mut w, &other, Some(&seen));
+    paths[40].clone_from(&renamed);
+    paths[5].clone_from(&seen);
+    w.folder("INBOX", paths.iter().map(|path| file(path)).collect());
+    wait(&mut w);
+    assert_eq!(w.picked(), None);
+    assert_eq!(w.library.rows().path(5), Some(&*seen));
+    assert_eq!(w.library.rows().path(40), Some(&*renamed));
+    let to = w.library.take_jump().unwrap_or(top);
+    assert_eq!(to, w.library.rows().offset(40));
+}
+
 // The open note
 
 #[test]

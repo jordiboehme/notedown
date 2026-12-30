@@ -3161,6 +3161,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "resvg",
  "skrifa",
+ "tempfile",
  "unicode-bidi",
  "unicode-general-category",
  "unicode-segmentation",

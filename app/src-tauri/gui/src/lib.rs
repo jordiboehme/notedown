@@ -11,6 +11,7 @@ mod motion;
 pub mod panel;
 pub mod theme;
 pub mod widgets;
+pub mod worker;
 
 /// The app. For now one window with nothing but its name and all icons.
 pub struct App;

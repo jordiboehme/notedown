@@ -53,6 +53,10 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSCalendar", "NSDate", "NSDateFormatter", "NSFormatter", "NSLocale", "NSNotification", "NSOperation", "NSString", "NSTimeZone", "block2"] }
 
 [dev-dependencies]
+# The test helpers of the core: it runs whole in tests/worker.rs, with a server and a sidecar of the
+# test in a temp folder.
+notedown-app-core = { path = "../core", features = ["testing"] }
+tempfile = "=3.27.0"
 # Without its wgpu feature: tests/common draws the pictures on the CPU.
 egui_kittest = { version = "=0.38.1", default-features = false, features = ["snapshot"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }

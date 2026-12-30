@@ -1,0 +1,531 @@
+//! The worker of the library: with a core that the test holds in its hand, and in `real` with the
+//! whole core.
+//!
+//! No test waits for a time. A core that must not answer yet waits for the test, and a test waits for
+//! the answer. [`GUARD`] only ends a test that would hang.
+
+#[path = "../../model/tests/common/mod.rs"]
+mod facts;
+
+#[path = "worker/real.rs"]
+mod real;
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
+use std::time::Duration;
+
+use egui::{Context, ViewportId};
+use facts::window::ACCOUNT;
+use notedown_app_core::actions::ShownListing;
+use notedown_app_core::library::{
+    Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
+};
+use notedown_app_core::notes::{NotesChanged, ReadLists};
+use notedown_app_model::command::Command;
+use notedown_app_model::library::{Library, Memory};
+use notedown_app_model::place::At;
+use notedown_app_model::rows::Heights;
+use notedown_gui::worker::{Answer, Core, Events, THREADS, Worker};
+
+const GUARD: Duration = Duration::from_secs(60);
+const SECRET: &str = "the-word-nobody-may-see";
+
+/// One call of the core.
+#[derive(Debug)]
+struct Call {
+    name: String,
+    thread: ThreadId,
+    /// Lets the call go on. A call whose `go` is dropped panics.
+    go: Sender<()>,
+}
+
+/// A core whose calls wait until the test lets them go.
+struct Held {
+    calls: Mutex<Sender<Call>>,
+}
+
+impl Held {
+    fn call(&self, name: String) {
+        let (go, wait) = mpsc::channel();
+        let call = Call {
+            name,
+            thread: std::thread::current().id(),
+            go,
+        };
+        let _ = self.calls.lock().unwrap().send(call);
+        assert!(wait.recv().is_ok(), "{SECRET}");
+    }
+}
+
+impl Core for Held {
+    fn account(&self) -> Option<String> {
+        self.call("account".to_owned());
+        Some(ACCOUNT.to_owned())
+    }
+
+    fn state(&self) -> Option<StateView> {
+        self.call("state".to_owned());
+        Some(StateView::of(LibraryState::Ready))
+    }
+
+    fn shown(&self, listings: &[ShownListing], _bin: bool) {
+        let paths: Vec<_> = listings.iter().map(|one| one.path.as_str()).collect();
+        self.call(format!("shown {}", paths.join(" ")));
+    }
+
+    fn list(&self, key: &Key, _cursor: Option<&str>) -> Result<Listed, LibraryError> {
+        self.call(format!("list {}", key.path));
+        let files = vec![facts::file(&format!("{}/a.note", key.path))];
+        Ok(facts::listed(&key.path, files, None, 1))
+    }
+
+    fn read_notes(&self) -> Result<ReadLists, String> {
+        self.call("notes".to_owned());
+        Ok(ReadLists {
+            all: vec![facts::note("Plan", "INBOX/Plan.note", facts::NOW)],
+            new: Ok(BTreeSet::from(["key of Plan".to_owned()])
+                .into_iter()
+                .collect()),
+            not_read: None,
+        })
+    }
+
+    fn seen(&self, key: &str) -> Result<(), String> {
+        self.call(format!("seen {key}"));
+        Ok(())
+    }
+
+    fn seen_all(&self) -> Result<(), String> {
+        self.call("seen all".to_owned());
+        Ok(())
+    }
+
+    fn first_lines(&self, path: &str) -> Option<String> {
+        self.call(format!("lines {path}"));
+        Some("Buy soil".to_owned())
+    }
+}
+
+/// The library with a worker, as the window has them.
+struct Rig {
+    library: Library,
+    worker: Worker,
+    events: Events,
+    calls: Receiver<Call>,
+    frames: Frames,
+}
+
+impl Rig {
+    /// The state and the first read of the notes wait.
+    fn new() -> Self {
+        let (send, calls) = mpsc::channel();
+        let core = Arc::new(Held {
+            calls: Mutex::new(send),
+        });
+        let events = Events::default();
+        let (ctx, frames) = context();
+        let worker = Worker::start(core, &events, ctx, ViewportId::ROOT).unwrap();
+        let (mut library, first) = Library::new(Memory::default(), Some(ACCOUNT), true);
+        library.set_heights(Heights {
+            row: 36.0,
+            card: 100.0,
+            line: 32.0,
+        });
+        worker.run(first);
+        Self {
+            library,
+            worker,
+            events,
+            calls,
+            frames,
+        }
+    }
+
+    /// With the state and the notes there.
+    fn ready() -> Self {
+        let mut rig = Self::new();
+        for _ in 0..3 {
+            // The state, the notes, and what is shown.
+            rig.call().go();
+        }
+        rig.until(|library| library.sidebar().tree.is_some() && library.rows().len() == 1);
+        rig
+    }
+
+    fn call(&self) -> Call {
+        self.calls.recv_timeout(GUARD).expect("the core is called")
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Library) -> Vec<Command>) {
+        let commands = act(&mut self.library);
+        self.worker.run(commands);
+    }
+
+    /// Takes the answers, each after the frame it asks for, until `done`.
+    fn until(&mut self, done: impl Fn(&Library) -> bool) {
+        while !done(&self.library) {
+            self.step();
+        }
+    }
+
+    /// The next frame with answers.
+    fn step(&mut self) {
+        for answer in self.frames.answers(&self.worker) {
+            self.act(|library| answer.tell(library));
+        }
+    }
+
+    fn show(&mut self, path: &str) {
+        self.act(|library| library.show(At::Folder(path.to_owned())));
+    }
+}
+
+impl Call {
+    fn go(self) {
+        self.go.send(()).unwrap();
+    }
+
+    fn panic(self) {
+        drop(self.go);
+    }
+}
+
+/// The frames that egui is asked for. It asks once until the frame was drawn.
+struct Frames(Context, Receiver<()>, Arc<AtomicUsize>);
+
+impl Frames {
+    /// Waits for the next one and draws it. Take the answers after it.
+    fn next(&self) {
+        self.1.recv_timeout(GUARD).expect("a frame");
+        self.draw();
+    }
+
+    /// The answers of the next frame that has some.
+    fn answers(&self, worker: &Worker) -> Vec<Answer> {
+        loop {
+            self.next();
+            let answers: Vec<_> = worker.answers().collect();
+            if !answers.is_empty() {
+                return answers;
+            }
+        }
+    }
+
+    /// Also what egui draws once more after each frame that was asked for.
+    fn draw(&self) {
+        loop {
+            let mut output = self.0.run_ui(egui::RawInput::default(), |_| {});
+            output.textures_delta.clear();
+            if !output.viewport_output[&ViewportId::ROOT]
+                .repaint_delay
+                .is_zero()
+            {
+                break;
+            }
+        }
+    }
+}
+
+fn context() -> (Context, Frames) {
+    let ctx = Context::default();
+    notedown_gui::theme::install(&ctx);
+    let (send, frames) = mpsc::channel();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    ctx.set_request_repaint_callback(move |_| {
+        // egui itself asks once more on the thread that draws.
+        if std::thread::current()
+            .name()
+            .is_some_and(|name| name.starts_with("library"))
+        {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        let _ = send.send(());
+    });
+    let frames = Frames(ctx.clone(), frames, asked);
+    frames.draw();
+    frames.2.store(0, Ordering::SeqCst);
+    (ctx, frames)
+}
+
+#[test]
+fn a_command_waits_for_the_shown_before_it() {
+    let mut rig = Rig::ready();
+    rig.show("INBOX");
+    let shown = rig.call();
+    assert_eq!(shown.name, "shown INBOX");
+    // Every other call would be here before the answer of `shown`, if it did not wait.
+    rig.worker.run([Command::Seen {
+        key: "later".to_owned(),
+    }]);
+    assert!(rig.calls.try_recv().is_err());
+    shown.go();
+    let mut next = [rig.call(), rig.call()];
+    next.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(next[0].name, "list INBOX");
+    assert_eq!(next[1].name, "seen later");
+    next.into_iter().for_each(Call::go);
+    rig.until(|library| library.rows().len() == 1 && library.list().instead.is_none());
+}
+
+#[test]
+fn what_is_shown_is_told_in_order_by_one_thread() {
+    let mut rig = Rig::ready();
+    let mut threads = BTreeSet::new();
+    for path in ["INBOX", "EXPORT", "SCREENSHOT", "INBOX"] {
+        rig.show(path);
+    }
+    let mut order = Vec::new();
+    while order.len() < 4 {
+        let call = rig.call();
+        if let Some(path) = call.name.strip_prefix("shown ") {
+            order.push(path.to_owned());
+            threads.insert(format!("{:?}", call.thread));
+        }
+        call.go();
+    }
+    assert_eq!(order, ["INBOX", "EXPORT", "SCREENSHOT", "INBOX"]);
+    assert_eq!(threads.len(), 1);
+}
+
+#[test]
+fn a_server_that_is_silent_does_not_hold_the_notes() {
+    let mut rig = Rig::ready();
+    let mut waiting = Vec::new();
+    // More folders than threads for them.
+    for path in [
+        "INBOX",
+        "EXPORT",
+        "SCREENSHOT",
+        "NOTE/Note",
+        "NOTE/MyStyle",
+        "DOCUMENT/Document",
+    ] {
+        rig.show(path);
+        let shown = rig.call();
+        assert!(shown.name.starts_with("shown"), "{shown:?}");
+        shown.go();
+        if waiting.len() < 4 {
+            waiting.push(rig.call());
+        }
+    }
+    assert!(waiting.iter().all(|call| call.name.starts_with("list")));
+    rig.events.notes(NotesChanged::default());
+    rig.step();
+    let notes = rig.call();
+    assert_eq!(notes.name, "notes");
+    let threads: BTreeSet<_> = waiting
+        .iter()
+        .chain([&notes])
+        .map(|call| format!("{:?}", call.thread))
+        .collect();
+    assert_eq!(threads.len(), 5);
+    const { assert!(THREADS <= 8) };
+}
+
+#[test]
+fn every_command_has_an_answer_after_a_panic() {
+    let mut rig = Rig::new();
+    // The state, what is shown, and the notes.
+    for _ in 0..3 {
+        let call = rig.call();
+        match call.name.as_str() {
+            "notes" => call.panic(),
+            _ => call.go(),
+        }
+    }
+    rig.until(|library| library.list().error.is_some() && library.sidebar().tree.is_some());
+    let words = rig.library.list().error.unwrap();
+    assert!(!words.contains(SECRET), "{words}");
+
+    // A folder.
+    rig.show("INBOX");
+    rig.call().go();
+    rig.call().panic();
+    rig.until(|library| library.list().error.is_some());
+    let words = rig.library.list().error.unwrap();
+    assert!(
+        !words.contains(SECRET) && words.contains("error"),
+        "{words}"
+    );
+    // The threads live on: the same folder again.
+    rig.act(Library::try_again);
+    let again = rig.call();
+    assert_eq!(again.name, "list INBOX");
+    again.go();
+    rig.until(|library| library.list().error.is_none() && library.rows().len() == 1);
+
+    // Both lists of notes and the button for all of them.
+    rig.act(|library| library.show(At::New));
+    rig.call().go();
+    rig.act(Library::try_again);
+    rig.call().go();
+    rig.until(|library| library.list().mark_all == Some(true));
+    rig.act(Library::mark_all_seen);
+    let all = rig.call();
+    assert_eq!(all.name, "seen all");
+    all.panic();
+    rig.until(|library| library.notice().is_some());
+    assert!(!rig.library.notice().unwrap().contains(SECRET));
+
+    // One with no answer, and what is shown.
+    rig.worker.run([Command::Seen {
+        key: "x".to_owned(),
+    }]);
+    loop {
+        let call = rig.call();
+        if call.name == "seen x" {
+            call.panic();
+            break;
+        }
+        call.go();
+    }
+    rig.show("EXPORT");
+    loop {
+        let call = rig.call();
+        if call.name.starts_with("shown") {
+            call.panic();
+            break;
+        }
+        call.go();
+    }
+    let mut call = rig.call();
+    while call.name != "list EXPORT" {
+        call.go();
+        call = rig.call();
+    }
+}
+
+#[test]
+fn the_first_lines_come_and_a_panic_gives_their_place_back() {
+    let mut rig = Rig::ready();
+    rig.act(|library| library.scrolled(0.0, 700.0));
+    let id = rig.library.rows().id(0).unwrap();
+    rig.act(|library| library.click(&id));
+    // A panic is an answer without a text, so the card is asked again only when the note changed.
+    let call = rig.call();
+    assert_eq!(call.name, "lines INBOX/Plan.note");
+    call.panic();
+    let answers = rig.frames.answers(&rig.worker);
+    assert_eq!(format!("{answers:?}"), "[Answer(Lines)]");
+}
+
+#[test]
+fn the_events_come_in_their_order_from_one_thread() {
+    let mut rig = Rig::ready();
+    rig.show("INBOX");
+    rig.call().go();
+    let list = rig.call();
+    for revision in 1..=50 {
+        let files = (0..revision).map(|n| facts::file(&format!("INBOX/{n}.pdf")));
+        let listed = facts::listed("INBOX", files.collect(), None, revision);
+        rig.events.library(LibraryEvent::Folder {
+            folder: listed.folder,
+            folders_only: false,
+            next: None,
+            revision,
+        });
+    }
+    // The revision only grows, so an older event after a newer one would be dropped. Here each one
+    // counts.
+    let mut seen = Vec::new();
+    while seen.last() != Some(&50) {
+        for answer in rig.frames.answers(&rig.worker) {
+            rig.act(|library| answer.tell(library));
+            seen.push(rig.library.rows().len());
+        }
+    }
+    assert_eq!(seen, (1..=50).collect::<Vec<_>>());
+    list.go();
+}
+
+#[test]
+fn the_account_is_asked_when_the_library_binds() {
+    let mut rig = Rig::ready();
+    rig.events.library(LibraryEvent::Relist { leave: true });
+    let call = rig.call();
+    assert_eq!(call.name, "account");
+    // The sink of the core goes on while the worker is busy.
+    for _ in 0..1_000 {
+        rig.events.notes(NotesChanged::default());
+    }
+    call.go();
+    rig.until(|library| library.rows().is_empty());
+}
+
+/// A thread that looks at a clock or a wake without an answer would ask for more.
+#[test]
+fn only_an_answer_asks_for_a_frame() {
+    let mut rig = Rig::ready();
+    rig.show("INBOX");
+    rig.call().go();
+    let list = rig.call();
+    // The state and the notes are answered, and the folder is not yet.
+    assert_eq!(rig.worker.answers().count(), 0);
+    rig.worker.run([Command::Seen {
+        key: "x".to_owned(),
+    }]);
+    rig.call().go();
+    list.go();
+    assert_eq!(rig.frames.answers(&rig.worker).len(), 1);
+    let asked = rig.frames.2.load(Ordering::SeqCst);
+    assert!(asked <= 3, "{asked} frames for 3 answers");
+}
+
+#[test]
+fn a_closed_window_ends_its_threads_and_leaves_the_core() {
+    let (send, calls) = mpsc::channel();
+    let core: Arc<dyn Core> = Arc::new(Held {
+        calls: Mutex::new(send),
+    });
+    let gone = Arc::downgrade(&core);
+    let events = Events::default();
+    let (ctx, _frames) = context();
+    let worker = Worker::start(core, &events, ctx.clone(), ViewportId::ROOT).unwrap();
+    calls.recv_timeout(GUARD).unwrap().go();
+    // The last mark of the window is still done.
+    worker.run([Command::Seen {
+        key: "last".to_owned(),
+    }]);
+    drop(worker);
+    let last = calls.recv_timeout(GUARD).unwrap();
+    assert_eq!(last.name, "seen last");
+    last.go();
+    // Nobody listens, and the sink does not mind.
+    events.notes(NotesChanged::default());
+    // The channel ends when the last thread let go of the core.
+    assert!(matches!(
+        calls.recv_timeout(GUARD),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    assert!(gone.upgrade().is_none());
+}
+
+/// Run by the next test in a process of its own, to read what it writes.
+#[test]
+#[ignore = "only a part of the next test"]
+fn child_with_a_panic() {
+    let rig = Rig::new();
+    rig.call().panic();
+    rig.call().panic();
+    rig.frames.next();
+    // Another thread of the app keeps the words of its panic.
+    let _ = std::thread::spawn(|| panic!("not from a worker")).join();
+}
+
+#[test]
+fn the_text_of_a_panic_is_written_nowhere() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "child_with_a_panic", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    let words = [output.stdout, output.stderr].concat();
+    let words = String::from_utf8_lossy(&words);
+    assert!(output.status.success(), "{words}");
+    assert!(words.contains("an error in the library at"), "{words}");
+    assert!(words.contains("not from a worker"), "{words}");
+    assert!(!words.contains(SECRET), "{words}");
+}

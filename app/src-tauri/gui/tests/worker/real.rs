@@ -1,0 +1,333 @@
+//! The whole core in a temp folder: a server on loopback, a login in memory, a sidecar that is a
+//! small shell script, and notes as the pipeline writes them. The config names all its folders, so
+//! nothing in the home of the user is ever looked at.
+
+use std::io::{Read as _, Write as _};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use egui::ViewportId;
+use notedown_app_core::app::{AppCore, Event, Outside, Paths};
+use notedown_app_core::config::{self, AppConfig, Mode};
+use notedown_app_core::notify::deliver::FakeDeliver;
+use notedown_app_core::supervisor::system_clock;
+use notedown_app_core::test_procs::{kill_in, tagged_sleep};
+use notedown_app_core::token::{MemoryStore, Token, TokenStore, token_key};
+use notedown_app_model::library::{Library, Memory};
+use notedown_app_model::place::At;
+use notedown_app_model::rows::Heights;
+use notedown_gui::worker::{Events, Worker};
+
+use super::{Frames, GUARD, context};
+
+const SIDECAR: &str = r#"#!/bin/sh
+case "$1 $2" in
+  "serve --data" | "pipeline --data") exec "${0%/*}/sleep" 333 ;;
+esac
+echo "error: not in this test" >&2
+exit 1
+"#;
+
+/// Lists every folder with what `folders` says. A folder that is not there gets an error.
+struct Server {
+    at: SocketAddr,
+    folders: Arc<Mutex<Vec<(&'static str, String)>>>,
+    ends: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    fn start() -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let at = listener.local_addr().unwrap();
+        let folders: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
+        let ends = Arc::new(AtomicBool::new(false));
+        let (known, end) = (folders.clone(), ends.clone());
+        let thread = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if end.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Ok(stream) = stream {
+                    let _ = serve(stream, &known.lock().unwrap());
+                }
+            }
+        });
+        Self {
+            at,
+            folders,
+            ends,
+            thread: Some(thread),
+        }
+    }
+
+    fn folder(&self, path: &'static str, names: &[&str]) {
+        let entry = |(id, name): (usize, &&str)| {
+            let kind = if name.contains('.') { "file" } else { "folder" };
+            format!(
+                r#"{{"id":{},"path":"{path}/{name}","name":"{name}","kind":"{kind}","size":5,"md5":null,"mtimeMs":1000,"writable":true}}"#,
+                id + 1
+            )
+        };
+        let entries: Vec<_> = names.iter().enumerate().map(entry).collect();
+        let page = format!(
+            r#"{{"seq":1,"entries":[{}],"next":null}}"#,
+            entries.join(",")
+        );
+        self.folders.lock().unwrap().push((path, page));
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.ends.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.at);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn serve(mut stream: TcpStream, folders: &[(&'static str, String)]) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(GUARD))?;
+    let mut request = Vec::new();
+    let mut byte = [0];
+    while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte)? == 1 {
+        request.push(byte[0]);
+    }
+    let request = String::from_utf8_lossy(&request).into_owned();
+    let target = request.split(' ').nth(1).unwrap_or_default();
+    let (status, body) = if target.contains("/events") {
+        ("200 OK", r#"{"events":[],"next":1,"end":1}"#.to_owned())
+    } else if let Some((_, query)) = target.split_once("/tree?path=") {
+        let path = query
+            .split('&')
+            .next()
+            .unwrap_or_default()
+            .replace("%2F", "/");
+        match folders.iter().rev().find(|(known, _)| *known == path) {
+            Some((_, page)) => ("200 OK", page.clone()),
+            None => (
+                "500 Internal Server Error",
+                r#"{"error":"failed","message":"broken"}"#.to_owned(),
+            ),
+        }
+    } else {
+        ("404 Not Found", "{}".to_owned())
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+struct Real {
+    library: Library,
+    worker: Worker,
+    core: Arc<AppCore>,
+    server: Server,
+    tokens: Arc<MemoryStore>,
+    frames: Frames,
+    dir: tempfile::TempDir,
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        self.core.stop_for_good();
+        kill_in(self.dir.path());
+    }
+}
+
+impl Real {
+    fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        tagged_sleep(dir.path());
+        std::fs::write(path("notedown"), SIDECAR).unwrap();
+        std::fs::set_permissions(path("notedown"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        for account in ["ada", "bob"] {
+            store_note(&path("data"), account, "Garden plan", 4);
+        }
+        let server = Server::start();
+        server.folder("INBOX", &["Manuals", "Note 10.note", "Note 2.note"]);
+        let first = AppConfig {
+            mode: Mode::Remote,
+            data_dir: path("data"),
+            server_url: Some(format!("http://{}", server.at)),
+            account: Some("ada".to_owned()),
+            markdown_dirs: [
+                ("ada".to_owned(), path("md")),
+                ("bob".to_owned(), path("md")),
+            ]
+            .into(),
+            ..AppConfig::default()
+        };
+        config::save(&path("config"), &first).unwrap();
+        let tokens = Arc::new(MemoryStore::new());
+        let key = token_key(&first).unwrap();
+        tokens.set(&key, &Token::new("t")).unwrap();
+
+        let events = Events::default();
+        let ear = events.clone();
+        let core = AppCore::start(
+            Paths {
+                config_dir: path("config"),
+                data_dir: path("support"),
+                cache_dir: path("cache"),
+                downloads: None,
+                sidecar: path("notedown"),
+            },
+            Outside {
+                deliver: Arc::new(FakeDeliver::default()),
+                tokens: tokens.clone(),
+                clock: system_clock(),
+            },
+            Box::new(move |event| match event {
+                Event::Library(event) => ear.library(event),
+                Event::Notes(changed) => ear.notes(changed),
+                _ => {}
+            }),
+        )
+        .unwrap();
+        let (ctx, frames) = context();
+        let worker = Worker::start(core.clone(), &events, ctx, ViewportId::ROOT).unwrap();
+        let (mut library, commands) = Library::new(Memory::default(), Some(&key), true);
+        library.set_heights(Heights {
+            row: 36.0,
+            card: 100.0,
+            line: 32.0,
+        });
+        worker.run(commands);
+        Self {
+            library,
+            worker,
+            core,
+            server,
+            tokens,
+            frames,
+            dir,
+        }
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Library) -> Vec<notedown_app_model::command::Command>) {
+        let commands = act(&mut self.library);
+        self.worker.run(commands);
+    }
+
+    fn until(&mut self, done: impl Fn(&Library) -> bool) {
+        while !done(&self.library) {
+            self.step();
+        }
+    }
+
+    /// The next frame with answers.
+    fn step(&mut self) {
+        for answer in self.frames.answers(&self.worker) {
+            self.act(|library| answer.tell(library));
+        }
+    }
+
+    fn names(&self) -> Vec<&str> {
+        let rows = self.library.rows();
+        let paths = (0..rows.len()).filter_map(|row| rows.path(row));
+        paths.filter_map(|path| path.rsplit('/').next()).collect()
+    }
+}
+
+/// A note with text, as the pipeline writes it.
+fn store_note(data: &std::path::Path, account: &str, title: &str, seq: u32) {
+    let folder: PathBuf = data.join("pipeline").join(account).join("notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    let key = format!("key-{account}-{seq}");
+    let note = format!(
+        r##"{{"key":"{key}","path":"INBOX/{title} of {account}.note","title":"{title} of {account}","size":1,"md5":"0",
+        "model":"m","meta":{{"keywords":[],"titles":[],"links":[],"stars":[],"recognition":{{}},"digests":[]}},
+        "pages":[{{"pageId":"P1","position":0,"pageHash":"p","strokesHash":"s","layersHash":"l","seq":{seq},"state":"done",
+        "blocks":[{{"id":"b1","label":"text","bbox":[1,2,3,4],"text":"# Two raised beds\nTomatoes"}}]}}],
+        "deleted":false,"successors":{{}},"nextBlock":2,"logSeq":1}}"##
+    );
+    std::fs::write(folder.join(format!("{key}.json")), note).unwrap();
+}
+
+#[test]
+fn the_library_shows_what_the_real_core_has() {
+    let mut real = Real::start();
+    real.act(|library| library.show(At::All));
+    real.until(|library| library.sidebar().tree.is_some() && library.rows().len() == 1);
+    assert_eq!(real.names(), ["Garden plan of ada.note"]);
+
+    // The core drops a listing that it does not know as shown: `Shown` came first.
+    real.act(|library| library.show(At::Folder("INBOX".to_owned())));
+    real.until(|library| library.rows().len() == 3);
+    assert_eq!(real.names(), ["Manuals", "Note 2.note", "Note 10.note"]);
+
+    // An error of the server, and the way out of it.
+    real.act(|library| library.show(At::Folder("EXPORT".to_owned())));
+    real.until(|library| library.list().error.is_some());
+    real.server.folder("EXPORT", &["Star chart.pdf"]);
+    real.act(Library::try_again);
+    real.until(|library| library.rows().len() == 1 && library.list().error.is_none());
+
+    // The card of an open note has its first lines.
+    real.act(|library| library.show(At::All));
+    let id = real.library.rows().id(0).unwrap();
+    real.act(|library| library.click(&id));
+    real.act(|library| library.scrolled(0.0, 700.0));
+    let text = |library: &mut Library| {
+        let rows = library
+            .rows_in_view(super::facts::NOW, &super::facts::Utc)
+            .rows;
+        rows[0].text.as_ref().map(|text| text.as_str().to_owned())
+    };
+    while text(&mut real.library).is_none() {
+        real.step();
+    }
+    assert_eq!(
+        text(&mut real.library).as_deref(),
+        Some("Two raised beds\nTomatoes")
+    );
+
+    // The first read of all took what was there as seen. A note that comes now is new, the core says
+    // so with an event, and marks it.
+    real.act(|library| library.show(At::New));
+    store_note(&real.dir.path().join("data"), "ada", "Bread basics", 9);
+    let _ = real.core.notes.read_lists();
+    real.until(|library| library.sidebar().new.count.as_deref() == Some("1"));
+    assert_eq!(real.names(), ["Bread basics of ada.note"]);
+    real.act(Library::mark_all_seen);
+    real.until(|library| library.sidebar().new.count.is_none() && library.rows().is_empty());
+}
+
+#[test]
+fn another_account_in_the_real_core_takes_everything_with_it() {
+    let mut real = Real::start();
+    real.act(|library| library.show(At::All));
+    real.until(|library| library.sidebar().tree.is_some() && library.rows().len() == 1);
+    let id = real.library.rows().id(0).unwrap();
+    real.act(|library| library.click(&id));
+    assert!(real.library.place().note().is_some());
+
+    let bob = |config: &mut AppConfig| {
+        config.account = Some("bob".to_owned());
+        Ok::<_, ()>(())
+    };
+    let mut other = real.core.config.current();
+    bob(&mut other).unwrap();
+    let key = token_key(&other).unwrap();
+    real.tokens.set(&key, &Token::new("t2")).unwrap();
+    assert!(real.core.config.try_update(bob).is_ok());
+    let core = real.core.clone();
+    std::thread::spawn(move || core.library.refresh())
+        .join()
+        .unwrap();
+    real.until(|library| library.place().note().is_none());
+    real.act(|library| library.show(At::All));
+    real.until(|library| library.rows().len() == 1);
+    assert_eq!(real.names(), ["Garden plan of bob.note"]);
+    assert_eq!(real.library.memory().account, Some(key));
+}

@@ -1081,6 +1081,29 @@ impl Drop for RunPermit<'_> {
     }
 }
 
+/// Why a run of the `notedown` program gave nothing.
+enum NotRun {
+    /// It was stopped, with the reason that its [`Slot`] has.
+    Stopped(&'static str),
+    NoStart(io::Error),
+    /// It took too long and was killed.
+    Late,
+    /// It ended with an error, and this is what it said.
+    Failed(String),
+    /// Nobody knows how it ended.
+    Lost,
+}
+
+fn no_start(why: &io::Error) -> String {
+    format!("The notedown program could not start: {why}")
+}
+
+/// The file that a run printed first, when the run wrote it into its own folder `tmp`.
+fn printed_file(tmp: &Path, lines: &[String]) -> Option<PathBuf> {
+    let printed = lines.iter().find(|line| !line.is_empty())?;
+    Some(PathBuf::from(printed)).filter(|file| file.parent() == Some(tmp))
+}
+
 /// Answers every waiter of a render when the worker ends, also when it panics.
 struct Finish<'a> {
     inner: &'a Inner,
@@ -1226,8 +1249,21 @@ impl Inner {
         };
         self.sweep_once();
         let note = self.note_file(entry, &md5, &slot)?;
+        self.count_pages(&note, md5, &slot)
+    }
+
+    /// The pages of the cached file `note` with `md5`, counted by `render --info` once a run.
+    fn count_pages(
+        &self,
+        note: &Path,
+        md5: String,
+        slot: &Slot,
+    ) -> Result<Arc<Vec<FilePage>>, String> {
         if let Some(why) = lock(&slot.state).stopped {
             return Err(why.to_owned());
+        }
+        if let Some(pages) = lock(&self.infos).get(&md5) {
+            return Ok(pages.clone());
         }
         let args = vec![
             "render".to_owned(),
@@ -1284,13 +1320,7 @@ impl Inner {
         let note = self.note_file(entry, md5, slot)?;
         // Held until the run ends; the download above does not count.
         let _run = self.run_permit(slot)?;
-        let pages = self.cache.join("pages");
-        fs::create_dir_all(&pages).map_err(|_| NO_CACHE.to_owned())?;
-        let job = self.next_job.fetch_add(1, Ordering::SeqCst) + 1;
-        let tmp = pages.join(format!("{md5}.tmp-{job}"));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir(&tmp).map_err(|_| NO_CACHE.to_owned())?;
-        let _tmp = Leftover::folder(&tmp);
+        let (tmp, _tmp) = self.temp_folder(md5)?;
         let page = index.checked_add(1).ok_or_else(|| NO_IMAGE.to_owned())?;
         let args = vec![
             "render".to_owned(),
@@ -1301,7 +1331,39 @@ impl Inner {
             "--out".to_owned(),
             tmp.display().to_string(),
         ];
-        let mut command = (self.spawn)(&args);
+        let lines = self
+            .run_program(&args, slot, RENDER_TIMEOUT)
+            .map_err(|why| match why {
+                NotRun::Stopped(why) => why.to_owned(),
+                NotRun::NoStart(e) => no_start(&e),
+                NotRun::Late => TOO_LONG.to_owned(),
+                NotRun::Failed(said) => format!("{NO_IMAGE} {said}"),
+                NotRun::Lost => NO_IMAGE.to_owned(),
+            })?;
+        self.keep_page(&tmp, &lines, md5, index)
+    }
+
+    /// A new empty folder for what a render of the note with `md5` writes. It goes with the guard.
+    fn temp_folder(&self, md5: &str) -> Result<(PathBuf, Leftover), String> {
+        let pages = self.cache.join("pages");
+        fs::create_dir_all(&pages).map_err(|_| NO_CACHE.to_owned())?;
+        let job = self.next_job.fetch_add(1, Ordering::SeqCst) + 1;
+        let tmp = pages.join(format!("{md5}.tmp-{job}"));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir(&tmp).map_err(|_| NO_CACHE.to_owned())?;
+        let guard = Leftover::folder(&tmp);
+        Ok((tmp, guard))
+    }
+
+    /// Runs the `notedown` program in a process group of its own until it ends, `slot` is stopped
+    /// or `limit` is over, and gives the first lines it printed.
+    fn run_program(
+        &self,
+        args: &[String],
+        slot: &Arc<Slot>,
+        limit: Duration,
+    ) -> Result<Vec<String>, NotRun> {
+        let mut command = (self.spawn)(args);
         command
             .process_group(0)
             .stdin(Stdio::null())
@@ -1312,11 +1374,9 @@ impl Inner {
         let mut child = {
             let mut state = lock(&slot.state);
             if let Some(why) = state.stopped {
-                return Err(why.to_owned());
+                return Err(NotRun::Stopped(why));
             }
-            let child = command
-                .spawn()
-                .map_err(|e| format!("The notedown program could not start: {e}"))?;
+            let child = command.spawn().map_err(NotRun::NoStart)?;
             state.pgid = Some(child.id());
             child
         };
@@ -1355,38 +1415,32 @@ impl Inner {
             let errors = errors.join().unwrap_or_default();
             let _ = tx.send((status, lines, errors));
         });
-        {
-            let (ended, late) = match rx.recv_timeout(RENDER_TIMEOUT) {
-                Ok(ended) => (Some(ended), false),
-                Err(_) => {
-                    {
-                        let state = lock(&slot.state);
-                        if let Some(pgid) = state.pgid {
-                            let _ = process::signal_group(pgid, libc::SIGKILL);
-                            kill_until_empty_in_background(pgid);
-                        }
+        let (ended, late) = match rx.recv_timeout(limit) {
+            Ok(ended) => (Some(ended), false),
+            Err(_) => {
+                {
+                    let state = lock(&slot.state);
+                    if let Some(pgid) = state.pgid {
+                        let _ = process::signal_group(pgid, libc::SIGKILL);
+                        kill_until_empty_in_background(pgid);
                     }
-                    (rx.recv_timeout(GONE_WAIT).ok(), true)
                 }
-            };
-            if let Some(why) = lock(&slot.state).stopped {
-                return Err(why.to_owned());
+                (rx.recv_timeout(GONE_WAIT).ok(), true)
             }
-            if late {
-                return Err(TOO_LONG.to_owned());
-            }
-            let Some((status, lines, errors)) = ended else {
-                return Err(NO_IMAGE.to_owned());
-            };
-            let status = status.map_err(|_| NO_IMAGE.to_owned())?;
-            if !status.success() {
-                return Err(format!(
-                    "{NO_IMAGE} {}",
-                    process::error_text(&errors, status)
-                ));
-            }
-            self.keep_page(&tmp, &lines, md5, index)
+        };
+        if let Some(why) = lock(&slot.state).stopped {
+            return Err(NotRun::Stopped(why));
         }
+        if late {
+            return Err(NotRun::Late);
+        }
+        let Some((Ok(status), lines, errors)) = ended else {
+            return Err(NotRun::Lost);
+        };
+        if !status.success() {
+            return Err(NotRun::Failed(process::error_text(&errors, status)));
+        }
+        Ok(lines)
     }
 
     /// Moves the PNG the render printed into the cache and answers its bytes.
@@ -1397,15 +1451,7 @@ impl Inner {
         md5: &str,
         index: usize,
     ) -> Result<Vec<u8>, String> {
-        let printed = lines
-            .iter()
-            .find(|l| !l.is_empty())
-            .map(PathBuf::from)
-            .ok_or_else(|| NO_IMAGE.to_owned())?;
-        // Only a file the run wrote into its own folder.
-        if printed.parent() != Some(tmp) {
-            return Err(NO_IMAGE.to_owned());
-        }
+        let printed = printed_file(tmp, lines).ok_or_else(|| NO_IMAGE.to_owned())?;
         let bytes = read_regular(&printed).ok_or_else(|| NO_IMAGE.to_owned())?;
         if !bytes.starts_with(PNG_SIGNATURE) {
             return Err(NO_IMAGE.to_owned());

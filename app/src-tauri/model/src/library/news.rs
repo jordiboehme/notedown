@@ -79,8 +79,8 @@ impl Library {
         }
     }
 
-    /// An event of the library. With [`News::Relist`] the open note is read again by whoever reads
-    /// it, and closed here when the account changed.
+    /// An event of the library. With [`News::Relist`] the open note is read again, or closed
+    /// when the account changed.
     pub fn news(&mut self, news: News) -> Vec<Command> {
         match news {
             News::State(state) => {
@@ -91,7 +91,9 @@ impl Library {
                 }
                 self.dirty = ALL;
                 if !was_ready && self.is_ready() {
-                    return self.search_again(false, None);
+                    let mut commands = self.search_again(false, None);
+                    commands.extend(self.refresh_note());
+                    return commands;
                 }
                 self.end_names();
                 self.settle(None)
@@ -145,6 +147,9 @@ impl Library {
         let read = self.lists.read();
         // The binding ended the calls of a search that runs.
         ended.extend(self.search_again(true, read));
+        if !leave {
+            ended.extend(self.relist_note());
+        }
         ended
     }
 
@@ -191,7 +196,9 @@ impl Library {
     pub fn notes_changed(&mut self, changed: &NotesChanged) -> Vec<Command> {
         self.lines.changed(&changed.paths);
         let read = self.lists.read();
-        self.settle(read)
+        let mut commands = self.settle(read);
+        commands.extend(self.note_changed(&changed.paths));
+        commands
     }
 
     /// The answer to [`Command::ReadNotes`].

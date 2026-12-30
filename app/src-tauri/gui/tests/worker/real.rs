@@ -15,6 +15,7 @@ use egui::ViewportId;
 use notedown_app_core::app::{AppCore, Event, Outside, Paths};
 use notedown_app_core::config::{self, AppConfig, Mode};
 use notedown_app_core::library::{Choice, EntryKind, Job, JobState, LibraryError, Which};
+use notedown_app_core::notes::{NOTE_GONE, NotesChanged};
 use notedown_app_core::notify::deliver::FakeDeliver;
 use notedown_app_core::supervisor::system_clock;
 use notedown_app_core::test_procs::{kill_in, tagged_sleep};
@@ -22,7 +23,8 @@ use notedown_app_core::token::{MemoryStore, Token, TokenStore, token_key};
 use notedown_app_model::file_command::CHANGED;
 use notedown_app_model::jobs::{JobLine, Tone};
 use notedown_app_model::library::{Library, Memory, News};
-use notedown_app_model::place::At;
+use notedown_app_model::page_images::Look;
+use notedown_app_model::place::{At, Change};
 use notedown_app_model::rows::Heights;
 use notedown_app_model::search::WAIT_MS;
 use notedown_app_model::work::Work;
@@ -38,6 +40,18 @@ case "$1 $2" in
     echo '[{"anchor":"notedown://ada/key-ada-4/P1#b1","note":"x","page":1,"context":"Two raised beds"}]'
     exit 0 ;;
 esac
+if [ "$1" = render ]; then
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --info) echo '{"pages":[{"id":"P1","landscape":false},{"id":"P2","landscape":true}]}'; exit 0 ;;
+      --page) page="$2"; shift ;;
+      --out) out="$2"; shift ;;
+    esac
+    shift
+  done
+  cp "${0%/*}/page.png" "$out/x-page-00$page.png" && echo "$out/x-page-00$page.png"
+  exit
+fi
 echo "error: not in this test" >&2
 exit 1
 "#;
@@ -46,6 +60,8 @@ exit 1
 struct Server {
     at: SocketAddr,
     folders: Arc<Mutex<Vec<(&'static str, String)>>>,
+    /// Where the note is that can be read, as it stands in a request.
+    note: Arc<Mutex<&'static str>>,
     /// What came for the files and the bin, as method, target and body.
     requests: Receiver<String>,
     ends: Arc<AtomicBool>,
@@ -58,7 +74,8 @@ impl Server {
         let at = listener.local_addr().unwrap();
         let folders: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
         let ends = Arc::new(AtomicBool::new(false));
-        let (known, end) = (folders.clone(), ends.clone());
+        let note = Arc::new(Mutex::new("Garden+plan+of+ada.note"));
+        let (known, end, of) = (folders.clone(), ends.clone(), note.clone());
         let (send, requests) = channel();
         let thread = std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -66,13 +83,14 @@ impl Server {
                     break;
                 }
                 if let Ok(stream) = stream {
-                    let _ = serve(stream, &known.lock().unwrap(), &send);
+                    let _ = serve(stream, &known.lock().unwrap(), *of.lock().unwrap(), &send);
                 }
             }
         });
         Self {
             at,
             folders,
+            note,
             requests,
             ends,
             thread: Some(thread),
@@ -130,6 +148,7 @@ fn office(method: &str, target: &str) -> Option<String> {
 fn serve(
     mut stream: TcpStream,
     folders: &[(&'static str, String)],
+    note: &str,
     requests: &Sender<String>,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(GUARD))?;
@@ -170,7 +189,14 @@ fn serve(
         if target != "/account" {
             let _ = requests.send(format!("{method} {target} {body}").trim_end().to_owned());
         }
+        let of_note = target.strip_prefix("/entries?path=INBOX%2F");
+        if of_note == Some(note) {
+            let entry = office("GET", "/entries/5").unwrap_or_default();
+            let entry = entry.replace(r#""id":5"#, r#""id":7"#);
+            return answer(stream, "200 OK", &entry);
+        }
         match office(method, target) {
+            None if target.starts_with("/files/7") => ("200 OK", "hello".to_owned()),
             Some(answer) => ("200 OK", answer),
             None if method == "PUT" && target.ends_with("there.txt") => {
                 ("409 Conflict", r#"{"error":"is_a_folder"}"#.to_owned())
@@ -178,9 +204,14 @@ fn serve(
             None => ("404 Not Found", r#"{"error":"not_found"}"#.to_owned()),
         }
     };
+    answer(stream, status, &body)
+}
+
+/// The tag is the md5 of the only file.
+fn answer(mut stream: TcpStream, status: &str, body: &str) -> std::io::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\netag: \"5d41402abc4b2a76b9719d911017c592\"\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )
 }
@@ -210,6 +241,7 @@ impl Real {
         tagged_sleep(dir.path());
         std::fs::create_dir(path("downloads")).unwrap();
         std::fs::write(path("notedown"), SIDECAR).unwrap();
+        std::fs::write(path("page.png"), super::pages::png([6, 8])).unwrap();
         std::fs::set_permissions(path("notedown"), std::fs::Permissions::from_mode(0o755)).unwrap();
         for account in ["ada", "bob"] {
             store_note(&path("data"), account, "Garden plan", 4);
@@ -455,6 +487,84 @@ fn another_account_in_the_real_core_takes_everything_with_it() {
     real.until(|library| library.rows().len() == 1);
     assert_eq!(real.names(), ["Garden plan of bob.note"]);
     assert_eq!(real.library.memory().account, Some(key));
+}
+
+const NOTE: &str = "INBOX/Garden plan of ada.note";
+const RENAMED: &str = "INBOX/Seeds.note";
+
+/// The blocks of each page.
+fn texts(library: &Library) -> Vec<Vec<String>> {
+    let read = library.note().and_then(|note| note.text());
+    let pages = read.iter().flat_map(|read| read.pages());
+    let blocks = pages.map(|page| page.blocks().map(|(_, text)| text.to_owned()).collect());
+    blocks.collect()
+}
+
+/// Draws the first page until it shows.
+fn until_page(real: &mut Real, page: usize) {
+    let shows = |library: &Library| {
+        let note = library.note().unwrap();
+        matches!(note.images().look(page), Look::Shown(_))
+    };
+    while !shows(&real.library) {
+        let sight = super::pages::sight(page..=page);
+        real.act(|library| library.pages_in_view(sight, super::facts::NOW));
+        if real.library.take_picture().is_none() && !shows(&real.library) {
+            real.step();
+        }
+    }
+}
+
+/// The rename is on the server at once, and in the store only after the next sync.
+#[test]
+fn a_note_in_the_real_core_that_is_renamed_while_it_is_open() {
+    let mut real = Real::start();
+    real.until(|library| library.sidebar().tree.is_some());
+    real.act(|library| library.open_note(NOTE, None));
+    real.until(|library| texts(library).len() == 2);
+    let text = [vec!["# Two raised beds\nTomatoes".to_owned()], vec![]];
+    assert_eq!(texts(&real.library), text);
+    until_page(&mut real, 0);
+
+    let change = Change {
+        from: NOTE.to_owned(),
+        to: Some(RENAMED.to_owned()),
+    };
+    *real.server.note.lock().unwrap() = "Seeds.note";
+    real.act(|library| library.follow(&change));
+    assert_eq!(texts(&real.library), text);
+    until_page(&mut real, 1);
+    // The OCR read more of it. The store still has it at the old path.
+    let stored = real
+        .dir
+        .path()
+        .join("data/pipeline/ada/notes/key-ada-4.json");
+    let more = std::fs::read_to_string(&stored).unwrap();
+    std::fs::write(&stored, more.replace("Tomatoes", "Beans")).unwrap();
+    let changed = NotesChanged {
+        paths: vec![NOTE.to_owned()],
+    };
+    real.act(|library| library.notes_changed(&changed));
+    real.until(|library| texts(library)[0] == ["# Two raised beds\nBeans"]);
+    assert_eq!(real.library.note_title().as_deref(), Some("Seeds"));
+}
+
+#[test]
+fn a_note_in_the_real_core_that_is_renamed_while_it_is_read() {
+    let mut real = Real::start();
+    real.until(|library| library.sidebar().tree.is_some());
+    *real.server.note.lock().unwrap() = "Seeds.note";
+    real.act(|library| library.open_note(NOTE, None));
+    real.until(|library| library.note().unwrap().error().is_some());
+    assert_eq!(real.library.note().unwrap().error(), Some(NOTE_GONE));
+    let change = Change {
+        from: NOTE.to_owned(),
+        to: Some(RENAMED.to_owned()),
+    };
+    real.act(|library| library.follow(&change));
+    real.until(|library| !texts(library).is_empty());
+    assert_eq!(texts(&real.library)[0], ["# Two raised beds\nTomatoes"]);
+    until_page(&mut real, 0);
 }
 
 /// The jobs hear the same core as the window, and each of them all of it.

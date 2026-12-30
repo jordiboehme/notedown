@@ -20,7 +20,11 @@ use notedown_app_core::actions::ShownListing;
 use notedown_app_core::library::{Key, LibraryError};
 use notedown_app_core::notes::{NOTES_NOT_READ, SEEN_NOT_SAVED};
 use notedown_app_core::rest::RestError;
+use notedown_app_core::review::{NO_IMAGE, NOT_READ};
 use notedown_app_core::search::NOT_SEARCHED;
+
+use crate::page_images::{Png, Size};
+use crate::text::silent;
 
 /// One call of the core.
 #[derive(Debug, PartialEq, Eq)]
@@ -55,6 +59,20 @@ pub enum Command {
     /// Nobody waits for the search of before any more. Take a new number, so that its walk ends.
     /// Without an answer.
     EndSearch,
+    /// `Review::open_as`. Make a [`crate::note::NoteRead`] of it on the worker and give it to
+    /// `Library::note_read`.
+    OpenNote(OpenAsk),
+    /// `Review::close`, without an answer. The same note can be opened after it, and the core ends what
+    /// was opened before. So run it in its turn, before the next command starts. It does not block.
+    CloseNote { path: String },
+    /// `Review::page_png`. The answer goes to `Library::page_file`.
+    PageFile(PageAsk),
+    /// `Review::drop_page`, without an answer: nobody waits for this page any more. Run it in its turn,
+    /// as [`Command::CloseNote`], because the same page can be asked for again after it.
+    DropPage { path: String, index: usize },
+    /// Makes the picture of a page from its file. The answer goes to `Library::page_drawn`. Only one
+    /// is asked for at a time, so only one is in memory before it is with the graphics card.
+    DrawPage(DrawAsk),
 }
 
 /// Which binding of the library something was read for. Take it from `Library::binding` before the
@@ -205,6 +223,89 @@ impl TextAsk {
         NOT_SEARCHED.to_owned()
     }
 }
+
+/// Asks for the text of the open note.
+#[derive(PartialEq, Eq)]
+#[must_use = "the note is not read again until this is answered"]
+pub struct OpenAsk {
+    pub(crate) run: Run,
+    pub(crate) path: String,
+    pub(crate) stored: Option<String>,
+}
+
+impl OpenAsk {
+    /// Where the note is on the server.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Where the store has its text, see `Library::stored_path`.
+    pub fn stored(&self) -> Option<&str> {
+        self.stored.as_deref()
+    }
+
+    /// The answer when the call ended without one.
+    pub fn failed(&self) -> String {
+        NOT_READ.to_owned()
+    }
+}
+
+/// Asks for the file of a page.
+#[derive(PartialEq, Eq)]
+#[must_use = "the page counts as loading until this is answered"]
+pub struct PageAsk {
+    pub(crate) run: Run,
+    pub(crate) path: String,
+    pub(crate) index: usize,
+}
+
+impl PageAsk {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// From 0.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// The answer when the call ended without one.
+    pub fn failed(&self) -> String {
+        NO_IMAGE.to_owned()
+    }
+}
+
+/// Asks for the picture of a page at the size it is shown at.
+#[derive(PartialEq, Eq)]
+#[must_use = "no other picture is made until this is answered"]
+pub struct DrawAsk {
+    pub(crate) run: Run,
+    pub(crate) png: Png,
+    pub(crate) size: Size,
+    pub(crate) limit: u32,
+}
+
+impl DrawAsk {
+    pub fn png(&self) -> &Png {
+        &self.png
+    }
+
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// The longest side that the graphics card takes.
+    pub fn limit(&self) -> u32 {
+        self.limit
+    }
+
+    /// The answer when the file is no picture, or when the call ended without an answer.
+    pub fn failed(&self) -> String {
+        NO_IMAGE.to_owned()
+    }
+}
+
+silent!(OpenAsk, PageAsk, DrawAsk);
 
 /// Without what was typed.
 impl std::fmt::Debug for FindAsk {

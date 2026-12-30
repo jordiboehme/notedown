@@ -17,6 +17,7 @@ use crate::bin::BinNow;
 use crate::command::{Binding, Command, FindAsk, Run, TextAsk};
 use crate::first_lines::FirstLines;
 use crate::listings::Listings;
+use crate::note::Note;
 use crate::notes_lists::{List, NotesLists};
 use crate::paths::{is_in_tree, parent_of};
 use crate::place::{At, Block, Opening, Place};
@@ -34,6 +35,7 @@ pub const OPEN_AFTER_MS: u64 = 150;
 mod menus;
 mod naming;
 mod news;
+mod open_note;
 mod view;
 
 use naming::Naming;
@@ -122,7 +124,12 @@ pub struct Library {
     /// The results of the search.
     found: Rows,
     lines: FirstLines,
+    /// The open note as it is read. It follows [`Place::note`].
+    note: Option<Note>,
     seen: SeenTimer,
+    /// The window shows no text of the note, so nothing counts.
+    text_is_hidden: bool,
+    is_saving: bool,
     sorts: Sorts,
     /// All pages of the list are loaded: a head was clicked since it opened, or a file is looked for.
     loads_all: bool,
@@ -169,7 +176,10 @@ impl Library {
             search: Search::default(),
             found: Rows::default(),
             lines: FirstLines::default(),
+            note: None,
             seen: SeenTimer::default(),
+            text_is_hidden: false,
+            is_saving: false,
             sorts: memory.sorts,
             loads_all: false,
             rest: None,
@@ -198,7 +208,9 @@ impl Library {
     /// The window closes: what to save, and what is still to do for the notes that were seen. Run
     /// these commands, although no answer finds the window any more.
     pub fn close(mut self) -> (Memory, Vec<Command>) {
-        (self.memory(), self.lists.take_marks())
+        let mut commands = self.lists.take_marks();
+        commands.extend(self.close_read());
+        (self.memory(), commands)
     }
 
     /// What to save, so that the next window opens as this one was. A place of another account is
@@ -332,7 +344,7 @@ impl Library {
     }
 
     /// Something went wrong elsewhere that the user has to know.
-    pub(crate) fn say(&mut self, why: String) {
+    pub fn say(&mut self, why: String) {
         self.notice = Some(why);
     }
 
@@ -404,8 +416,9 @@ impl Library {
     /// The window can be seen or not. Hidden, nothing counts and nothing has to be drawn.
     pub fn visible(&mut self, visible: bool, now_ms: u64) -> Vec<Command> {
         self.visible = visible;
-        self.seen.visible(visible, now_ms);
-        Vec::new()
+        self.seen.visible(visible && !self.text_is_hidden, now_ms);
+        let refresh = visible.then(|| self.refresh_note());
+        refresh.flatten().into_iter().collect()
     }
 
     /// The window came to the front: what failed is tried again.
@@ -417,7 +430,9 @@ impl Library {
             .iter()
             .any(|list| self.lists.error(*list).is_some());
         let read = if failed { self.lists.read() } else { None };
-        self.search_again(false, read)
+        let mut commands = self.search_again(false, read);
+        commands.extend(self.refresh_note());
+        commands
     }
 
     /// When the window must be drawn again and [`Library::tick`] called, if nothing else happens.
@@ -431,6 +446,9 @@ impl Library {
             self.seen.due_ms(),
             self.search.due_ms(),
             self.rows().next_change_ms(),
+            self.note
+                .as_ref()
+                .and_then(|note| note.images().next_change_ms()),
         ];
         times.into_iter().flatten().min()
     }
@@ -1041,6 +1059,7 @@ impl Library {
         let cards =
             cards.filter_map(|(path, changed)| Some((self.lists.stored_path(path)?, changed)));
         commands.extend(self.lines.want(cards));
+        commands.extend(self.follow_note());
         commands
     }
 

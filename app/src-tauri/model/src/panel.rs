@@ -259,6 +259,13 @@ pub enum Pause {
 }
 
 impl PanelView {
+    /// That the OCR is paused, and until when. An open note that is not read says it too.
+    pub fn paused(&self) -> Option<&str> {
+        let mut entries = self.entries.iter();
+        let entry = entries.find(|entry| entry.id == PAUSED)?;
+        Some(&entry.title)
+    }
+
     /// Every text that came from outside or can have letters of any script. Give them to
     /// `fonts::ensure` on the worker before the window draws them.
     pub fn texts(&self) -> impl Iterator<Item = &str> {
@@ -381,6 +388,9 @@ impl Times<'_> {
 
 /// The days after which the core calls the last sync old.
 const OLD_SYNC: u64 = 7;
+
+/// The entry of a paused OCR.
+const PAUSED: &str = "paused";
 
 impl Entry {
     fn new(id: &'static str, mark: Mark, title: impl Into<String>) -> Self {
@@ -622,7 +632,7 @@ fn device_line(status: &Status) -> Option<Entry> {
 fn ocr_line(status: &Status) -> Option<Entry> {
     let ocr = &status.ocr;
     if ocr.paused {
-        let entry = Entry::new("paused", Mark::Off, one_line(&ocr.line, NAME));
+        let entry = Entry::new(PAUSED, Mark::Off, one_line(&ocr.line, NAME));
         return Some(entry.slow_button("Resume", "Resuming", Action::ResumeOcr));
     }
     if has(status, &[Attention::PipelineBackoff]) {

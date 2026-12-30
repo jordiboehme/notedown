@@ -553,7 +553,11 @@ fn a_window_that_closes_gives_the_waiting_marks_back() {
     let (memory, commands) = w.library.close();
     assert_eq!(memory.note.as_deref(), Some("INBOX/b.note"));
     let key = "key of b".to_owned();
-    assert_eq!(commands, [Command::Seen { key }]);
+    let path = "INBOX/b.note".to_owned();
+    assert_eq!(
+        commands,
+        [Command::Seen { key }, Command::CloseNote { path }]
+    );
     // Nothing waits after the answer, and nothing of another account.
     let (mut w, mut first) = seen_early();
     let next = w.answer(first.pop().unwrap());
@@ -568,7 +572,8 @@ fn a_window_that_closes_gives_the_waiting_marks_back() {
     w.asked();
     w.act(|l| l.tick(NOW + 1_000));
     assert_eq!(w.asked(), ["seen key of Plan"]);
-    assert_eq!(w.library.close().1, []);
+    let path = "NOTE/Note/Work/Plan.note".to_owned();
+    assert_eq!(w.library.close().1, [Command::CloseNote { path }]);
     let (mut w, _) = seen_early();
     w.bind(true);
     assert!(!w.asked().contains(&"seen key of b".to_owned()));

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use egui::accesskit::Role;
-use egui::{Galley, Label, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
+use egui::{Galley, Rect, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use notedown_app_model::note::{Note, NoteRead, PageText};
 use notedown_app_model::note_scroll::Sheets;
 
@@ -168,9 +168,10 @@ impl Frame<'_> {
                 let (blocks, _) = blocks(ui, read, page, width(place.width()));
                 for (index, block) in blocks.into_iter().enumerate() {
                     let at = pos2(left, top + block.top);
-                    let at = Rect::from_min_size(at, block.lines.size());
-                    if ui.is_rect_visible(at) {
-                        is_clicked |= draw(ui, (page, index), at, block);
+                    if ui.is_rect_visible(Rect::from_min_size(at, block.lines.size())) {
+                        let key = (page, index);
+                        let block = bidi::to_mark(ui, key, at, block.lines, &block.text);
+                        is_clicked |= block.clicked();
                     }
                 }
             }
@@ -183,25 +184,4 @@ impl Frame<'_> {
             widgets::paint_ring(ui, place.shrink(metrics::SPACE_4), metrics::RADIUS);
         }
     }
-}
-
-/// Draws a block that can be marked and copied. Gives whether it was clicked.
-fn draw(ui: &mut Ui, key: (usize, usize), at: Rect, block: Block<'_>) -> bool {
-    // Lines from right to left are laid out in the order that they are seen in, so a part of them
-    // would be copied in the wrong order.
-    let as_it_is = block.lines.text() == block.text;
-    // A line can be a little longer than it says.
-    let builder = UiBuilder::new()
-        .id_salt(key)
-        .max_rect(at.expand2(Vec2::X * metrics::LINE));
-    let mut one = ui.new_child(builder);
-    one.set_clip_rect(ui.clip_rect());
-    let label = Label::new(block.lines).selectable(as_it_is);
-    let response = one.put(at, label);
-    if !as_it_is {
-        let text = block.text.as_ref();
-        one.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_value(text));
-    }
-    response.clicked()
 }

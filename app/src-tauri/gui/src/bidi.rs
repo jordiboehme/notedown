@@ -15,7 +15,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat, TextWrapping};
-use egui::{Color32, FontId, Galley, Label, Response, RichText, Stroke, TextStyle, Ui};
+use egui::{
+    Color32, FontId, Galley, Label, Pos2, Rect, Response, RichText, Stroke, TextStyle, Ui,
+    UiBuilder, Vec2,
+};
 use unicode_bidi::{BidiClass, Level, ParagraphBidiInfo, bidi_class};
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -279,6 +282,34 @@ pub(crate) fn label(ui: &mut Ui, lines: Arc<Galley>, text: &str) -> Response {
     let response = ui.add(Label::new(lines).selectable(false));
     if !as_it_is {
         ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_value(text));
+    }
+    response
+}
+
+/// Draws a text that was laid out here at `at`, and it can be marked and copied. `name` is not the one of
+/// another text in `ui`.
+///
+/// Lines from right to left are laid out in the order that they are seen in, so a part of them would be
+/// copied in the wrong order. They cannot be marked, and neither can a text that was cut.
+pub(crate) fn to_mark(
+    ui: &mut Ui,
+    name: impl egui::AsIdSalt,
+    at: Pos2,
+    lines: Arc<Galley>,
+    text: &str,
+) -> Response {
+    let as_it_is = lines.text() == text;
+    let at = Rect::from_min_size(at, lines.size());
+    // A line can be a little longer than it says.
+    let builder = UiBuilder::new()
+        .id_salt(name)
+        .max_rect(at.expand2(Vec2::X * metrics::LINE));
+    let mut one = ui.new_child(builder);
+    one.set_clip_rect(ui.clip_rect());
+    let response = one.put(at, Label::new(lines).selectable(as_it_is));
+    if !as_it_is {
+        one.ctx()
             .accesskit_node_builder(response.id, |node| node.set_value(text));
     }
     response

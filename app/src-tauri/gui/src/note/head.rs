@@ -212,6 +212,7 @@ impl Frame<'_> {
         let is_there = self.shows_pages();
         let (out, further) = ways(self.window.note.zoom());
         let can_save = self.library.note_to_save().is_some();
+        let why_off = self.why_not_saved();
         if !head.info {
             self.info_stays_below(&button);
         }
@@ -234,6 +235,7 @@ impl Frame<'_> {
         if !head.save {
             entries.push(MenuEntry {
                 is_on: can_save,
+                why_off,
                 is_apart: has_zoom,
                 ..MenuEntry::new(SAVE)
             });

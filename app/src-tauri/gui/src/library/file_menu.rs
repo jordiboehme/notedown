@@ -142,6 +142,7 @@ impl Frame<'_> {
             text: item.text,
             keys: keys_for(item.action, &open.of).filter(|_| item.enabled),
             is_on: item.enabled,
+            why_off: None,
             is_apart: item.action == Do::Delete,
         });
         let entries: Vec<_> = entries.collect();

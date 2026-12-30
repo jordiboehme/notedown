@@ -523,6 +523,26 @@ fn the_head_has_its_buttons() {
     );
 }
 
+/// The button says it, so the entry of the menu does too.
+#[test]
+fn an_entry_that_is_off_says_why() {
+    let why = "This note has no text yet.";
+    let mut app = App::noted(WIDE, noted(pending(pages(2))));
+    app.press("More");
+    let node = app.node(Role::MenuItem, "Save Markdown...");
+    assert!(node.is_disabled() && node.description().as_deref() == Some(why));
+    let entry = app
+        .window
+        .get_by_role_and_label(Role::MenuItem, "Save Markdown...");
+    let at = entry.rect().center();
+    assert!(app.texts_after_a_rest_at(at).contains(&why.to_owned()));
+    // One that is on has nothing to explain.
+    let mut app = App::noted(WIDE, noted(pages(2)));
+    app.press("More");
+    let node = app.node(Role::MenuItem, "Save Markdown...");
+    assert!(!node.is_disabled() && node.description().is_none());
+}
+
 /// The title keeps 120 points as long as something can go into a menu, and its folder can be read as long
 /// as the button to save can go there. A narrower window never has more buttons.
 #[test]

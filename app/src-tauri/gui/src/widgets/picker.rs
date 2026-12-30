@@ -114,6 +114,8 @@ pub(crate) struct MenuEntry<'a> {
     pub keys: Option<&'static str>,
     /// One that is off does nothing, and the keys leave it out.
     pub is_on: bool,
+    /// Why it is off, as its tooltip.
+    pub why_off: Option<&'a str>,
     /// A line parts it from the entry above it.
     pub is_apart: bool,
 }
@@ -124,6 +126,7 @@ impl<'a> MenuEntry<'a> {
             text,
             keys: None,
             is_on: true,
+            why_off: None,
             is_apart: false,
         }
     }
@@ -457,7 +460,12 @@ fn rows(
                     let at = Align2::RIGHT_CENTER.align_size_within_rect(line.size(), free);
                     ui.painter().galley(at.min, line, colour);
                 }
-                whole_text(response, &line, text);
+                let response = whole_text(response, &line, text);
+                if let Some(why) = one.why_off.filter(|_| !is_on) {
+                    ui.ctx()
+                        .accesskit_node_builder(ids[i], |node| node.set_description(why));
+                    response.on_hover_text(why);
+                }
             }
             let on: Vec<usize> = (0..entries.len()).filter(|i| entries[*i].is_on).collect();
             let to = match focused.and_then(|at| on.iter().position(|i| *i == at)) {

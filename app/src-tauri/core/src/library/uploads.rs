@@ -45,6 +45,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::cache::name_of;
 use super::changes::{WAIT_STEP, WAITING};
+use super::within::CHANGED;
 use super::{
     Clash, Entry, EntryKind, Inner, Job, JobKind, JobState, Library, LibraryEvent, Position,
     Session, lock,
@@ -546,6 +547,19 @@ impl Library {
         (!paths.is_empty()).then(|| lock(&self.inner.uploads).keep_drop(paths))
     }
 
+    /// [`add_files`](Self::add_files) in the binding `of` and in no other one.
+    pub(super) fn add_files_in(&self, of: u64, paths: Vec<PathBuf>) -> Result<u64, String> {
+        if paths.is_empty() {
+            return Err(NOTHING.to_owned());
+        }
+        let mut up = lock(&self.inner.uploads);
+        // Under the lock: a binding that comes after this look forgets the drop.
+        if self.binding().generation != of {
+            return Err(CHANGED.to_owned());
+        }
+        Ok(up.keep_drop(paths))
+    }
+
     /// Uploads the drop `drop` into `folder`, or answers what to ask first: packages (answered
     /// with `packages`), more than [`MANY`] files (answered with `many`). The jobs then run on
     /// threads of their own and send their events. Blocking (the walk reads the disk): run it
@@ -557,12 +571,25 @@ impl Library {
         many: bool,
         packages: Option<bool>,
     ) -> Result<Option<UploadAsk>, String> {
+        let session = self.session().map_err(|e| e.to_string());
+        self.upload_with(session, drop, folder, many, packages)
+    }
+
+    /// [`upload`](Self::upload) with the session of the binding that has the drop.
+    pub(super) fn upload_with(
+        &self,
+        session: Result<Session, String>,
+        drop: u64,
+        folder: &str,
+        many: bool,
+        packages: Option<bool>,
+    ) -> Result<Option<UploadAsk>, String> {
         let (paths, cancel) = lock(&self.inner.uploads)
             .drops
             .get(&drop)
             .cloned()
             .ok_or_else(|| DROP_GONE.to_owned())?;
-        let session = self.session().map_err(|e| e.to_string())?;
+        let session = session?;
         let cap = (!many).then_some(WALK_CAP);
         let walk = walk(&paths, packages == Some(true), cap, &cancel);
         if walk.cancelled {
@@ -606,6 +633,7 @@ impl Library {
                 question: None,
                 result: None,
                 drop_id: Some(drop),
+                generation: session.generation(),
             };
             self.send(&job);
             up.items.insert(

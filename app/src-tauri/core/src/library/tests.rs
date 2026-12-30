@@ -151,7 +151,19 @@ fn state_event(state: LibraryState) -> LibraryEvent {
 
 /// The `relist` of a binding; `leave` when the account changed.
 fn relist(leave: bool) -> LibraryEvent {
-    LibraryEvent::Relist { leave }
+    LibraryEvent::Relist {
+        leave,
+        binding: Binding::default(),
+    }
+}
+
+/// The events sent so far, each `relist` as [`relist`] makes it.
+fn told(events: &Events) -> Vec<LibraryEvent> {
+    let plain = |event| match event {
+        LibraryEvent::Relist { leave, .. } => relist(leave),
+        event => event,
+    };
+    events.all().into_iter().map(plain).collect()
 }
 
 /// The `leave` of each `relist` sent so far.
@@ -160,7 +172,7 @@ fn leaves(events: &Events) -> Vec<bool> {
         .all()
         .into_iter()
         .filter_map(|e| match e {
-            LibraryEvent::Relist { leave } => Some(leave),
+            LibraryEvent::Relist { leave, .. } => Some(leave),
             _ => None,
         })
         .collect()
@@ -178,7 +190,7 @@ fn the_library_is_bound_to_base_account_and_token() {
     assert_eq!(library.state().unwrap(), StateView::of(LibraryState::Ready));
     // A binding says its state, then has the window list again.
     assert_eq!(
-        events.all(),
+        told(&events),
         // The first binding leaves no review: there was no account before it.
         vec![state_event(LibraryState::Ready), relist(false)]
     );
@@ -205,7 +217,7 @@ fn the_library_is_bound_to_base_account_and_token() {
     assert_eq!(store.gets(), 2);
     assert!(first.is_cancelled());
     // The same account: the review stays.
-    assert_eq!(events.all().last(), Some(&relist(false)));
+    assert_eq!(told(&events).last(), Some(&relist(false)));
     assert_eq!(events.states(), [LibraryState::Ready, LibraryState::Ready]);
     get_account(&library).unwrap();
     assert_eq!(server.next().header("authorization"), Some("Bearer tok-2"));
@@ -220,7 +232,7 @@ fn the_library_is_bound_to_base_account_and_token() {
         Some(LibraryError::NotReady(LibraryState::LoggedOut))
     );
     assert_eq!(
-        events.all()[events.all().len() - 2..],
+        told(&events)[events.all().len() - 2..],
         [state_event(LibraryState::LoggedOut), relist(true)]
     );
 
@@ -307,7 +319,7 @@ fn log_out_stops_the_library() {
         }
     );
     assert_eq!(
-        events.all(),
+        told(&events),
         vec![
             state_event(LibraryState::Ready),
             relist(false),
@@ -600,7 +612,7 @@ fn the_state_follows_the_answers() {
     library.settle(&session, &Ok(()));
     // Only a binding lists again; a settled call only says the state.
     assert_eq!(
-        events.all(),
+        told(&events),
         [
             state_event(LibraryState::Ready),
             relist(false),
@@ -651,6 +663,7 @@ fn no_library_event_holds_the_token() {
             complete: false,
             loading: true,
             error: Some("The server does not answer.".into()),
+            generation: 8,
         },
         folders_only: true,
         next: Some("t1:a.note".into()),
@@ -672,6 +685,7 @@ fn no_library_event_holds_the_token() {
             }),
             result: None,
             drop_id: Some(4),
+            generation: 8,
         },
     };
     assert_eq!(

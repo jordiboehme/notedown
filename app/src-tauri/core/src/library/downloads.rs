@@ -41,7 +41,7 @@ use std::thread::JoinHandle;
 use md5::{Digest as _, Md5};
 use reqwest::header::{CONTENT_RANGE, ETAG};
 
-use super::{Entry, EntryKind, Inner, Job, JobKind, JobState, Library, Session, lock};
+use super::{Entry, EntryKind, Inner, Job, JobKind, JobState, Library, Session, Which, lock};
 use crate::rest::RestError;
 use crate::transfer::{Watched, watched};
 
@@ -134,6 +134,8 @@ pub(super) enum End {
         path: PathBuf,
         size: u64,
         label: String,
+        /// The binding of the run.
+        generation: u64,
     },
     Failed(String),
     Cancelled,
@@ -426,11 +428,13 @@ impl Library {
     /// for the entry): run it off the main thread.
     pub fn download(&self, id: u64) -> Result<Job, String> {
         let session = self.session().map_err(|e| e.to_string())?;
-        let result = session
-            .rest()
-            .get_json::<Entry>(&format!("/entries/{id}"), &[]);
-        self.settle(&session, &result);
-        let want = checked(&result.map_err(|e| e.to_string())?)?;
+        self.download_with(&session, &Which::Id(id))
+    }
+
+    /// [`download`](Self::download) of `which` with this session.
+    pub(super) fn download_with(&self, session: &Session, which: &Which) -> Result<Job, String> {
+        let entry = self.find_entry(session, which)?;
+        let want = checked(&entry)?;
         if self.downloads_dir().is_none() {
             return Err(NO_FOLDER.to_owned());
         }
@@ -450,6 +454,7 @@ impl Library {
             question: None,
             result: None,
             drop_id: None,
+            generation: session.generation(),
         };
         self.send(&job);
         queue.items.insert(
@@ -457,7 +462,7 @@ impl Library {
             Item {
                 job: job.clone(),
                 generation: session.generation(),
-                entry_id: id,
+                entry_id: entry.id,
                 want,
                 look_again: false,
                 part: None,
@@ -587,7 +592,13 @@ impl Library {
     /// removed.
     pub(super) fn settle_download(&self, id: u64, end: End) {
         let mut queue = lock(&self.inner.downloads.queue);
-        if let End::Done { path, size, label } = end {
+        if let End::Done {
+            path,
+            size,
+            label,
+            generation,
+        } = end
+        {
             let shown = path.to_string_lossy().into_owned();
             lock(&self.inner.downloads.finished).insert(path);
             let mut job = match queue.items.remove(&id) {
@@ -603,6 +614,7 @@ impl Library {
                     question: None,
                     result: None,
                     drop_id: None,
+                    generation,
                 },
             };
             job.state = JobState::Done;
@@ -719,7 +731,7 @@ impl Library {
         // A failed run that had every byte: when they are right, place them with no request;
         // else they are fetched again (a whole answer cuts the file first).
         if meta.len() == want.size && md5_of(&mut file).is_ok_and(|md5| md5 == want.md5) {
-            return place_checked(&dir, &part, &want);
+            return place_checked(&dir, &part, &want, work.generation);
         }
         // What a failed run left counts only when it is shorter than the file.
         let from = if meta.len() < want.size {
@@ -758,14 +770,21 @@ impl Library {
             Ok(Watched::Done(Err(Stop::Disk))) => End::Failed(NOT_SAVED.to_owned()),
             Ok(Watched::Done(Ok(()))) => {
                 self.settle(&session, &Ok::<(), RestError>(()));
-                self.place_download(&dir, &part, &mut file, &want)
+                self.place_download(&dir, &part, &mut file, &want, work.generation)
             }
         }
     }
 
     /// The last step: the md5 of the temp file (through its open handle), then the first free
     /// name. A cancel from here on comes too late: the job ends Done.
-    fn place_download(&self, dir: &Path, part: &Path, file: &mut File, want: &Want) -> End {
+    fn place_download(
+        &self,
+        dir: &Path,
+        part: &Path,
+        file: &mut File,
+        want: &Want,
+        generation: u64,
+    ) -> End {
         match md5_of(file) {
             Ok(md5) if md5 == want.md5 => {}
             Ok(_) => {
@@ -774,7 +793,7 @@ impl Library {
             }
             Err(_) => return End::Failed(NOT_SAVED.to_owned()),
         }
-        place_checked(dir, part, want)
+        place_checked(dir, part, want, generation)
     }
 
     /// Waits until no download thread runs. For tests: every thread ends before the test does.
@@ -793,12 +812,13 @@ impl Library {
 }
 
 /// Places a temp file whose md5 was checked under the first free name.
-fn place_checked(dir: &Path, part: &Path, want: &Want) -> End {
+fn place_checked(dir: &Path, part: &Path, want: &Want, generation: u64) -> End {
     match place_file(dir, part, &want.name, &|from, to| fs::hard_link(from, to)) {
         Ok(path) => End::Done {
             path,
             size: want.size,
             label: want.name.clone(),
+            generation,
         },
         Err(text) => End::Failed(text),
     }

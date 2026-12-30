@@ -72,6 +72,7 @@ fn done(id: u64, label: &str, result: Option<&str>) -> Job {
         question: None,
         result: result.map(str::to_owned),
         drop_id: None,
+        generation: 1,
     }
 }
 
@@ -514,6 +515,7 @@ fn restore_into_a_taken_path_asks_for_a_name() {
             }),
             result: None,
             drop_id: None,
+            generation: 1,
         }
     );
     let (method, target, body) = request(&s);
@@ -669,4 +671,34 @@ fn empty_sends_no_body() {
         ("POST", "/recycle/empty")
     );
     assert!(body.is_empty());
+}
+
+/// Binds the library anew at the first event of a job, once.
+fn rebind_at_first_event() -> impl Fn(&LibraryEvent, &Library) + Send + Sync {
+    let is_done = std::sync::atomic::AtomicBool::new(false);
+    move |event, library| {
+        if matches!(event, LibraryEvent::Job { .. }) && !is_done.swap(true, Ordering::SeqCst) {
+            library.relogin();
+        }
+    }
+}
+
+#[test]
+fn a_change_never_goes_on_in_a_later_binding() {
+    let changes: [fn(&Library) -> Job; 6] = [
+        |library| library.new_folder(NOTE, "projects"),
+        |library| library.rename(5, "b.note"),
+        |library| library.move_to(5, "NOTE/Note/projects"),
+        |library| library.delete(5),
+        |library| library.restore(KEY, None),
+        |library| library.empty_bin(),
+    ];
+    for (n, change) in changes.into_iter().enumerate() {
+        let s = setup_watched(Vec::new(), |_, _, _| {}, rebind_at_first_event());
+        take(&s);
+        let job = change(&s.library);
+        assert_eq!(job.state, JobState::Cancelled, "change {n}");
+        assert_eq!(s.server.received().len(), 0, "change {n}");
+        assert_eq!(recycles(&s), 0, "change {n}");
+    }
 }

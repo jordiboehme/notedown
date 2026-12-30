@@ -19,6 +19,10 @@
 //! While a Supernote syncs a write waits by `Retry-After`, up to two minutes in all, in steps of
 //! at most a quarter second: a new binding or a cancel ends the wait (the job is cancelled)
 //! within a step. A change that is sent again after its wait can no longer be cancelled.
+//!
+//! A change has one session, taken before its first event: whatever binding comes later, no request
+//! of the change reaches it. A change for a window that knows its binding starts only in that one, see
+//! `within.rs`.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -28,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use super::cache::{name_of, parent_of};
+use super::within::{CHANGED, Look, Which};
 use super::{Clash, Entry, Job, JobKind, JobState, Library, LibraryEvent, Session, lock};
 use crate::rest::{Rest, RestError, SYNC_WAIT};
 
@@ -71,7 +76,7 @@ struct RestoreBody<'a> {
 }
 
 /// How a change ended, when it did not end well.
-enum Stop {
+pub(super) enum Stop {
     /// The library bound again, or the user cancelled the wait: the change was not made.
     Cancelled,
     /// The server answered an error, or the name was refused before any request.
@@ -92,6 +97,8 @@ struct Ended {
 struct Run<'a> {
     library: &'a Library,
     job: Job,
+    /// The question of a restore that goes on: a name that is not allowed asks it again.
+    asked: Option<Clash>,
 }
 
 impl Run<'_> {
@@ -157,17 +164,53 @@ impl Library {
             question: None,
             result: None,
             drop_id: None,
+            generation: 0,
         }
     }
 
-    /// Runs `work` as the change `job` and sends each step of it; answers the job as it ended.
-    fn run_change(&self, job: Job, work: impl FnOnce(&mut Run<'_>) -> Result<Ended, Stop>) -> Job {
-        let mut run = Run { library: self, job };
+    /// The session of a change that starts now, with the binding it is of. With `of` only that
+    /// binding will do: `None` when the library has another one.
+    pub(super) fn start(&self, of: Option<u64>) -> Option<(u64, Result<Session, Stop>)> {
+        let bound = lock(&self.inner.bound);
+        if of.is_some_and(|of| of != bound.generation) {
+            return None;
+        }
+        let session = bound.session().map_err(|e| Stop::Failed(e.to_string()));
+        Some((bound.generation, session))
+    }
+
+    /// Runs `work` as a change job and sends each step of it; answers the job as it ended. The
+    /// restore of `key` goes on with the job that asks. In another binding than `of` nothing
+    /// happens: the job is answered as cancelled, no event tells of it, and what asks goes on
+    /// asking.
+    fn run_change(
+        &self,
+        of: Option<u64>,
+        label: String,
+        key: Option<&str>,
+        work: impl FnOnce(&mut Run<'_>, Result<Session, Stop>) -> Result<Ended, Stop>,
+    ) -> Job {
+        let Some((generation, session)) = self.start(of) else {
+            return Job {
+                state: JobState::Cancelled,
+                text: Some(CHANGED.to_owned()),
+                generation: of.unwrap_or_default(),
+                ..self.new_job(label)
+            };
+        };
+        let job = key.and_then(|key| lock(&self.inner.asking).remove(key));
+        let job = job.unwrap_or_else(|| self.new_job(label));
+        let mut run = Run {
+            library: self,
+            asked: job.question.clone(),
+            job,
+        };
+        run.job.generation = generation;
         run.job.state = JobState::Running;
         run.job.text = None;
         run.job.question = None;
         run.emit();
-        let ended = work(&mut run);
+        let ended = work(&mut run, session);
         let mut job = run.job;
         let mut recycle = false;
         match ended {
@@ -209,25 +252,13 @@ impl Library {
         }
     }
 
-    fn change_session(&self) -> Result<Session, Stop> {
-        let session = self.session().map_err(|e| Stop::Failed(e.to_string()))?;
+    /// The entry as the server has it now (its path and name may have changed since the window
+    /// listed it).
+    fn read_entry(&self, session: &Session, which: &Which) -> Result<Entry, Stop> {
         if session.is_cancelled() {
             return Err(Stop::Cancelled);
         }
-        Ok(session)
-    }
-
-    /// The entry `id` as the server has it now (its path and name may have changed since the
-    /// window listed it).
-    fn read_entry(&self, session: &Session, id: u64) -> Result<Entry, Stop> {
-        if session.is_cancelled() {
-            return Err(Stop::Cancelled);
-        }
-        let result = session
-            .rest()
-            .get_json::<Entry>(&format!("/entries/{id}"), &[]);
-        self.settle(session, &result);
-        result.map_err(Stop::Rest)
+        self.find_entry(session, which).map_err(Stop::Failed)
     }
 
     /// One write. While a Supernote syncs (423 `device_syncing`) the job waits by
@@ -283,14 +314,18 @@ impl Library {
     /// Makes the folder `name` in `parent`. A folder that is there already is a clash.
     /// Blocking: run it off the main thread.
     pub fn new_folder(&self, parent: &str, name: &str) -> Job {
-        let job = self.new_job(if name.is_empty() {
+        self.new_folder_in(None, parent, name)
+    }
+
+    pub(super) fn new_folder_in(&self, of: Option<u64>, parent: &str, name: &str) -> Job {
+        let label = if name.is_empty() {
             "New folder".to_owned()
         } else {
             format!("New folder {}", name.nfc())
-        });
-        self.run_change(job, |run| {
+        };
+        self.run_change(of, label, None, |run, session| {
             let name = typed_name(name)?;
-            let session = self.change_session()?;
+            let session = session?;
             let path = join(parent, &name);
             let made: Written = self.write(run, &session, |rest| {
                 rest.post_json_once("/folders", &FolderBody { path: &path })
@@ -310,34 +345,41 @@ impl Library {
 
     /// Renames the file or folder `id` to `name` in its folder. Blocking.
     pub fn rename(&self, id: u64, name: &str) -> Job {
-        let job = self.new_job(if name.is_empty() {
+        self.rename_in(None, &Which::Id(id), name)
+    }
+
+    pub(super) fn rename_in(&self, of: Option<u64>, which: &Which, name: &str) -> Job {
+        let label = if name.is_empty() {
             "Rename".to_owned()
         } else {
             format!("Rename to {}", name.nfc())
-        });
-        self.run_change(job, |run| {
+        };
+        self.run_change(of, label, None, |run, session| {
             let name = typed_name(name)?;
-            let session = self.change_session()?;
-            let entry = self.read_entry(&session, id)?;
+            let session = session?;
+            let entry = self.read_entry(&session, which)?;
             run.label(format!("Rename {} to {name}", entry.name));
             let to = join(parent_of(&entry.path), &name);
-            self.moved(run, &session, id, &to)
+            self.moved(run, &session, entry.id, &to)
         })
     }
 
     /// Moves the file or folder `id` into the folder `to_folder`, under its name. Blocking.
     pub fn move_to(&self, id: u64, to_folder: &str) -> Job {
+        self.move_in(None, &Which::Id(id), to_folder)
+    }
+
+    pub(super) fn move_in(&self, of: Option<u64>, which: &Which, to_folder: &str) -> Job {
         let folder = match name_of(to_folder) {
             "" => "the top level",
             name => name,
         };
-        let job = self.new_job(format!("Move to {folder}"));
-        self.run_change(job, |run| {
-            let session = self.change_session()?;
-            let entry = self.read_entry(&session, id)?;
+        self.run_change(of, format!("Move to {folder}"), None, |run, session| {
+            let session = session?;
+            let entry = self.read_entry(&session, which)?;
             run.label(format!("Move {} to {folder}", entry.name));
             let to = join(to_folder, &entry.name);
-            self.moved(run, &session, id, &to)
+            self.moved(run, &session, entry.id, &to)
         })
     }
 
@@ -360,15 +402,10 @@ impl Library {
 
     /// Moves the file or folder `id` to the recycle bin. Blocking.
     pub fn delete(&self, id: u64) -> Job {
-        let job = self.new_job("Delete".to_owned());
-        self.run_change(job, |run| {
-            let session = self.change_session()?;
-            let entry = self.read_entry(&session, id)?;
-            run.label(format!("Delete {}", entry.name));
-            let deleted: Written = self.write(run, &session, |rest| {
-                rest.delete_json_once(&format!("/entries/{id}"))
-            })?;
-            self.wrote_for(&session, &deleted.seqs);
+        self.run_change(None, "Delete".to_owned(), None, |run, session| {
+            let session = session?;
+            let entry = self.read_entry(&session, &Which::Id(id))?;
+            self.deleted(run, &session, &entry)?;
             Ok(Ended {
                 result: None,
                 recycle: true,
@@ -376,19 +413,48 @@ impl Library {
         })
     }
 
+    /// As [`delete`](Self::delete). The result of the job is the path that the item had, and with
+    /// the [`Look`] it can be found in the bin. A bin that does not answer in time gives none, and the
+    /// item is deleted all the same.
+    pub(super) fn delete_in(&self, of: u64, which: &Which) -> (Job, Option<Look>) {
+        let mut look = None;
+        let job = self.run_change(Some(of), "Delete".to_owned(), None, |run, session| {
+            let session = session?;
+            let entry = self.read_entry(&session, which)?;
+            let before = Look::before(&session);
+            let path = self.deleted(run, &session, &entry)?;
+            look = before.map(|before| Look::new(session, before, path.clone()));
+            Ok(Ended {
+                result: Some(path),
+                recycle: true,
+            })
+        });
+        (job, look)
+    }
+
+    /// Deletes `entry` and answers the path it had then.
+    fn deleted(&self, run: &mut Run<'_>, session: &Session, entry: &Entry) -> Result<String, Stop> {
+        run.label(format!("Delete {}", entry.name));
+        let deleted: Written = self.write(run, session, |rest| {
+            rest.delete_json_once(&format!("/entries/{}", entry.id))
+        })?;
+        self.wrote_for(session, &deleted.seqs);
+        Ok(deleted.path)
+    }
+
     /// Brings the item `key` of the bin back, at `path` or at the path it had. A taken path
     /// ends the job as `asking` with the name in the way; the call with a `path` goes on with
     /// the same job. Blocking.
     pub fn restore(&self, key: &str, path: Option<&str>) -> Job {
+        self.restore_in(None, key, path)
+    }
+
+    pub(super) fn restore_in(&self, of: Option<u64>, key: &str, path: Option<&str>) -> Job {
         let old_path = key_path(key);
-        let job = match lock(&self.inner.asking).remove(key) {
-            Some(job) => job,
-            None => self.new_job(format!("Restore {}", name_of(old_path))),
-        };
-        // The question of a restore that goes on: a name that is not allowed asks it again.
-        let asked = job.question.clone();
+        let label = format!("Restore {}", name_of(old_path));
         let mut session_of_job = None;
-        let job = self.run_change(job, |run| {
+        let job = self.run_change(of, label, Some(key), |run, session| {
+            let asked = run.asked.clone();
             let ask_again = |stop: Stop| match (stop, &asked) {
                 (Stop::Rest(e @ RestError::BadName), Some(clash)) => {
                     Stop::Asking(clash.clone(), e.to_string())
@@ -396,7 +462,7 @@ impl Library {
                 (stop, _) => stop,
             };
             // The session first: an answer to a question belongs to the binding that asked.
-            let session = self.change_session()?;
+            let session = session?;
             session_of_job = Some(session.clone());
             let target = match path {
                 Some(path) => {
@@ -460,17 +526,25 @@ impl Library {
 
     /// Removes every deleted item from the bin for good. Blocking.
     pub fn empty_bin(&self) -> Job {
-        let job = self.new_job("Empty the recycle bin".to_owned());
-        self.run_change(job, |run| {
-            let session = self.change_session()?;
-            self.write(run, &session, |rest| {
-                rest.post_empty_once::<IgnoredAny>("/recycle/empty")
-            })?;
-            Ok(Ended {
-                result: None,
-                recycle: true,
-            })
-        })
+        self.empty_bin_in(None)
+    }
+
+    pub(super) fn empty_bin_in(&self, of: Option<u64>) -> Job {
+        self.run_change(
+            of,
+            "Empty the recycle bin".to_owned(),
+            None,
+            |run, session| {
+                let session = session?;
+                self.write(run, &session, |rest| {
+                    rest.post_empty_once::<IgnoredAny>("/recycle/empty")
+                })?;
+                Ok(Ended {
+                    result: None,
+                    recycle: true,
+                })
+            },
+        )
     }
 
     /// A new binding: the jobs that ask for a name end.

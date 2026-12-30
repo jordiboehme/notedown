@@ -345,7 +345,7 @@ fn leaving_an_account_closes_the_review_before_it_is_told() {
     let core = rig.start_with(
         &rig.config(Mode::Remote),
         Box::new(move |event| {
-            if let Event::Library(LibraryEvent::Relist { leave }) = event {
+            if let Event::Library(LibraryEvent::Relist { leave, .. }) = event {
                 let closes = seen.lock().unwrap().as_ref().map(Review::all_closes);
                 let _ = tell.send((leave, closes));
             }

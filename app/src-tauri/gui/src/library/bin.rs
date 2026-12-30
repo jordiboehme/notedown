@@ -144,6 +144,7 @@ impl Frame<'_> {
         let typed = name_field(&mut part, typed, "Another name", field, came.takes_focus);
         if asked.is_some_and(|(_, opening)| opening) {
             part.memory_mut(|memory| memory.request_focus(typed.id));
+            part.ctx().request_repaint();
         }
         let why = restoring.text.clone();
 

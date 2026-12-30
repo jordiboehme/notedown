@@ -167,6 +167,8 @@ impl Ask<'_> {
                 .accesskit_node_builder(button.id, |node| node.set_description(about));
             if opening && at == self.default {
                 button.request_focus();
+                // Its ring shows with the next frame.
+                ui.ctx().request_repaint();
             }
             if button.clicked() {
                 said = Some(Said::Answer(at));

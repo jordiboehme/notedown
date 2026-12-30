@@ -109,6 +109,12 @@ fn a_double_click_answers_one_question() {
     assert_eq!(app.files(), ["skip 2"]);
 }
 
+#[test]
+fn the_ring_of_the_focus_shows_at_once() {
+    let app = asked_app(Theme::Light, WIDE);
+    assert_eq!((app.focused().as_str(), rings(&app)), ("Cancel", 1));
+}
+
 /// The first question of a drop can bring a second one, with a button at the same place.
 #[test]
 fn a_double_click_answers_one_question_of_a_drop() {

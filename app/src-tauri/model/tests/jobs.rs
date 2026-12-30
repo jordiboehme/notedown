@@ -224,6 +224,32 @@ fn a_press_that_fails_says_why_and_can_be_cleared() {
         o.hear(upload(1, JobState::Running));
         assert_eq!(o.row(1).unwrap().actions, [Cancel]);
     }
+    // It ended meanwhile. Then only the notice can say it.
+    let mut o = one(upload(1, JobState::Failed));
+    o.press(1, Retry);
+    let Some(FileCommand::Retry(ask)) = o.held.pop() else {
+        panic!()
+    };
+    o.hear(upload(1, JobState::Done));
+    o.act(|w| w.pressed(ask, Err("This job is over.".to_owned())));
+    assert_eq!(o.row(1).unwrap().text, "Done.");
+    assert_eq!(o.work.notice(), Some("This job is over."));
+}
+
+/// The box is there while another file of the drop can still ask.
+#[test]
+fn l62_when_an_answer_can_be_for_all() {
+    for (state, can) in [
+        (JobState::Asking, true),
+        (JobState::Queued, true),
+        (JobState::Waiting, true),
+        (JobState::Running, false),
+        (JobState::Done, false),
+    ] {
+        let mut o = one(clash(upload(1, JobState::Queued), true));
+        o.hear(upload(2, state));
+        assert_eq!(o.row(1).unwrap().for_all, can, "{state:?}");
+    }
 }
 
 // The order of the events.

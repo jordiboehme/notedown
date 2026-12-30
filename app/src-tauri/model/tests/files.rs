@@ -11,6 +11,7 @@ use notedown_app_core::library::{JobState, LibraryState};
 use notedown_app_model::actions::{Action, Item, MenuItem};
 use notedown_app_model::file_command::CHANGED;
 use notedown_app_model::library::{Library, NameAt, Named, News};
+use notedown_app_model::listings::FolderRead;
 use notedown_app_model::names::End;
 use notedown_app_model::place::{At, Change};
 use notedown_app_model::rows::{RowId, RowKind};
@@ -378,6 +379,20 @@ fn a_name_ends_with_what_it_is_for() {
     b.w.types("typed");
     listed(&mut b, vec![file("INBOX/c.pdf")]);
     let gone = Some("This folder is not there anymore.");
+    assert_eq!((b.w.name_at(), b.w.library.notice()), (None, gone));
+    let mut b = Both::new();
+    b.w.show("INBOX");
+    b.w.act(Library::begin_new_folder);
+    b.w.types("typed");
+    let mut read = common::listed("INBOX", Vec::new(), None, 9_000);
+    read.folder.complete = false;
+    let read = FolderRead::new(read, &common::places);
+    b.w.act(|l| {
+        l.news(News::Folder {
+            folders_only: false,
+            read,
+        })
+    });
     assert_eq!((b.w.name_at(), b.w.library.notice()), (None, gone));
     // Deleted here.
     let mut b = typed();
@@ -880,6 +895,17 @@ fn a_new_folder_takes_no_name_away_that_is_typed() {
     b.w.types("typed");
     listed(&mut b, vec![dir("INBOX/z"), file("INBOX/c.pdf")]);
     assert_eq!(b.w.library.name_field().unwrap().1.text, "typed");
+    // The user types in the row that was picked before it.
+    let mut b = Both::new();
+    b.w.show("INBOX");
+    b.w.click("c.pdf");
+    b.makes("z");
+    b.w.act(Library::begin_rename);
+    b.w.types("typed");
+    b.ends(done(1, Some("INBOX/z")), None);
+    listed(&mut b, vec![dir("INBOX/z"), file("INBOX/c.pdf")]);
+    assert_eq!(b.w.typed().as_deref(), Some("typed"));
+    assert_eq!(b.w.picked(), Some("c.pdf"));
     // The other way round.
     b.w.ends(End::Escape);
     b.w.act(Library::begin_rename);
@@ -888,6 +914,36 @@ fn a_new_folder_takes_no_name_away_that_is_typed() {
     b.ends(done(2, Some("INBOX/y")), None);
     listed(&mut b, vec![dir("INBOX/y"), file("INBOX/c.pdf")]);
     assert_eq!(b.w.library.name_field().unwrap().1.text, "typed");
+}
+
+/// The second one is typed before the core made the first.
+#[test]
+fn of_two_new_folders_the_last_is_picked() {
+    let mut b = Both::new();
+    b.w.show("INBOX");
+    b.w.click("c.pdf");
+    b.makes("y");
+    b.makes("z");
+    b.ends(done(1, Some("INBOX/y")), None);
+    listed(&mut b, vec![dir("INBOX/y"), file("INBOX/c.pdf")]);
+    assert_eq!(b.w.picked(), Some("y"));
+    b.ends(done(2, Some("INBOX/z")), None);
+    listed(&mut b, vec![dir("INBOX/y"), dir("INBOX/z")]);
+    assert_eq!(b.w.picked(), Some("z"));
+}
+
+/// One that is made elsewhere has no row here, so not all pages are loaded for it.
+#[test]
+fn a_folder_that_is_made_in_another_one_is_not_looked_for() {
+    let mut b = Both::new();
+    let all = (0..250).map(|n| dir(&format!("INBOX/{n:03}")));
+    b.w.folder("INBOX", all.collect());
+    b.w.bind(false);
+    b.w.show("INBOX");
+    b.act(|w| w.new_folder(&into("INBOX/000"), "z"));
+    b.makes("y");
+    b.ends(done(1, Some("INBOX/000/z")), None);
+    assert_eq!(b.w.names().len(), 100);
 }
 
 #[test]

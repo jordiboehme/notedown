@@ -80,7 +80,7 @@ silent!(Named, Naming);
 enum Now {
     /// It is there, or nobody can say.
     There,
-    At(String, u64),
+    At(String),
     Gone,
 }
 
@@ -423,13 +423,11 @@ impl Library {
         };
         match now {
             Now::There => {}
-            Now::At(path, generation) => {
+            Now::At(path) => {
                 if let Some(naming) = &mut self.naming
                     && let For::Row(item) | For::TreeRow(item) = &mut naming.of
                 {
                     item.path = path;
-                    // After a new binding the rows can still be those of before.
-                    item.generation = item.generation.max(generation);
                 }
             }
             Now::Gone => self.name_is_gone(),
@@ -440,7 +438,7 @@ impl Library {
         let rows = self.rows();
         if let Some(row) = self.row_of(item) {
             let path = rows.path(row).unwrap_or(&item.path).to_owned();
-            return Now::At(path, rows.generation().unwrap_or(self.generation));
+            return Now::At(path);
         }
         let is_sure = if self.search.is_on() {
             !self.search.is_busy()
@@ -462,7 +460,7 @@ impl Library {
             None => entry.path == item.path,
         });
         match found {
-            Some(entry) => Now::At(entry.path.clone(), folder.generation),
+            Some(entry) => Now::At(entry.path.clone()),
             // Without a next page there is no more to come.
             None if self.is_ready() && !self.listings.has_more(&Key::new(parent, true)) => {
                 Now::Gone

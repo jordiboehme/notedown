@@ -5,15 +5,17 @@ mod common;
 use common::both::Both;
 use common::office::*;
 use common::window::{SILENT, Window};
-use notedown_app_core::library::{JobState, LibraryError, LibraryState, RecycleItem};
+use notedown_app_core::library::{JobState, LibraryError, LibraryState, RecycleItem, RecyclePage};
 use notedown_app_core::rest::RestError;
 use notedown_app_model::actions::Action;
+use notedown_app_model::bin::BinPage;
 use notedown_app_model::file_command::FileCommand;
 use notedown_app_model::jobs::{AskChoice, JobAction};
 use notedown_app_model::names::{ANOTHER, OWN_FOLDER};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::RowId;
 use notedown_app_model::sort::Column;
+use notedown_app_model::work::Heard;
 
 const NONE: [&str; 0] = [];
 
@@ -222,9 +224,7 @@ fn the_bin_outlives_the_window() {
 impl Both {
     fn recycle_without_window(&mut self) {
         let now = self.o.now;
-        let asked = self
-            .o
-            .act(|w| w.heard(notedown_app_model::work::Heard::Recycle, now));
+        let asked = self.o.act(|w| w.heard(Heard::Recycle, now));
         assert_eq!(asked, NONE);
     }
 }
@@ -356,6 +356,22 @@ fn l78_cancel_ends_the_restore() {
     b.answer(taken(), None);
     assert!(b.o.work.bin.restoring(&key(1)).is_none());
     assert!(can_restore(&mut b, 1));
+}
+
+#[test]
+fn a_restore_that_runs_or_asks_does_not_begin_anew() {
+    let mut b = asking();
+    type_name(&mut b, "b.pdf");
+    b.act(|w| w.restore(&key(1)));
+    assert_eq!(b.asked(), NONE);
+    let field = b.o.work.bin.restoring(&key(1)).unwrap().field.as_ref();
+    assert_eq!(field.unwrap().text, "b.pdf");
+    // And one that runs cannot be cancelled: the core sent it.
+    b.act(|w| w.name_restored(&key(1)));
+    b.asked();
+    b.act(|w| w.cancel_restore(&key(1)));
+    assert_eq!(b.asked(), NONE);
+    assert!(b.o.work.bin.restoring(&key(1)).unwrap().is_busy());
 }
 
 /// The event says that it asks, and the answer says which item it is.
@@ -512,13 +528,17 @@ fn l79_the_question_goes_when_the_bin_is_another_one() {
     b.page(&items([2, 1]), None);
     assert_eq!((b.question(), can(&b)), (None, true));
     assert_eq!(b.w.library.notice(), None);
-    // It changed again while the page was on its way, and nobody looks at it now.
+    // It changed again, and the page of before comes in the same frame.
     let mut b = ask();
     b.recycle();
-    b.w.act(|l| l.show(At::All));
-    b.tell();
-    b.recycle();
-    b.page(&items([1]), None);
+    let late = b.bin_ask();
+    b.o.act(|w| w.heard(Heard::Recycle, 0));
+    let page = RecyclePage {
+        items: items([1]),
+        next: None,
+    };
+    let page = BinPage::new(&late, page, &common::places);
+    b.o.act(|w| w.bin_listed(late, Ok(page)));
     assert!(!can(&b));
     // The bin is empty, or it cannot be read.
     let mut b = ask();

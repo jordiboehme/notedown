@@ -478,6 +478,12 @@ fn an_earlier_binding_that_is_told_late_changes_nothing() {
     b.o.binds(1, true, "somebody else");
     b.tell();
     assert_eq!((b.w.note(), b.o.ids()), (Some("INBOX/b.note"), vec![1]));
+    b.act(|w| w.new_folder(&into("INBOX"), "n"));
+    assert_eq!(
+        b.w.library.notice(),
+        Some(CHANGED),
+        "the later one still counts"
+    );
     // The binding of the first look can be older than the event before it, or newer.
     let first = |b: &mut Both, generation, account| {
         let binding = common::window::binding(generation, account);

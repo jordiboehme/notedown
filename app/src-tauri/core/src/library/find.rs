@@ -6,6 +6,7 @@
 use std::sync::atomic::Ordering;
 
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization;
 
 use super::cache::TreePage;
 use super::{Entry, EntryKind, Library, LibraryError};
@@ -22,9 +23,12 @@ pub struct Found {
     pub more: bool,
 }
 
-/// True when `name` holds `text`, without case. An empty text matches nothing.
+/// True when `name` holds `text`, without case. The two Unicode forms of an umlaut are the same
+/// letter: a file name from a Mac can have the other one than the keyboard. An empty text matches
+/// nothing.
 pub fn name_matches(name: &str, text: &str) -> bool {
-    !text.is_empty() && name.to_lowercase().contains(&text.to_lowercase())
+    let plain = |text: &str| text.nfc().collect::<String>().to_lowercase();
+    !text.is_empty() && plain(name).contains(&plain(text))
 }
 
 impl Library {

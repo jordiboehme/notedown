@@ -16,6 +16,16 @@ fn a_name_matches_without_case() {
     assert!(!find::name_matches("Plan.note", ""));
 }
 
+/// macOS writes the umlaut of a file name as two characters, a keyboard types one.
+#[test]
+fn an_umlaut_matches_in_both_its_forms() {
+    let (one, two) = ("Gem\u{fc}se", "Gemu\u{308}se");
+    for (name, text) in [(one, two), (two, one), (two, two), (one, one)] {
+        assert!(find::name_matches(name, text));
+    }
+    assert!(!find::name_matches("Gemuse", one));
+}
+
 #[test]
 fn find_walks_every_page() {
     let s = setup(vec![

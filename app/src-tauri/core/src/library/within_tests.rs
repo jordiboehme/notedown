@@ -241,6 +241,32 @@ fn a_look_finds_the_id_at_a_path() {
     assert_eq!(requests(&s), [""; 0]);
 }
 
+/// What the server says to them is news for the whole library, as with every other call.
+#[test]
+fn a_look_and_empty_tell_how_the_library_is() {
+    type Act = fn(&Within<'_>);
+    let acts: [(&str, Act); 2] = [
+        ("look", |l| {
+            let _ = l.look_up(PATH, EntryKind::File);
+        }),
+        ("empty", |l| {
+            l.empty_bin();
+        }),
+    ];
+    let refused = answer("401 Unauthorized", r#"{"error":"token_refused"}"#);
+    let silent = answer("503 Service Unavailable", "");
+    for (name, act) in acts {
+        for (said, state) in [
+            (&silent, LibraryState::Unreachable),
+            (&refused, LibraryState::Refused),
+        ] {
+            let s = setup(vec![said.clone()]);
+            act(&s.library.within(1));
+            assert_eq!(s.library.state().unwrap().state, state, "{name}");
+        }
+    }
+}
+
 /// The user saw a file at a path. Something else there, or the same one elsewhere, is not it.
 #[test]
 fn what_a_look_found_counts_only_at_its_path() {

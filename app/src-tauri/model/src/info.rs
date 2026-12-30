@@ -78,11 +78,6 @@ impl Info {
         &self.title
     }
 
-    /// It is another number for each panel that opens.
-    pub fn number(&self) -> u64 {
-        self.run.number()
-    }
-
     pub fn lines(&self, local: &dyn LocalTime) -> Vec<InfoLine> {
         let time = |clock| move |ms| in_full(ms, clock, local);
         let folder = Some(self.folder.clone()).filter(|folder| !folder.is_empty());

@@ -31,7 +31,7 @@ impl Library {
             folder: folder_label(&item.path),
             opened_ms: now_ms,
         };
-        let entry = self.listed_entry(item);
+        let entry = self.listed_entry(&item.path);
         let changed = entry.and_then(|entry| u64::try_from(entry.mtime_ms).ok());
         info.changed = Known::of(changed.filter(|ms| *ms > 0));
         if item.kind == RowKind::Folder {
@@ -128,14 +128,13 @@ impl Library {
     }
 
     /// It as a folder that is shown lists it: the list or the tree.
-    fn listed_entry(&self, item: &Item) -> Option<&Entry> {
-        let folder = parent_of(&item.path)?;
+    fn listed_entry(&self, path: &str) -> Option<&Entry> {
+        let folder = parent_of(path)?;
         let read = |folders_only| self.listings.folder(&Key::new(folder, folders_only));
         let mut lists = [false, true].into_iter().filter_map(read);
         lists.find_map(|read| {
             let mut entries = read.folder().entries.iter();
-            let entry = entries.find(|entry| entry.path == item.path)?;
-            item.id.is_none_or(|id| id == entry.id).then_some(entry)
+            entries.find(|entry| entry.path == path)
         })
     }
 

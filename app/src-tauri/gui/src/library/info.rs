@@ -165,12 +165,9 @@ impl Frame<'_> {
                 if response.has_focus() {
                     ui.memory_mut(|memory| memory.set_focus_lock_filter(itself, ALL_KEYS));
                 }
-                // An id of its own for each panel, so that no mark of the last one stays in it.
-                ui.push_id(info.number(), |ui| {
-                    egui::Frame::new()
-                        .inner_margin(Margin::same(metrics::SPACE_8 as i8))
-                        .show(ui, |ui| facts(ui, info, local));
-                });
+                egui::Frame::new()
+                    .inner_margin(Margin::same(metrics::SPACE_8 as i8))
+                    .show(ui, |ui| facts(ui, info, local));
             });
         let wants_search = self.window.wants == Some(Part::Search);
         let by_key = !widgets::keys(ctx, &[Key::Escape, Key::Tab]).is_empty();

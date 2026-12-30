@@ -155,6 +155,12 @@ fn the_button_opens_it_and_a_second_click_closes_it() {
     assert!(app.panel().is_none());
     assert!(app.node(Role::Button, "Info").is_expanded() == Some(false));
     assert_eq!(app.focused(), "Pages");
+    // VoiceOver presses it without a click beside the panel.
+    app.press("Info");
+    let button = app.window.get_by_role_and_label(Role::Button, "Info");
+    button.click_accesskit();
+    app.window.run();
+    assert!(app.panel().is_none());
     // It opens again, and not by the click that closed it.
     app.window.run_steps(4);
     assert!(app.panel().is_none());
@@ -211,8 +217,33 @@ fn a_click_beside_it_closes_it_and_counts() {
     app.key(Key::Escape);
     assert!(app.panel().is_none(), "it still has the keys");
     app.info_of("Garden plan.note");
+    let field = app
+        .window
+        .get_by_role_and_label(Role::SearchInput, "Search");
+    app.click_at(field.rect().center(), PointerButton::Primary);
+    assert_eq!((app.focused().as_str(), app.panel()), ("Search", None));
+    app.info_of("Garden plan.note");
+    let value = app.painted("81\u{a0}KB").pop().unwrap().center();
+    app.click_at(value, PointerButton::Primary);
+    assert_eq!(app.focused(), "Info: Garden plan");
     app.keys(Modifiers::COMMAND, Key::F);
     assert_eq!((app.focused().as_str(), app.panel()), ("Search", None));
+}
+
+/// At the right edge it goes to the left as far as it has to, and what is below the pointer is still in
+/// it.
+#[test]
+fn it_keeps_away_from_the_edge_of_the_window() {
+    let mut app = App::light(home());
+    let row = app.row("Garden plan.note").rect();
+    let at = row.right_center() - vec2(20.0, 0.0);
+    app.click_at(at, PointerButton::Secondary);
+    app.choose_entry("Info");
+    let panel = app.panel().unwrap();
+    assert!(
+        panel.right() < WIDE.x - 8.0 && panel.right() > at.x,
+        "{panel}"
+    );
 }
 
 #[test]
@@ -238,9 +269,6 @@ fn a_value_can_be_marked_and_copied() {
 fn a_late_answer_moves_no_line() {
     let mut app = App::light(slow());
     app.info_of("Garden plan");
-    // It keeps away from the edge.
-    let panel = app.panel().unwrap();
-    assert!(panel.right() < WIDE.x - 8.0, "{panel}");
     let facts = app.facts();
     let waits = [
         "Created: Loading...",

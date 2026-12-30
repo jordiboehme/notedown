@@ -137,6 +137,27 @@ fn a_file_and_a_folder_have_the_lines_that_they_can_have() {
     assert_eq!(w.asked(), [""; 0]);
 }
 
+/// The server says 0 when it does not know the time.
+#[test]
+fn a_time_that_nobody_knows_has_no_line() {
+    let mut w = Window::ready();
+    let mut plan = file(PLAN);
+    plan.mtime_ms = 0;
+    w.folder("NOTE/Note/Work", vec![plan]);
+    w.show("NOTE/Note/Work");
+    info_of(&mut w, "Plan.note");
+    assert_eq!(lines(&w)[0], "Size: 100 bytes");
+    // The same in an answer.
+    w.act(|l| l.show(At::All));
+    let nothing = Found {
+        changed_ms: Some(0),
+        ..found()
+    };
+    w.infos.insert(PLAN.to_owned(), nothing);
+    info_of(&mut w, "Plan.note");
+    assert!(lines(&w).iter().all(|line| !line.starts_with("Changed")));
+}
+
 #[test]
 fn a_folder_that_is_not_listed_to_its_end_does_not_say_what_is_in_it() {
     let mut w = Window::ready();
@@ -273,6 +294,16 @@ fn the_open_note_counts_its_own_pages() {
     let all = lines(&w);
     assert_eq!(all[0], format!("Created: {MADE}"));
     assert!(all.contains(&"Pages: 12".to_owned()));
+    // Its name is the one in its head.
+    let mut view = note_view(PLAN, &["One"]);
+    view.title = "Plan of the year".to_owned();
+    w.views.insert(PLAN.to_owned(), Ok(view));
+    w.act(|l| l.close_note());
+    w.click("Plan.note");
+    w.act(|l| l.show_note_info(NOW));
+    let head = w.library.note_title();
+    assert_eq!(head.as_deref(), Some("Plan of the year"));
+    assert_eq!(title(&w), "Plan of the year");
     // Without a note there is nothing to say.
     w.act(|l| l.close_note());
     w.act(|l| {

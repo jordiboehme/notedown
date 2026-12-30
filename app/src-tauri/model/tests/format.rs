@@ -4,7 +4,7 @@ mod common;
 
 use common::{DAY, HOUR, MINUTE, NOW, Utc};
 use notedown_app_model::format::{in_full, moment, size};
-use notedown_app_model::time::Clock;
+use notedown_app_model::time::{Clock, LocalTime};
 
 #[test]
 fn sizes_are_as_in_the_finder() {
@@ -61,4 +61,30 @@ fn a_whole_time_has_the_clock_that_showed_it() {
     assert_eq!(in_full(at, Clock::Mac, &Utc), "the whole day 20801, 14:06");
     let shown = "the whole day 20801 of the Supernote, 14:06";
     assert_eq!(in_full(at, Clock::Supernote, &Utc), shown);
+}
+
+/// This Mac is in another time zone than the Supernote was.
+#[test]
+fn the_clock_of_the_supernote_is_not_moved() {
+    struct Elsewhere;
+    impl LocalTime for Elsewhere {
+        fn clock(&self, ms: u64) -> String {
+            Utc.clock(ms + 9 * HOUR)
+        }
+        fn date(&self, ms: u64) -> String {
+            Utc.date(ms)
+        }
+        fn short_date(&self, ms: u64, year: bool) -> String {
+            Utc.short_date(ms, year)
+        }
+        fn long_date(&self, ms: u64, clock: Clock) -> String {
+            Utc.long_date(ms, clock)
+        }
+        fn midnight(&self, ms: u64, days: i32) -> u64 {
+            Utc.midnight(ms, days)
+        }
+    }
+    let said = |clock| in_full(NOW, clock, &Elsewhere);
+    assert!(said(Clock::Supernote).ends_with(", 14:06"));
+    assert!(said(Clock::Mac).ends_with(", 23:06"));
 }

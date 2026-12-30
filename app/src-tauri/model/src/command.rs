@@ -97,10 +97,6 @@ impl Run {
         static LAST: AtomicU64 = AtomicU64::new(0);
         Self(LAST.fetch_add(1, Ordering::Relaxed))
     }
-
-    pub(crate) fn number(self) -> u64 {
-        self.0
-    }
 }
 
 pub(crate) fn no_answer() -> LibraryError {

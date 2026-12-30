@@ -531,6 +531,17 @@ fn a_narrow_head_puts_its_buttons_into_a_menu() {
     assert!(matches!(&app.asked()[..], [Action::SaveMarkdown(item)] if item.path == PLAN));
 }
 
+/// It can be cut, so it does not keep the button to save away from a wide window.
+#[test]
+fn a_long_folder_needs_only_a_part_of_the_head() {
+    let mut app = App::noted(vec2(1450.0, 700.0), scripts());
+    app.click("Müller und Söhne");
+    assert!(app.is_on("Save Markdown..."));
+    let folder = "A folder with a name that is too long for the sidebar";
+    let folder = app.window.get_by_role_and_label(Role::Button, folder);
+    assert!(folder.rect().width() >= 100.0, "{}", folder.rect());
+}
+
 /// Landscape and portrait pages in a window that is as narrow or as wide as it can be, with the divider
 /// at both ends.
 #[test]

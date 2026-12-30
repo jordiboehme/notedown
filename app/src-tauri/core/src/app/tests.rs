@@ -1176,13 +1176,14 @@ fn the_first_start_uses_the_server_until_it_is_through() {
     let rig = processes::tests::Rig::new();
     let (config, p) = not_started(&rig);
     let server = ServerUse::default();
-    let (go, wait) = mpsc::channel::<()>();
     std::thread::scope(|s| {
+        // In here, so that a failure ends the wait too.
+        let (go, wait) = mpsc::channel::<()>();
         // A start in work, which the first start has to wait for.
         let (processes, read) = (&p, &config);
         s.spawn(move || {
             processes.start_with(|| {
-                wait.recv().unwrap();
+                let _ = wait.recv();
                 read.current()
             });
         });

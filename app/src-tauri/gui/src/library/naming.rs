@@ -15,8 +15,15 @@ pub(super) struct Typed {
     pub is_left: bool,
 }
 
-/// Draws `field` in the middle of `place`. When it shows for the first time it takes the focus.
-pub(super) fn name_field(ui: &mut Ui, place: Rect, name: &str, field: &mut NameField) -> Typed {
+/// Draws `field` in the middle of `place`. When it shows for the first time and with `takes_focus` it has
+/// the focus.
+pub(super) fn name_field(
+    ui: &mut Ui,
+    place: Rect,
+    name: &str,
+    field: &mut NameField,
+    takes_focus: bool,
+) -> Typed {
     let selected = field.take_selection();
     let size = vec2(place.width(), metrics::CONTROL);
     let place = Rect::from_center_size(place.center(), size);
@@ -37,7 +44,9 @@ pub(super) fn name_field(ui: &mut Ui, place: Rect, name: &str, field: &mut NameF
         widgets::forget_typing(ui.ctx(), id);
         let (from, to) = (CCursor::new(selected.start), CCursor::new(selected.end));
         widgets::select(ui, id, CCursorRange::two(from, to));
-        ui.memory_mut(|memory| memory.request_focus(id));
+        if takes_focus {
+            ui.memory_mut(|memory| memory.request_focus(id));
+        }
         ui.ctx().request_repaint();
     }
     typed
@@ -70,7 +79,7 @@ impl Frame<'_> {
             NameAt::Row(_) => ("New name", Part::List),
             NameAt::TreeRow(_) => ("New name", Part::Tree),
         };
-        let typed = name_field(&mut part, place, name, field);
+        let typed = name_field(&mut part, place, name, field, true);
         self.window.name_id = Some(typed.id);
         if typed.is_entered {
             self.end_name(End::Return, back);

@@ -1,17 +1,18 @@
 //! The recycle bin: its buttons, the question before it is emptied, and the row of something that needs
 //! another name to come back.
 
-use egui::{Align, Align2, Layout, Popup, Rect, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Align2, Layout, Rect, Stroke, Ui, UiBuilder, pos2, vec2};
 use notedown_app_model::actions::Action as Do;
 use notedown_app_model::bin::{EMPTY_BIN, Question};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::RowId;
 
 use super::naming::name_field;
+use super::question::{Ask, Came, Said};
 use super::toolbar::button_row;
 use super::{Frame, Part};
 use crate::bidi::{self, Start};
-use crate::widgets::{self, Answer, Button, Kind};
+use crate::widgets::{self, Button, Kind};
 use crate::{metrics, theme};
 
 impl Frame<'_> {
@@ -54,54 +55,64 @@ impl Frame<'_> {
             return place.top();
         };
         let Question { text, buttons, .. } = &question;
-        let answers = buttons.map(|(choice, text)| match choice {
-            choice if choice == question.default => Answer::safe(text),
-            _ => Answer::new(text, Kind::Danger),
-        });
-        let (answer, bottom) = self.question(ui, "empty", place, text, &answers, true);
-        if let Some(answer) = answer {
-            let (choice, _) = question.buttons[answer];
+        let default = buttons
+            .iter()
+            .position(|(choice, _)| *choice == question.default)
+            .unwrap_or_default();
+        let answers = buttons.iter().enumerate();
+        let ask = Ask {
+            name: "empty",
+            number: 0,
+            label: "",
+            text,
+            answers: answers
+                .map(|(at, (_, text))| match at == default {
+                    true => (*text, Kind::Plain),
+                    false => (*text, Kind::Danger),
+                })
+                .collect(),
+            default,
+            for_all: None,
+            // Who asks for it has pressed its button just now.
+            came: Came {
+                at_ms: 0,
+                takes_focus: true,
+            },
+        };
+        let inner = place.shrink2(vec2(metrics::SPACE_20, 0.0));
+        let inner = inner.with_max_x(place.right() - metrics::SPACE_16);
+        let height = ask.height(ui, inner.width());
+        let inner = inner.with_max_y(inner.top() + height);
+        let mut part = self.part(ui, "empty", inner);
+        part.set_clip_rect(place.intersect(ui.clip_rect()));
+        let answer = match self.ask(&mut part, inner, &ask) {
+            Some(Said::Answer(at)) => Some(buttons[at].0),
+            Some(Said::Escape) => Some(question.default),
+            Some(Said::Tick(_)) | None => None,
+        };
+        if let Some(choice) = answer {
             let asked = self.work.answer_empty(&question, choice);
             self.commands.files.extend(asked);
             self.acted = true;
         }
-        let y = bottom - metrics::LINE * 0.5;
+        let y = inner.bottom() - metrics::LINE * 0.5;
         let line = Stroke::new(metrics::LINE, theme::palette(ui).rule);
         ui.painter().hline(place.x_range(), y, line);
-        bottom
+        inner.bottom()
     }
 
-    /// A question over the whole width at the top of `place`. Gives the answer and where it ends. It
-    /// does not take the focus when somebody types elsewhere, see `takes_focus`.
-    pub(super) fn question(
+    /// The field of a restore whose place is taken, with its buttons, in one line. In the row of the bin the
+    /// reason stands beside it. The question of the job shows it itself: `asked` says how it came, and
+    /// whether it opens now.
+    pub(super) fn restore_field(
         &mut self,
         ui: &mut Ui,
-        name: &str,
+        key: &str,
         place: Rect,
-        text: &str,
-        answers: &[Answer<'_>],
-        takes_focus: bool,
-    ) -> (Option<usize>, f32) {
-        let inner = place.shrink2(vec2(metrics::SPACE_20, metrics::SPACE_12));
-        let mut part = self.part(ui, name, inner);
-        part.set_clip_rect(place.intersect(ui.clip_rect()));
-        part.spacing_mut().item_spacing.y = metrics::SPACE_4;
-        let safe = answers.iter().position(|answer| answer.safe);
-        let escapes = !takes_focus && self.was_in_question && !Popup::is_any_open(part.ctx());
-        let answer = if takes_focus {
-            widgets::question_in(&mut part, text, "", answers)
-        } else {
-            widgets::quiet_question_in(&mut part, text, "", answers)
-        };
-        let ctx = part.ctx();
-        let answer = answer.or(safe.filter(|_| escapes && widgets::escape(ctx)));
-        self.window.in_question |= widgets::focus_is_in(ctx, part.min_rect());
-        (answer, part.min_rect().bottom() + metrics::SPACE_12)
-    }
-
-    /// The field of a restore whose place is taken, with its buttons, in one line. `says_why` shows the
-    /// reason beside it.
-    pub(super) fn restore_field(&mut self, ui: &mut Ui, key: &str, place: Rect, says_why: bool) {
+        asked: Option<(Came, bool)>,
+    ) {
+        let came = asked.map_or_else(|| self.comes(ui.ctx()), |(came, _)| came);
+        let says_why = asked.is_none();
         let Some(restoring) = self.work.bin.restoring(key) else {
             return;
         };
@@ -112,6 +123,11 @@ impl Frame<'_> {
         let builder = UiBuilder::new().scope_id(id).max_rect(place);
         let mut part = ui.new_child(builder);
         part.set_clip_rect(place.expand(metrics::SPACE_6).intersect(ui.clip_rect()));
+        if says_why {
+            // The row is tinted.
+            let tint = theme::palette(ui).tint;
+            theme::set_ground(&mut part, tint);
+        }
         let button = |text| Button::new(text, Kind::Plain);
         let wide = |text| button(text).width(&part);
         let buttons = wide(RESTORE) + metrics::SPACE_8 + wide(CANCEL);
@@ -125,7 +141,10 @@ impl Frame<'_> {
             width = free.clamp(width.min(metrics::SHORT_FIELD_W), width);
         }
         let typed = words.with_max_x(words.left() + width);
-        let typed = name_field(&mut part, typed, "Another name", field);
+        let typed = name_field(&mut part, typed, "Another name", field, came.takes_focus);
+        if asked.is_some_and(|(_, opening)| opening) {
+            part.memory_mut(|memory| memory.request_focus(typed.id));
+        }
         let why = restoring.text.clone();
 
         let row = UiBuilder::new()
@@ -141,6 +160,11 @@ impl Frame<'_> {
         }
         if part.memory(|memory| memory.has_focus(typed.id)) {
             self.window.restores = Some(key.to_owned());
+        }
+        // In the bin the field came to the place of the button that was pressed for it.
+        let is_meant = self.is_meant(ui.ctx(), asked.map_or(0, |(came, _)| came.at_ms));
+        if !is_meant {
+            return;
         }
         if restore {
             self.commands.files.extend(self.work.name_restored(key));

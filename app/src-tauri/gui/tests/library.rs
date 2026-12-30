@@ -7,6 +7,8 @@ mod common;
 mod facts;
 #[path = "library/files.rs"]
 mod files;
+#[path = "library/questions.rs"]
+mod questions;
 #[path = "library/search.rs"]
 mod searching;
 

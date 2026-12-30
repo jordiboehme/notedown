@@ -109,6 +109,11 @@ impl Pointed {
         }
     }
 
+    /// Files from the Finder are over the window, or came now.
+    pub(super) fn are_files(&self) -> bool {
+        self.are_files
+    }
+
     fn is_in(&self, place: Rect) -> bool {
         self.at.is_some_and(|at| place.contains(at))
     }

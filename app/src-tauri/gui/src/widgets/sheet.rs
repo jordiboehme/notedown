@@ -112,17 +112,20 @@ pub fn question_in(ui: &mut Ui, text: &str, line: &str, answers: &[Answer<'_>]) 
     answer.or(safe.filter(|_| escape))
 }
 
-/// The same for a question that comes while somebody types: it leaves the focus where it is, and Escape
-/// is not for it.
-#[must_use = "the answer"]
-pub(crate) fn quiet_question_in(
+/// A question of a page that `add` draws. It gets whether the default takes the focus now. With
+/// `takes_focus` the focus goes back after the question to where it was. Escape is for the caller.
+pub(crate) fn asks_in_page<R>(
     ui: &mut Ui,
+    id: Id,
     text: &str,
-    line: &str,
-    answers: &[Answer<'_>],
-) -> Option<usize> {
-    let id = id_of(ui, text);
-    page_question(ui, id, text, line, answers, false)
+    takes_focus: bool,
+    add: impl FnOnce(&mut Ui, bool) -> R,
+) -> R {
+    let opening = takes_focus && dialog_drawn(ui.ctx(), id, ui.layer_id(), false);
+    let builder = UiBuilder::new().scope_id(id);
+    let shown = ui.scope_builder(builder, |ui| add(ui, opening));
+    name_dialog(ui.ctx(), shown.response.id, Role::AlertDialog, text, false);
+    shown.inner
 }
 
 fn page_question(

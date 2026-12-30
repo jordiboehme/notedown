@@ -14,6 +14,7 @@ mod file_menu;
 mod jobs_line;
 mod list;
 mod naming;
+mod question;
 mod results;
 mod sidebar;
 mod status_line;
@@ -125,8 +126,10 @@ pub struct LibraryUi {
     name_id: Option<Id>,
     /// The restore whose field has the focus.
     restores: Option<String>,
-    /// The focus is in a question of the page.
-    in_question: bool,
+    /// The question of the page that has the focus.
+    in_question: Option<&'static str>,
+    /// When the button of the mouse went down last.
+    pressed_ms: u64,
 }
 
 /// Without what the user did in it, which has names.
@@ -171,7 +174,8 @@ impl LibraryUi {
             jobs: jobs_line::JobsUi::default(),
             name_id: None,
             restores: None,
-            in_question: false,
+            in_question: None,
+            pressed_ms: 0,
         }
     }
 
@@ -220,8 +224,8 @@ struct Frame<'a> {
     pointed: drop::Pointed,
     /// How high the jobs are at the foot.
     jobs_height: f32,
-    /// The focus was in a question when the last frame ended.
-    was_in_question: bool,
+    /// The question that had the focus when the last frame ended.
+    was_in_question: Option<&'static str>,
 }
 
 /// Draws the window into all of `ui`, and does with `library` and `work` what the user did.
@@ -245,7 +249,7 @@ pub fn show(
         lost: false,
         pointed: drop::Pointed::new(ui.ctx(), around.pointer),
         jobs_height: 0.0,
-        was_in_question: false,
+        was_in_question: None,
     }
     .show(ui);
 }
@@ -333,7 +337,7 @@ impl Frame<'_> {
         let told = self.work.tell(Some(self.library));
         self.commands.core.extend(told.library);
         self.commands.files.extend(told.files);
-        self.jobs_height = self.jobs_height(ui.max_rect().height());
+        self.jobs_height = self.jobs_height(ui, ui.max_rect());
         self.was_in_question = std::mem::take(&mut self.window.in_question);
         let in_front = ui.input(|input| input.focused);
         if in_front && !std::mem::replace(&mut self.window.in_front, in_front) {
@@ -345,6 +349,7 @@ impl Frame<'_> {
                 // The row below it says it again with its item.
                 self.window.drop.drag.press(None, Default::default(), true);
                 self.window.by_key = false;
+                self.window.pressed_ms = self.around.now_ms;
             } else if input.events.iter().any(is_key) {
                 self.window.by_key = true;
             }
@@ -365,7 +370,7 @@ impl Frame<'_> {
         let restores = self.window.restores.take();
         let is_dragging = self.window.dragged.is_some() || self.window.drop.drag.is_on();
         // An open menu takes Escape itself, and so does a question that has the focus.
-        let is_taken = Popup::is_any_open(ctx) || (self.was_in_question && !is_dragging);
+        let is_taken = Popup::is_any_open(ctx) || (self.was_in_question.is_some() && !is_dragging);
         if is_taken || !widgets::escape(ctx) {
             return;
         }

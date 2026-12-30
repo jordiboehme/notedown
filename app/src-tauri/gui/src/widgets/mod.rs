@@ -54,7 +54,7 @@ pub use row::{
     Line, banner, footer, group_name, live_text, live_text_unseen, nav_row, page_title, rule,
     settings_row,
 };
-pub(crate) use sheet::quiet_question_in;
+pub(crate) use sheet::asks_in_page;
 pub use sheet::{Answer, SheetResponse, question, question_in, sheet};
 pub use state_mark::{State, state_line, state_mark};
 pub use switch::{switch, tick_box};

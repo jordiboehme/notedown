@@ -15,36 +15,36 @@ use super::facts::office::{change, clash, deleted, failed, upload};
 use super::facts::places;
 use super::*;
 
-const HOME: &str = "NOTE/Note/Home";
-const DOCUMENTS: &str = "DOCUMENT/Document";
+pub(super) const HOME: &str = "NOTE/Note/Home";
+pub(super) const DOCUMENTS: &str = "DOCUMENT/Document";
 
 impl App {
     /// What the core was asked for with files since the last look.
-    fn files(&self) -> Vec<String> {
+    pub(super) fn files(&self) -> Vec<String> {
         std::mem::take(&mut self.state.borrow_mut().files)
     }
 
-    fn hear(&mut self, job: Job) {
+    pub(super) fn hear(&mut self, job: Job) {
         self.change(|state| {
             state.office.hear(job);
         });
     }
 
     /// Time goes by.
-    fn after(&mut self, ms: u64) {
+    pub(super) fn after(&mut self, ms: u64) {
         self.change(|state| {
             state.now_ms += ms;
             state.office.now += ms;
         });
     }
 
-    fn right_click(&mut self, row: &str) {
+    pub(super) fn right_click(&mut self, row: &str) {
         let at = self.row(row).rect().center();
         self.click_at(at, PointerButton::Secondary);
     }
 
     /// The entries of the open menu, those that are off in brackets.
-    fn menu(&self) -> Vec<String> {
+    pub(super) fn menu(&self) -> Vec<String> {
         let items = self
             .nodes()
             .filter(|(_, node)| node.role() == Role::MenuItem);
@@ -60,7 +60,7 @@ impl App {
             .collect()
     }
 
-    fn choose_entry(&mut self, entry: &str) {
+    pub(super) fn choose_entry(&mut self, entry: &str) {
         self.window
             .get_by_role_and_label(Role::MenuItem, entry)
             .click();
@@ -68,22 +68,22 @@ impl App {
         self.window.run_steps(4);
     }
 
-    fn keys(&mut self, modifiers: Modifiers, key: Key) {
+    pub(super) fn keys(&mut self, modifiers: Modifiers, key: Key) {
         self.window.key_press_modifiers(modifiers, key);
         self.window.run();
     }
 
-    fn writes(&mut self, text: &str) {
+    pub(super) fn writes(&mut self, text: &str) {
         self.window.event(Event::Text(text.to_owned()));
         self.window.run();
     }
 
     /// What is typed in the field of a name.
-    fn typed(&self) -> Option<String> {
+    pub(super) fn typed(&self) -> Option<String> {
         self.state.borrow_mut().model.typed()
     }
 
-    fn pointer(&mut self, at: Pos2, button: Option<bool>) {
+    pub(super) fn pointer(&mut self, at: Pos2, button: Option<bool>) {
         self.window.event(Event::PointerMoved(at));
         if let Some(pressed) = button {
             self.window.event(Event::PointerButton {
@@ -97,20 +97,20 @@ impl App {
     }
 
     /// Presses on `from` and goes to `to`, with the button still down.
-    fn drag(&mut self, from: Pos2, to: Pos2) {
+    pub(super) fn drag(&mut self, from: Pos2, to: Pos2) {
         self.pointer(from, Some(true));
         self.pointer(from + vec2(6.0, 0.0), None);
         self.pointer(to, None);
     }
 
     /// Files from the Finder over this place.
-    fn hover(&mut self, at: Pos2) {
+    pub(super) fn hover(&mut self, at: Pos2) {
         self.state.borrow_mut().pointer = Some(at);
         self.window.input_mut().hovered_files = vec![egui::HoveredFile::default()];
         self.window.run_steps(2);
     }
 
-    fn drop(&mut self, names: &[&str]) {
+    pub(super) fn drop(&mut self, names: &[&str]) {
         let input = self.window.input_mut();
         input.hovered_files.clear();
         input.dropped_files = names
@@ -122,17 +122,17 @@ impl App {
     }
 
     /// How long the window waits for the next frame.
-    fn rests(&self) -> Duration {
+    pub(super) fn rests(&self) -> Duration {
         self.window.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
     }
 
-    fn has_node(&self, role: Role, name: &str) -> bool {
+    pub(super) fn has_node(&self, role: Role, name: &str) -> bool {
         self.nodes()
             .any(|(_, node)| node.role() == role && node.label() == Some(name))
     }
 
     /// Buttons with this word whose description is of `what`.
-    fn button_of(&self, name: &str, what: &str) -> Rect {
+    pub(super) fn button_of(&self, name: &str, what: &str) -> Rect {
         let is_it = |node: &Node<'_>| {
             let node = node.accesskit_node();
             node.role() == Role::Button
@@ -140,17 +140,21 @@ impl App {
                 && node.data().description() == Some(what)
         };
         let mut all = self.window.query_all(by().role(Role::Button));
-        all.find(is_it).expect("the button").rect()
+        all.find(is_it)
+            .unwrap_or_else(|| panic!("{name} of {what}"))
+            .rect()
     }
 
-    fn press_of(&mut self, name: &str, what: &str) {
+    /// The buttons of something new take no press at first, so it waits a little.
+    pub(super) fn press_of(&mut self, name: &str, what: &str) {
+        self.after(400);
         let at = self.button_of(name, what).center();
         self.click_at(at, PointerButton::Primary);
         self.window.run_steps(4);
     }
 
     /// The core gives these items for the first page of the bin.
-    fn bin_has(&mut self, items: &[RecycleItem]) {
+    pub(super) fn bin_has(&mut self, items: &[RecycleItem]) {
         self.change(|state| {
             let held = &mut state.office.held;
             let is_bin = |command: &FileCommand| matches!(command, FileCommand::ListBin(_));
@@ -168,14 +172,14 @@ impl App {
     }
 
     /// Whether the question that shows is the one before an upload.
-    fn asks_of_drop(&self) -> bool {
+    pub(super) fn asks_of_drop(&self) -> bool {
         let jobs = &mut self.state.borrow_mut().office.work.jobs;
         let asking = jobs.asking().map(|asking| &asking.asks);
         matches!(asking, Some(Asks::Drop(_)))
     }
 
     /// The core asks before an upload.
-    fn asks(&mut self, ask: UploadAsk) {
+    pub(super) fn asks(&mut self, ask: UploadAsk) {
         self.change(|state| {
             let held = &mut state.office.held;
             let is_upload = |command: &FileCommand| matches!(command, FileCommand::Upload(_));
@@ -205,13 +209,13 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-fn at_home() -> Model {
+pub(super) fn at_home() -> Model {
     let mut model = garden();
     model.show(HOME);
     model
 }
 
-fn trash() -> Vec<RecycleItem> {
+pub(super) fn trash() -> Vec<RecycleItem> {
     let day = |days: u64| (NOW - days * DAY) as i64;
     let item = |path: &str, days, size| RecycleItem {
         size,
@@ -225,7 +229,7 @@ fn trash() -> Vec<RecycleItem> {
     ]
 }
 
-fn in_bin(theme: Theme, size: Vec2) -> App {
+pub(super) fn in_bin(theme: Theme, size: Vec2) -> App {
     let mut app = App::new(theme, size, garden());
     app.change(|state| state.model.act(|library| library.show(At::Bin)));
     app.bin_has(&trash());
@@ -830,7 +834,7 @@ fn a_drop_elsewhere_says_where_files_go() {
 }
 
 /// The restore of the item in the bin runs into a name that is taken.
-fn is_taken(app: &mut App) {
+pub(super) fn is_taken(app: &mut App) {
     app.change(|state| {
         let question = Clash {
             name: "Balcony.note".to_owned(),
@@ -848,7 +852,7 @@ fn is_taken(app: &mut App) {
 }
 
 /// How many rings of the focus are painted.
-fn rings(app: &App) -> usize {
+pub(super) fn rings(app: &App) -> usize {
     let shapes = app.window.output().shapes.iter();
     let is_ring = |shape: &egui::Shape| {
         matches!(shape, egui::Shape::Rect(rect)
@@ -882,7 +886,7 @@ fn hovering_marks_the_folder_and_asks_for_frames_only_while_it_lasts() {
 }
 
 /// What the lists and the jobs wait for, and nothing else.
-fn app_rest(app: &App) -> Duration {
+pub(super) fn app_rest(app: &App) -> Duration {
     let mut state = app.state.borrow_mut();
     let state = &mut *state;
     let due = [
@@ -910,7 +914,7 @@ fn a_folder_of_the_tree_opens_below_files_too() {
 
 // The jobs
 
-fn running(id: u64, label: &str, share: u64) -> Job {
+pub(super) fn running(id: u64, label: &str, share: u64) -> Job {
     Job {
         label: label.to_owned(),
         done: share * 10,
@@ -998,6 +1002,7 @@ fn an_answer_counts_for_all_files_of_the_drop_with_the_tick() {
         .window
         .get_all_by_role_and_label(Role::CheckBox, "Do this for all files of this drop");
     let at = tick.map(|tick| tick.rect()).next().unwrap().center();
+    app.after(400);
     app.click_at(at, PointerButton::Primary);
     app.window.run_steps(4);
     app.press_of("Skip", "file 1.pdf");
@@ -1039,7 +1044,7 @@ fn thousands_of_jobs_draw_only_what_can_be_seen() {
     assert!((1..12).contains(&retries), "{retries}");
 }
 
-fn many_files() -> UploadAsk {
+pub(super) fn many_files() -> UploadAsk {
     UploadAsk {
         ask: Ask::Many,
         text: "Upload 1,200 files to Document?".to_owned(),
@@ -1047,7 +1052,7 @@ fn many_files() -> UploadAsk {
 }
 
 /// With files dropped on the shown folder and the question of the core.
-fn asked_app(theme: Theme, size: Vec2) -> App {
+pub(super) fn asked_app(theme: Theme, size: Vec2) -> App {
     let mut app = App::new(theme, size, in_document());
     let at = app.rect("City map.pdf").center();
     app.hover(at);
@@ -1063,6 +1068,7 @@ fn a_question_before_an_upload_has_the_safe_answer_for_return() {
     assert!(app.asks_of_drop());
     assert_eq!(app.focused(), "Cancel");
     assert_eq!(app.rests(), app_rest(&app));
+    app.after(400);
     app.key(Key::Enter);
     assert!(!app.files().iter().any(|line| line.starts_with("upload")));
     assert!(!app.asks_of_drop());
@@ -1167,6 +1173,7 @@ fn a_restore_asks_in_its_job_when_the_bin_is_not_shown() {
     app.click_at(field, PointerButton::Primary);
     app.keys(Modifiers::COMMAND, Key::A);
     app.writes("Terrace.note");
+    app.after(400);
     app.key(Key::Enter);
     let asked = app.files();
     assert!(
@@ -1301,7 +1308,7 @@ fn a_failure_is_read_out_and_progress_is_not() {
 
 // The pictures
 
-fn picture_of(results: &mut SnapshotResults, name: &str, make: impl Fn(Theme) -> App) {
+pub(super) fn picture_of(results: &mut SnapshotResults, name: &str, make: impl Fn(Theme) -> App) {
     for (theme, ending) in THEMES {
         let mut app = make(theme);
         app.window.snapshot(format!("{name}-{ending}"));
@@ -1362,26 +1369,6 @@ fn picture_of_a_drag() {
         );
         app.drag(from, to);
         app
-    });
-}
-
-#[test]
-fn picture_of_the_questions() {
-    let mut results = SnapshotResults::new();
-    picture_of(&mut results, "library-question", |theme| {
-        let mut app = App::new(theme, WIDE, in_document());
-        app.hear(running(1, "Star chart.pdf", 40));
-        for (id, name) in [(2, "City map.pdf"), (3, "Knots.epub")] {
-            app.hear(Job {
-                label: name.to_owned(),
-                text: Some(format!("There is already a \u{201c}{name}\u{201d} here.")),
-                ..clash(upload(id, JobState::Asking), true)
-            });
-        }
-        app
-    });
-    picture_of(&mut results, "library-question-drop", |theme| {
-        asked_app(theme, metrics::LIBRARY_MIN)
     });
 }
 

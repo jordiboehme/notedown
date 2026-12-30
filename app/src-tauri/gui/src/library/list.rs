@@ -396,12 +396,14 @@ impl Frame<'_> {
         }
         for (key, kind, place) in fields {
             let mut place = place.shrink2(vec2(metrics::SPACE_12, 0.0));
+            // Its buttons end where the ones of the other rows end.
+            place.max.x += metrics::SPACE_4;
             let at = place.left() + metrics::SPACE_2 + metrics::ICON * 0.5;
             let colour = theme::palette(ui).ink;
             let (icon, at) = (table::icon_of(kind), pos2(at, place.center().y));
             icons::paint(ui, icon, at, metrics::ICON, colour);
             place.min.x = at.x + metrics::ICON * 0.5 + metrics::FIELD_PAD;
-            self.restore_field(ui, &key, place, true);
+            self.restore_field(ui, &key, place, None);
         }
         if room > 0.0 {
             name = Some(new_folder_row(ui, above));
@@ -470,7 +472,7 @@ fn new_folder_row(ui: &Ui, slot: Rect) -> Rect {
 /// The button of a row of the bin. It is no stop for Tab, as the row: the menu of the row and the bar
 /// above have the same for the keys.
 fn restore_button(ui: &Ui, response: &Response, row: &RowView, look: Look, is_busy: bool) -> bool {
-    let size = vec2(metrics::RESTORE_W, metrics::SPACE_24);
+    let size = vec2(metrics::RESTORE_W, metrics::CONTROL);
     let place = response.rect.shrink2(vec2(metrics::SPACE_8, 0.0));
     let place = Align2::RIGHT_CENTER.align_size_within_rect(size, place);
     let sense = if is_busy { Sense::HOVER } else { Sense::CLICK };
@@ -487,7 +489,7 @@ fn restore_button(ui: &Ui, response: &Response, row: &RowView, look: Look, is_bu
     } else {
         (egui::Color32::TRANSPARENT, look.first)
     };
-    let radius = CornerRadius::same(metrics::RADIUS_INNER);
+    let radius = CornerRadius::same(metrics::RADIUS);
     let edge = if is_busy { ground } else { look.second };
     let edge = Stroke::new(metrics::LINE, edge);
     ui.painter()

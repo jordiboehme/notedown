@@ -174,18 +174,24 @@ impl<'a> Button<'a> {
         }
         let pressed = response.is_pointer_button_down_on();
         let hovered = response.hovered();
+        // On a tinted ground the usual one could not be seen.
+        let tint = if ui.visuals().panel_fill == p.tint {
+            p.tint_hover()
+        } else {
+            p.tint
+        };
         match self.kind {
             Kind::Main if pressed => (p.ink_pressed(), none, p.background),
             Kind::Main if hovered => (p.ink_hover(), none, p.background),
             Kind::Main => (p.ink, none, p.background),
             Kind::Plain if pressed => (p.tint_pressed(), p.ink, p.ink),
-            Kind::Plain if hovered => (p.tint, p.edge_on(p.tint), p.ink),
+            Kind::Plain if hovered => (tint, p.edge_on(p.tint), p.ink),
             Kind::Plain => (p.field, theme::edge(ui), p.ink),
             Kind::Danger if pressed => (p.bad, p.ink, p.background),
             Kind::Danger if hovered => (p.bad, p.bad, p.background),
             Kind::Danger => (p.field, p.bad, p.ink),
             Kind::Quiet if pressed => (p.tint_pressed(), none, p.ink),
-            Kind::Quiet if hovered => (p.tint, none, p.ink),
+            Kind::Quiet if hovered => (tint, none, p.ink),
             Kind::Quiet => (none, none, p.muted),
         }
     }

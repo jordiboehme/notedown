@@ -124,12 +124,16 @@ pub struct LibraryUi {
     jobs: jobs_line::JobsUi,
     /// The field of the name that is typed.
     name_id: Option<Id>,
-    /// The restore whose field has the focus.
-    restores: Option<String>,
+    /// The restore whose field has the focus, and whether it is in the row of the bin.
+    restores: Option<(String, bool)>,
     /// The question of the page that has the focus.
     in_question: Option<&'static str>,
-    /// When the button of the mouse went down last.
+    /// When the button of the mouse went down last, and where.
     pressed_ms: u64,
+    pressed_at: Pos2,
+    /// Where the question of the page is that is drawn, and where one was in the frame before.
+    question: Option<Rect>,
+    was_question: Option<Rect>,
 }
 
 /// Without what the user did in it, which has names.
@@ -176,6 +180,9 @@ impl LibraryUi {
             restores: None,
             in_question: None,
             pressed_ms: 0,
+            pressed_at: Pos2::ZERO,
+            question: None,
+            was_question: None,
         }
     }
 
@@ -339,6 +346,7 @@ impl Frame<'_> {
         self.commands.files.extend(told.files);
         self.jobs_height = self.jobs_height(ui, ui.max_rect());
         self.was_in_question = std::mem::take(&mut self.window.in_question);
+        self.window.was_question = self.window.question.take();
         let in_front = ui.input(|input| input.focused);
         if in_front && !std::mem::replace(&mut self.window.in_front, in_front) {
             self.act(Library::window_focused);
@@ -352,6 +360,7 @@ impl Frame<'_> {
             if input.pointer.any_pressed() {
                 self.window.by_key = false;
                 self.window.pressed_ms = self.around.now_ms;
+                self.window.pressed_at = input.pointer.interact_pos().unwrap_or_default();
             } else if input.events.iter().any(is_key) {
                 self.window.by_key = true;
             }
@@ -376,8 +385,8 @@ impl Frame<'_> {
         if is_taken || !widgets::escape(ctx) {
             return;
         }
-        if let Some(key) = restores.filter(|_| !is_dragging) {
-            return self.cancel_restore(&key);
+        if let Some((key, is_in_row)) = restores.filter(|_| !is_dragging) {
+            return self.cancel_restore(&key, is_in_row);
         }
         let focused = ctx.memory(|memory| memory.focused());
         let list_is_there = self.places(ui.max_rect()).list.is_some();
@@ -414,8 +423,14 @@ impl Frame<'_> {
         }
     }
 
-    fn places(&self, all: Rect) -> Places {
+    fn places(&mut self, all: Rect) -> Places {
         let note = self.library.place().note().is_some();
+        // A column stays while a name is typed in it.
+        let (names_in_tree, names_in_list) = match self.name_at() {
+            Some(NameAt::TreeRow(_)) => (true, false),
+            Some(NameAt::Row(_) | NameAt::NewFolder) => (false, true),
+            None => (false, false),
+        };
         let folds = |below: f32| note && !self.window.unfolded && all.width() < below;
         let Columns { sidebar, list } = self.window.columns;
         let mut left = all;
@@ -426,15 +441,15 @@ impl Frame<'_> {
             part
         };
         let others = metrics::NOTE_MIN + if note { metrics::LIST_MIN } else { 0.0 };
-        let sidebar =
-            (!folds(metrics::SIDEBAR_FOLDS)).then(|| take(metrics::SIDEBAR_MIN, sidebar, others));
+        let sidebar = (names_in_tree || !folds(metrics::SIDEBAR_FOLDS))
+            .then(|| take(metrics::SIDEBAR_MIN, sidebar, others));
         // The foot is below the list and the note.
         let notice = self.library.notice().map_or(0.0, |_| metrics::FOOT_BAR);
         let foot_height = notice + self.jobs_height;
         let foot_top = all.bottom() - foot_height;
         // Else nobody would see what a search finds.
-        let list = (note && (self.is_searching() || !folds(metrics::LIST_FOLDS)))
-            .then(|| take(metrics::LIST_MIN, list, metrics::NOTE_MIN));
+        let shows_list = names_in_list || self.is_searching() || !folds(metrics::LIST_FOLDS);
+        let list = (note && shows_list).then(|| take(metrics::LIST_MIN, list, metrics::NOTE_MIN));
         let mut foot = None;
         let mut above = |part: Rect| {
             if foot_height <= 0.0 {
@@ -600,7 +615,11 @@ impl Frame<'_> {
         }
         // After the last control Tab leaves nothing focused for a frame, and then the first one is.
         let nothing = ctx.memory(|memory| memory.focused().is_none());
-        if self.lost && nothing && self.window.wants.is_none() {
+        // A press on a button of a question takes the focus from its default. It goes back by itself
+        // after the answer.
+        let question = self.window.question.or(self.window.was_question);
+        let answers = question.is_some_and(|place| place.contains(self.window.pressed_at));
+        if self.lost && nothing && !answers && self.window.wants.is_none() {
             self.window.wants = Some(Part::List);
         }
         // What was asked for in this frame can change which parts are there. Then the next one knows.

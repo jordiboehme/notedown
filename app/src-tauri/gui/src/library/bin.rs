@@ -160,7 +160,7 @@ impl Frame<'_> {
             sentence(&mut part, words, &why);
         }
         if part.memory(|memory| memory.has_focus(typed.id)) {
-            self.window.restores = Some(key.to_owned());
+            self.window.restores = Some((key.to_owned(), says_why));
         }
         // In the bin the field came to the place of the button that was pressed for it.
         let is_meant = self.is_meant(ui.ctx(), asked.map_or(0, |(came, _)| came.at_ms));
@@ -171,13 +171,16 @@ impl Frame<'_> {
             self.commands.files.extend(self.work.name_restored(key));
             self.acted = true;
         } else if cancel {
-            self.cancel_restore(key);
+            self.cancel_restore(key, says_why);
         }
     }
 
-    pub(super) fn cancel_restore(&mut self, key: &str) {
+    /// After a question of the page the focus goes back by itself.
+    pub(super) fn cancel_restore(&mut self, key: &str, is_in_row: bool) {
         self.commands.files.extend(self.work.cancel_restore(key));
-        self.window.wants = Some(Part::List);
+        if is_in_row {
+            self.window.wants = Some(Part::List);
+        }
         self.acted = true;
     }
 }

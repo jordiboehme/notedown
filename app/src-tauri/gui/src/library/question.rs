@@ -194,6 +194,7 @@ impl Frame<'_> {
     /// said.
     pub(super) fn ask(&mut self, ui: &mut Ui, place: Rect, ask: &Ask<'_>) -> Option<Said> {
         let id = self.root.with((ask.name, ask.number));
+        self.window.question = Some(place);
         let came = ask.came;
         let said = widgets::asks_in_page(ui, id, ask.text, came.takes_focus, |ui, opening| {
             ask.draw(ui, place, opening)

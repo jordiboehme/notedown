@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use egui::accesskit::Role;
 use egui::{
-    Align2, CornerRadius, EventFilter, Galley, Id, Key, PointerButton, Rect, Response, ScrollArea,
-    Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align2, CornerRadius, EventFilter, Galley, Id, Key, Modifiers, PointerButton, Rect, Response,
+    ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use notedown_app_model::library::{Library, NameAt, SidebarRow};
 use notedown_app_model::place::At;
@@ -308,6 +308,10 @@ impl Frame<'_> {
             self.tree_menu_at_mark();
             return dids;
         }
+        if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F2)) {
+            self.rename_at_mark();
+            return dids;
+        }
         let enters = ui.input(|input| {
             widgets::key_goes_down(input, Key::Enter) || widgets::key_goes_down(input, Key::Space)
         });
@@ -352,6 +356,20 @@ impl Frame<'_> {
         self.window.tree.reveal = true;
         self.acted = true;
         dids
+    }
+
+    /// Types a new name for the folder where the keys are. The folders of the device keep theirs.
+    fn rename_at_mark(&mut self) {
+        let rows = self.library.sidebar().tree;
+        let at = rows.and_then(|rows| Some(&rows[marked(rows, self.window.tree.at.as_deref())?]));
+        let Some(path) = at.map(|row| row.path.clone()) else {
+            return;
+        };
+        if let Some(item) = self.library.tree_menu(&path).item {
+            self.act(|library| library.begin_rename_in_tree(&item));
+        }
+        self.window.tree.at = Some(path);
+        self.window.tree.reveal = true;
     }
 
     /// The menu of the folder where the keys are, below it.

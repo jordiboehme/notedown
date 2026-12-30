@@ -352,6 +352,7 @@ impl Frame<'_> {
             vec2(place.width() - WORDS_X, metrics::CONTROL),
         );
         let id = self.root.with(("question", asked.number));
+        self.window.question = Some(place);
         let takes_focus = asked.came.takes_focus;
         widgets::asks_in_page(ui, id, &row.text, takes_focus, |ui, opening| {
             words(ui, first, row.tone, &row.label, &row.text, None);

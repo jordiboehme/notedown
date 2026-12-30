@@ -12,6 +12,7 @@ pub mod file_command;
 pub mod first_lines;
 pub mod format;
 mod here;
+pub mod info;
 pub mod jobs;
 pub mod library;
 pub mod listings;

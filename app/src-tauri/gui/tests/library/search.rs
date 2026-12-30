@@ -313,7 +313,7 @@ fn tab_goes_from_the_field_over_the_scope_and_the_results_to_the_note() {
         let mut app = App::light(if note { planned_with_note() } else { planned() });
         app.search("plan");
         let mut seen = vec![app.focused()];
-        for _ in 0..if note { 6 } else { 2 } {
+        for _ in 0..if note { 9 } else { 2 } {
             app.key(Key::Tab);
             seen.push(app.focused());
         }
@@ -321,8 +321,11 @@ fn tab_goes_from_the_field_over_the_scope_and_the_results_to_the_note() {
             "Search",
             "Everywhere",
             "Search results",
+            "Note",
+            "Home",
             "Zoom In",
-            "Save Markdown...",
+            "More",
+            "Info",
             "Close",
             "Pages",
         ];

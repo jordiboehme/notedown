@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use notedown_app_core::info::Info;
 use notedown_app_core::library::{
     Binding, Entry, EntryKind, Found, Key, LibraryError, LibraryState, StateView, name_matches,
 };
@@ -57,6 +58,8 @@ pub struct Window {
     pub note_log: Vec<String>,
     pub held_note: Vec<Command>,
     pub holding_note: bool,
+    /// What the core finds for "Info", by the path that it is asked for. Of the others it finds nothing.
+    pub infos: BTreeMap<String, Info>,
     /// The size of a page in its file.
     pub page_size: fn(usize) -> [u32; 2],
     /// What the core says when it is asked for a page. `None` is no answer.
@@ -89,6 +92,7 @@ impl Window {
             note_log: Vec::new(),
             held_note: Vec::new(),
             holding_note: false,
+            infos: BTreeMap::new(),
             page_size: |_| [1404, 1872],
             page: |_| Some(Ok(())),
             draws: |_, _| Arc::new(()),
@@ -258,6 +262,10 @@ impl Window {
                 let known = self.views.get(ask.path()).cloned();
                 let view = known.unwrap_or_else(|| Ok(self.view_of(&ask)));
                 self.library.note_read(ask, view.map(NoteRead::new))
+            }
+            Command::ReadInfo(ask) => {
+                let found = self.infos.get(ask.wanted().path).cloned();
+                self.library.info_read(ask, found.unwrap_or_default())
             }
             Command::PageFile(ask) => match (self.page)(ask.index()) {
                 Some(answer) => {
@@ -541,6 +549,12 @@ pub fn said(command: &Command) -> String {
         Command::PageFile(ask) => format!("page {} of {}", ask.index(), ask.path()),
         Command::DropPage { path, index } => format!("drop {index} of {path}"),
         Command::DrawPage(_) => "draw".to_owned(),
+        Command::ReadInfo(ask) => {
+            let wanted = ask.wanted();
+            let entry = if wanted.entry { " on the server" } else { "" };
+            let stored = wanted.stored.map(|path| format!(" stored at {path}"));
+            format!("info {}{entry}{}", wanted.path, stored.unwrap_or_default())
+        }
     }
 }
 

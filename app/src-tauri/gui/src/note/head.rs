@@ -1,7 +1,6 @@
 //! The buttons in the head of the note: the zoom and "Save Markdown...". In a narrow window they go into
-//! a menu, one after the other, so that the title keeps its room.
-//!
-//! The place for "Info" is before the button that closes the note.
+//! a menu, one after the other, so that the title and its folder keep their room. "Info" stands behind
+//! them and is the last one that goes.
 
 use egui::{Align, Layout, Pos2, Rect, Ui, UiBuilder};
 use notedown_app_core::page_image::SAVE_OPEN;
@@ -10,7 +9,7 @@ use notedown_app_model::note_scroll::{ZOOMS, Zoom};
 
 use super::PERCENT;
 use crate::icons::Icon;
-use crate::library::{Action, Frame, Part};
+use crate::library::{Action, Frame, INFO, Part};
 use crate::widgets::{Button, ContextMenu, Kind, MenuEntry, MenuStep, OpenedBy};
 use crate::{metrics, widgets};
 
@@ -18,15 +17,24 @@ const SAVE: &str = "Save Markdown...";
 const MORE: &str = "More";
 const IN: &str = "Zoom In";
 const OUT: &str = "Zoom Out";
-const ACTUAL: &str = "Actual Size";
+const FIT_WIDTH: &str = "Fit Width";
 
 /// Which buttons stand in the head. The others are in the menu.
 pub(crate) struct Head {
     zoom: bool,
     save: bool,
-    /// Something has no room, so the menu is there for it.
+    /// Something has no room, so the menu is there for it, behind the zoom.
     more: bool,
+    pub(crate) info: bool,
     zoom_now: f32,
+}
+
+/// What an entry of the menu does.
+#[derive(Clone, Copy)]
+enum Does {
+    Zoom(Zoom),
+    Save,
+    Info,
 }
 
 /// The open menu.
@@ -38,20 +46,15 @@ pub(super) struct More {
 impl Head {
     pub(crate) fn width(&self, ui: &Ui) -> f32 {
         let gap = metrics::SPACE_8;
-        let quiet = |text: &str| Button::new(text, Kind::Quiet).width(ui);
-        let mut width = 0.0;
-        if self.zoom {
-            width += zoom_width(ui, self.zoom_now);
-        } else if self.more {
-            width += quiet(MORE);
-        }
-        if self.save {
-            if self.zoom || self.more {
-                width += gap;
-            }
-            width += Button::new(SAVE, Kind::Plain).width(ui);
-        }
-        width
+        let zoom = self.zoom.then(|| zoom_width(ui, self.zoom_now));
+        let more = self.more.then(|| Button::new(MORE, Kind::Quiet).width(ui));
+        let save = self.save.then(|| Button::new(SAVE, Kind::Plain).width(ui));
+        // The button that closes the note is as near to it as the buttons of the zoom are to each other.
+        let nearer = metrics::SPACE_8 - metrics::SPACE_4;
+        let info = self.info.then_some(metrics::CONTROL - nearer);
+        let all = [zoom, more, save, info].into_iter().flatten();
+        all.reduce(|before, width| before + gap + width)
+            .unwrap_or_default()
     }
 }
 
@@ -71,7 +74,7 @@ pub(super) fn zoom_width(ui: &Ui, zoom: f32) -> f32 {
 }
 
 /// The three buttons of the zoom in the row `ui`. They stand close together. `whole` says what 100
-/// percent is there.
+/// percent is there, because it is not the size of the paper.
 pub(super) fn zoom_buttons(ui: &mut Ui, zoom: f32, is_there: bool, whole: &str) -> Option<Zoom> {
     let (out, further) = ways(zoom);
     let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, metrics::SPACE_4);
@@ -86,10 +89,10 @@ pub(super) fn zoom_buttons(ui: &mut Ui, zoom: f32, is_there: bool, whole: &str) 
     let icon = |name, icon| Button::new(name, Kind::Plain).icon(icon);
     one(ui, icon(OUT, Icon::ZoomOut), out, Zoom::Out);
     let text = percent(zoom);
-    let button = Button::new(&text, Kind::Quiet).id(ACTUAL);
+    let button = Button::new(&text, Kind::Quiet).id("percent");
     let actual = one(ui, button, out, Zoom::Actual);
     ui.ctx().accesskit_node_builder(actual.id, |node| {
-        node.set_label(ACTUAL);
+        node.set_label(whole);
         node.set_value(text.as_str());
     });
     actual.on_hover_text(whole);
@@ -99,21 +102,27 @@ pub(super) fn zoom_buttons(ui: &mut Ui, zoom: f32, is_there: bool, whole: &str) 
 }
 
 impl Frame<'_> {
-    /// What of the buttons has room between `left` and `right`, beside a title that is `title` wide.
-    pub(crate) fn note_head(&self, ui: &Ui, left: f32, right: f32, title: f32) -> Head {
-        let title = title.min(metrics::NOTE_TITLE_MIN) + metrics::SPACE_12;
+    /// What of the buttons has room in `width`, beside a title that is `title` wide. The last folder of
+    /// the path needs `folder`.
+    pub(crate) fn note_head(&self, ui: &Ui, width: f32, title: f32, folder: Option<f32>) -> Head {
         let has_pages = self.library.note().is_some_and(|note| note.count() > 0);
-        let head = |zoom, save| Head {
+        let head = |zoom, save, info| Head {
             zoom: zoom && has_pages,
             save,
-            // Without pages the first one fits before this one does.
-            more: !save || !zoom,
+            more: !save || (has_pages && !zoom),
+            info,
             zoom_now: self.window.note.zoom(),
         };
-        let all = [head(true, true), head(false, true)];
-        let fits = |head: &Head| left + title + head.width(ui) <= right;
-        let mut all = all.into_iter();
-        all.find(fits).unwrap_or_else(|| head(false, false))
+        let short = title.min(metrics::NOTE_TITLE_MIN);
+        let fits = |head: &Head, words: f32| words + metrics::SPACE_12 + head.width(ui) <= width;
+        // To save is also in the menu of the row, so it goes first. The folder is nowhere else.
+        let all = head(true, true, true);
+        if fits(&all, folder.map_or(short, |folder| title + folder)) {
+            return all;
+        }
+        let mut fewer = [head(true, false, true), head(false, false, true)].into_iter();
+        let fewer = fewer.find(|head| fits(head, short));
+        fewer.unwrap_or_else(|| head(false, false, false))
     }
 
     pub(crate) fn note_buttons(&mut self, ui: &mut Ui, place: Rect, head: &Head) {
@@ -126,12 +135,13 @@ impl Frame<'_> {
         if !head.more {
             self.window.note.more = None;
         }
-        if head.zoom {
-            if let Some(by) = zoom_buttons(&mut row, zoom, self.shows_pages(), "Fit Width") {
-                self.zoom_note(by);
-            }
-        } else if head.more {
-            self.more(&mut row, head.save);
+        if head.zoom
+            && let Some(by) = zoom_buttons(&mut row, zoom, self.shows_pages(), FIT_WIDTH)
+        {
+            self.zoom_note(by);
+        }
+        if head.more {
+            self.more(&mut row, head);
         }
         if head.save {
             let is_on = self.library.note_to_save().is_some();
@@ -172,7 +182,7 @@ impl Frame<'_> {
     }
 
     /// The menu with what has no room in the head.
-    fn more(&mut self, ui: &mut Ui, has_save: bool) {
+    fn more(&mut self, ui: &mut Ui, head: &Head) {
         let button = Button::new(MORE, Kind::Quiet).show(ui);
         let id = button.id.with("menu");
         let is_open = self.window.note.more.is_some();
@@ -192,6 +202,7 @@ impl Frame<'_> {
             });
         }
         let has_pages = self.library.note().is_some_and(|note| note.count() > 0);
+        let has_zoom = has_pages && !head.zoom;
         let is_there = self.shows_pages();
         let (out, further) = ways(self.window.note.zoom());
         let can_save = self.library.note_to_save().is_some();
@@ -203,21 +214,25 @@ impl Frame<'_> {
             is_on,
             ..MenuEntry::new(text)
         };
-        // Without pages the menu is only there because of the button to save.
         let mut entries = Vec::new();
         let mut does = Vec::new();
-        if has_pages {
+        if has_zoom {
             entries.push(entry(IN, is_there && further, "Cmd+Plus"));
             entries.push(entry(OUT, is_there && out, "Cmd+Minus"));
-            entries.push(entry(ACTUAL, is_there && out, "Cmd+0"));
-            does.extend([Zoom::In, Zoom::Out, Zoom::Actual]);
+            entries.push(entry(FIT_WIDTH, is_there && out, "Cmd+0"));
+            does.extend([Zoom::In, Zoom::Out, Zoom::Actual].map(Does::Zoom));
         }
-        if !has_save {
+        if !head.save {
             entries.push(MenuEntry {
                 is_on: can_save,
-                is_apart: has_pages,
+                is_apart: has_zoom,
                 ..MenuEntry::new(SAVE)
             });
+            does.push(Does::Save);
+        }
+        if !head.info {
+            entries.push(MenuEntry::new(INFO));
+            does.push(Does::Info);
         }
         let menu = ContextMenu {
             id,
@@ -240,9 +255,10 @@ impl Frame<'_> {
             }
         }
         match step {
-            MenuStep::Chosen(entry) => match does.get(entry) {
-                Some(by) => self.zoom_note(*by),
-                None => self.save_markdown(),
+            MenuStep::Chosen(entry) => match does[entry] {
+                Does::Zoom(by) => self.zoom_note(by),
+                Does::Save => self.save_markdown(),
+                Does::Info => self.info_below(&button),
             },
             MenuStep::Closed | MenuStep::Stays => {}
         }

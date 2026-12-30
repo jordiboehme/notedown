@@ -203,7 +203,7 @@ impl ContextMenu<'_> {
 }
 
 /// An open menu moves with the arrows itself, and Tab and Escape close it.
-const ALL_KEYS: EventFilter = EventFilter {
+pub(crate) const ALL_KEYS: EventFilter = EventFilter {
     tab: true,
     horizontal_arrows: true,
     vertical_arrows: true,

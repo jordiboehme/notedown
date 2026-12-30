@@ -3,7 +3,8 @@
 mod common;
 
 use common::{DAY, HOUR, MINUTE, NOW, Utc};
-use notedown_app_model::format::{moment, size};
+use notedown_app_model::format::{in_full, moment, size};
+use notedown_app_model::time::Clock;
 
 #[test]
 fn sizes_are_as_in_the_finder() {
@@ -52,4 +53,12 @@ fn the_time_of_a_change() {
         assert_eq!(moment(at, until - 1, &Utc).text, text, "too late");
         assert_ne!(moment(at, until, &Utc).text, text, "too early");
     }
+}
+
+#[test]
+fn a_whole_time_has_the_clock_that_showed_it() {
+    let at = NOW + DAY;
+    assert_eq!(in_full(at, Clock::Mac, &Utc), "the whole day 20801, 14:06");
+    let shown = "the whole day 20801 of the Supernote, 14:06";
+    assert_eq!(in_full(at, Clock::Supernote, &Utc), shown);
 }

@@ -879,6 +879,7 @@ fn two_rows_with_the_same_path_can_only_be_opened() {
     w.click("b.note");
     let all = [
         Action::Open,
+        Action::Info,
         Action::Rename,
         Action::Delete,
         Action::Download,

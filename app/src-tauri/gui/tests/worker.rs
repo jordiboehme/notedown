@@ -24,6 +24,7 @@ use std::time::Duration;
 use egui::{Context, ViewportId};
 use facts::window::{ACCOUNT, binding, note_view};
 use notedown_app_core::actions::ShownListing;
+use notedown_app_core::info::{Info, Wanted};
 use notedown_app_core::library::{
     Binding, Choice, EntryKind, Found, Job, JobKind, JobState, Key, LibraryError, LibraryEvent,
     LibraryState, Listed, RecyclePage, StateView, UploadAsk, Which,
@@ -40,7 +41,7 @@ use notedown_app_model::search::{Line, WAIT_MS};
 use notedown_app_model::work::Work;
 use notedown_gui::files::{FileCore, FileWorker, FindInBin};
 use notedown_gui::library::{Around, Saved, Window};
-use notedown_gui::worker::{Answer, Core, Events, LISTS, SEARCHES, THREADS, Worker};
+use notedown_gui::worker::{Answer, Core, Events, INFOS, LISTS, SEARCHES, THREADS, Worker};
 
 /// Folders that the tree and the list show without another one above them.
 const ROOTS: [&str; 6] = [
@@ -192,6 +193,14 @@ impl Core for Held {
 
     fn drop_page(&self, path: &str, index: usize) {
         self.call(format!("drop {index} of {path}"));
+    }
+
+    fn info(&self, wanted: Wanted<'_>) -> Info {
+        self.call(format!("info {}", wanted.path));
+        Info {
+            size: Some(4_200),
+            ..Info::default()
+        }
     }
 }
 
@@ -468,7 +477,7 @@ fn a_server_that_is_silent_does_not_hold_the_notes() {
         .map(|call| format!("{:?}", call.thread))
         .collect();
     assert_eq!(threads.len(), LISTS + 1);
-    const { assert!(THREADS <= 32) };
+    const { assert!(THREADS <= 34) };
 }
 
 /// Nobody waits any more for a folder that was left, so its call does not keep the next one back.
@@ -683,6 +692,66 @@ fn of_the_searches_that_wait_only_the_newest_runs() {
     assert_eq!((&*next[0].name, &*next[1].name), ("names b3", "text b3"));
     next.into_iter().for_each(Call::go);
     rig.until(|library| !library.search().is_busy);
+}
+
+/// "Info" for the first note of the list. Its size is not known there.
+fn show_info(rig: &mut Rig) {
+    let id = rig.library.rows().id(0).unwrap();
+    rig.act(|library| library.right_click(&id));
+    let item = rig.library.row_menu().unwrap().item.unwrap();
+    rig.act(|library| library.show_info(&item, facts::NOW));
+}
+
+fn size_of_info(library: &Library) -> Option<String> {
+    let lines = library.info()?.lines(&facts::Utc).into_iter();
+    let mut sizes = lines.filter(|line| line.word == "Size");
+    sizes.next()?.value
+}
+
+/// Panels that were closed can hold all threads. Then only the newest one waits.
+#[test]
+fn of_the_panels_that_wait_only_the_newest_is_looked_up() {
+    let mut rig = Rig::ready();
+    let mut silent = Vec::new();
+    for _ in 0..INFOS {
+        show_info(&mut rig);
+        let call = rig.call();
+        assert_eq!(call.name, "info INBOX/Plan.note");
+        silent.push(call);
+    }
+    for _ in 0..3 {
+        show_info(&mut rig);
+    }
+    let mut dropped = 0;
+    while dropped < 2 {
+        for answer in rig.frames.answers(&rig.worker) {
+            assert_eq!(format!("{answer:?}"), "Answer(Info)");
+            dropped += 1;
+            rig.act(|library| answer.tell(library));
+        }
+    }
+    assert!(rig.calls.try_recv().is_err());
+    assert_eq!(size_of_info(&rig.library), None);
+    assert!(rig.library.info().is_some());
+    // The other work goes on.
+    rig.listing("INBOX").go();
+    silent.remove(0).go();
+    rig.call().go();
+    rig.until(|library| size_of_info(library).is_some());
+    assert!(rig.calls.try_recv().is_err());
+}
+
+#[test]
+fn a_panel_has_its_answer_after_a_panic() {
+    let mut rig = Rig::ready();
+    show_info(&mut rig);
+    let has_size = |library: &Library| {
+        let lines = library.info().unwrap().lines(&facts::Utc);
+        lines.iter().any(|line| line.word == "Size")
+    };
+    assert!(has_size(&rig.library));
+    rig.call().panic();
+    rig.until(|library| !has_size(library));
 }
 
 #[test]
@@ -1118,6 +1187,11 @@ impl Core for Open {
 
     fn drop_page(&self, _path: &str, _index: usize) {
         self.call("drop");
+    }
+
+    fn info(&self, _wanted: Wanted<'_>) -> Info {
+        self.call("info");
+        Info::default()
     }
 }
 

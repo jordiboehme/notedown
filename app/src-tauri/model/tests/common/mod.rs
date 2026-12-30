@@ -20,7 +20,7 @@ use notedown_app_core::status::{
 use notedown_app_core::supervisor::ChildState;
 use notedown_app_model::listings::FolderRead;
 use notedown_app_model::notes_lists::NotesRead;
-use notedown_app_model::time::LocalTime;
+use notedown_app_model::time::{Clock, LocalTime};
 
 pub const MINUTE: u64 = 60_000;
 pub const HOUR: u64 = 60 * MINUTE;
@@ -47,6 +47,14 @@ impl LocalTime for Utc {
         } else {
             format!("the {day}th")
         }
+    }
+
+    fn long_date(&self, ms: u64, clock: Clock) -> String {
+        let whose = match clock {
+            Clock::Mac => "",
+            Clock::Supernote => " of the Supernote",
+        };
+        format!("the whole day {}{whose}", ms / DAY)
     }
 
     fn midnight(&self, ms: u64, days: i32) -> u64 {

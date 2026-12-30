@@ -133,6 +133,7 @@ impl Library {
             self.made = None;
             self.since = self.generation;
             self.forget_names();
+            self.end_info();
             self.lists.forget();
             self.lines.forget();
             self.end_note();

@@ -13,9 +13,10 @@
 //!   only the newest is left: see [`Newest`].
 //! - [`OPENS`] threads read the open note and [`PAGES`] get the files of its pages, the newest first.
 //!   What waits for a note that is closed, or for a page that is out of view, is dropped: see
-//!   [`Wanted`]. The end of such a call goes to the core in the order of the commands, because the
+//!   [`Waits`]. The end of such a call goes to the core in the order of the commands, because the
 //!   same note can open again right after it.
 //! - One thread makes the pictures of the pages.
+//! - [`INFOS`] threads look for what "Info" shows. Only the newest ask counts.
 //! - One thread takes the events of the core in their order.
 //!
 //! Every command with an answer gets one, also when its call panics or when nobody wants it any more.
@@ -31,6 +32,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 use egui::{Context, ViewportId};
 use notedown_app_core::actions::ShownListing;
 use notedown_app_core::app::AppCore;
+use notedown_app_core::info::{Info, Wanted};
 use notedown_app_core::library::{
     Binding, Found, Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
 };
@@ -39,7 +41,8 @@ use notedown_app_core::notes::{NotesChanged, ReadLists};
 use notedown_app_core::review::{NoteView, PAGE_DROPPED, REVIEW_CLOSED};
 use notedown_app_core::search::ContentHit;
 use notedown_app_model::command::{
-    Command, DrawAsk, FindAsk, LinesAsk, ListAsk, NotesAsk, OpenAsk, PageAsk, SeenAllAsk, TextAsk,
+    Command, DrawAsk, FindAsk, InfoAsk, LinesAsk, ListAsk, NotesAsk, OpenAsk, PageAsk, SeenAllAsk,
+    TextAsk,
 };
 use notedown_app_model::library::{Library, News};
 use notedown_app_model::listings::FolderRead;
@@ -67,8 +70,11 @@ pub const SEARCHES: usize = 4;
 pub const OPENS: usize = 3;
 /// The threads that wait for the pages of a note. The core draws fewer of them at once.
 pub const PAGES: usize = 4;
+/// The threads for "Info". More than one, because a panel that was closed can hold its thread until the
+/// server answers.
+pub const INFOS: usize = 2;
 /// All threads of a worker.
-pub const THREADS: usize = 1 + LISTS + STORE + 2 * SEARCHES + OPENS + PAGES + 1 + 1;
+pub const THREADS: usize = 1 + LISTS + STORE + 2 * SEARCHES + OPENS + PAGES + 1 + INFOS + 1;
 
 /// What the window needs of the core. Every call can block, and none is made on the thread that
 /// draws.
@@ -110,6 +116,8 @@ pub trait Core: Send + Sync + 'static {
     fn page_png(&self, path: &str, index: usize) -> Result<Arc<[u8]>, String>;
     /// Ends the call for a page.
     fn drop_page(&self, path: &str, index: usize);
+    /// What "Info" shows where the lists do not have it.
+    fn info(&self, wanted: Wanted<'_>) -> Info;
 }
 
 impl Core for AppCore {
@@ -192,6 +200,10 @@ impl Core for AppCore {
     fn drop_page(&self, path: &str, index: usize) {
         self.review.drop_page(path, index);
     }
+
+    fn info(&self, wanted: Wanted<'_>) -> Info {
+        self.info(wanted)
+    }
 }
 
 /// What a worker found out, ready for the model.
@@ -211,6 +223,7 @@ enum Finding {
     Note(OpenAsk, Result<NoteRead, String>),
     Page(PageAsk, Result<Png, String>),
     Picture(DrawAsk, Result<Picture, String>),
+    Info(InfoAsk, Info),
 }
 
 /// Without the texts: the text of a note, its pages and what a search found are private.
@@ -229,6 +242,7 @@ impl std::fmt::Debug for Finding {
             Self::Note(..) => "Note",
             Self::Page(..) => "Page",
             Self::Picture(..) => "Picture",
+            Self::Info(..) => "Info",
         })
     }
 }
@@ -250,6 +264,7 @@ impl Answer {
             Finding::Note(ask, answer) => library.note_read(ask, answer),
             Finding::Page(ask, answer) => library.page_file(ask, answer),
             Finding::Picture(ask, answer) => library.page_drawn(ask, answer),
+            Finding::Info(ask, found) => library.info_read(ask, found),
         }
     }
 }
@@ -320,8 +335,9 @@ pub struct Worker {
     ear: Ear,
     /// Ends the threads that list folders.
     _folders: Lister,
-    /// End the threads that read the note.
-    _note: (EndWanted<OpenAsk>, EndWanted<PageAsk>),
+    /// End the threads that read the note, and those for "Info".
+    _note: (EndWaits<OpenAsk>, EndWaits<PageAsk>),
+    _infos: EndWaits<InfoAsk>,
     searches: Searches,
 }
 
@@ -352,12 +368,14 @@ impl Worker {
             pictures: desk.pool("pictures", 1)?,
         };
         let (opens, pages) = (note.opens.end(), note.pages.end());
+        let infos = desk.waiting("info", INFOS)?;
+        let end_infos = infos.end();
         let searches = Searches::start(desk.clone())?;
         let (commands, asked) = mpsc::channel::<Vec<Command>>();
         let (order, lists) = (desk.clone(), folders.0.clone());
         spawn("order", move || {
             for commands in asked {
-                order.hand_on(commands, &lists, &store, &note);
+                order.hand_on(commands, &lists, &store, &note, &infos);
             }
         })?;
         let (told, news) = mpsc::channel();
@@ -380,6 +398,7 @@ impl Worker {
             ear,
             _folders: folders,
             _note: (opens, pages),
+            _infos: end_infos,
             searches,
         })
     }
@@ -570,14 +589,14 @@ impl<T> Newest<T> {
 }
 
 /// What waits for a thread and can be dropped until then. The newest goes first.
-struct Wanted<T>(Arc<(Mutex<Waiting<T>>, Condvar)>);
+struct Waits<T>(Arc<(Mutex<Waiting<T>>, Condvar)>);
 
 struct Waiting<T> {
     asks: Vec<T>,
     closed: bool,
 }
 
-impl<T> Default for Wanted<T> {
+impl<T> Default for Waits<T> {
     fn default() -> Self {
         let none = Waiting {
             asks: Vec::new(),
@@ -587,13 +606,13 @@ impl<T> Default for Wanted<T> {
     }
 }
 
-impl<T> Clone for Wanted<T> {
+impl<T> Clone for Waits<T> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
 
-impl<T> Wanted<T> {
+impl<T> Waits<T> {
     fn lock(&self) -> MutexGuard<'_, Waiting<T>> {
         self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -625,22 +644,22 @@ impl<T> Wanted<T> {
         }
     }
 
-    fn end(&self) -> EndWanted<T> {
-        EndWanted(self.clone())
+    fn end(&self) -> EndWaits<T> {
+        EndWaits(self.clone())
     }
 }
 
 /// Its threads end with it.
-struct EndWanted<T>(Wanted<T>);
+struct EndWaits<T>(Waits<T>);
 
-impl<T> Drop for EndWanted<T> {
+impl<T> Drop for EndWaits<T> {
     fn drop(&mut self) {
         self.0.lock().closed = true;
         self.0.0.1.notify_all();
     }
 }
 
-/// An ask that [`Wanted`] can hold.
+/// An ask that [`Waits`] can hold.
 trait Ask: Send + 'static {
     fn command(self) -> Command;
 }
@@ -657,10 +676,16 @@ impl Ask for PageAsk {
     }
 }
 
+impl Ask for InfoAsk {
+    fn command(self) -> Command {
+        Command::ReadInfo(self)
+    }
+}
+
 /// The threads for the open note.
 struct NoteWork {
-    opens: Wanted<OpenAsk>,
-    pages: Wanted<PageAsk>,
+    opens: Waits<OpenAsk>,
+    pages: Waits<PageAsk>,
     pictures: Sender<Command>,
 }
 
@@ -776,6 +801,7 @@ impl Desk {
         folders: &Folders,
         store: &Sender<Command>,
         note: &NoteWork,
+        infos: &Waits<InfoAsk>,
     ) {
         let mut asks = Vec::new();
         let mut pages = Vec::new();
@@ -807,6 +833,13 @@ impl Desk {
                 }
                 Command::DrawPage(_) => {
                     let _ = note.pictures.send(command);
+                }
+                Command::ReadInfo(ask) => {
+                    for ask in infos.take(|_| true) {
+                        let found = ask.failed();
+                        self.say(Finding::Info(ask, found));
+                    }
+                    infos.add([ask]);
                 }
                 other => {
                     let _ = store.send(other);
@@ -849,8 +882,8 @@ impl Desk {
     }
 
     /// `count` threads that take the newest ask as soon as they are free.
-    fn waiting<T: Ask>(&self, name: &str, count: usize) -> Result<Wanted<T>, String> {
-        let wanted = Wanted::<T>::default();
+    fn waiting<T: Ask>(&self, name: &str, count: usize) -> Result<Waits<T>, String> {
+        let wanted = Waits::<T>::default();
         for _ in 0..count {
             let (desk, wanted) = (self.clone(), wanted.clone());
             spawn(name, move || {
@@ -959,6 +992,11 @@ impl Desk {
             }
             Command::DropPage { path, index } => {
                 attempt(|| core.drop_page(&path, index));
+            }
+            Command::ReadInfo(ask) => {
+                let found = attempt(|| core.info(ask.wanted()));
+                let found = found.unwrap_or_else(|| ask.failed());
+                self.say(Finding::Info(ask, found));
             }
         }
     }
@@ -1181,6 +1219,10 @@ mod tests {
         }
 
         fn drop_page(&self, _path: &str, _index: usize) {
+            unreachable!()
+        }
+
+        fn info(&self, _wanted: Wanted<'_>) -> Info {
             unreachable!()
         }
     }

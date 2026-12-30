@@ -239,6 +239,13 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   why beside it. Without the bin on the screen its job asks. It never asks in both.
 - The buttons of the rows, of the questions and of the jobs end at the right edge of the search field.
 
+- Info in a menu, or its button in the head of the note, opens a small panel there with the name and the
+  facts: Created, Changed, Size, Pages, Contents and Folder. The words stand muted on the left, the values
+  begin in one line right of them and can be marked and copied. A fact that is not known has no line. One
+  that is still looked up has its line with "...", so nothing above it moves. Created is the time that the
+  clock of the Supernote showed. Escape, Tab, a click beside it and a second click on the button close it,
+  and the focus goes back.
+
 ### The open note
 
 - The pages stand on the left and their text on the right, and both scroll together. A text that is in view
@@ -246,8 +253,9 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   between them stays between 20 and 80 percent, and two clicks on it bring back the half. The scroll bar of
   the pages stands 4 points beside it. Below 1000 points one of
   the two shows, with a switch at the foot. What a search found shows the text.
-- The head has the path, the zoom, Save Markdown... and the button that closes the note. When the title
-  would get less than 120 points, the zoom goes into a menu, and then the other button too.
+- The head has the path, the zoom, Save Markdown..., Info and the button that closes the note. When the
+  name and its folder have no room beside them, Save Markdown... goes into the menu More. When the title
+  would get less than 120 points, the zoom goes there too, and Info last.
 - A page is as wide as its side, with its number below it. Until its picture is there its place has the
   right shape and says so. A page that failed says why in its place, with Try Again. When no picture is on
   its way, because the note is not up to date, its place stays empty.
@@ -255,8 +263,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   is the file as the device made it.
 - The zoom goes from 100 to 300 percent, with the buttons, with Cmd and +, - and 0, with two fingers or with
   Cmd and the wheel. What is below the pointer stays there. While it moves the old picture is stretched, and
-  0.15 seconds after it the page is sharp. 100 percent is the width of the side, so its tooltip says "Fit
-  Width". In the large view it is "Whole Page".
+  0.15 seconds after it the page is sharp. 100 percent is the width of the side, so its tooltip and
+  its name for VoiceOver are "Fit Width". In the large view it is "Whole Page".
 - Two clicks on a page, Return or Space show it alone over the whole window. The arrows go to the other
   pages. Escape closes it, and the note goes to the page that was shown last.
 - The menu of a page has Copy Image, Save Image... and Share... It opens only where the picture of the page

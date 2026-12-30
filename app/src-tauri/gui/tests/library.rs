@@ -9,6 +9,8 @@ mod drops;
 mod facts;
 #[path = "library/files.rs"]
 mod files;
+#[path = "library/info.rs"]
+mod info;
 #[path = "library/menus.rs"]
 mod menus;
 #[path = "library/names.rs"]
@@ -42,7 +44,7 @@ use notedown_app_model::panel::{Known, NewNotes, PanelView, view};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::Form;
 use notedown_app_model::sort::Column;
-use notedown_app_model::time::LocalTime;
+use notedown_app_model::time::{Clock, LocalTime};
 use notedown_gui::icons::Icon;
 use notedown_gui::library::{Action, Around, Columns, Commands, LibraryUi, show};
 use notedown_gui::metrics;
@@ -138,6 +140,28 @@ impl LocalTime for Calendar {
             before -= days;
         }
         unreachable!("a year has 365 days here")
+    }
+
+    fn long_date(&self, ms: u64, _clock: Clock) -> String {
+        const WHOLE: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let short = self.short_date(ms, true);
+        let mut parts = short.split(' ');
+        let (day, month) = (parts.next().unwrap(), parts.next().unwrap());
+        let whole = WHOLE.iter().find(|whole| whole.starts_with(month));
+        format!("{day} {} {}", whole.unwrap(), parts.next().unwrap())
     }
 
     fn midnight(&self, ms: u64, days: i32) -> u64 {
@@ -1841,7 +1865,10 @@ fn tab_goes_through_the_window_and_comes_back() {
         "Text of the note",
         "Divider between pages and text",
         "Zoom In",
-        "Save Markdown...",
+        "Note",
+        "Home",
+        "More",
+        "Info",
         "Close",
         "Search",
         "Width of the sidebar",
@@ -1849,8 +1876,8 @@ fn tab_goes_through_the_window_and_comes_back() {
     ] {
         assert!(seen.iter().any(|seen| seen == name), "{name}: {seen:?}");
     }
-    // Rows and folders are no stops.
-    assert_eq!(seen.len(), 18, "{seen:?}");
+    // Rows and the folders of the tree are no stops.
+    assert_eq!(seen.len(), 21, "{seen:?}");
     assert!(name_clashes(&app.window.ctx).is_empty());
 }
 

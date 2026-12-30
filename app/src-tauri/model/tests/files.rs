@@ -51,12 +51,12 @@ fn l43_a_folder_of_the_device_only_takes_files() {
     assert_eq!(tree("NOTE/Note"), "New Folder, Add Files...");
     assert_eq!(
         tree("INBOX/a"),
-        "Open, New Folder, Add Files..., Rename, Delete"
+        "Open, New Folder, Add Files..., Rename, Info, Delete"
     );
     // A folder that the tree does not have any more.
     assert_eq!(
         tree("INBOX/gone"),
-        "Open, New Folder, Add Files..., (Rename), (Delete)"
+        "Open, New Folder, Add Files..., (Rename), Info, (Delete)"
     );
     // The actions of a menu are for the folder that it was opened for.
     assert_eq!(w.library.tree_menu("INBOX/a").item, {
@@ -79,11 +79,12 @@ fn l43_the_menu_of_a_hit() {
     search(&mut w, "plan");
     assert_eq!(
         hit_menu(&mut w, "INBOX/plan.pdf"),
-        "Rename, Download, Show in Folder, Delete"
+        "Rename, Download, Info, Show in Folder, Delete"
     );
     assert_eq!(
         w.library.can(),
         [
+            Action::Info,
             Action::Rename,
             Action::Delete,
             Action::Download,
@@ -93,13 +94,28 @@ fn l43_the_menu_of_a_hit() {
     // One by its text.
     assert_eq!(
         hit_menu(&mut w, "INBOX/b.note"),
-        "Open, Save Markdown..., Rename, Download, Show in Folder, Delete"
+        "Open, Save Markdown..., Rename, Download, Info, Show in Folder, Delete"
     );
     // The folder behind the results takes nothing now.
     assert!(w.library.list_menu().is_empty());
     w.state(LibraryState::Unreachable);
-    let off = "Open, Save Markdown..., (Rename), (Download), (Show in Folder), (Delete)";
+    let off = "Open, Save Markdown..., (Rename), (Download), Info, (Show in Folder), (Delete)";
     assert_eq!(hit_menu(&mut w, "INBOX/b.note"), off);
+}
+
+/// Also when it was found by a page of its text.
+#[test]
+fn info_of_a_hit_is_the_one_of_its_note() {
+    let mut w = searching();
+    search(&mut w, "plan");
+    hit_menu(&mut w, "INBOX/b.note");
+    let item = w.library.row_menu().unwrap().item.unwrap();
+    w.act(|l| l.show_info(&item, common::NOW));
+    let info = w.library.info().unwrap();
+    assert_eq!(info.title(), "b");
+    let lines = info.lines(&common::Utc);
+    let is_there = |word: &str| lines.iter().any(|line| line.word == word);
+    assert!(is_there("Pages") && is_there("Folder"));
 }
 
 /// A key acts on what the user sees.

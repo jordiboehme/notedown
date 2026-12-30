@@ -25,6 +25,16 @@ pub(super) enum Of {
     Tree,
 }
 
+impl Of {
+    /// Where the focus goes after the menu.
+    fn part(&self) -> Part {
+        match self {
+            Self::Tree => Part::Tree,
+            _ => Part::List,
+        }
+    }
+}
+
 struct Open {
     of: Of,
     at: Pos2,
@@ -159,14 +169,14 @@ impl Frame<'_> {
         // A click beside the menu can have given the focus to something else.
         let is_beside = step == MenuStep::Closed && ctx.input(|input| input.pointer.any_click());
         if !is_beside || ctx.memory(|memory| memory.focused().is_none()) {
-            self.window.wants = Some(match open.of {
-                Of::Tree => Part::Tree,
-                _ => Part::List,
-            });
+            self.window.wants = Some(open.of.part());
         }
         if let MenuStep::Chosen(entry) = step {
             let action = open.items[entry].action;
-            self.act_on(ctx, action, &open.of, open.item.as_ref());
+            match open.item.as_ref().filter(|_| action == Do::Info) {
+                Some(item) => self.info_of(item, open.at, ui.max_rect(), open.of.part()),
+                None => self.act_on(ctx, action, &open.of, open.item.as_ref()),
+            }
         }
     }
 
@@ -207,6 +217,8 @@ impl Frame<'_> {
             (Do::ShowInFolder, Some(item)) => {
                 self.act(|library| library.show_in_folder(&item.path));
             }
+            // It needs the place of the menu, so [`Frame::menu`] did it.
+            (Do::Info, _) => {}
             // These are only for a row.
             (
                 Do::Open

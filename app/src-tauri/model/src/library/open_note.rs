@@ -174,7 +174,12 @@ impl Library {
     pub fn note_to_save(&self) -> Option<Item> {
         let has_text = |note: &&Note| note.text().is_some_and(|read| read.has_text());
         self.note.as_ref().filter(has_text)?;
-        let note = self.place.note().filter(|_| !self.is_saving)?;
+        self.open_item().filter(|_| !self.is_saving)
+    }
+
+    /// The open note as something that can be done something with.
+    pub(super) fn open_item(&self) -> Option<Item> {
+        let note = self.place.note()?;
         Some(Item {
             id: None,
             path: note.path.clone(),

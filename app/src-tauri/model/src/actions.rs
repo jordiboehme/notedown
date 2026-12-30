@@ -24,6 +24,7 @@ pub enum Action {
     MarkAllSeen,
     Restore,
     ShowInFolder,
+    Info,
 }
 
 impl Action {
@@ -39,6 +40,7 @@ impl Action {
             Self::MarkAllSeen => "Mark All as Seen",
             Self::Restore => "Restore",
             Self::ShowInFolder => "Show in Folder",
+            Self::Info => "Info",
         }
     }
 }
@@ -214,14 +216,21 @@ pub(crate) fn of_row(kind: RowKind) -> &'static [Action] {
             Action::SaveMarkdown,
             Action::Rename,
             Action::Download,
+            Action::Info,
             Action::Delete,
         ],
-        RowKind::File => &[Action::Rename, Action::Download, Action::Delete],
+        RowKind::File => &[
+            Action::Rename,
+            Action::Download,
+            Action::Info,
+            Action::Delete,
+        ],
         RowKind::Folder => &[
             Action::Open,
             Action::NewFolder,
             Action::AddFiles,
             Action::Rename,
+            Action::Info,
             Action::Delete,
         ],
     }

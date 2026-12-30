@@ -1,7 +1,7 @@
 //! Sizes and the time of a change in words.
 
 use crate::text::count;
-use crate::time::{DAY, LocalTime, Said};
+use crate::time::{Clock, DAY, HOUR, LocalTime, MINUTE, Said};
 
 /// A size as the Finder says it, in powers of 1000: "999 bytes", "4.2 MB", "367 MB". The number and
 /// the unit stay in one line.
@@ -50,4 +50,13 @@ pub fn moment(at_ms: u64, now_ms: u64, local: &dyn LocalTime) -> Said {
         (format!("{date}, {clock}"), (!year).then_some(until))
     };
     Said { text, until_ms }
+}
+
+/// A time as a whole: "30 December 2026, 14:02".
+pub fn in_full(ms: u64, clock: Clock, local: &dyn LocalTime) -> String {
+    let time = match clock {
+        Clock::Mac => local.clock(ms),
+        Clock::Supernote => format!("{:02}:{:02}", ms / HOUR % 24, ms / MINUTE % 60),
+    };
+    format!("{}, {time}", local.long_date(ms, clock))
 }

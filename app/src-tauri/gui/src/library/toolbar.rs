@@ -175,11 +175,15 @@ impl Frame<'_> {
         let title = path.parts.last().map_or("", |part| part.label.as_str());
         let title = widgets::width_of(ui, title, metrics::body_strong());
         let right = close.left() - metrics::SPACE_8;
-        let head = self.note_head(ui, left, right, title);
+        let head = self.note_head(ui, right - left, title, folder_width(ui, &path));
         let buttons = bar.with_max_x(right).with_min_x(right - head.width(ui));
         let words = Rect::from_x_y_ranges(left..=buttons.left() - metrics::SPACE_12, bar.y_range());
         self.path(ui, words, &path, metrics::body_strong());
         self.note_buttons(ui, buttons, &head);
+        if head.info {
+            let beside = vec2(-metrics::CONTROL - metrics::SPACE_4, 0.0);
+            self.info_button(ui, close.translate(beside));
+        }
         let mut part = self.part(ui, "close", close);
         if icon_button(&mut part, Icon::Close, "Close").clicked() {
             self.act(Library::close_note);
@@ -274,16 +278,15 @@ impl Frame<'_> {
         part.ctx()
             .accesskit_node_builder(id, |node| node.set_value(path.full.as_str()));
 
-        let pad = metrics::SPACE_4;
-        let between = pad + metrics::ICON_SMALL + pad;
+        let (pad, between) = (metrics::SPACE_4, BETWEEN);
         let font = metrics::secondary();
         let name_width = widgets::width_of(&part, &name.label, last.clone());
         let mut widths: Vec<f32> = folders
             .iter()
-            .map(|folder| widgets::width_of(&part, &folder.label, font.clone()) + between)
+            .map(|folder| part_width(&part, &folder.label))
             .collect();
         // From the right, as many folders as there is room for.
-        let dots = widgets::width_of(&part, DOTS, font.clone()) + between;
+        let dots = part_width(&part, DOTS);
         let mut room = place.width() - name_width;
         let mut first = folders.len();
         while first > 0 {
@@ -368,6 +371,27 @@ impl Frame<'_> {
 }
 
 const DOTS: &str = "...";
+/// The arrow between two parts of the path, with its room.
+const BETWEEN: f32 = metrics::SPACE_4 + metrics::ICON_SMALL + metrics::SPACE_4;
+
+/// How wide a folder of the path is with the arrow behind it.
+fn part_width(ui: &Ui, label: &str) -> f32 {
+    widgets::width_of(ui, label, metrics::secondary()) + BETWEEN
+}
+
+/// The room that the last folder of the path needs before the name. A long one can be cut a little.
+fn folder_width(ui: &Ui, path: &PathView) -> Option<f32> {
+    let (_, folders) = path.parts.split_last()?;
+    let (folder, others) = folders.split_last()?;
+    let folder = part_width(ui, &folder.label).min(metrics::NOTE_TITLE_MIN);
+    let dots = if others.is_empty() {
+        0.0
+    } else {
+        part_width(ui, DOTS)
+    };
+    Some(folder + dots)
+}
+
 const MARK_ALL: &str = "Mark All as Seen";
 const SORT: &str = "Sort";
 

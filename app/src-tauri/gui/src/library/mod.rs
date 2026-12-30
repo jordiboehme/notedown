@@ -12,6 +12,7 @@ mod cards;
 mod columns;
 mod drop;
 mod file_menu;
+mod info;
 mod jobs_line;
 mod keys;
 mod list;
@@ -49,6 +50,7 @@ pub use window::{Saved, Window};
 use crate::{bidi, metrics, theme, widgets};
 pub(crate) use columns::{Divider, Places};
 pub(crate) use file_menu::menu_key;
+pub(crate) use info::INFO;
 pub(crate) use state::{Column, Part};
 
 /// What the window needs to know besides the library, new in each frame.
@@ -188,6 +190,7 @@ impl Frame<'_> {
             self.did_row();
         }
         self.menu(ui);
+        self.info(ui);
         self.page_menu(ui);
         self.end(ui, places);
     }

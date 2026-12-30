@@ -17,6 +17,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use notedown_app_core::actions::ShownListing;
+use notedown_app_core::info::{Info, Wanted};
 use notedown_app_core::library::{Key, LibraryError};
 use notedown_app_core::notes::{NOTES_NOT_READ, SEEN_NOT_SAVED};
 use notedown_app_core::rest::RestError;
@@ -76,6 +77,9 @@ pub enum Command {
     /// Makes the picture of a page from its file. The answer goes to `Library::page_drawn`. Only one
     /// is asked for at a time, so only one is in memory before it is with the graphics card.
     DrawPage(DrawAsk),
+    /// `AppCore::info`, which can wait for the server. The answer goes to `Library::info_read`. Only the
+    /// newest one counts.
+    ReadInfo(InfoAsk),
 }
 
 /// Which binding of the library something was read for. Take it from `Library::binding` before the
@@ -92,6 +96,10 @@ impl Run {
     pub(crate) fn next() -> Self {
         static LAST: AtomicU64 = AtomicU64::new(0);
         Self(LAST.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub(crate) fn number(self) -> u64 {
+        self.0
     }
 }
 
@@ -308,7 +316,32 @@ impl DrawAsk {
     }
 }
 
-silent!(OpenAsk, PageAsk, DrawAsk);
+/// Asks for what the open panel "Info" does not know yet.
+#[derive(PartialEq, Eq)]
+#[must_use = "its lines wait until this is answered"]
+pub struct InfoAsk {
+    pub(crate) run: Run,
+    pub(crate) path: String,
+    pub(crate) entry: bool,
+    pub(crate) stored: Option<String>,
+}
+
+impl InfoAsk {
+    pub fn wanted(&self) -> Wanted<'_> {
+        Wanted {
+            path: &self.path,
+            entry: self.entry,
+            stored: self.stored.as_deref(),
+        }
+    }
+
+    /// The answer when the call ended without one: nothing more is known.
+    pub fn failed(&self) -> Info {
+        Info::default()
+    }
+}
+
+silent!(OpenAsk, PageAsk, DrawAsk, InfoAsk);
 
 /// Without what was typed.
 impl std::fmt::Debug for FindAsk {

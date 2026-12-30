@@ -118,6 +118,8 @@ pub const LIST_FOLDS: f32 = 900.0;
 pub const NOTE_SPLITS: f32 = 1000.0;
 /// The title of the open note keeps this much, as long as a button can go into a menu for it.
 pub const NOTE_TITLE_MIN: f32 = 120.0;
+/// The words and the values of the panel "Info", without the room around them.
+pub const INFO_W: f32 = 260.0;
 /// The line at the foot of the open note.
 pub const NOTE_FOOT: f32 = 36.0;
 /// The room around the pages, and the one below each of them for its number.

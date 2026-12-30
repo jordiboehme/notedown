@@ -251,7 +251,7 @@ fn what_stands_in_place_of_a_note() {
     let app = App::noted(WIDE, slow());
     assert!(app.has("Opening the note..."));
     let without = |app: &App| {
-        for name in ["Zoom In", "Zoom Out", "Actual Size", "More"] {
+        for name in ["Zoom In", "Zoom Out", "Fit Width"] {
             let button = app.window.query_by_role_and_label(Role::Button, name);
             assert!(button.is_none(), "{name}");
         }
@@ -439,8 +439,8 @@ fn the_text_can_be_copied() {
 
 #[test]
 fn the_head_has_its_buttons() {
-    let mut app = App::noted(WIDE, noted(pages(3)));
-    assert!(!app.is_on("Zoom Out") && !app.is_on("Actual Size"));
+    let mut app = App::noted(vec2(1400.0, 700.0), noted(pages(3)));
+    assert!(!app.is_on("Zoom Out") && !app.is_on("Fit Width"));
     assert!(app.is_on("Zoom In") && app.is_on("Save Markdown..."));
     app.press("Save Markdown...");
     let asked = app.asked();
@@ -453,7 +453,7 @@ fn the_head_has_its_buttons() {
     app.press("Close");
     assert_eq!(app.note(), None);
     // Without a text there is nothing to save.
-    let mut app = App::noted(WIDE, noted(pending(pages(2))));
+    let mut app = App::noted(vec2(1400.0, 700.0), noted(pending(pages(2))));
     assert!(!app.is_on("Save Markdown..."));
     let save = app
         .window
@@ -466,12 +466,14 @@ fn the_head_has_its_buttons() {
     );
 }
 
-/// The title keeps 120 points as long as something can go into a menu.
+/// The title keeps 120 points as long as something can go into a menu, and its folder can be read as long
+/// as the button to save can go there. A narrower window never has more buttons.
 #[test]
 fn a_narrow_head_puts_its_buttons_into_a_menu() {
-    for wide in [880.0, 960.0, 1000.0, 1100.0, 1200.0, 1600.0] {
-        for unfolded in [false, true] {
-            let mut app = App::noted(vec2(wide, 700.0), noted(pages(3)));
+    for unfolded in [false, true] {
+        let mut before = 0;
+        for wide in (880..1700).step_by(20) {
+            let mut app = App::noted(vec2(wide as f32, 700.0), noted(pages(3)));
             if unfolded {
                 let button = app
                     .window
@@ -484,26 +486,39 @@ fn a_narrow_head_puts_its_buttons_into_a_menu() {
             let heading = app.window.get_by(|node| {
                 node.role() == Role::Heading && node.label().as_deref() == Some("Garden plan")
             });
-            let whole = 76.0;
             let title = heading.rect().width();
-            assert!(title >= whole, "{wide} {unfolded} {title}");
-            let menu = app.window.query_by_role_and_label(Role::Button, "More");
-            let zoom = app.window.query_by_role_and_label(Role::Button, "Zoom In");
-            let is_one = menu.is_some() != zoom.is_some();
-            assert!(
-                is_one,
-                "{wide} {unfolded} {} {}",
-                menu.is_some(),
-                zoom.is_some()
-            );
+            assert!(title >= 76.0, "{wide} {unfolded} {title}");
+            let has = |name| {
+                let button = app.window.query_by_role_and_label(Role::Button, name);
+                button.is_some()
+            };
+            let (zoom, save) = (has("Zoom In"), has("Save Markdown..."));
+            assert_eq!(has("More"), !zoom || !save, "{wide} {unfolded}");
+            assert!(has("Close"), "{wide} {unfolded}");
+            assert!(has("Info") || !zoom, "it stays longer");
+            let folder = has("Home");
+            assert!(folder || !save, "{wide} {unfolded}");
+            assert!(folder || wide < 1200, "{wide} {unfolded}");
+            // The columns take their room back at these widths.
+            let is_step = [metrics::SIDEBAR_FOLDS, metrics::LIST_FOLDS].contains(&(wide as f32));
+            let now = [zoom, save, has("Info")].map(usize::from).iter().sum();
+            assert!(now >= before || is_step, "{wide} {unfolded}");
+            before = now;
         }
     }
+    // Only the button to save is in the menu.
+    let mut app = App::noted(vec2(1200.0, 700.0), noted(pages(3)));
+    app.press("More");
+    assert_eq!(app.menu(), ["Save Markdown..."]);
+    app.key(Key::Escape);
     let size = metrics::LIBRARY_MIN;
     let mut app = App::noted(size, noted(pages(3)));
     app.press("Show Sidebar");
     app.press("More");
     let entries = app.menu();
-    assert_eq!(entries[..3], ["Zoom In", "(Zoom Out)", "(Actual Size)"]);
+    let zoom = ["Zoom In", "(Zoom Out)", "(Fit Width)"];
+    assert_eq!(entries[..3], zoom);
+    assert_eq!(entries[3..], ["Save Markdown...", "Info"]);
     let before = app.page_at("Page 1 of 3").width();
     let zoom = app.window.get_by_role_and_label(Role::MenuItem, "Zoom In");
     zoom.click();
@@ -512,7 +527,6 @@ fn a_narrow_head_puts_its_buttons_into_a_menu() {
     assert!(close_to(now, before * 1.25), "{before} {now}");
     // The last one in the menu.
     app.press("More");
-    assert_eq!(app.menu().last().unwrap(), "Save Markdown...");
     app.choose_entry("Save Markdown...");
     assert!(matches!(&app.asked()[..], [Action::SaveMarkdown(item)] if item.path == PLAN));
 }
@@ -958,7 +972,7 @@ fn the_buttons_and_the_keys_zoom_in_steps() {
     assert!(!app.is_on("Zoom In"));
     app.press("Zoom Out");
     assert!(close_to(wide(&app), whole * 2.0));
-    app.press("Actual Size");
+    app.press("Fit Width");
     assert!(close_to(wide(&app), whole));
     for (key, step) in [
         (Key::Plus, 1.25),
@@ -1604,7 +1618,7 @@ fn the_large_view_has_a_zoom_of_its_own() {
     app.pinch(at, 1.5);
     assert!(page(&app, 2).width() > whole.width() * 1.8);
     assert!((place(&app) - before).abs() < 0.01);
-    app.press("Actual Size");
+    app.press("Whole Page");
     assert!(close_to(page(&app, 2).width(), whole.width()));
     // The next page begins at its top, and so does the next large view.
     for _ in 0..3 {
@@ -1686,21 +1700,19 @@ fn a_large_page_is_sharp_after_its_zoom() {
 #[test]
 fn the_tooltip_of_the_zoom_says_what_100_percent_is() {
     let mut app = App::noted(WIDE, noted(pages(5)));
-    let hint = |app: &mut App| {
+    // VoiceOver says the same as the tooltip.
+    let hint = |app: &mut App, name: &str| {
         app.press("Zoom In");
-        let zoom = app.node(Role::Button, "Actual Size");
-        assert_eq!(zoom.value(), Some("125%"));
-        let button = app
-            .window
-            .get_by_role_and_label(Role::Button, "Actual Size");
+        assert_eq!(app.node(Role::Button, name).value(), Some("125%"));
+        let button = app.window.get_by_role_and_label(Role::Button, name);
         let at = button.rect().center();
         let texts = app.texts_after_a_rest_at(at);
         ["Fit Width", "Whole Page", "Actual Size"].map(|text| texts.iter().any(|one| one == text))
     };
-    assert_eq!(hint(&mut app), [true, false, false]);
+    assert_eq!(hint(&mut app, "Fit Width"), [true, false, false]);
     app.focus_pages();
     app.key(Key::Enter);
-    assert_eq!(hint(&mut app), [false, true, false]);
+    assert_eq!(hint(&mut app, "Whole Page"), [false, true, false]);
 }
 
 #[test]

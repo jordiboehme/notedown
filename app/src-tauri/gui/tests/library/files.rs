@@ -243,16 +243,30 @@ pub(super) fn in_bin(theme: Theme, size: Vec2) -> App {
 fn each_row_has_its_menu() {
     let mut app = App::light(at_home());
     app.right_click("Garden plan.note");
-    let note = ["Open", "Save Markdown...", "Rename", "Download", "Delete"];
+    let note = [
+        "Open",
+        "Save Markdown...",
+        "Rename",
+        "Download",
+        "Info",
+        "Delete",
+    ];
     assert_eq!(app.menu(), note);
     app.key(Key::Escape);
     assert!(app.menu().is_empty());
     assert_eq!(app.focused(), "Files and folders");
     app.right_click("Seeds.pdf");
-    assert_eq!(app.menu(), ["Rename", "Download", "Delete"]);
+    assert_eq!(app.menu(), ["Rename", "Download", "Info", "Delete"]);
     app.key(Key::Escape);
     app.right_click("Old");
-    let folder = ["Open", "New Folder", "Add Files...", "Rename", "Delete"];
+    let folder = [
+        "Open",
+        "New Folder",
+        "Add Files...",
+        "Rename",
+        "Info",
+        "Delete",
+    ];
     assert_eq!(app.menu(), folder);
     app.key(Key::Escape);
     app.click_at(Pos2::new(700.0, 600.0), PointerButton::Secondary);
@@ -347,10 +361,10 @@ fn what_cannot_be_done_is_off_and_the_keys_leave_it_out() {
         state.model.show(HOME);
     });
     app.right_click("Locked.pdf");
-    assert_eq!(app.menu(), ["(Rename)", "Download", "(Delete)"]);
-    for _ in 0..2 {
+    assert_eq!(app.menu(), ["(Rename)", "Download", "Info", "(Delete)"]);
+    for entry in ["Download", "Info", "Info"] {
         app.key(Key::ArrowDown);
-        assert_eq!(app.focused(), "Download");
+        assert_eq!(app.focused(), entry);
     }
     // A click on one that is off does nothing.
     let off = app
@@ -359,7 +373,7 @@ fn what_cannot_be_done_is_off_and_the_keys_leave_it_out() {
     let at = off.rect().center();
     app.click_at(at, PointerButton::Primary);
     assert!(app.files().is_empty());
-    assert_eq!(app.menu().len(), 3);
+    assert_eq!(app.menu().len(), 4);
 }
 
 #[test]
@@ -409,7 +423,14 @@ fn a_folder_of_the_tree_has_its_menu() {
     let mut app = App::light(garden());
     let at = app.folder("Home").rect().center();
     app.click_at(at, PointerButton::Secondary);
-    let folder = ["Open", "New Folder", "Add Files...", "Rename", "Delete"];
+    let folder = [
+        "Open",
+        "New Folder",
+        "Add Files...",
+        "Rename",
+        "Info",
+        "Delete",
+    ];
     assert_eq!(app.menu(), folder);
     app.key(Key::Escape);
     assert_eq!(app.focused(), "Folders");
@@ -430,7 +451,7 @@ fn a_hit_of_a_search_shows_where_it_is() {
     app.change(|state| state.model.act(|library| library.search_for("Seeds")));
     app.change(|state| state.now_ms += 1_000);
     app.right_click("Seeds.pdf");
-    let menu = ["Rename", "Download", "Show in Folder", "Delete"];
+    let menu = ["Rename", "Download", "Info", "Show in Folder", "Delete"];
     assert_eq!(app.menu(), menu);
     app.choose_entry("Show in Folder");
     assert_eq!(app.at(), At::Folder(HOME.to_owned()));

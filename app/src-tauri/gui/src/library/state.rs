@@ -3,7 +3,7 @@
 use egui::{Context, Id, Rect};
 use notedown_app_model::note_scroll::HALF;
 
-use super::{drop, file_menu, jobs_line, list, sidebar};
+use super::{drop, file_menu, info, jobs_line, list, sidebar};
 use crate::note::NoteUi;
 use crate::{metrics, widgets};
 
@@ -47,6 +47,7 @@ pub struct LibraryUi {
     pub(super) list: list::ListUi,
     pub(super) tree: sidebar::TreeUi,
     pub(super) menu: file_menu::MenuUi,
+    pub(super) info: info::InfoUi,
     pub(crate) note: NoteUi,
     pub(super) drop: drop::DropUi,
     pub(super) jobs: jobs_line::JobsUi,
@@ -106,6 +107,7 @@ impl LibraryUi {
             list: list::ListUi::default(),
             tree: sidebar::TreeUi::default(),
             menu: file_menu::MenuUi::default(),
+            info: info::InfoUi::default(),
             note: NoteUi::default(),
             drop: drop::DropUi::default(),
             jobs: jobs_line::JobsUi::default(),
@@ -131,6 +133,7 @@ impl LibraryUi {
         self.list.leave_account();
         self.tree.leave_account();
         self.menu.leave_account();
+        self.info.leave_account();
         self.note.leave_account();
         self.drop.leave_account();
     }

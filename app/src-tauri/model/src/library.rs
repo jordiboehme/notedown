@@ -16,6 +16,7 @@ use notedown_app_core::notify::LibraryAt;
 use crate::bin::BinNow;
 use crate::command::{Binding, Command, FindAsk, Run, TextAsk};
 use crate::first_lines::FirstLines;
+use crate::info::Info;
 use crate::listings::Listings;
 use crate::note::Note;
 use crate::notes_lists::{List, NotesLists};
@@ -32,6 +33,7 @@ use crate::tree::Tree;
 /// How long the arrow keys rest on a note before it opens. A held key opens nothing on its way.
 pub const OPEN_AFTER_MS: u64 = 150;
 
+mod info;
 mod menus;
 mod naming;
 mod news;
@@ -124,6 +126,8 @@ pub struct Library {
     /// The results of the search.
     found: Rows,
     lines: FirstLines,
+    /// The open panel with the facts about something.
+    info: Option<Info>,
     /// The open note as it is read. It follows [`Place::note`].
     note: Option<Note>,
     seen: SeenTimer,
@@ -176,6 +180,7 @@ impl Library {
             search: Search::default(),
             found: Rows::default(),
             lines: FirstLines::default(),
+            info: None,
             note: None,
             seen: SeenTimer::default(),
             note_is_hidden: false,

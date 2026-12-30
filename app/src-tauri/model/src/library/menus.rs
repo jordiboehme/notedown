@@ -46,6 +46,7 @@ impl Library {
         if self.is_shared(row) {
             return can;
         }
+        can.push(Action::Info);
         if ready && is_writable {
             can.extend([Action::Rename, Action::Delete]);
         }
@@ -124,7 +125,7 @@ impl Library {
             of_row(RowKind::Folder)
         };
         let items = menu(actions, |action| match action {
-            Action::Open => true,
+            Action::Open | Action::Info => true,
             Action::NewFolder | Action::AddFiles => ready && takes_files(path),
             _ => ready && is_writable,
         });

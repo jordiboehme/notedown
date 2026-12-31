@@ -311,6 +311,34 @@ fn a_long_source_with_odd_brackets_is_put_right_too() {
     }
 }
 
+/// What is remembered of a line is right for each kind of arrow, each bracket and only for this line.
+#[test]
+fn what_is_known_of_a_line_changes_no_result() {
+    for (source, right) in [
+        ("A -- b; C == d ==> E", "A -- b\nC == \"d\" ==> E"),
+        (
+            "A -- b and more words\nC -- d --> E",
+            "A -- b and more words\nC -- \"d\" --> E",
+        ),
+        ("A[x [y] --> z] --> B", "A[\"x [y] --> z\"] --> B"),
+        ("A[x [y] --> B", "A[\"x [y\"] --> B"),
+        ("A([a) b]) --> B", "A([\"a) b\"]) --> B"),
+        ("A([a [x] b]) --> B", "A([\"a [x] b\"]) --> B"),
+        ("A[\"x] --> y\"] --> B", "A[\"x] --> y\"] --> B"),
+        (
+            "subgraph g\nA\nend ; B[(c) d]",
+            "subgraph g\nA\nend\nB[\"(c) d\"]",
+        ),
+    ] {
+        let diagram = Diagram::put_right(&format!("graph TD\n{source}")).expect(source);
+        assert_eq!(
+            diagram.source().trim_end(),
+            format!("graph TD\n{right}"),
+            "{source}"
+        );
+    }
+}
+
 /// Sources of two lengths, the second one four times the first: it takes about four times as long, and
 /// not sixteen times. Gives what does not.
 fn grows_too_fast(part: &str, lengths: [usize; 2]) -> Option<String> {

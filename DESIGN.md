@@ -295,14 +295,24 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   is still too wide, it scrolls sideways in its own place, and so does a long line of code. A thin bar below
   them is always there then. The arrow keys to the left and right move the first one in view.
 - Code stands on the ground of the sidebar, in a line of text too. Quotes have a line on their left.
+- A Mermaid flowchart or sequence diagram shows as a picture at the left edge of the lines, without a ground
+  or a frame of its own. Its words are 13.5 points. A wide one gets smaller, but its words never below 11
+  points. When that is not enough, it is laid out for a narrow place, and what is still too wide scrolls
+  sideways like a table. A box has the ground of a field, a line of 1 point in `edge` and round corners of
+  6. A choice, a circle and a note have `tint`, a group `side`, and an arrow is 1.25 points in `muted`. The
+  colours and links that the source asks for are not used.
+- Until its picture is there, the place of a diagram is empty and as high as its source, and what is in view
+  does not move when it comes. One that cannot be drawn shows its source as code, with "This diagram cannot
+  be drawn." above it.
 - A link has a line below it and says its address in the tooltip and to VoiceOver. A click opens it in
   the browser. Only http and https are links, everything else is plain text with its address.
 - What a search found has the ground of a hovered row and a strong line on its left. The found words have a
-  stronger ground and a line below them. In a table it is the row, in a list the item, in code the line.
+  stronger ground and a line below them. In a table it is the row, in a list the item, in code the line. A
+  diagram gets a line of ink around it.
   A click in the text takes the mark away.
 - The mouse marks text over paragraphs, lists, tables and pages, two clicks a word, three a paragraph. Shift
   and a click goes on from there, and Cmd+A marks the whole note. A text from the right to the left is marked
-  as a whole. A copy has the words as they were written, with tabs between the cells of a table.
+  as a whole, and so is a diagram, whose copy is its source. A copy has the words as they were written, with tabs between the cells of a table.
 - The switch "Markdown" at the foot shows the Markdown as it is, and a copy then gives the Markdown. The
   window keeps the choice.
 - A page over 1 MB shows its start and says so.

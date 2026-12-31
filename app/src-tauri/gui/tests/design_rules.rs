@@ -91,6 +91,12 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("fonts.rs", "Size::new(1.0)", "widths as shares of the size"),
     (
         "note/mod.rs",
+        "const KEPT: f32 = 3.0",
+        "how many views, not a size",
+    ),
+    ("theme.rs", "const MARKED: f32 = 0.2", "a share of a colour"),
+    (
+        "note/mod.rs",
         "const SHARE_STEP: f32 = 0.05",
         "a share of the width of the note",
     ),

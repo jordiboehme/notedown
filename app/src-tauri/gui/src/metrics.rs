@@ -150,6 +150,8 @@ pub const DIAGRAM_NARROW: f32 = 340.0;
 pub const DIAGRAM_STEP: f32 = 38.0;
 /// A smaller picture has nothing in it.
 pub const DIAGRAM_MIN: f32 = 20.0;
+/// The room below a diagram for the bar that scrolls it.
+pub const DIAGRAM_BAR: f32 = SPACE_12;
 /// The dot before an item of a list.
 pub const LIST_DOT: f32 = SPACE_4;
 /// The room around the words of a cell.

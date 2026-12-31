@@ -15,6 +15,8 @@ mod info;
 mod menus;
 #[path = "library/names.rs"]
 mod names;
+#[path = "library/note_diagrams.rs"]
+mod note_diagrams;
 #[path = "library/note_text.rs"]
 mod note_text;
 #[path = "library/note.rs"]

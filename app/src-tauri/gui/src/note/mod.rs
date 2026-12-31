@@ -2,6 +2,7 @@
 //! together. Both sides are drawn from the places that [`NoteUi`] keeps, and what the user scrolled in
 //! one frame moves the other side in the next one, before anything of it is drawn.
 
+mod diagrams;
 mod head;
 mod large_view;
 mod layout;
@@ -35,6 +36,8 @@ const WHOLE: f32 = 1.0;
 
 /// How often in a frame the text is laid out again, because something else came into view by it.
 const MOST_LAYOUTS: usize = 20;
+/// How many views away the picture of a diagram is kept.
+const KEPT: f32 = 3.0;
 /// The switch for the text as it was written, and what VoiceOver and the tooltip say.
 const MARKDOWN: &str = "Markdown";
 const SHOW_MARKDOWN: &str = "Show Markdown";
@@ -122,6 +125,7 @@ pub(crate) struct NoteUi {
     text: Scroll,
     sides: TwoSides,
     heights: layout::Heights,
+    diagrams: diagrams::Diagrams,
     /// What is at the top of the text, and the number of the text.
     anchor: Option<layout::Anchor>,
     revision: u64,
@@ -172,6 +176,11 @@ impl NoteUi {
     /// Whether the pages stand beside the text.
     pub(crate) fn is_split(&self) -> bool {
         self.is_split
+    }
+
+    /// Whether a diagram is being drawn.
+    pub(crate) fn is_drawing(&self) -> bool {
+        self.diagrams.is_drawing()
     }
 
     pub(crate) fn in_body(&self) -> bool {
@@ -262,11 +271,16 @@ impl NoteUi {
         }
         // The place comes from the frame before when the text of that one is not there any more.
         let mut top = self.anchor;
-        if !self.heights.are_of(ui, of, read) {
+        let drawn = self.diagrams.take(ui.ctx());
+        let are_new = self.heights.are_of(ui, of, read, &mut self.diagrams);
+        if !are_new {
             top = self.top(read);
         }
         let is_other_view = std::mem::replace(&mut self.text.view, text_view) != text_view;
         self.lay_out_text(read, top);
+        if let Some(source) = drawn.filter(|_| !are_new) {
+            self.change_diagram(read, &source);
+        }
         if shows.text {
             self.measure_view(ui, read);
             let top = self.top(read);
@@ -278,6 +292,7 @@ impl NoteUi {
             }
         }
         self.text.to_end = false;
+        self.draw_diagrams(ui, read, shows.text && !shows.raw);
         if is_other_view {
             // A higher view can end behind the text. Else the scroll area moves it, and that looks as if
             // the user had scrolled.
@@ -286,6 +301,48 @@ impl NoteUi {
         if is_other || is_other_view {
             self.sides.are_at([self.pages.at.y, self.text.at.y]);
         }
+    }
+
+    /// A picture came, or it is known that there is none.
+    fn change_diagram(&mut self, read: &NoteRead, source: &str) {
+        let state = self.diagrams.state(source);
+        for place in self.heights.places_of(read, source) {
+            let (sheets, view) = (&self.text.sheets, (self.text.at.y, self.text.view.y));
+            let stays = self
+                .heights
+                .change_diagram(sheets, read, place, state, view);
+            self.lay_out_text(read, stays);
+        }
+    }
+
+    /// Has the pictures made for what is in view and beside it.
+    fn draw_diagrams(&mut self, ui: &Ui, read: &NoteRead, shows: bool) {
+        let mut near = Vec::new();
+        let (at, view) = (self.text.at.y, self.text.view.y);
+        let sheets = &self.text.sheets;
+        let kept = KEPT * view;
+        let pages = sheets.in_view((at - kept).max(0.0), view + kept + kept);
+        for page in pages.into_iter().flatten().filter(|_| shows) {
+            let doc = read.pages()[page].doc(false);
+            for (group, top, bottom) in self.heights.diagrams(doc, page) {
+                let (top, bottom) = (sheets.top(page) + top, sheets.top(page) + bottom);
+                let far = (top - at - view).max(at - bottom);
+                let far = match far {
+                    ..0.0 => diagrams::Far::InView,
+                    _ if far < view => diagrams::Far::Beside,
+                    _ if far < kept => diagrams::Far::Near,
+                    _ => continue,
+                };
+                near.extend(doc.diagram(group).map(|source| (source, far)));
+            }
+        }
+        let look = crate::diagram::Look {
+            palette: theme::palette(ui),
+            width: 0.0,
+            pixels: ui.pixels_per_point(),
+            limit: ui.input(|input| input.max_texture_side),
+        };
+        self.diagrams.draw(ui.ctx(), &near, look);
     }
 
     /// What is at the top of the text now.
@@ -649,8 +706,9 @@ impl Frame<'_> {
         for _ in 0..MOST_LAYOUTS {
             let mut inside = 0.0;
             if let Some(first) = first {
+                let first = it.heights.block(doc, page, first);
                 it.heights.measure(ui, read, page, first..first + 1);
-                inside = it.heights.place(page, first).0 + layout::room(doc, first).gap;
+                inside = it.heights.place(page, first).0 + it.heights.room(doc, page, first).gap;
                 let word = word.and_then(|word| it.show_word(ui, doc, page, word, width));
                 // In a long paragraph the word itself can be far below.
                 let end = inside + it.text.view.y - metrics::NOTE_FOOT;

@@ -3,7 +3,7 @@
 //! A page can have a megabyte of text, so only what is in view is laid out in each frame. The height
 //! of the rest is guessed at first and then found out, a little in each frame.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat, TextWrapping};
@@ -12,6 +12,7 @@ use notedown_app_model::markdown::{self as md, Doc, Kind, Level, Of, Piece, Shif
 use notedown_app_model::note::{NoteRead, PageText};
 use notedown_app_model::note_scroll::Sheets;
 
+use super::diagrams::{Diagrams, State};
 use crate::bidi::{Rich, RichTexts};
 use crate::metrics;
 use crate::theme::Palette;
@@ -63,6 +64,9 @@ pub(super) struct Wide {
     pub all: f32,
 }
 
+/// The words above the source of a diagram without a picture.
+pub(super) const NOT_DRAWN: &str = "This diagram cannot be drawn.";
+
 /// The heights of a page.
 struct Page {
     /// Each with the gap above it, and whether it is known.
@@ -72,6 +76,8 @@ struct Page {
     /// All before this one are known.
     known: usize,
     groups: HashMap<usize, Wide>,
+    /// What stands in the place of each diagram, by its group.
+    diagrams: BTreeMap<usize, State>,
     /// The height of the name above, and of the line below with the gap before it.
     name: f32,
     line_gap: f32,
@@ -118,7 +124,7 @@ pub(super) struct Heights {
 
 impl Heights {
     /// Begins anew when they are for something else. Gives whether they did.
-    pub fn are_of(&mut self, ui: &Ui, of: For, read: &NoteRead) -> bool {
+    pub fn are_of(&mut self, ui: &Ui, of: For, read: &NoteRead, diagrams: &mut Diagrams) -> bool {
         if self.of.replace(of) == Some(of) {
             return false;
         }
@@ -129,7 +135,144 @@ impl Heights {
             .iter()
             .map(|page| self.guess(ui, page, of))
             .collect();
+        // The Markdown has none, and those of the text wait for it to come back.
+        if !of.raw {
+            diagrams.begin();
+            for (number, page) in read.pages().iter().enumerate() {
+                self.add_diagrams(page.doc(false), number, of.width, diagrams);
+            }
+            diagrams.end();
+        }
         true
+    }
+
+    fn add_diagrams(&mut self, doc: &Doc, page: usize, width: f32, diagrams: &mut Diagrams) {
+        let mut has_one = false;
+        for (number, group) in doc.groups().iter().enumerate() {
+            let Some(source) = doc.diagram(number) else {
+                continue;
+            };
+            let first = &doc.pieces()[group.pieces.start];
+            let state = diagrams.add(source, width - self.inset(doc, first, width));
+            self.put_diagram(doc, page, number, state);
+            has_one = true;
+        }
+        if has_one {
+            self.pages[page].add_up();
+        }
+    }
+
+    /// Gives a diagram its height. Its first piece has all of it, or each line of the source its own.
+    fn put_diagram(&mut self, doc: &Doc, page: usize, group: usize, state: State) {
+        self.pages[page].diagrams.insert(group, state);
+        let pieces = doc.groups()[group].pieces.clone();
+        let width = self.of.map_or(0.0, |of| of.width);
+        let there = width - self.inset(doc, &doc.pieces()[pieces.start], width);
+        let lines = pieces.clone().map(|at| {
+            let room = self.room(doc, page, at);
+            room.gap + room.above + line_height(Kind::Code) + room.below
+        });
+        let mut heights: Vec<_> = lines.collect();
+        if state != State::Fails {
+            let all = match state {
+                State::Drawn(size) if is_wider(size.x, there) => {
+                    self.room(doc, page, pieces.start).gap + size.y.ceil() + metrics::DIAGRAM_BAR
+                }
+                State::Drawn(size) => self.room(doc, page, pieces.start).gap + size.y.ceil(),
+                _ => heights.iter().sum(),
+            };
+            heights.fill(0.0);
+            heights[0] = all;
+        }
+        for (at, height) in pieces.zip(heights) {
+            self.pages[page].set(at, height);
+        }
+    }
+
+    /// What stands in the place of a diagram. `None` for each other group, and in the Markdown.
+    pub fn diagram(&self, page: usize, group: usize) -> Option<State> {
+        self.pages.get(page)?.diagrams.get(&group).copied()
+    }
+
+    /// The diagrams of a page that are no source: the group, and between which places below the top of the
+    /// page it stands.
+    pub fn diagrams<'a>(
+        &'a self,
+        doc: &'a Doc,
+        page: usize,
+    ) -> impl Iterator<Item = (usize, f32, f32)> + 'a {
+        let all = self.pages.get(page).map(|page| &page.diagrams);
+        let blocks = all.into_iter().flatten();
+        let blocks = blocks.filter(|(_, state)| **state != State::Fails);
+        blocks.map(move |(group, _)| {
+            let (top, height) = self.place(page, doc.groups()[*group].pieces.start);
+            (*group, top, top + height)
+        })
+    }
+
+    /// The first piece of the diagram that a piece belongs to when it shows as one block, else the piece.
+    pub fn block(&self, doc: &Doc, page: usize, piece: usize) -> usize {
+        let group = doc.pieces().get(piece).and_then(|piece| piece.group);
+        let state = group.and_then(|group| Some((group, self.diagram(page, group)?)));
+        match state {
+            Some((group, State::Waits | State::Drawn(_))) => doc.groups()[group].pieces.start,
+            _ => piece,
+        }
+    }
+
+    /// Where a diagram with this source is: its page and its group.
+    pub fn places_of(&self, read: &NoteRead, source: &str) -> Vec<(usize, usize)> {
+        let pages = self.pages.iter().zip(read.pages()).enumerate();
+        let places = pages.flat_map(|(number, (page, read))| {
+            let doc = read.doc(false);
+            let groups = page.diagrams.keys().copied();
+            let same = groups.filter(move |group| doc.diagram(*group) == Some(source));
+            same.map(move |group| (number, group))
+        });
+        places.collect()
+    }
+
+    /// Something else stands in the place of a diagram. Gives what has to stay where it is: what is below
+    /// a diagram that begins above the view, else what is at the top.
+    pub fn change_diagram(
+        &mut self,
+        sheets: &Sheets,
+        read: &NoteRead,
+        (page, group): (usize, usize),
+        state: State,
+        (at, view): (f32, f32),
+    ) -> Option<Anchor> {
+        let doc = self.doc(read, page)?;
+        let pieces = doc.groups().get(group)?.pieces.clone();
+        let top = sheets.top(page) + self.place(page, pieces.start).0;
+        let (last, height) = self.place(page, pieces.end - 1);
+        let bottom = sheets.top(page) + last + height;
+        let is_cut = top < at && bottom > at;
+        if is_cut {
+            for piece in pieces {
+                self.pages[page].heights[piece].1 = false;
+            }
+        }
+        let stays = if is_cut {
+            self.still(sheets, read, at, view)
+        } else {
+            let anchor = self.anchor(sheets, read, at);
+            anchor.or_else(|| self.still(sheets, read, at, view))
+        };
+        self.put_diagram(doc, page, group, state);
+        self.pages[page].add_up();
+        stays
+    }
+
+    /// The room around a piece, with that for the words above a diagram without a picture.
+    pub fn room(&self, doc: &Doc, page: usize, at: usize) -> Room {
+        let mut room = room(doc, at);
+        let group = doc.pieces().get(at).and_then(|piece| piece.group);
+        let fails = group.filter(|group| self.diagram(page, *group) == Some(State::Fails));
+        if fails.is_some_and(|group| doc.groups()[group].pieces.start == at) {
+            room.gap += metrics::CODE_LINE;
+        }
+        room
     }
 
     fn guess(&self, ui: &Ui, page: &PageText, of: For) -> Page {
@@ -164,6 +307,7 @@ impl Heights {
             tops: Vec::new(),
             known: 0,
             groups: HashMap::new(),
+            diagrams: BTreeMap::new(),
             name: small + metrics::SPACE_8,
             line_gap: if pieces.is_empty() {
                 0.0
@@ -279,7 +423,8 @@ impl Heights {
         let Some((doc, source)) = doc.zip(anchor.source) else {
             return top + anchor.inside - anchor.above;
         };
-        let (piece, height) = self.place(anchor.page, doc.piece_of(source));
+        let piece = self.block(doc, anchor.page, doc.piece_of(source));
+        let (piece, height) = self.place(anchor.page, piece);
         top + piece + anchor.inside.min(height) - anchor.above
     }
 
@@ -347,7 +492,7 @@ impl Heights {
 
     fn height(&mut self, ui: &Ui, doc: &Doc, page: usize, at: usize) -> f32 {
         let piece = &doc.pieces()[at];
-        let room = room(doc, at);
+        let room = self.room(doc, page, at);
         let line = line_height(piece.kind);
         let words = match piece.kind {
             Kind::Rule => metrics::LINE,
@@ -518,6 +663,11 @@ fn shared(columns: &[(f32, f32)], room: f32) -> Vec<f32> {
 fn is_one_line(kind: Kind, words: &str, width: f32) -> bool {
     let letter = font(kind).size + metrics::SPACE_4;
     !words.contains('\n') && words.len() as f32 * letter <= width
+}
+
+/// Half a point is nothing to scroll for.
+pub(super) fn is_wider(wide: f32, there: f32) -> bool {
+    wide > there + metrics::LINE * 0.5
 }
 
 /// The room around a piece.
@@ -752,7 +902,8 @@ pub(super) struct Shown {
     pub part: Range<usize>,
     pub piece: usize,
     pub at: egui::Pos2,
-    pub text: Rich,
+    /// Not for a diagram, which is marked as a whole.
+    pub text: Option<Rich>,
     /// What of it can be seen.
     pub seen: egui::Rect,
 }

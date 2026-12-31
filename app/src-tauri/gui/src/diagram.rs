@@ -58,6 +58,10 @@ impl Stop {
     pub fn now(&self) {
         self.0.cancel();
     }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.0.is_cancelled()
+    }
 }
 
 /// `None` when it cannot be drawn, or was stopped. Do it on a worker.
@@ -357,6 +361,8 @@ fn picture(tree: &usvg::Tree, look: &Look) -> Option<(ColorImage, Vec2)> {
     let mut picture = Pixmap::new(width, height)?;
     let [r, g, b, a] = look.palette.background.to_array();
     picture.fill(resvg::tiny_skia::Color::from_rgba8(r, g, b, a));
+    // Each pixel is one of the screen, when it is as sharp as that.
+    let size = vec2(width as f32, height as f32) / pixels;
     let scale = scale * pixels;
     let scale = Transform::from_scale(scale, scale);
     resvg::render(tree, scale, &mut picture.as_mut());

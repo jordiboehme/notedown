@@ -15,6 +15,8 @@ mod info;
 mod menus;
 #[path = "library/names.rs"]
 mod names;
+#[path = "library/note_text.rs"]
+mod note_text;
 #[path = "library/note.rs"]
 mod notes;
 #[path = "library/questions.rs"]
@@ -1569,6 +1571,7 @@ fn wide_columns_leave_room_for_the_note() {
         sidebar: metrics::SIDEBAR_MAX,
         list: metrics::LIST_MAX,
         pages: 0.5,
+        ..Columns::default()
     };
     app.change(|state| state.ui = LibraryUi::new(columns));
     let part = |role, name| app.window.get_by_role_and_label(role, name).rect();
@@ -1864,6 +1867,7 @@ fn tab_goes_through_the_window_and_comes_back() {
         "Pages",
         "Text of the note",
         "Divider between pages and text",
+        "Show Markdown",
         "Zoom In",
         "Note",
         "Home",
@@ -1877,7 +1881,7 @@ fn tab_goes_through_the_window_and_comes_back() {
         assert!(seen.iter().any(|seen| seen == name), "{name}: {seen:?}");
     }
     // Rows and the folders of the tree are no stops.
-    assert_eq!(seen.len(), 21, "{seen:?}");
+    assert_eq!(seen.len(), 22, "{seen:?}");
     assert!(name_clashes(&app.window.ctx).is_empty());
 }
 

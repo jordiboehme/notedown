@@ -36,6 +36,7 @@ use notedown_app_model::actions::{FolderAt, Item};
 use notedown_app_model::command::Command;
 use notedown_app_model::file_command::FileCommand;
 use notedown_app_model::library::{Instead, Library};
+use notedown_app_model::markdown::Address;
 use notedown_app_model::panel::PanelView;
 use notedown_app_model::rows::Heights;
 use notedown_app_model::search::Line;
@@ -90,6 +91,8 @@ pub enum Action {
     SavePdf(Item),
     /// Something from the menu of a page.
     Page(PageDo),
+    /// Opens a link of a note in the browser. An [`Address`] is always one of the web.
+    OpenLink(Address),
 }
 
 /// One frame.

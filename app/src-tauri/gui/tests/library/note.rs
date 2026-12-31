@@ -15,27 +15,27 @@ use notedown_gui::library::PageDo;
 
 use super::*;
 
-const PLAN: &str = "NOTE/Note/Home/Garden plan.note";
+pub(super) const PLAN: &str = "NOTE/Note/Home/Garden plan.note";
 const CUT: &str = "The connection to the server was cut.";
-const PAGES: &str = "Pages";
-const TEXT: &str = "Text of the note";
+pub(super) const PAGES: &str = "Pages";
+pub(super) const TEXT: &str = "Text of the note";
 const DIVIDER: &str = "Divider between pages and text";
 
-const WORDS: [&str; 4] = [
-    "# Two raised beds\nTomatoes, beans and basil on the south side, lettuce where the wall gives shade in the afternoon.",
+pub(super) const WORDS: [&str; 4] = [
+    "Two raised beds. Tomatoes, beans and basil on the south side, lettuce where the wall gives shade in the afternoon.",
     "Order seeds before the fair on Sunday.",
     "Water early. The rain barrel is enough for ten days without rain.",
     "Ask Kim for the long ladder.",
 ];
 
 /// A note with `count` pages, and their text.
-fn pages(count: usize) -> NoteView {
+pub(super) fn pages(count: usize) -> NoteView {
     let texts: Vec<_> = (0..count).map(|page| WORDS[page % WORDS.len()]).collect();
     note_view(PLAN, &texts)
 }
 
 /// The same with so much text that it scrolls.
-fn long(count: usize) -> NoteView {
+pub(super) fn long(count: usize) -> NoteView {
     let mut view = pages(count);
     for page in &mut view.pages {
         let more: Vec<_> = (0..6)
@@ -50,21 +50,21 @@ fn long(count: usize) -> NoteView {
 }
 
 /// The garden with a note that has these pages, not opened yet.
-fn garden_with(view: Result<NoteView, &str>) -> Model {
+pub(super) fn garden_with(view: Result<NoteView, &str>) -> Model {
     let mut model = garden();
     let view = view.map_err(str::to_owned);
     model.views.insert(PLAN.to_owned(), view);
     model
 }
 
-fn noted(view: NoteView) -> Model {
+pub(super) fn noted(view: NoteView) -> Model {
     let mut model = garden_with(Ok(view));
     model.click("Garden plan.note");
     model
 }
 
 /// White paper with a few lines like handwriting. They are drawn, nobody wrote them.
-fn strokes(page: usize, [width, height]: [u32; 2]) -> Pixels {
+pub(super) fn strokes(page: usize, [width, height]: [u32; 2]) -> Pixels {
     let mut grey = vec![255_u8; (width * height) as usize];
     let (wide, high) = (width as f32, height as f32);
     let mut dot = |x: f32, y: f32, radius: f32| {
@@ -108,7 +108,7 @@ fn strokes(page: usize, [width, height]: [u32; 2]) -> Pixels {
 
 impl App {
     /// The clock runs, so that what waits for a rest comes.
-    fn noted(size: Vec2, model: Model) -> Self {
+    pub(super) fn noted(size: Vec2, model: Model) -> Self {
         let mut app = Self::with_frames_of(0.05, Theme::Light, size, model);
         app.state.borrow_mut().ticks_ms = 50;
         app.window.run();
@@ -124,7 +124,7 @@ impl App {
         self.page(name).expect("the page").rect()
     }
 
-    fn side(&self, name: &str) -> Rect {
+    pub(super) fn side(&self, name: &str) -> Rect {
         self.window
             .get_by(|node| {
                 let is_side = [Role::ListBox, Role::ScrollView].contains(&node.role());
@@ -133,7 +133,7 @@ impl App {
             .rect()
     }
 
-    fn wheel(&mut self, at: Pos2, by: Vec2, modifiers: Modifiers) {
+    pub(super) fn wheel(&mut self, at: Pos2, by: Vec2, modifiers: Modifiers) {
         self.window.event(Event::PointerMoved(at));
         self.window.event_modifiers(
             Event::MouseWheel {
@@ -173,7 +173,7 @@ impl App {
         log.into_iter().filter(is_read).collect()
     }
 
-    fn changed(&mut self, view: Result<NoteView, &str>) {
+    pub(super) fn changed(&mut self, view: Result<NoteView, &str>) {
         let view = view.map_err(str::to_owned);
         self.change(|state| {
             state.model.views.insert(PLAN.to_owned(), view);
@@ -184,7 +184,7 @@ impl App {
         });
     }
 
-    fn asked(&self) -> Vec<Action> {
+    pub(super) fn asked(&self) -> Vec<Action> {
         std::mem::take(&mut self.state.borrow_mut().asked)
     }
 
@@ -198,7 +198,7 @@ impl App {
 }
 
 /// The part of the window that a page fills, over its height.
-fn close_to(a: f32, b: f32) -> bool {
+pub(super) fn close_to(a: f32, b: f32) -> bool {
     (a - b).abs() < 1.5
 }
 
@@ -1312,7 +1312,7 @@ fn the_divider_gives_each_side_its_share() {
     assert_eq!(share(&app), 0.5);
 }
 
-fn choose_side(app: &mut App, side: &str) {
+pub(super) fn choose_side(app: &mut App, side: &str) {
     let part = app.window.get_by_role_and_label(Role::RadioButton, side);
     part.click();
     app.window.run();
@@ -2066,11 +2066,11 @@ fn a_page_can_be_read_in_the_dark() {
 
 // The pictures
 
-fn take(name: &str, size: Vec2, model: fn() -> Model, change: impl Fn(&mut App)) {
+pub(super) fn take(name: &str, size: Vec2, model: fn() -> Model, change: impl Fn(&mut App)) {
     take_all(&mut SnapshotResults::new(), name, size, model, change);
 }
 
-fn take_all(
+pub(super) fn take_all(
     results: &mut SnapshotResults,
     name: &str,
     size: Vec2,

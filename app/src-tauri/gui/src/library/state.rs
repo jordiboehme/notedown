@@ -7,13 +7,15 @@ use super::{drop, file_menu, info, jobs_line, list, sidebar};
 use crate::note::NoteUi;
 use crate::{metrics, widgets};
 
-/// How wide the user made the columns, to be saved with the window.
+/// How wide the user made the columns and how the text of a note shows, to be saved with the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Columns {
     pub sidebar: f32,
     pub list: f32,
     /// The share of the open note that its pages have beside the text.
     pub pages: f32,
+    /// Whether the text of a note shows as its Markdown.
+    pub markdown: bool,
 }
 
 impl Default for Columns {
@@ -22,6 +24,7 @@ impl Default for Columns {
             sidebar: metrics::SIDEBAR_W,
             list: metrics::LIST_W,
             pages: HALF,
+            markdown: false,
         }
     }
 }

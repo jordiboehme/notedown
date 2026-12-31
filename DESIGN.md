@@ -68,6 +68,8 @@ IBM Plex Sans for everything, IBM Plex Mono for code, commands and paths to copy
 | `title` | SemiBold | 15 | The name of a list, the state in the small window |
 | `display` | SemiBold | 20 | The name of a settings page, the biggest heading of a note |
 | `reading` | Regular | 14 | The text of a note |
+| `reading_strong` | SemiBold | 14 | Strong words, a small heading and the head of a table in a note |
+| `raised` | Regular | 10 | A letter above or below its line in a note |
 | `heading` | SemiBold | 16 | A heading in a note |
 | `mono` | Mono | 13 | Code and commands |
 
@@ -281,6 +283,28 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - What the note waits for, or that it is not up to date, stands in one line below the head. What went wrong
   before there was anything to show stands in the middle, with Try Again.
 - The foot says which page it is.
+- The text of a page is Markdown and shows as formatted text: headings, lists with the numbers of the note,
+  tables, quotes, code, links, bold, italics, strikethrough and letters above or below their line. A checkbox
+  only shows its state. All other HTML is plain text, a picture shows its words and its address, and nothing
+  is ever loaded.
+- A line has about 72 letters at most. In a wider side the lines stand in the middle. From line to line it
+  is 21 points. There are 24 points above a big heading, 20 above a middle one and 16 above a small one,
+  12 between paragraphs and 4 between the items of a list, so a heading belongs to what follows.
+- A table has thin lines between its rows and a stronger one below its head. Its cells wrap first. When it
+  is still too wide, it scrolls sideways in its own place, and so does a long line of code. A thin bar below
+  them is always there then. The arrow keys to the left and right move the first one in view.
+- Code stands on the ground of the sidebar, in a line of text too. Quotes have a line on their left.
+- A link has a line below it and says its address in the tooltip and to VoiceOver. A click opens it in
+  the browser. Only http and https are links, everything else is plain text with its address.
+- What a search found has the ground of a hovered row and a strong line on its left. The found words have a
+  stronger ground and a line below them. In a table it is the row, in a list the item, in code the line.
+  A click in the text takes the mark away.
+- The mouse marks text over paragraphs, lists, tables and pages, two clicks a word, three a paragraph. Shift
+  and a click goes on from there, and Cmd+A marks the whole note. A text from the right to the left is marked
+  as a whole. A copy has the words as they were written, with tabs between the cells of a table.
+- The switch "Markdown" at the foot shows the Markdown as it is, and a copy then gives the Markdown. The
+  window keeps the choice.
+- A page over 1 MB shows its start and says so.
 - A note counts as seen when its text or the picture of a page was on the screen for one second, also in the
   large view.
 

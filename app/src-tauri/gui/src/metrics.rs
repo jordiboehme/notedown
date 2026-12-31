@@ -125,10 +125,29 @@ pub const NOTE_FOOT: f32 = 36.0;
 /// The room around the pages, and the one below each of them for its number.
 pub const PAGE_PAD: f32 = SPACE_16;
 pub const PAGE_BELOW: f32 = 36.0;
-/// The lines of the text of a note are not longer than this.
-pub const READING_W: f32 = 640.0;
+/// The lines of the text of a note are not longer than this, which is about 72 letters.
+pub const READING_W: f32 = 456.0;
 /// About the size of a letter and of a line of it, for a text that was not laid out yet.
-pub const READING_LETTER: Vec2 = vec2(7.0, 19.0);
+pub const READING_LETTER: Vec2 = vec2(6.5, READING_LINE);
+/// How strong the bar below a wide table or a long line of code is while nobody points at it.
+pub const SIDEWAYS_BAR: f32 = 0.6;
+/// From one line of the text of a note to the next one, of its biggest heading and of code.
+pub const READING_LINE: f32 = 21.0;
+pub const DISPLAY_LINE: f32 = 26.0;
+pub const CODE_LINE: f32 = 18.0;
+/// How far the words of a list stand to the right. Its marks are in this room.
+pub const LIST_INDENT: f32 = SPACE_24;
+/// The dot before an item of a list.
+pub const LIST_DOT: f32 = SPACE_4;
+/// The room around the words of a cell.
+pub const CELL_PAD: Vec2 = vec2(SPACE_8, SPACE_6);
+/// In a table that scrolls sideways a cell with many words is not wider than this.
+pub const CELL_MAX: f32 = 200.0;
+/// The line below a word that a search found in the text of a note.
+pub const FOUND_LINE: f32 = 1.5;
+/// How fast a text scrolls while the pointer marks above or below it: so many times in a second as far
+/// as it is away.
+pub const PULL: f32 = 12.0;
 /// How far an arrow scrolls the open note.
 pub const SCROLL_STEP: f32 = 48.0;
 /// The part of the line between two columns that can be dragged.
@@ -261,6 +280,16 @@ pub fn reading() -> FontId {
     fonts::regular(14.0)
 }
 
+/// Strong words, a small heading and the head of a table in the text of a note.
+pub fn reading_strong() -> FontId {
+    fonts::semibold(14.0)
+}
+
+/// A letter above or below its line in the text of a note.
+pub fn raised() -> FontId {
+    fonts::regular(10.0)
+}
+
 /// A heading in the text of a note.
 pub fn heading() -> FontId {
     fonts::semibold(16.0)
@@ -272,7 +301,7 @@ pub fn mono() -> FontId {
 }
 
 /// Every text style, for the tests and for [`crate::fonts`].
-pub fn text_styles() -> [FontId; 12] {
+pub fn text_styles() -> [FontId; 14] {
     [
         body(),
         body_medium(),
@@ -284,6 +313,8 @@ pub fn text_styles() -> [FontId; 12] {
         title(),
         display(),
         reading(),
+        reading_strong(),
+        raised(),
         heading(),
         mono(),
     ]

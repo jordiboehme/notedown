@@ -15,7 +15,7 @@ use notedown_app_core::token::token_key;
 use notedown_app_model::settings::checklist::StepId;
 use notedown_app_model::settings::import_flow::{Command, Press, Reply, Run as Job, Stage};
 use notedown_app_model::settings::model_files::{ModelAnswer, ModelAsk};
-use notedown_app_model::settings::setup::Found;
+use notedown_app_model::settings::setup::{AccountForm, Found};
 use notedown_gui::metrics;
 use notedown_gui::widgets::name_clashes;
 use serde_json::{Value, json};
@@ -851,6 +851,12 @@ fn the_server_starts_from_its_step() {
     assert_eq!(shown.focused().as_deref(), Some("Starting..."));
     shown.answer(Answer::Ran(Err("The disk is full.".to_owned())));
     assert!(heard(&shown).contains("The disk is full."));
+    assert_eq!(shown.focused().as_deref(), Some("Start"));
+    press(&mut shown.window, Key::Enter);
+    shown.answer(Answer::Ran(Ok(())));
+    server_is(&mut shown, facts::running());
+    assert_eq!(shown.is_open(SERVER), Some(false));
+    assert_eq!(shown.focused().as_deref(), Some(ACCOUNT));
 }
 
 /// The first save of "This Mac" turns it on, which has to be said, also when the step is done.
@@ -1271,33 +1277,285 @@ fn after_a_backup_that_fails_return_begins_nothing() {
     assert!(shown.asked().is_empty());
 }
 
-/// The step is done. It closes when somebody leaves it, and what is next has the focus.
+/// One of the forms of the page.
+struct Form {
+    mac: Mac,
+    step: &'static str,
+    next: &'static str,
+    fills: fn(&mut Shown),
+    /// What is typed again after it did not work.
+    fills_again: fn(&mut Shown),
+    /// Where Return sends it.
+    field: &'static str,
+    button: &'static str,
+    ask: &'static str,
+    /// Where the focus is after the button was pressed with the keys.
+    after: &'static str,
+    refused: fn(String) -> Answer,
+    worked: fn() -> Answer,
+    config: AppConfig,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Way {
+    Return,
+    Keys,
+    Mouse,
+}
+
+impl Form {
+    fn sends(&self, shown: &mut Shown, way: Way) {
+        match way {
+            Way::Return => {
+                shown.tab_to(self.field);
+                press(&mut shown.window, Key::Enter);
+            }
+            Way::Keys => {
+                shown.tab_to(self.button);
+                press(&mut shown.window, Key::Space);
+            }
+            Way::Mouse => shown.click(self.button),
+        }
+        assert_eq!(shown.asked(), [self.ask], "{way:?}");
+    }
+
+    /// As in the app: first the answer, and the status after it.
+    fn works(&self, shown: &mut Shown) {
+        shown.change(|settings| {
+            settings.know(self.config.clone());
+            settings.answer((self.worked)(), NOW);
+        });
+        shown.change(|settings| told(settings, &works()));
+        assert!(shown.says(self.step).starts_with("Done. "));
+    }
+
+    fn check(&self) {
+        for way in [Way::Return, Way::Keys, Way::Mouse] {
+            // The mouse gets only to what is in view.
+            let size = match way {
+                Way::Mouse => all(),
+                _ => SETTINGS_MIN,
+            };
+            let mut shown = self.mac.shown(size);
+            (self.fills)(&mut shown);
+            self.sends(&mut shown, way);
+            let focus = shown.focused();
+            match way {
+                Way::Return => assert_eq!(focus.as_deref(), Some(self.field)),
+                Way::Keys => assert_eq!(focus.as_deref(), Some(self.after)),
+                Way::Mouse => {}
+            }
+            shown.answer((self.refused)("The disk is full.".to_owned()));
+            assert_eq!(read_out(&shown), ["The disk is full."]);
+            assert_ne!(shown.is_open(self.step), Some(false), "{way:?}");
+            // The button has its own name again.
+            let same = focus.map(|name| name.replace("Saving...", self.button));
+            assert_eq!(shown.focused(), same, "{way:?}");
+            assert!(shown.asked().is_empty());
+
+            (self.fills_again)(&mut shown);
+            self.sends(&mut shown, way);
+            self.works(&mut shown);
+            assert_eq!(shown.is_open(self.step), Some(false), "{way:?}");
+            assert_eq!(shown.focused().as_deref(), Some(self.next), "{way:?}");
+            for step in [self.step, self.next] {
+                let title = shown.place(step);
+                let is_seen = title.top() >= 0.0 && title.bottom() <= size.y;
+                assert!(is_seen, "{way:?}: {step} at {title:?}");
+            }
+            assert_eq!(next_frame(&shown), std::time::Duration::MAX);
+            // A second Return begins nothing.
+            press(&mut shown.window, Key::Enter);
+            assert!(shown.asked().is_empty(), "{way:?}");
+
+            // Somebody types on after it was sent.
+            let mut shown = self.mac.shown(size);
+            (self.fills)(&mut shown);
+            self.sends(&mut shown, way);
+            type_into(&mut shown, self.field, "x");
+            self.works(&mut shown);
+            assert_eq!(shown.is_open(self.step), Some(true), "{way:?}");
+            let focus = shown.focused();
+            if focus.as_deref() == Some(self.field) {
+                continue;
+            }
+            // With nothing left to connect the field is gone, and what was typed goes with it.
+            assert_eq!((self.step, focus.as_deref()), (CONNECTION, Some(self.step)));
+            shown.tab_to("Download");
+            assert_eq!(shown.is_open(self.step), Some(false), "{way:?}");
+        }
+    }
+}
+
+fn login() -> Result<Box<LoggedIn>, String> {
+    Ok(Box::new(LoggedIn {
+        config: config(),
+        keychain: None,
+        not_connected: None,
+    }))
+}
+
+fn types_password(shown: &mut Shown) {
+    type_into(shown, "Password", "korrekt-pferd");
+}
+
 #[test]
-fn after_a_step_the_focus_is_in_the_next_one() {
-    let mac = Mac::new(nobody(config()), works());
-    let mut shown = mac.shown(all());
+fn a_saved_place_leads_to_the_next_step() {
+    let form = Form {
+        mac: Mac::new(new_mac(), nothing_runs()),
+        step: SERVER,
+        next: ACCOUNT,
+        fills: |shown| type_into(shown, "Data folder", "x"),
+        fills_again: |_| {},
+        field: "Data folder",
+        button: "Save",
+        ask: "SetPlace",
+        after: "Saving...",
+        refused: |why| Answer::Place(Err(why)),
+        worked: || Answer::Place(Ok(None)),
+        config: nobody(config()),
+    };
+    form.check();
+}
+
+#[test]
+fn a_login_leads_to_the_next_step() {
+    let form = Form {
+        mac: Mac::new(nobody(config()), works()),
+        step: ACCOUNT,
+        next: CONNECTION,
+        fills: |shown| {
+            type_into(shown, "E-mail", "mia@example.com");
+            types_password(shown);
+        },
+        fills_again: types_password,
+        field: "Password",
+        button: "Log in",
+        ask: "LogIn",
+        after: "Password",
+        refused: |why| Answer::LoggedIn(Err(why)),
+        worked: || Answer::LoggedIn(login()),
+        config: config(),
+    };
+    form.check();
+}
+
+#[test]
+fn a_new_account_leads_to_the_next_step() {
+    fn types_both(shown: &mut Shown) {
+        types_password(shown);
+        type_into(shown, "Repeat the password", "korrekt-pferd");
+    }
+    let form = Form {
+        mac: Mac::new(nobody(config()), works()),
+        step: ACCOUNT,
+        next: CONNECTION,
+        fills: |shown| {
+            shown
+                .settings
+                .borrow_mut()
+                .choose_account_form(AccountForm::Create);
+            shown.window.run();
+            type_into(shown, "E-mail", "mia@example.com");
+            types_both(shown);
+        },
+        fills_again: types_both,
+        field: "Password",
+        button: "Create account",
+        ask: "CreateAccount",
+        after: "Password",
+        refused: |why| Answer::AccountCreated(Err(why)),
+        worked: || Answer::AccountCreated(login()),
+        config: config(),
+    };
+    form.check();
+}
+
+#[test]
+fn a_connected_ocr_leads_to_the_next_step() {
+    use notedown_app_model::settings::ocr::OcrAnswer;
+    let mut away = works();
+    away.existing.pipeline = false;
+    let form = Form {
+        mac: Mac::new(remote(), away).without_model(),
+        step: CONNECTION,
+        next: MODEL,
+        fills: types_password,
+        fills_again: types_password,
+        field: "Password",
+        button: "Connect",
+        ask: "Connect",
+        after: "Password",
+        refused: |why| Answer::Ocr(OcrAnswer::Connected(Err(why))),
+        worked: || Answer::Ocr(OcrAnswer::Connected(Ok(()))),
+        config: remote(),
+    };
+    form.check();
+}
+
+/// Somebody went on by themselves while the login ran.
+#[test]
+fn a_form_that_worked_takes_the_focus_from_no_other_step() {
+    let mut shown = Mac::new(nobody(config()), works()).shown(all());
     type_into(&mut shown, "E-mail", "mia@example.com");
-    type_into(&mut shown, "Password", "korrekt-pferd");
+    types_password(&mut shown);
     press(&mut shown.window, Key::Enter);
+    shown.tab_to("Copy MCP config");
     shown.change(|settings| {
         settings.know(config());
-        let done = LoggedIn {
-            config: config(),
-            keychain: None,
-            not_connected: None,
-        };
-        settings.answer(Answer::LoggedIn(Ok(Box::new(done))), NOW);
+        settings.answer(Answer::LoggedIn(login()), NOW);
         told(settings, &works());
     });
-    assert!(shown.says(ACCOUNT).starts_with("Done. "));
-    assert_eq!(shown.is_open(ACCOUNT), Some(true));
-    assert_eq!(shown.focused().as_deref(), Some("Password"));
-    for _ in 0..2 {
-        press(&mut shown.window, Key::Tab);
-    }
     assert_eq!(shown.is_open(ACCOUNT), Some(false));
+    assert_eq!(shown.focused().as_deref(), Some("Copy MCP config"));
+}
+
+/// The other choice of the place is not typed, but it is not saved either.
+#[test]
+fn another_choice_after_save_keeps_the_step_open() {
+    let mut shown = Mac::new(new_mac(), nothing_runs()).shown(all());
+    shown.tab_to("Save");
+    press(&mut shown.window, Key::Enter);
+    shown.choose("Another machine");
+    shown.change(|settings| {
+        settings.know(nobody(config()));
+        settings.answer(Answer::Place(Ok(None)), NOW);
+        told(settings, &works());
+    });
+    assert_eq!(shown.is_open(SERVER), Some(true));
+    assert_ne!(shown.focused().as_deref(), Some(ACCOUNT));
+}
+
+/// Somebody reads the end of the page while the login runs.
+#[test]
+fn the_next_step_comes_into_view_from_far_away() {
+    let mut shown = Mac::new(nobody(config()), works()).shown(SETTINGS_MIN);
+    type_into(&mut shown, "E-mail", "mia@example.com");
+    types_password(&mut shown);
+    press(&mut shown.window, Key::Enter);
+    shown.window.hover_at(egui::pos2(400.0, 200.0));
+    shown.window.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -4000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    shown.window.run();
+    let top = shown.top(CONNECTION);
+    assert!(top < 0.0, "{top}");
+    shown.change(|settings| {
+        settings.know(config());
+        settings.answer(Answer::LoggedIn(login()), NOW);
+        told(settings, &works());
+    });
     assert_eq!(shown.focused().as_deref(), Some(CONNECTION));
-    assert_eq!(next_frame(&shown), std::time::Duration::MAX);
+    // What was done stands above it.
+    let tops = [ACCOUNT, CONNECTION].map(|step| shown.top(step));
+    let mut seen = 0.0..SETTINGS_MIN.y;
+    assert!(tops.iter().all(|top| seen.contains(top)), "{tops:?}");
+    seen.end = 40.0;
+    assert!(seen.contains(&tops[0]), "{tops:?}");
 }
 
 /// Another status of the server on this Mac, with the rest of `works`.
@@ -1443,37 +1701,6 @@ fn after_check_again_the_focus_begins_nothing() {
     press(&mut shown.window, Key::Enter);
     assert!(shown.asked().is_empty());
     assert_eq!(shown.is_open(CONNECTION), Some(true));
-}
-
-/// The focus stays where the next password is typed, and after it worked it begins nothing.
-#[test]
-fn after_connect_the_focus_is_in_the_password_again() {
-    let mut away = works();
-    away.existing.pipeline = false;
-    let mut shown = Mac::new(remote(), away).without_model().shown(all());
-    type_into(&mut shown, "Password", "korrekt-pferd");
-    shown.tab_to("Connect");
-    press(&mut shown.window, Key::Enter);
-    assert_eq!(shown.asked(), ["Connect"]);
-    assert_eq!(shown.focused().as_deref(), Some("Password"));
-    let no = "The server refused the password.";
-    let answer = |answer| {
-        Answer::Ocr(notedown_app_model::settings::ocr::OcrAnswer::Connected(
-            answer,
-        ))
-    };
-    shown.answer(answer(Err(no.to_owned())));
-    assert_eq!(shown.focused().as_deref(), Some("Password"));
-    assert_eq!(read_out(&shown), [no]);
-    types(&mut shown, "korrekt-pferd");
-    press(&mut shown.window, Key::Enter);
-    assert_eq!(shown.asked(), ["Connect"]);
-    shown.change(|settings| {
-        settings.answer(answer(Ok(())), NOW);
-        told(settings, &works());
-    });
-    assert!(shown.says(CONNECTION).starts_with("Done. "));
-    assert_eq!(shown.focused().as_deref(), Some(CONNECTION));
 }
 
 /// "Import again" is at the end of a page that is at its top. Its new rows come into view.

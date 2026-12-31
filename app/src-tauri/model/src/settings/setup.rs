@@ -280,6 +280,16 @@ impl Settings {
         step.state == State::Done && !has_problem
     }
 
+    /// The form of the step was sent, and its answer is still to come.
+    pub fn is_sending(&self, step: StepId) -> bool {
+        match step {
+            StepId::Server => !self.can_run(),
+            StepId::Account => self.account.logs_in(),
+            StepId::Connection => self.ocr.connects(),
+            _ => false,
+        }
+    }
+
     /// Whether the step has something that somebody typed and that is not saved. The fields of the passwords are
     /// the page's own.
     pub fn has_changed_form(&self, step: StepId) -> bool {

@@ -391,6 +391,9 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   somebody types. Only "Import again" brings its step to the top.
 - No step closes while somebody works in it: with the focus in one of its fields or with something typed that
   is not saved it stays open, also when it is done or has to wait again. It closes when the focus leaves it.
+- A form that was sent and worked closes its step, and the title of the next step comes into view with the
+  focus. Only what somebody typed after the press keeps the step open. When it did not work, the focus stays
+  where it was.
 - The line of a done step says what is left to do outside of the app, because the step is closed then.
 - When the control with the focus is gone, a field or a harmless button of the same step gets it, after a done
   step one of the next. Else the focus goes to the title, never to a button that starts something. VoiceOver

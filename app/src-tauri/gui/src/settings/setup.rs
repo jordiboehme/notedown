@@ -48,6 +48,8 @@ pub(super) struct Seen {
     focus: Option<StepId>,
     /// It is a field where somebody types, and in view.
     types: bool,
+    /// The form of this step was sent, and nobody typed in it since then.
+    sent: Option<StepId>,
     /// Where a link was pressed.
     link: Option<StepId>,
 }
@@ -76,7 +78,8 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     let steps = page.settings.steps();
     tell(ui, page, &steps);
     address::alert(ui, page.settings.address.part());
-    hold(ui, page, &steps);
+    let next = after_form(ui, page, &steps);
+    hold(ui, page, &steps, next.is_some());
     let main = main_step(&steps);
     let has_arrows = steps.iter().any(|step| page.settings.can_fold(step));
     let mut drawn = Vec::new();
@@ -92,29 +95,62 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
         drawn.push(one(ui, page, step, has_arrows));
     }
     keep_place(ui, page, &drawn);
-    keep_focus(ui, page, &drawn);
+    match next {
+        Some(next) => drawn[next].title.request_focus(),
+        None => keep_focus(ui, page, &drawn),
+    }
+}
+
+/// A form that was sent and worked closes its step, unless somebody typed in it after that. Gives the place of the
+/// next step then: its title gets the focus. When it did not work, the focus stays where it is.
+fn after_form(ui: &Ui, page: &mut Page<'_>, steps: &[Step; 7]) -> Option<usize> {
+    let step = page.window.setup.sent?;
+    let own = step.number() - 1;
+    let is_elsewhere =
+        ui.memory(|memory| memory.focused().is_some()) && page.window.setup.focus != Some(step);
+    if page.settings.is_sending(step) {
+        return None;
+    }
+    let is_over = is_elsewhere || is_changed(page, step);
+    // Its status comes a moment after the answer. One that did not work cannot be closed.
+    if !is_over && !page.settings.can_fold(&steps[own]) {
+        return None;
+    }
+    let seen = &mut page.window.setup;
+    seen.sent = None;
+    if is_over {
+        return None;
+    }
+    seen.opened.retain(|one| *one != step);
+    // What was done stays in view above it.
+    seen.stays.go_to(own);
+    Some(own + 1)
+}
+
+/// The step has something that somebody typed and that is not saved.
+fn is_changed(page: &Page<'_>, step: StepId) -> bool {
+    let seen = &page.window.setup;
+    let has_password = match step {
+        StepId::Account => !page.window.password.is_empty() || !seen.repeat.is_empty(),
+        StepId::Connection => !seen.connect.is_empty(),
+        _ => false,
+    };
+    has_password || page.settings.has_changed_form(step)
 }
 
 /// Finds the steps that stay open though they are done or have to wait again: the ones with something that is
-/// not saved, and the one with the field where somebody types, until the focus leaves the step.
-fn hold(ui: &Ui, page: &mut Page<'_>, steps: &[Step; 7]) {
+/// not saved, and the one with the field where somebody types, until the focus leaves the step. `goes_on` says that
+/// the focus leaves it now.
+fn hold(ui: &Ui, page: &mut Page<'_>, steps: &[Step; 7], goes_on: bool) {
     let types = ui.ctx().text_edit_focused();
     let has_focus = ui.memory(|memory| memory.focused().is_some());
     let seen = &page.window.setup;
     let works_in = |step: StepId| {
-        has_focus && seen.focus == Some(step) && (types || seen.held.contains(&step))
-    };
-    let is_changed = |step: StepId| {
-        let has_password = match step {
-            StepId::Account => !page.window.password.is_empty() || !seen.repeat.is_empty(),
-            StepId::Connection => !seen.connect.is_empty(),
-            _ => false,
-        };
-        has_password || page.settings.has_changed_form(step)
+        !goes_on && has_focus && seen.focus == Some(step) && (types || seen.held.contains(&step))
     };
     let held = steps.iter().map(|step| step.id).filter(|step| {
         // Nobody works in one that is closed.
-        seen.shown.contains(step) && (works_in(*step) || is_changed(*step))
+        seen.shown.contains(step) && (works_in(*step) || is_changed(page, *step))
     });
     page.window.setup.held = held.collect();
 }
@@ -150,12 +186,19 @@ fn one(ui: &mut Ui, page: &mut Page<'_>, step: &Step, has_arrows: bool) -> Drawn
             page.window.setup.shown.push(step.id);
         }
         // Two steps can have a control with the same name.
+        let was_sending = page.settings.is_sending(step.id);
         let shown = ui.push_id(step.id.number(), |ui| {
             let stops = body(ui, page, step, import.as_ref());
             ui.add_space(metrics::SPACE_8);
             stops
         });
         stops = shown.inner;
+        let seen = &mut page.window.setup;
+        if !was_sending && page.settings.is_sending(step.id) {
+            seen.sent = Some(step.id);
+        } else if seen.sent == Some(step.id) && stops.iter().any(Response::changed) {
+            seen.sent = None;
+        }
     } else if step.id == StepId::Server {
         at_login(ui, page);
     }
@@ -529,8 +572,13 @@ fn connect(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
         .as_ref()
         .map_or(("", Tone::Plain), |one| (one.note.as_str(), one.tone));
     says(ui, "Connect, result", note);
+    let has_field = connect.as_ref().is_some_and(|one| one.button.is_some());
+    if !has_field {
+        // What was typed goes together with its field.
+        page.window.setup.connect.clear();
+        page.window.setup.to_connect = false;
+    }
     let connect = connect.as_ref()?;
-    page.window.setup.to_connect &= connect.button.is_some();
     let is_busy = page.settings.ocr.connects();
     rule(ui);
     let password = connect.button.map(|_| {

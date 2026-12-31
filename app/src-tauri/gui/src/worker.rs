@@ -1118,7 +1118,12 @@ pub(crate) fn quiet_panics() {
             if !IS_WORKER.get() && !QUIETS_ALL.load(Ordering::SeqCst) {
                 before(panic);
             } else if let Some(at) = panic.location() {
-                eprintln!("notedown: an error at {}:{}", at.file(), at.line());
+                let part = if IS_WORKER.get() {
+                    " in the library"
+                } else {
+                    ""
+                };
+                eprintln!("notedown: an error{part} at {}:{}", at.file(), at.line());
             }
         }));
     });

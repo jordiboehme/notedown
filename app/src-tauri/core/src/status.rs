@@ -118,12 +118,32 @@ pub struct Device {
     pub host: Option<String>,
 }
 
+/// What the address of this Mac has to do with a Supernote.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Supernote {
+    /// The host that it uses for the server.
+    pub(crate) host: Option<String>,
+    /// No Supernote belongs to the account.
+    pub(crate) is_missing: bool,
+}
+
+/// How long the host of a Supernote counts after its last sync or login: 30 days. The server does not hear
+/// of one that logged out somewhere else, or that is gone for good.
+const HOST_COUNTS_MS: u64 = 30 * 86_400_000;
+
 impl AccountInfo {
-    /// The host that the Supernote uses for the server: of the device that synced last.
-    pub(crate) fn device_host(&self) -> Option<&str> {
+    /// The Supernote that synced last, for its address.
+    pub(crate) fn supernote(&self, now_ms: u64) -> Supernote {
         let known = self.devices.iter().filter(|d| d.bound && d.host.is_some());
         let last = known.max_by_key(|d| (d.last_sync_ms, d.last_login_ms));
-        last.and_then(|d| d.host.as_deref())
+        Supernote {
+            host: last.and_then(|d| {
+                let seen = d.last_sync_ms.max(d.last_login_ms)?;
+                let is_new = now_ms.saturating_sub(seen) <= HOST_COUNTS_MS;
+                d.host.clone().filter(|_| is_new)
+            }),
+            is_missing: !self.devices.iter().any(|d| d.bound),
+        }
     }
 }
 

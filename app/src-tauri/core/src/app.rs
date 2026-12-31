@@ -334,7 +334,7 @@ impl AppCore {
         self.processes.on_serve_info(shared.wake.waker());
         // Its first line can come before its state, and the lines count only while it runs.
         self.processes.on_state(shared.wake.waker());
-        self.poller.on_device_host(shared.wake.waker());
+        self.poller.on_supernote(shared.wake.waker());
         let (ending, tell) = (self.ending.clone(), self.tell.clone());
         let (config, poller) = (self.config.reader(), self.poller.clone());
         let processes = self.processes.clone();
@@ -342,13 +342,15 @@ impl AppCore {
             let inputs = || {
                 let config = config.current();
                 let local = config.mode != Mode::Remote;
+                let supernote = poller.supernote().filter(|_| local).unwrap_or_default();
                 device_address::Inputs {
                     // Before the server says it, and while it does not run, its file counts.
                     listen: local.then(|| match processes.serve_info().listen {
                         listen if listen.is_empty() => server_toml_listen(&config.data_dir),
                         listen => listen,
                     }),
-                    used: poller.device_host().filter(|_| local),
+                    used: supernote.host,
+                    no_supernote: supernote.is_missing,
                 }
             };
             let told = |addresses: &Addresses| {

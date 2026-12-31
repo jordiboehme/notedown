@@ -13,7 +13,7 @@ mod names;
 
 use std::collections::HashSet;
 use std::fmt;
-use std::net::{IpAddr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6};
 
 pub use dns::{Known, Resolver};
 #[cfg(target_os = "macos")]
@@ -109,6 +109,8 @@ pub struct HostIp {
     /// The place of the default route of the interface among all of them, the one in use first
     /// (0). `None`: it has none.
     pub route: Option<u32>,
+    /// The IPv4 address of the router of the interface, where the system tells it (macOS).
+    pub router: Option<Ipv4Addr>,
 }
 
 impl HostIp {
@@ -269,17 +271,19 @@ fn interfaces(more: impl Fn(&str) -> (Option<Kind>, Routes)) -> Vec<HostIp> {
                     .filter(|m| !m.is_zero())
                     .map(|m| Mac(m.octets())),
                 route: if ip.is_ipv4() { routes.v4 } else { routes.v6 },
+                router: routes.router,
                 interface: i.name,
             }
         })
         .collect()
 }
 
-/// The places of the default routes of an interface.
+/// The places of the default routes of an interface, and its router.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Routes {
     v4: Option<u32>,
     v6: Option<u32>,
+    router: Option<Ipv4Addr>,
 }
 
 /// The kind of an address. What its name or the address itself tells comes before `told`, the

@@ -194,6 +194,7 @@ impl FakeCore {
             interface: name.to_owned(),
             mac,
             default_route: kind == Kind::WiFi,
+            router: (kind == Kind::WiFi).then_some([192, 168, 1, 1].into()),
         };
         Addresses {
             names: vec!["garden-mac.fritz.box".to_owned()],
@@ -202,7 +203,7 @@ impl FakeCore {
                     [192, 168, 1, 20],
                     Kind::WiFi,
                     "en0",
-                    Some(Mac([0, 0, 0x5e, 0x10, 0, 1])),
+                    Some(Mac([0, 0, 0x5e, 0, 0x53, 1])),
                 ),
                 at([10, 8, 0, 2], Kind::Vpn, "utun4", None),
             ],

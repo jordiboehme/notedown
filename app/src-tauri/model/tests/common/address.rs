@@ -2,9 +2,9 @@
 
 use notedown_app_core::device_address::{Address, AddressState, Addresses, Found, Kind, Mac, Used};
 
-pub const OWN: Mac = Mac([0x00, 0x00, 0x5e, 0x10, 0x00, 0x01]);
-/// As macOS makes one up for a network.
-pub const PRIVATE: Mac = Mac([0x02, 0x00, 0x5e, 0x10, 0x00, 0x01]);
+pub const OWN: Mac = Mac([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]);
+/// As macOS makes one up for a network: the range for documentation with the bit of a private one.
+pub const PRIVATE: Mac = Mac([0x02, 0x00, 0x5e, 0x00, 0x53, 0x01]);
 
 pub fn at(ip: &str, kind: Kind, mac: Option<Mac>) -> Address {
     Address {
@@ -14,6 +14,7 @@ pub fn at(ip: &str, kind: Kind, mac: Option<Mac>) -> Address {
         interface: "en0".to_owned(),
         mac,
         default_route: kind.is_local(),
+        router: kind.is_local().then_some([192, 168, 1, 1].into()),
     }
 }
 
@@ -36,6 +37,42 @@ pub fn private() -> Addresses {
 
 pub fn cable() -> Addresses {
     known(vec![at("192.168.1.20", Kind::Cable, Some(OWN))])
+}
+
+/// Cable and Wi-Fi with a private MAC address. The cable is the better one.
+pub fn both() -> Addresses {
+    let cable = Address {
+        interface: "en5".to_owned(),
+        ..at(
+            "192.168.1.30",
+            Kind::Cable,
+            Some(Mac([0x00, 0x00, 0x5e, 0x00, 0x53, 0x02])),
+        )
+    };
+    known(vec![cable, at("192.168.1.20", Kind::WiFi, Some(PRIVATE))])
+}
+
+/// The same with a Supernote that uses this address of the Mac, at this port.
+pub fn used(known: Addresses, host: &str, port: u16) -> Addresses {
+    Addresses {
+        used: Some(Used {
+            host: host.to_owned(),
+            port: Some(port),
+            found: Found::Here,
+            same_network: true,
+        }),
+        ..known
+    }
+}
+
+/// The server listens at an address that the Mac had before.
+pub fn not_here() -> Addresses {
+    known(vec![Address {
+        interface: String::new(),
+        default_route: false,
+        router: None,
+        ..at("192.168.1.10", Kind::Other, None)
+    }])
 }
 
 /// With a name of the router, and with a VPN.

@@ -13,14 +13,14 @@ use egui::accesskit::{Live, Role};
 use egui::{Key, OutputCommand, Theme, Vec2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use egui_kittest::{Harness, SnapshotResults};
-use facts::address::{at, cable, known, lost, named, private, wifi};
+use facts::address::{at, both, cable, known, lost, named, not_here, private, used, wifi};
 use facts::{NOW, Utc, status};
 use notedown_app_core::config::{AppConfig, Mode};
 use notedown_app_core::device_address::{Addresses, Kind};
 use notedown_app_model::SettingsPage;
 use notedown_app_model::memory::OpensWith;
 use notedown_app_model::settings::address::Part;
-use notedown_app_model::settings::{Settings, Words};
+use notedown_app_model::settings::{Answer, Link, Settings, Words};
 use notedown_gui::metrics::{SETTINGS_MIN, SETTINGS_SIZE};
 use notedown_gui::settings::{Action, Around, Window, address};
 use notedown_gui::widgets::name_clashes;
@@ -186,6 +186,20 @@ fn a_name_and_an_ip_address() {
 }
 
 #[test]
+fn two_connections_and_the_first_supernote() {
+    let mut results = SnapshotResults::new();
+    let config = local();
+    let page = (SettingsPage::Supernote, &config);
+    let both = used(both(), "192.168.1.20", 19072);
+    picture(&mut results, "both-steps", WHOLE, page, Some(both), true);
+    let first = Addresses {
+        no_supernote: true,
+        ..private()
+    };
+    picture(&mut results, "first-steps", WHOLE, page, Some(first), true);
+}
+
+#[test]
 fn what_is_wrong_with_it() {
     let mut results = SnapshotResults::new();
     let config = local();
@@ -215,6 +229,24 @@ fn what_is_wrong_with_it() {
     picture(&mut results, "looking", FOLDED, page, None, false);
     let vpn = known(vec![at("10.8.0.2", Kind::Vpn, None)]);
     picture(&mut results, "vpn", FOLDED, page, Some(vpn), false);
+}
+
+#[test]
+fn an_address_that_does_not_fit() {
+    let mut results = SnapshotResults::new();
+    let config = local();
+    let page = (SettingsPage::Supernote, &config);
+    let port = used(wifi(), "192.168.1.20", 8080);
+    picture(&mut results, "port", FOLDED, page, Some(port), false);
+    let old = not_here();
+    picture(&mut results, "not-here", FOLDED, page, Some(old), false);
+    let only = Addresses {
+        only_here: true,
+        ..known(Vec::new())
+    };
+    picture(&mut results, "only-here", FOLDED, page, Some(only), false);
+    let gone = lost("192.168.1.10", true);
+    picture(&mut results, "lost-steps", WHOLE, page, Some(gone), true);
 }
 
 #[test]
@@ -260,7 +292,7 @@ fn the_part_alone_has_its_steps_open() {
             let ground = notedown_gui::theme::palette(ui).background;
             ui.painter().rect_filled(ui.max_rect(), 0.0, ground);
             address::alert(ui, &part);
-            address::show(ui, &part, None);
+            address::show(ui, &part, None, None);
         });
         assert!(window.query_by_label("Show Steps").is_none());
         window.get_by_label("Open Wi-Fi Settings");
@@ -311,6 +343,184 @@ fn the_button_asks_for_the_wifi_settings() {
     }
 }
 
+/// Only a press opens it.
+#[test]
+fn the_button_asks_for_the_page_of_the_router() {
+    let mut shown = Shown::at(cable(), true);
+    assert!(shown.asked.borrow().is_empty());
+    assert!(
+        shown
+            .heard()
+            .contains("In the browser at http://192.168.1.1.")
+    );
+    shown.click("Open Router Settings");
+    let asked = shown.asked.borrow_mut().split_off(0);
+    assert_eq!(asked, ["Open(Router(192.168.1.1))"]);
+    let mut unknown = cable();
+    unknown.ips[0].router = None;
+    let shown = Shown::at(unknown, true);
+    assert!(
+        shown
+            .window
+            .query_by_label("Open Router Settings")
+            .is_none()
+    );
+}
+
+/// Whoever pressed a button looks at it, so the words stand in its row.
+#[test]
+fn a_link_that_did_not_open_says_so_at_its_button() {
+    let router = Link::Router([192, 168, 1, 1].into());
+    for (link, button, next) in [
+        (Link::WifiSettings, "Open Wi-Fi Settings", "2. "),
+        (router, "Open Router Settings", "3. "),
+    ] {
+        let mut shown = Shown::at(private(), true);
+        let why = "It did not open.";
+        assert!(!shown.heard().contains(why));
+        let failed = Answer::NotOpened(link, why.to_owned());
+        shown.settings.borrow_mut().answer(failed, NOW);
+        shown.window.run();
+        let place = |shown: &Shown, text: &str| {
+            let nodes = shown.window.query_all(by());
+            let mut nodes = nodes.filter(|node| {
+                let node = node.accesskit_node();
+                node.live() == Live::Off
+                    && node
+                        .label()
+                        .or(node.value())
+                        .is_some_and(|label| label.starts_with(text))
+            });
+            nodes.next().unwrap_or_else(|| panic!("{text}")).rect()
+        };
+        let said = place(&shown, why);
+        assert!(said.top() >= place(&shown, button).top(), "{button}");
+        assert!(said.bottom() <= place(&shown, next).top(), "{button}");
+        // VoiceOver reads it out once.
+        let nodes = shown.window.query_all(by());
+        let live = nodes.filter(|node| {
+            let node = node.accesskit_node();
+            node.live() == Live::Polite && node.label().or(node.value()).as_deref() == Some(why)
+        });
+        assert_eq!(live.count(), 1);
+    }
+}
+
+#[test]
+fn what_a_press_changes() {
+    let mut results = SnapshotResults::new();
+    let page = SettingsPage::Supernote;
+    for (theme, ending) in THEMES {
+        let new = |size, address, is_open| {
+            Shown::new(theme, size, page, &local(), Some(address), is_open)
+        };
+        let mut failed = new(WHOLE, private(), true);
+        let why = "System Settings did not open.".to_owned();
+        let answer = Answer::NotOpened(Link::WifiSettings, why);
+        failed.settings.borrow_mut().answer(answer, NOW);
+        failed.window.run();
+        failed
+            .window
+            .snapshot(format!("address-not-opened-{ending}"));
+        results.extend_harness(&mut failed.window);
+        let mut shown = new(SETTINGS_SIZE, lost("192.168.1.10", true), false);
+        shown.settings.borrow_mut().show_address();
+        shown.window.run();
+        shown.window.snapshot(format!("address-shown-{ending}"));
+        results.extend_harness(&mut shown.window);
+    }
+}
+
+/// The page Server has the same news as the page Supernote.
+#[test]
+fn both_pages_say_that_the_address_is_an_old_one() {
+    for page in [SettingsPage::Server, SettingsPage::Supernote] {
+        let gone = lost("192.168.1.10", true);
+        let shown = Shown::new(Theme::Light, FOLDED, page, &local(), Some(gone), false);
+        let start = "If this is your home network: the Supernote still looks";
+        let nodes = shown.window.query_all(by());
+        let cards = nodes.filter(|node| {
+            let node = node.accesskit_node();
+            node.live() == Live::Off
+                && node
+                    .label()
+                    .or(node.value())
+                    .is_some_and(|text| text.starts_with(start))
+        });
+        assert_eq!(cards.count(), 1, "{page:?}");
+    }
+}
+
+/// The small window sends the user to the address, and that is below the edge of a page at its top.
+#[test]
+fn show_address_moves_the_page_to_the_address_once() {
+    let page = SettingsPage::Supernote;
+    let gone = lost("192.168.1.10", true);
+    let mut shown = Shown::new(
+        Theme::Light,
+        SETTINGS_MIN,
+        page,
+        &local(),
+        Some(gone),
+        false,
+    );
+    let button = |shown: &Shown| shown.window.get_by_label("Copy address").rect();
+    let before = button(&shown);
+    assert!(before.top() > SETTINGS_MIN.y, "{before:?}");
+    shown.settings.borrow_mut().show_address();
+    shown.window.run();
+    let after = button(&shown);
+    assert!(
+        after.top() > 0.0 && after.bottom() < SETTINGS_MIN.y,
+        "{after:?}"
+    );
+    let steps = shown.window.get_by_label("Show Steps").rect();
+    assert!(steps.bottom() < SETTINGS_MIN.y, "{steps:?}");
+    // Then the user can scroll as before.
+    assert!(!shown.settings.borrow().address.comes_into_view);
+    shown.window.hover_at(egui::pos2(400.0, 200.0));
+    shown.window.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    shown.window.run();
+    assert!(button(&shown).top() > SETTINGS_MIN.y);
+}
+
+#[test]
+fn the_steps_say_when_they_have_to_be_done() {
+    let said = "Do this before you log in on the Supernote.";
+    let first = Addresses {
+        no_supernote: true,
+        ..private()
+    };
+    let shown = Shown::at(first.clone(), true);
+    let place = |text| shown.window.get_by_label(text).rect();
+    assert!(place(said).bottom() <= place("1. Turn Private Wi-Fi Address off").top());
+    assert!(!Shown::at(first, false).heard().contains(said));
+    assert!(!Shown::at(private(), true).heard().contains(said));
+}
+
+/// With two connections each value says which one it is.
+#[test]
+fn each_mac_address_has_the_name_of_its_connection() {
+    let mut shown = Shown::at(used(both(), "192.168.1.20", 19072), true);
+    let heard = shown.heard();
+    assert!(heard.contains("belongs to the IP address below"));
+    assert!(heard.contains("the address the Supernote already uses"));
+    for (name, text) in [
+        ("Copy MAC address, cable", "00:00:5e:00:53:02"),
+        ("Copy MAC address, Wi-Fi", "02:00:5e:00:53:01"),
+        ("Copy IP address", "192.168.1.20"),
+    ] {
+        assert_eq!(shown.copied(name), text, "{name}");
+    }
+    assert_eq!(name_clashes(&shown.window.ctx), [""; 0]);
+}
+
 #[test]
 fn each_copy_button_copies_its_own_text() {
     let mut shown = Shown::at(named(), true);
@@ -321,7 +531,7 @@ fn each_copy_button_copies_its_own_text() {
             "http://192.168.1.20:19072",
         ),
         ("Copy Name", "garden-mac"),
-        ("Copy MAC address", "00:00:5e:10:00:01"),
+        ("Copy MAC address", "00:00:5e:00:53:01"),
         ("Copy IP address", "192.168.1.20"),
     ] {
         assert_eq!(shown.copied(name), text, "{name}");
@@ -360,7 +570,7 @@ fn news_are_read_out_and_nothing_moves() {
         node.label().or(node.value())
     });
     let words: Vec<_> = words.collect();
-    let news = "looks for this Mac at 192.168.1.10";
+    let news = "looks for this Mac at 192.168.1.10, but it is now at 192.168.1.35.";
     assert!(words.iter().any(|text| text.contains(news)), "{words:?}");
     let wait = shown.window.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     assert_eq!(wait, std::time::Duration::MAX);
@@ -397,7 +607,7 @@ fn a_long_name_stays_in_the_window() {
 fn tab_goes_through_the_steps_in_their_order() {
     let mut shown = Shown::at(private(), true);
     let mut stops = Vec::new();
-    for _ in 0..SettingsPage::ALL.len() + 8 {
+    for _ in 0..SettingsPage::ALL.len() + 9 {
         press(&mut shown.window, Key::Tab);
         stops.push(focused(&shown.window).expect("a name"));
     }
@@ -408,6 +618,7 @@ fn tab_goes_through_the_steps_in_their_order() {
         "Copy address",
         "Hide Steps",
         "Open Wi-Fi Settings",
+        "Open Router Settings",
         "Copy Name",
         "Copy MAC address",
         "Copy IP address",

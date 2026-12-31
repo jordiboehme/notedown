@@ -22,7 +22,8 @@ const NO_ORDER: u32 = 1000;
 struct Service {
     id: String,
     interface: String,
-    router_v4: bool,
+    /// The address of the router.
+    router_v4: Option<String>,
     router_v6: bool,
     dns: Vec<String>,
     domains: Vec<String>,
@@ -112,8 +113,9 @@ fn routes(services: &[Service], v4: Option<&str>, v6: Option<&str>) -> HashMap<S
     }
     for (place, service) in (1..NO_ORDER).zip(services) {
         let of = routes.entry(service.interface.clone()).or_default();
-        if service.router_v4 {
+        if let Some(router) = &service.router_v4 {
             of.v4.get_or_insert(place);
+            of.router = of.router.or(router.parse().ok());
         }
         if service.router_v6 {
             of.v6.get_or_insert(place);
@@ -144,7 +146,7 @@ fn services(store: &SCDynamicStore) -> Vec<Service> {
             service.interface = name;
         }
         match what {
-            "IPv4" => service.router_v4 = text(&d, "Router").is_some(),
+            "IPv4" => service.router_v4 = text(&d, "Router"),
             "IPv6" => service.router_v6 = text(&d, "Router").is_some(),
             _ => {
                 service.dns = texts(&d, "ServerAddresses");
@@ -404,7 +406,7 @@ mod tests {
         Service {
             id: id.into(),
             interface: interface.into(),
-            router_v4: v4,
+            router_v4: v4.then(|| "192.168.1.1".into()),
             router_v6: v6,
             ..Service::default()
         }
@@ -430,9 +432,17 @@ mod tests {
             routes["en0"],
             Routes {
                 v4: Some(2),
-                v6: Some(2)
+                v6: Some(2),
+                router: Some([192, 168, 1, 1].into()),
             }
         );
         assert_eq!(routes["bridge0"], Routes::default());
+        // What is no address is no router to show.
+        let odd = Service {
+            router_v4: Some("home".into()),
+            ..service("odd", "en7", true, false)
+        };
+        let routes = super::routes(&[odd], None, None);
+        assert_eq!((routes["en7"].v4, routes["en7"].router), (Some(1), None));
     }
 }

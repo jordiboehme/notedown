@@ -129,14 +129,16 @@ mod tests {
             of("eth0"),
             Routes {
                 v4: Some(0),
-                v6: Some(0)
+                v6: Some(0),
+                router: None
             }
         );
         assert_eq!(
             of("wlan0"),
             Routes {
                 v4: Some(1),
-                v6: None
+                v6: None,
+                router: None
             }
         );
         assert_eq!(of("docker0"), Routes::default());

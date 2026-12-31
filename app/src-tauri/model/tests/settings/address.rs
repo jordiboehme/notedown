@@ -1,7 +1,7 @@
 use notedown_app_core::device_address::{AddressState, Addresses, Found, Kind, Used};
 use notedown_app_core::links::allowed_link;
 use notedown_app_model::panel::Mark;
-use notedown_app_model::settings::address::{Part, Step, lost_at_home};
+use notedown_app_model::settings::address::{Part, Step, moved_at_home};
 use notedown_app_model::settings::{Link, Words};
 
 use super::common::address::*;
@@ -25,8 +25,19 @@ fn lease(part: &Part) -> &Step {
 
 fn copies(part: &Part) -> Vec<(&str, &str)> {
     let copies = lease(part).copies.iter();
-    copies.map(|(name, text)| (*name, text.as_str())).collect()
+    copies.map(|one| (one.name, one.text.as_str())).collect()
 }
+
+/// What stands behind the values for the router.
+fn notes(part: &Part) -> Vec<(&'static str, Option<&'static str>)> {
+    let copies = lease(part).copies.iter();
+    copies.map(|one| (one.name, one.note)).collect()
+}
+
+const USED: Option<&str> = Some("the address the Supernote already uses");
+const BELONGS: Option<&str> = Some("belongs to the IP address below");
+
+const ROUTER: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 168, 1, 1);
 
 const IN_WIFI: [&str; 4] = [
     "1. Turn Private Wi-Fi Address off",
@@ -69,9 +80,15 @@ fn a_name_is_the_address_and_the_others_say_what_they_are() {
 fn a_private_wifi_address_is_the_first_thing_to_do() {
     let open = part(&private());
     assert_eq!(titles(&open), IN_WIFI);
-    assert_eq!(open.steps[0].state, Some((Mark::Waits, "On")));
+    assert_eq!(
+        open.steps[0].state,
+        Some((Mark::Waits, "Fixed or Rotating"))
+    );
     assert_eq!(open.steps[0].link, Some(Link::WifiSettings));
-    assert_eq!(open.keep, "Private Wi-Fi Address is on. Turn it off first.");
+    assert_eq!(
+        open.keep,
+        "Private Wi-Fi Address is Fixed or Rotating. Turn it off first."
+    );
     assert_eq!(open.keep_mark, Some(Mark::Waits));
     assert!(lease(&open).note.contains("changes with step 1"));
 
@@ -79,14 +96,14 @@ fn a_private_wifi_address_is_the_first_thing_to_do() {
     assert_eq!(titles(&done), IN_WIFI);
     assert_eq!(done.steps[0].state, Some((Mark::Fine, "Off")));
     assert_eq!(done.steps[0].link, None);
-    let keep = "Private Wi-Fi Address is off. Give this Mac a fixed address in your router.";
+    let keep = "Private Wi-Fi Address is Off. Give this Mac a fixed address in your router.";
     assert_eq!((done.keep.as_str(), done.keep_mark), (keep, None));
     assert!(!lease(&done).note.contains("step 1"));
     assert_eq!(
         copies(&done),
         [
             ("Name", "garden-mac"),
-            ("MAC address", "00:00:5e:10:00:01"),
+            ("MAC address", "00:00:5e:00:53:01"),
             ("IP address", "192.168.1.20"),
         ]
     );
@@ -94,7 +111,7 @@ fn a_private_wifi_address_is_the_first_thing_to_do() {
     let unknown = part(&known(vec![at("192.168.1.20", Kind::WiFi, None)]));
     assert_eq!(unknown.steps[0].state, None);
     assert_eq!(unknown.steps[0].link, Some(Link::WifiSettings));
-    assert!(!unknown.keep.contains(" is o"), "{}", unknown.keep);
+    assert!(!unknown.keep.contains(" is "), "{}", unknown.keep);
 }
 
 #[test]
@@ -110,26 +127,246 @@ fn a_cable_needs_no_step_for_wifi() {
     );
     assert_eq!(part.keep, "Give this Mac a fixed address in your router.");
     assert!(part.about.contains("cable"));
-    assert!(part.steps.iter().all(|step| step.link.is_none()));
+    let links: Vec<_> = part.steps.iter().filter_map(|step| step.link).collect();
+    assert_eq!(links, [Link::Router(ROUTER)]);
 }
 
+/// The range of addresses and the domain are the same in very many homes, so nobody knows whether this is
+/// the own one: the hint begins with the condition, and it is no problem.
 #[test]
-fn a_lost_address_says_the_way_out() {
+fn a_lost_address_is_a_hint_with_a_condition_and_says_the_way_out() {
     let found = part(&lost("192.168.1.20", true));
     let alert = found.alert.unwrap();
-    assert_eq!(alert.mark, Mark::Problem);
+    assert_eq!(alert.mark, Mark::Waits);
     assert_eq!(
         alert.text,
-        "The Supernote looks for this Mac at 192.168.1.20. It is now at 192.168.1.35. Give this Mac \
-         its old address back in your router, or log in again on the Supernote with the new address."
+        "If this is your home network: the Supernote still looks for this Mac at 192.168.1.20, but it is \
+         now at 192.168.1.35. Give this Mac its old address back in your router, or log in again on the \
+         Supernote with the new address."
     );
     assert_eq!(found.url.as_deref(), Some("http://192.168.1.35:19072"));
     // The router cannot give a name back in the same way.
     let name = part(&lost("old-mac.fritz.box", true)).alert.unwrap().text;
+    assert!(name.starts_with("If this is your home network: "), "{name}");
     assert!(
         name.contains("Log in again") && !name.contains("old address"),
         "{name}"
     );
+}
+
+/// Who gives the new address a fixed place in the router does not help the Supernote.
+#[test]
+fn the_router_gets_the_address_that_the_supernote_uses() {
+    let ip = |known: &Addresses| {
+        let part = part(known);
+        let copy = lease(&part).copies.last().unwrap().clone();
+        assert_eq!(copy.name, "IP address");
+        (copy.text, copy.note)
+    };
+    let own = |ip: &str, note| (ip.to_owned(), note);
+    assert_eq!(ip(&lost("192.168.1.20", true)), own("192.168.1.20", USED));
+    assert_eq!(
+        ip(&used(wifi(), "192.168.1.20", 19072)),
+        own("192.168.1.20", USED)
+    );
+    // Without one it is the address of now, also with one of another network or with a name.
+    assert_eq!(ip(&wifi()), own("192.168.1.20", None));
+    assert_eq!(ip(&lost("192.168.7.20", false)), own("192.168.1.35", None));
+    assert_eq!(
+        ip(&lost("old-mac.fritz.box", true)),
+        own("192.168.1.35", None)
+    );
+    assert_eq!(
+        ip(&used(named(), "10.8.0.2", 19072)),
+        own("192.168.1.20", None)
+    );
+}
+
+/// The Mac is where it was, but the server has another port. The router cannot help with that.
+#[test]
+fn another_port_is_the_same_hint_with_the_whole_address() {
+    let known = used(wifi(), "192.168.1.20", 8080);
+    let alert = part(&known).alert.unwrap();
+    assert_eq!(alert.mark, Mark::Waits);
+    assert_eq!(
+        alert.text,
+        "If this is your home network: the Supernote still looks for this Mac at \
+         http://192.168.1.20:8080, but it is now at http://192.168.1.20:19072. Log in again on the \
+         Supernote with the new address."
+    );
+    assert!(moved_at_home(&known).is_some());
+    assert_eq!(part(&used(wifi(), "192.168.1.20", 19072)).alert, None);
+}
+
+#[test]
+fn wifi_besides_a_cable_keeps_its_step() {
+    let both = both();
+    let found = part(&both);
+    assert_eq!(found.url.as_deref(), Some("http://192.168.1.30:19072"));
+    assert_eq!(
+        titles(&found),
+        [
+            "1. Turn Private Wi-Fi Address off",
+            "2. Open the settings of your router",
+            "3. Give this Mac always the same IP address",
+            "4. Connect this Mac again",
+        ]
+    );
+    let state = Some((Mark::Waits, "Fixed or Rotating"));
+    assert_eq!(
+        (found.steps[0].state, found.keep_mark),
+        (state, Some(Mark::Waits))
+    );
+    let note = &found.steps[0].note;
+    assert!(note.ends_with("The cable does not need this."), "{note}");
+    let (wire, air) = ("MAC address, cable", "MAC address, Wi-Fi");
+    assert_eq!(
+        copies(&found)[1..],
+        [
+            (wire, "00:00:5e:00:53:02"),
+            (air, "02:00:5e:00:53:01"),
+            ("IP address", "192.168.1.30"),
+        ]
+    );
+    let of = |known: &Addresses| notes(&part(known))[1..].to_vec();
+    assert_eq!(
+        of(&both),
+        [(wire, BELONGS), (air, None), ("IP address", None)]
+    );
+    // The one that the Supernote uses comes before the better one.
+    let at_wifi = used(both.clone(), "192.168.1.20", 19072);
+    assert_eq!(copies(&part(&at_wifi))[3].1, "192.168.1.20");
+    assert_eq!(
+        of(&at_wifi),
+        [(wire, None), (air, BELONGS), ("IP address", USED)]
+    );
+    // Nobody knows which of the two had the old one.
+    let gone = Addresses {
+        ips: both.ips,
+        ..lost("192.168.1.10", true)
+    };
+    assert_eq!(of(&gone), [(wire, None), (air, None), ("IP address", USED)]);
+    let note = &lease(&part(&gone)).note.clone();
+    assert!(
+        note.contains("the connection that this Mac always uses"),
+        "{note}"
+    );
+}
+
+/// An IPv6 address of the same interface has the same MAC address.
+#[test]
+fn a_connection_has_one_line_for_its_mac_address() {
+    let two = known(vec![
+        at("192.168.1.20", Kind::WiFi, Some(OWN)),
+        at("fd00::20", Kind::WiFi, Some(OWN)),
+    ]);
+    let names: Vec<_> = notes(&part(&two));
+    assert_eq!(
+        names,
+        [("Name", None), ("MAC address", None), ("IP address", None)]
+    );
+}
+
+/// The large address is one that this Mac has now, in a network with a router.
+#[test]
+fn an_address_that_this_mac_does_not_have_is_never_the_one_to_type() {
+    let gone = part(&not_here());
+    assert_eq!(gone.url, None);
+    assert_eq!(
+        gone.about,
+        "The server listens at an address that this Mac does not have now."
+    );
+    let other = (
+        "http://192.168.1.10:19072".to_owned(),
+        "This Mac does not have it now.".to_owned(),
+    );
+    assert_eq!(gone.others, [other]);
+    assert_eq!(copies(&gone), []);
+
+    let mut alone = cable();
+    alone.ips[0].default_route = false;
+    let found = part(&alone);
+    assert_eq!(found.url, None);
+    assert!(found.about.starts_with("No address"), "{}", found.about);
+    assert_eq!(
+        found.others[0].1,
+        "IP address at the cable, without a router"
+    );
+    // The next one is the right one, wherever it stands.
+    alone.ips.extend(wifi().ips);
+    alone.ips[0].ip = "192.168.56.1".parse().unwrap();
+    let found = part(&alone);
+    assert_eq!(found.url.as_deref(), Some("http://192.168.1.20:19072"));
+    assert_eq!(found.others.len(), 1);
+    assert_eq!(found.others[0].0, "http://192.168.56.1:19072");
+}
+
+#[test]
+fn a_server_for_this_mac_alone_says_so() {
+    let found = part(&Addresses {
+        only_here: true,
+        ..known(Vec::new())
+    });
+    assert_eq!(found.url, None);
+    assert_eq!(
+        found.about,
+        "The server is open for this Mac only, so the Supernote does not get there. Its address is in \
+         server.toml."
+    );
+}
+
+#[test]
+fn the_page_of_the_router_can_be_opened() {
+    let found = part(&wifi());
+    assert_eq!(found.steps[1].link, Some(Link::Router(ROUTER)));
+    assert_eq!(
+        found.steps[1].note,
+        "In the browser at http://192.168.1.1. The password is often on a label on the router."
+    );
+    let mut unknown = wifi();
+    unknown.ips[0].router = None;
+    // What is no address of a home is not opened.
+    let mut far = wifi();
+    far.ips[0].router = Some([203, 0, 113, 1].into());
+    for known in [unknown, far, known(Vec::new())] {
+        let step = &part(&known).steps[1];
+        assert_eq!(step.link, None);
+        assert!(
+            step.note.starts_with("In the browser. The address and"),
+            "{}",
+            step.note
+        );
+    }
+}
+
+#[test]
+fn the_first_supernote_waits_for_the_steps() {
+    let before = |known: &Addresses, config: &AppConfig| Part::new(Some(known), config).before;
+    let first = Addresses {
+        no_supernote: true,
+        ..wifi()
+    };
+    let said = Some("Do this before you log in on the Supernote.");
+    assert_eq!(before(&first, &local()), said);
+    assert_eq!(before(&wifi(), &local()), None);
+    // Without an account no Supernote can be there.
+    assert_eq!(before(&wifi(), &AppConfig::default()), said);
+}
+
+/// The name of a machine can be anything.
+#[test]
+fn a_strange_name_of_the_mac_stays_one_line() {
+    let odd = Addresses {
+        host_name: Some(format!("garden\nmac\u{202e}{}", "x".repeat(5000))),
+        ..wifi()
+    };
+    let part = part(&odd);
+    let name = copies(&part)[0].1.to_owned();
+    assert!(
+        name.starts_with("garden mac") && !name.contains(['\n', '\u{202e}']),
+        "{name}"
+    );
+    assert!(name.chars().count() < 500);
 }
 
 /// In a cafe nobody has to change anything: at home all is as before.
@@ -141,14 +378,14 @@ fn in_another_network_nobody_has_to_do_anything() {
     for word in ["Give", "Log in", "log in", "Change", "Turn"] {
         assert!(!alert.text.contains(word), "{}", alert.text);
     }
-    assert_eq!(lost_at_home(&away), None);
-    assert!(lost_at_home(&lost("192.168.7.20", true)).is_some());
+    assert_eq!(moved_at_home(&away), None);
+    assert!(moved_at_home(&lost("192.168.7.20", true)).is_some());
     for found in [Found::Unknown, Found::Here] {
         let mut known = lost("192.168.1.20", true);
         known.used = known.used.map(|used| Used { found, ..used });
         known.state = AddressState::MayChange;
         assert_eq!(part(&known).alert, None, "{found:?}");
-        assert_eq!(lost_at_home(&known), None);
+        assert_eq!(moved_at_home(&known), None);
     }
 }
 
@@ -217,6 +454,8 @@ fn an_address_that_only_this_mac_can_use_is_not_offered() {
         "http://localhost:19072",
         "http://127.0.0.1:19072",
         "http://[::1]:19072",
+        "http://0.0.0.0:19072",
+        "http://[::]:19072",
     ] {
         let part = at(url);
         assert_eq!(part.url, None, "{url}");
@@ -255,7 +494,10 @@ fn the_steps_are_closed_again_on_another_page() {
 #[test]
 fn only_a_page_with_the_address_of_this_mac_needs_a_look() {
     for page in SettingsPage::ALL {
-        let shows = matches!(page, SettingsPage::Server | SettingsPage::Supernote);
+        let shows = matches!(
+            page,
+            SettingsPage::Server | SettingsPage::Supernote | SettingsPage::Setup
+        );
         assert_eq!(open(local(), page).needs_address(), shows, "{page:?}");
         assert!(!open(remote(), page).needs_address());
         assert!(!open(AppConfig::default(), page).needs_address());
@@ -280,9 +522,41 @@ fn the_steps_on_the_supernote_have_the_newest_address() {
 #[test]
 fn the_wifi_settings_open_and_nothing_else_of_them() {
     let url = Link::WifiSettings.url();
+    let url = url.as_ref();
     assert!(url.starts_with("x-apple.systempreferences:") && url.contains("wifi"));
     assert!(allowed_link(url, &[]));
     assert!(!allowed_link(&format!("{url}?Advanced"), &[]));
+}
+
+/// A link that failed says it at its own button.
+#[test]
+fn it_is_known_which_link_failed() {
+    let mut settings = open(local(), SettingsPage::Supernote);
+    let asks = settings.open_link(Link::WifiSettings);
+    settings.answer(asks[0].lost(), NOW);
+    let failed = settings.failed_link().map(|(link, _)| link);
+    assert_eq!(failed, Some(Link::WifiSettings));
+    let why = "The browser did not open.".to_owned();
+    settings.answer(Answer::NotOpened(Link::Router(ROUTER), why.clone()), NOW);
+    assert_eq!(
+        settings.failed_link(),
+        Some((Link::Router(ROUTER), why.as_str()))
+    );
+    settings.show(SettingsPage::Server);
+    assert_eq!(settings.failed_link(), None);
+}
+
+/// Another way to the page does not move it.
+#[test]
+fn the_page_moves_to_the_part_only_when_somebody_asked() {
+    let mut settings = open(local(), SettingsPage::Supernote);
+    settings.show_address();
+    assert!(settings.address.comes_into_view);
+    settings.show(SettingsPage::Server);
+    assert!(!settings.address.comes_into_view);
+    settings.show_address();
+    assert_eq!(settings.page(), SettingsPage::Supernote);
+    assert!(settings.address.comes_into_view);
 }
 
 /// None of the texts has a long dash.
@@ -292,6 +566,8 @@ fn the_texts_are_plain() {
         named(),
         private(),
         cable(),
+        both(),
+        not_here(),
         lost("192.168.1.20", true),
         known(Vec::new()),
     ] {

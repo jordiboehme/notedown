@@ -12,8 +12,9 @@ fn host(interface: &str, address: &str, prefix: u8, route: Option<u32>) -> HostI
         interface: interface.to_owned(),
         index: Some(4),
         kind: kind_of(interface, ip(address), false, Some(Kind::WiFi)),
-        mac: Some(Mac([0x3c, 0x22, 0xfb, 0, 0, 1])),
+        mac: Some(Mac([0, 0, 0x5e, 0, 0x53, 1])),
         route,
+        router: None,
     }
 }
 
@@ -98,12 +99,12 @@ fn the_kind_comes_from_the_name_the_address_and_the_system() {
 
 #[test]
 fn a_private_mac_address_has_the_locally_administered_bit() {
-    assert!(Mac([0x02, 0, 0, 0, 0, 1]).is_private());
-    assert!(Mac([0xf6, 0x12, 0, 0, 0, 1]).is_private());
-    assert!(!Mac([0x3c, 0x22, 0xfb, 2, 2, 2]).is_private());
-    assert!(!Mac([0xf0, 0x18, 0x98, 0, 0, 1]).is_private());
-    let shown = Mac([0x3c, 0x22, 0xfb, 0, 0xa, 1]).to_string();
-    assert_eq!(shown, "3c:22:fb:00:0a:01");
+    // From the range for documentation, 00:00:5e:00:53:xx, and the same with the bit.
+    assert!(Mac([0x02, 0, 0x5e, 0, 0x53, 1]).is_private());
+    assert!(Mac([0xf6, 0, 0x5e, 0, 0x53, 1]).is_private());
+    assert!(!Mac([0, 0, 0x5e, 0, 0x53, 1]).is_private());
+    let shown = Mac([0, 0, 0x5e, 0, 0x53, 0x0a]).to_string();
+    assert_eq!(shown, "00:00:5e:00:53:0a");
 }
 
 #[test]

@@ -363,8 +363,11 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - A page that waits for the status says "Looking at the status..." and nothing moves in it.
 - The address for the Supernote stands in large letters in a box and can be selected. The steps to keep it
   are closed at first, and the line at their button says what is open. In the setup they are open. The
-  values for the router stand close together below their step, each with its copy button. An address that
-  is lost has a card on top of the page. In another network the card has the empty mark and no advice.
+  values for the router stand close together below their step, each with its copy button. An old
+  address of the Supernote has a card on top of the page with the mark of waiting, never the red one: the
+  network of somebody else can look like the own one, so its text begins with the condition. In a network
+  that is surely another one the card has the empty mark and no advice.
+- A button that opens something outside of Notedown and fails says so in its own row.
 
 ## Motion
 

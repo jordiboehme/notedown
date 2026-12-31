@@ -21,7 +21,7 @@ use crate::process::{self, SpawnFn};
 use crate::processes::ProcessStates;
 use crate::serve_info::{self, ServeInfo};
 use crate::status::{
-    AccountAnswer, AccountInfo, AccountPoll, Parts, PipelineCall, PipelineFacts, Status,
+    AccountAnswer, AccountInfo, AccountPoll, Parts, PipelineCall, PipelineFacts, Status, Supernote,
     next_change_ms, status_from,
 };
 use crate::supervisor::Clock;
@@ -176,7 +176,7 @@ struct Inner {
     marks: Mutex<Option<MarkListener>>,
     /// Gets the check of the first sync (see [`Poller::on_sync_checked`]).
     checks: Mutex<Option<CheckListener>>,
-    /// Hear of another host of the Supernote (see [`Poller::on_device_host`]).
+    /// Hear of another host of the Supernote (see [`Poller::on_supernote`]).
     hosts: Mutex<Vec<HostListener>>,
     stopped: AtomicBool,
     /// Wakes [`Poller::run`]. Apart from the rest, so a [`Poller::waker`] holds nothing else.
@@ -220,9 +220,9 @@ struct State {
     failing_sync: Option<u64>,
     /// What the last `/account` answer in this run said of the device syncs.
     sync_seen: Option<SyncSeen>,
-    /// The host that the Supernote uses, of the last `/account` answer that was an account. It
+    /// The Supernote and the host that it uses, of the last `/account` answer that was an account. It
     /// stays while the server does not answer, such as between two runs.
-    device_host: Option<(Key, String)>,
+    supernote: Option<(Key, Supernote)>,
 }
 
 /// The newest device sync of one `/account` answer, for `SyncCount::counted_at_ms`.
@@ -519,17 +519,17 @@ impl Poller {
         *lock(&self.inner.checks) = Some(Box::new(cb));
     }
 
-    /// The host and the port that the Supernote used for the server in its last request.
-    pub(crate) fn device_host(&self) -> Option<String> {
+    /// The Supernote, and the host and the port that it used for the server in its last request.
+    pub(crate) fn supernote(&self) -> Option<Supernote> {
         let key = self.inner.current_key();
         let state = lock(&self.inner.state);
-        let known = state.device_host.as_ref().filter(|(of, _)| *of == key);
-        known.map(|(_, host)| host.clone())
+        let known = state.supernote.as_ref().filter(|(of, _)| *of == key);
+        known.map(|(_, supernote)| supernote.clone())
     }
 
-    /// Runs `cb` whenever [`device_host`](Self::device_host) is another one than before. It runs
+    /// Runs `cb` whenever [`supernote`](Self::supernote) is another one than before. It runs
     /// on a poller thread and must not block.
-    pub(crate) fn on_device_host(&self, cb: impl Fn() + Send + Sync + 'static) {
+    pub(crate) fn on_supernote(&self, cb: impl Fn() + Send + Sync + 'static) {
         lock(&self.inner.hosts).push(Box::new(cb));
     }
 
@@ -748,9 +748,9 @@ impl Inner {
             let now = (self.clock)();
             let mut state = lock(&self.state);
             if let (true, AccountAnswer::Account(info)) = (current == key, &answer) {
-                let host = info.device_host().map(|h| (key.clone(), h.to_owned()));
-                other_host = state.device_host != host;
-                state.device_host = host;
+                let supernote = Some((key.clone(), info.supernote(now)));
+                other_host = state.supernote != supernote;
+                state.supernote = supernote;
             }
             let slot = &mut state.account;
             if current == key && slot.key.as_ref() == Some(&key) {

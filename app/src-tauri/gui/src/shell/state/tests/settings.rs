@@ -357,6 +357,18 @@ fn a_link_opens_in_the_browser() {
     rig.settles();
     let why = Some("System Settings did not open.");
     assert_eq!(rig.pages().not_opened(), why);
+    rig.press(|pages| pages.open_link(Link::WifiSettings));
+    rig.settles();
+    assert_eq!(rig.pages().not_opened(), why);
+    let router = Link::Router([192, 168, 1, 1].into());
+    rig.press(|pages| pages.open_link(router));
+    rig.settles();
+    assert_eq!(rig.pages().failed_link(), Some((router, NOT_OPENED)));
+    assert!(
+        rig.core
+            .calls()
+            .contains(&"open link http://192.168.1.1".to_owned())
+    );
 }
 
 #[test]
@@ -630,14 +642,16 @@ fn an_address_wakes_only_a_window_that_shows_it() {
     assert_eq!(part.url.as_deref(), Some(url));
     let step = |rig: &Rig| rig.state.words.connect[1].note.clone().unwrap();
     assert!(step(&rig).ends_with(url));
-    rig.say(Message::Address(lost_address(&rig)));
+    let lost = lost_address(&rig);
+    assert!(rig.draws_settings(|rig| rig.say(Message::Address(lost))));
     rig.settles();
     assert!(rig.pages().address.part().alert.is_some());
     assert!(step(&rig).ends_with("http://192.168.1.20:19072"));
 }
 
+/// It can be the network of somebody else, so the icon says nothing.
 #[test]
-fn a_lost_address_is_in_the_small_window_and_has_the_dot() {
+fn a_lost_address_is_in_the_small_window_without_a_dot() {
     let mut rig = Rig::new();
     let mut status = rig.core.status();
     status.attention.clear();
@@ -645,34 +659,44 @@ fn a_lost_address_is_in_the_small_window_and_has_the_dot() {
         pid: 7,
         since_ms: 1,
     });
-    rig.say(Message::Status(Box::new(status.clone())));
+    let said = |status: &Status| Message::Status(Box::new(status.clone()));
+    rig.say(said(&status));
     rig.open_small();
     let has_line = |rig: &Rig| {
-        rig.state
-            .view
-            .entries
-            .iter()
-            .any(|one| one.id == "lost address")
+        let entries = &rig.state.view.entries;
+        entries.iter().any(|one| one.id == "lost address")
     };
     assert!(!has_line(&rig));
+    rig.did();
     rig.say(Message::Address(lost_address(&rig)));
     rig.settle();
     assert!(has_line(&rig));
-    assert!(rig.did().contains(&"Icon with a dot".to_owned()));
-    // Another status does not take it away. Without a server nobody has to know it.
-    let said = |status: &Status| Message::Status(Box::new(status.clone()));
     rig.say(said(&status));
-    assert!(!rig.did().contains(&"Icon".to_owned()));
-    let runs = status.server.state.replace(ChildState::Stopped);
+    assert!(!rig.did().iter().any(|did| did.starts_with("Icon")));
+    // Without a server nobody has to know it.
+    status.server.state = Some(ChildState::Stopped);
     rig.say(said(&status));
-    assert!(rig.did().contains(&"Icon".to_owned()));
-    status.server.state = runs;
-    rig.say(said(&status));
-    assert!(rig.did().contains(&"Icon with a dot".to_owned()));
-    rig.say(Message::Address(Box::new(rig.core.address())));
     rig.settle();
     assert!(!has_line(&rig));
-    assert!(rig.did().contains(&"Icon".to_owned()));
+}
+
+#[test]
+fn show_address_opens_the_page_at_the_address() {
+    let mut rig = Rig::new();
+    let at = |rig: &Rig| (rig.pages().page(), rig.pages().address.comes_into_view);
+    rig.open_small();
+    rig.say(Message::Panel(Action::ShowAddress, Pos2::ZERO));
+    assert_eq!(at(&rig), (SettingsPage::Supernote, true));
+    // The window is open already, at another place.
+    rig.open_small();
+    rig.say(Message::Panel(
+        Action::OpenSettings(Some(SettingsPage::About)),
+        Pos2::ZERO,
+    ));
+    assert_eq!(at(&rig), (SettingsPage::About, false));
+    rig.open_small();
+    rig.say(Message::Panel(Action::ShowAddress, Pos2::ZERO));
+    assert_eq!(at(&rig), (SettingsPage::Supernote, true));
 }
 
 impl Rig {

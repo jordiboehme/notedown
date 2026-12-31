@@ -260,6 +260,8 @@ mod tests {
 
     use notedown_app_core::library::Binding;
 
+    use notedown_app_core::device_address::Addresses;
+
     use super::*;
 
     #[test]
@@ -282,6 +284,13 @@ mod tests {
         // All else about the library goes to its window and to the jobs.
         told.tell(Event::Library(LibraryEvent::Recycle));
         assert!(told.inbox.take().is_empty());
+        let address = Addresses {
+            host_name: Some("garden-mac".to_owned()),
+            ..Addresses::default()
+        };
+        told.tell(Event::Address(Box::new(address.clone())));
+        let messages: Vec<_> = told.inbox.take().into();
+        assert!(matches!(&messages[..], [Message::Address(a)] if **a == address));
         told.tell(Event::SetupRecord);
         let messages: Vec<_> = told.inbox.take().into();
         assert!(matches!(messages[..], [Message::ConfigChanged]));

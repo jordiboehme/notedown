@@ -841,7 +841,10 @@ fn the_links_and_the_buttons_of_the_updates() {
     shown.click("Support Me");
     shown.click("GitHub");
     assert_eq!(shown.asked(), ["Open(Support)", "Open(GitHub)"]);
-    shown.answer(Answer::NotOpened("The browser did not open.".to_owned()));
+    shown.answer(Answer::NotOpened(
+        Link::GitHub,
+        "The browser did not open.".to_owned(),
+    ));
     assert!(heard(&shown).contains("The browser did not open."));
     shown.tab_to("Check for Updates");
     press(&mut shown.window, Key::Enter);
@@ -992,7 +995,7 @@ fn voiceover_hears_what_came_of_each_press() {
         (
             SettingsPage::About,
             |all| drop(all.open_link(Link::GitHub)),
-            Answer::NotOpened(no()),
+            Answer::NotOpened(Link::GitHub, no()),
         ),
     ];
     for (page, press, answer) in all {

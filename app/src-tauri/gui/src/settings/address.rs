@@ -1,11 +1,12 @@
 //! The part "Address for the Supernote". The pages Server and Supernote fold its steps, and the setup shows
 //! them all with [`show`].
 
-use egui::Ui;
+use egui::style::ScrollAnimation;
+use egui::{Align, Ui};
 use notedown_app_model::settings::Link;
-use notedown_app_model::settings::address::{KEEP, OTHERS, Part, Step, TITLE};
+use notedown_app_model::settings::address::{Copy, KEEP, OTHERS, Part, Step, TITLE};
 
-use super::{Page, not_opened, part, rows, state};
+use super::{Page, failed, part, rows, state};
 use crate::widgets::{
     Button, Kind, Line, address_box, banner, button, copy_button, footer, live_text_unseen, rule,
     settings_row, state_line,
@@ -27,18 +28,31 @@ pub(super) fn folded(ui: &mut Ui, page: &mut Page<'_>) {
         return;
     }
     let mut is_open = page.settings.address.is_open;
-    let link = show(ui, page.settings.address.part(), Some(&mut is_open));
+    let top = ui.cursor().top();
+    let link = show(
+        ui,
+        page.settings.address.part(),
+        Some(&mut is_open),
+        page.settings.failed_link(),
+    );
     page.settings.address.is_open = is_open;
-    if is_open {
-        not_opened(ui, page);
+    if std::mem::take(&mut page.settings.address.comes_into_view) {
+        let place = ui.min_rect().with_min_y(top);
+        ui.scroll_to_rect_animation(place, Some(Align::TOP), ScrollAnimation::none());
     }
     if let Some(link) = link {
         page.open_link(link);
     }
 }
 
-/// The part. Without `is_open` its steps are always there. Gives the link that somebody pressed.
-pub fn show(ui: &mut Ui, address: &Part, is_open: Option<&mut bool>) -> Option<Link> {
+/// The part. Without `is_open` its steps are always there. `not_opened` is the last link that did not open,
+/// and why. Gives the link that somebody pressed.
+pub fn show(
+    ui: &mut Ui,
+    address: &Part,
+    is_open: Option<&mut bool>,
+    not_opened: Option<(Link, &str)>,
+) -> Option<Link> {
     part(ui, TITLE);
     ui.add_space(metrics::SPACE_8);
     if let Some(url) = &address.url {
@@ -61,10 +75,15 @@ pub fn show(ui: &mut Ui, address: &Part, is_open: Option<&mut bool>) -> Option<L
             },
         );
     }
-    keep(ui, address, is_open)
+    keep(ui, address, is_open, not_opened)
 }
 
-fn keep(ui: &mut Ui, address: &Part, is_open: Option<&mut bool>) -> Option<Link> {
+fn keep(
+    ui: &mut Ui,
+    address: &Part,
+    is_open: Option<&mut bool>,
+    not_opened: Option<(Link, &str)>,
+) -> Option<Link> {
     let is_open = match is_open {
         None => {
             part(ui, KEEP);
@@ -95,14 +114,19 @@ fn keep(ui: &mut Ui, address: &Part, is_open: Option<&mut bool>) -> Option<Link>
     };
     let mut pressed = None;
     if is_open {
+        if let Some(before) = address.before {
+            let ink = theme::palette(ui).ink;
+            ui.add_space(metrics::SPACE_8);
+            bidi::sentence(ui, before, metrics::secondary(), ink);
+        }
         rows(ui, &address.steps, |ui, one| {
-            pressed = step(ui, one).or(pressed)
+            pressed = step(ui, one, not_opened).or(pressed)
         });
     }
     pressed
 }
 
-fn step(ui: &mut Ui, step: &Step) -> Option<Link> {
+fn step(ui: &mut Ui, step: &Step, not_opened: Option<(Link, &str)>) -> Option<Link> {
     let pressed = settings_row(ui, &step.title, step.note.as_str(), |ui| {
         if let Some((mark, word)) = step.state {
             ui.vertical(|ui| {
@@ -119,6 +143,13 @@ fn step(ui: &mut Ui, step: &Step) -> Option<Link> {
             .clicked()
             .then_some(link)
     });
+    if let Some(link) = step.link {
+        let why = not_opened.filter(|(of, _)| *of == link).map(|(_, why)| why);
+        failed(ui, link.title(), why);
+        if why.is_some() {
+            ui.add_space(metrics::SPACE_8);
+        }
+    }
     copies(ui, step);
     pressed
 }
@@ -130,14 +161,14 @@ fn copies(ui: &mut Ui, step: &Step) {
     }
     let p = theme::palette(ui);
     let font = metrics::secondary();
-    let wide = |(name, _): &(&str, String)| {
+    let wide = |Copy { name, .. }: &Copy| {
         let line = ui
             .painter()
             .layout_no_wrap((*name).to_owned(), font.clone(), p.muted);
         line.size().x
     };
     let names = step.copies.iter().map(wide).fold(0.0, f32::max);
-    for (name, text) in &step.copies {
+    for Copy { name, text, note } in &step.copies {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = metrics::SPACE_16;
             let start = ui.cursor().left();
@@ -149,6 +180,9 @@ fn copies(ui: &mut Ui, step: &Step) {
                 bidi::sentence(ui, text, font.clone(), p.ink);
             });
             copy_button(ui, &format!("Copy {name}"), text);
+            if let Some(note) = note {
+                bidi::sentence(ui, note, font.clone(), p.muted);
+            }
         });
     }
     ui.add_space(metrics::SPACE_8);

@@ -1139,28 +1139,53 @@ fn with_address(known_address: &Addresses, change: impl FnOnce(&mut Status)) -> 
     view(&known, NOW, &Utc)
 }
 
+/// Nobody knows whether this is the own network, so it is a hint and stands below what is really wrong.
 #[test]
-fn a_lost_address_is_a_problem_with_a_way_to_its_page() {
+fn a_lost_address_is_a_hint_below_the_problems() {
     let lost = address::lost("192.168.1.20", true);
     let v = with_address(&lost, |_| {});
     let entry = &v.entries[0];
-    assert_eq!(entry.mark, Mark::Problem);
+    assert_eq!((entry.id, entry.mark), ("lost address", Mark::Waits));
     assert_eq!(
         entry.title,
-        "The Supernote looks for this Mac at 192.168.1.20"
+        "If this is your home network: the Supernote looks at an old address"
     );
-    assert_eq!(entry.text.as_deref(), Some("It is now at 192.168.1.35."));
-    assert_eq!(actions(&v), [Action::OpenSettings(Some(Page::Supernote))]);
-    assert!(v.synced.is_some() && v.live.contains("192.168.1.20"));
-    // It can be the reason for an old sync. A server that is silent comes first.
+    let text = "This Mac is now at 192.168.1.35, not at 192.168.1.20.";
+    assert_eq!(entry.text.as_deref(), Some(text));
+    assert_eq!(entry.buttons[0].text, "Show Address");
+    assert_eq!(actions(&v), [Action::ShowAddress]);
+    assert!(v.synced.is_some());
+    assert_eq!(v.live, format!("Notedown: {}", entry.title));
     let ids = |change: &[Attention]| {
         let v = with_address(&lost, |s| s.attention = change.to_vec());
         v.entries.iter().map(|entry| entry.id).collect::<Vec<_>>()
     };
-    let old = Attention::OldSync;
-    assert_eq!(ids(&[old]), ["lost address", "old sync"]);
-    let silent = Attention::ServerUnreachable;
-    assert_eq!(ids(&[old, silent])[..2], ["server silent", "lost address"]);
+    let (old, silent) = (Attention::OldSync, Attention::ServerUnreachable);
+    assert_eq!(ids(&[old]), ["old sync", "lost address"]);
+    let stopped = Attention::ServerBackoff;
+    for (change, last) in [
+        (vec![old, silent], "old sync"),
+        (vec![stopped], "server stopped"),
+    ] {
+        let ids = ids(&change);
+        let at = ids.iter().position(|id| *id == "lost address").unwrap();
+        assert_eq!(ids[at - 1], last, "{ids:?}");
+    }
+    // The note about the reset stays at the top.
+    let v = with_address(&lost, |s| {
+        s.setup.note = Some("Notedown began again.".to_owned())
+    });
+    assert_eq!(v.entries[1].id, "lost address");
+}
+
+#[test]
+fn another_port_is_in_the_small_window_too() {
+    let v = with_address(
+        &address::used(address::wifi(), "192.168.1.20", 8080),
+        |_| {},
+    );
+    let text = "This Mac is now at http://192.168.1.20:19072, not at http://192.168.1.20:8080.";
+    assert_eq!(v.entries[0].text.as_deref(), Some(text));
 }
 
 #[test]

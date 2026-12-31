@@ -1286,8 +1286,11 @@ fn a_lost_address_is_told_once_somebody_asked_for_it() {
     use crate::device_address::tests::{Fake, wifi};
 
     let rig = Rig::new();
-    let account = r#"{"slug":"jordi","userId":7,"devices":[
-        {"serial":"SN1","bound":true,"lastSyncMs":5,"host":"192.168.1.20:19072"}]}"#;
+    let now = crate::supervisor::system_clock()();
+    let account = &format!(
+        r#"{{"slug":"jordi","userId":7,"devices":[
+        {{"serial":"SN1","bound":true,"lastSyncMs":{now},"host":"192.168.1.20"}}]}}"#
+    );
     let server = Routed::start_with(
         vec![(
             "GET /rest/v1/account".to_owned(),
@@ -1308,7 +1311,10 @@ fi"#,
     // Not before the start is over: its first poll would take the word of the server for its own
     // and ask the port of `server.toml`.
     std::fs::write(rig.path("go"), "").unwrap();
-    assert!(wait_until(|| core.poller.device_host().is_some()));
+    assert!(wait_until(|| core
+        .poller
+        .supernote()
+        .is_some_and(|one| one.host.is_some())));
     assert_eq!(core.address(), None, "nobody asked yet");
 
     let world = Fake::at(wifi("192.168.1.20"));
@@ -1329,8 +1335,8 @@ fi"#,
     world.0.lock().unwrap().network = wifi("192.168.1.35");
     core.clock_moved();
     assert_eq!(
-        address("lost address").lost().as_deref(),
-        Some("The Supernote looks for this Mac at 192.168.1.20. It is now at 192.168.1.35.")
+        address("lost address").moved().map(|m| (m.from, m.to)),
+        Some(("192.168.1.20".to_owned(), "192.168.1.35".to_owned()))
     );
 
     // A page that opens asks again, on the same thread.
@@ -1414,10 +1420,11 @@ fn another_host_of_the_supernote_changes_the_address_that_is_told() {
     use crate::device_address::tests::{Fake, wifi};
 
     let rig = Rig::new();
+    let now = crate::supervisor::system_clock()();
     let answers = |host: &str| {
         let account = format!(
             r#"{{"slug":"jordi","userId":7,"devices":[
-                {{"serial":"SN1","bound":true,"lastSyncMs":5,"host":"{host}:19072"}}]}}"#
+                {{"serial":"SN1","bound":true,"lastSyncMs":{now},"host":"{host}"}}]}}"#
         );
         (
             "GET /rest/v1/account".to_owned(),
@@ -1450,8 +1457,8 @@ fi"#,
     // Somebody logged in again on the Supernote.
     core.poller.poll_now();
     state(AddressState::MayChange);
-    let host = || core.poller.device_host();
-    assert_eq!(host().as_deref(), Some("192.168.1.35:19072"));
+    let host = || core.poller.supernote().and_then(|one| one.host);
+    assert_eq!(host().as_deref(), Some("192.168.1.35"));
     // A server that fails says nothing about the Supernote.
     assert!(wait_until(|| core.poller.asleep()));
     let polls = server.received().len();
@@ -1462,7 +1469,7 @@ fi"#,
         more > 0 && core.poller.asleep()
     }));
     assert_eq!(polls, 2);
-    assert_eq!(host().as_deref(), Some("192.168.1.35:19072"));
+    assert_eq!(host().as_deref(), Some("192.168.1.35"));
     // It is the one of the account that was asked.
     let other = core.config.try_update(|c| {
         c.account = Some("kirsten".into());

@@ -5,7 +5,7 @@
 //! woke, the server or the config changed, the Supernote used another host, or a page wants to
 //! know ([`AppCore::look_at_address`](crate::app::AppCore::look_at_address)). No timer wakes it.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -35,6 +35,19 @@ pub struct Addresses {
     pub looking: bool,
     /// The name that this Mac gives itself, as the router may show it in its list.
     pub host_name: Option<String>,
+    /// The server listens for this Mac alone, so no other device gets to it.
+    pub only_here: bool,
+    /// The server answered, and no Supernote belongs to the account yet.
+    pub no_supernote: bool,
+}
+
+/// Where the Supernote looks for this Mac, and where it is now: two hosts, or two URLs when the port is
+/// another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    pub from: String,
+    pub to: String,
+    pub other_port: bool,
 }
 
 /// One IP address of this Mac with the port of the server.
@@ -51,12 +64,19 @@ pub struct Address {
     /// The interface leads to a router ([`Network::has_default_route`]). Without this the
     /// address is never named as the new place of this Mac.
     pub default_route: bool,
+    /// The router of the interface.
+    pub router: Option<Ipv4Addr>,
 }
 
 impl Address {
     /// What the user types into the Supernote.
     pub fn url(&self) -> String {
         format!("http://{}", SocketAddr::new(self.ip, self.port))
+    }
+
+    /// This Mac has it now, in a network of the home with a router.
+    pub fn is_at_home(&self) -> bool {
+        self.kind.is_local() && self.default_route
     }
 
     /// The MAC address is a private one, which can change: the private Wi-Fi address is on.
@@ -67,9 +87,9 @@ impl Address {
 
 impl Address {
     fn new(reached: Reached, network: &Network) -> Self {
-        let (kind, interface, mac) = match reached.host {
-            Some(host) => (host.kind, host.interface, host.mac),
-            None => (Kind::Other, String::new(), None),
+        let (kind, interface, mac, router) = match reached.host {
+            Some(host) => (host.kind, host.interface, host.mac, host.router),
+            None => (Kind::Other, String::new(), None, None),
         };
         Self {
             ip: reached.ip,
@@ -78,6 +98,7 @@ impl Address {
             kind,
             interface,
             mac,
+            router,
         }
     }
 }
@@ -113,7 +134,7 @@ pub enum AddressState {
     /// fixed one for it, as nobody can see that from here.
     #[default]
     MayChange,
-    /// The Supernote looks for this Mac where it is not any more ([`Addresses::lost`]).
+    /// The Supernote looks for this Mac where it is not any more ([`Addresses::moved`]).
     Lost,
 }
 
@@ -133,24 +154,46 @@ impl Addresses {
         self.urls().into_iter().next()
     }
 
-    /// The sentence for [`AddressState::Lost`]. It is right also when the Mac is only in another
-    /// network for a while: look at [`Used::same_network`] before you tell the user to change
-    /// something on the Supernote or in the router.
-    pub fn lost(&self) -> Option<String> {
-        let used = self.used.as_ref().filter(|u| u.found == Found::Gone)?;
-        let now = self.now_at()?;
-        Some(format!(
-            "The Supernote looks for this Mac at {}. It is now at {now}.",
-            used.host
-        ))
+    /// That the Supernote looks for this Mac at another place ([`AddressState::Lost`]). It is right also
+    /// when the Mac is only in another network for a while: look at [`Used::same_network`] before you tell
+    /// the user to change something on the Supernote or in the router.
+    pub fn moved(&self) -> Option<Moved> {
+        let used = self.used.as_ref()?;
+        let now = self.at_home()?;
+        // An unknown port is no other one. A server can have several.
+        let is_there = |port: &u16| self.ips.iter().any(|a| a.port == *port);
+        let other_port = used.port.filter(|port| !is_there(port));
+        let to = match used.found {
+            Found::Gone => self.names.first().cloned(),
+            Found::Here if other_port.is_some() => Some(used.host.clone()),
+            Found::Here | Found::Unknown => return None,
+        };
+        let to = to.unwrap_or_else(|| now.ip.to_string());
+        Some(match other_port {
+            Some(port) => Moved {
+                from: url_of(&used.host, port),
+                to: url_of(&to, now.port),
+                other_port: true,
+            },
+            None => Moved {
+                from: used.host.clone(),
+                to,
+                other_port: false,
+            },
+        })
     }
 
-    /// Where the Supernote can find this Mac: at a name or an address, but only when the Mac is
-    /// in a network with a router. A network of virtual machines is not its new place.
-    fn now_at(&self) -> Option<String> {
-        let at_home = |a: &&Address| a.kind.is_local() && a.default_route;
-        let ip = self.ips.iter().find(at_home)?.ip.to_string();
-        Some(self.names.first().cloned().unwrap_or(ip))
+    /// The address at which the Supernote can find this Mac, but only when the Mac is in a network with a
+    /// router. A network of virtual machines is not its new place.
+    pub fn at_home(&self) -> Option<&Address> {
+        self.ips.iter().find(|a| a.is_at_home())
+    }
+}
+
+fn url_of(host: &str, port: u16) -> String {
+    match host.parse::<IpAddr>() {
+        Ok(ip) => format!("http://{}", SocketAddr::new(ip, port)),
+        Err(_) => name_url(host, port),
     }
 }
 
@@ -161,6 +204,8 @@ pub(crate) struct Inputs {
     pub(crate) listen: Option<Vec<SocketAddr>>,
     /// The host and the port that the Supernote used in its last request.
     pub(crate) used: Option<String>,
+    /// See [`Addresses::no_supernote`].
+    pub(crate) no_supernote: bool,
 }
 
 /// What the thread asks of the system and of the network.
@@ -266,12 +311,24 @@ pub(crate) fn follow<L: Look>(
             return;
         }
         let fresh = shared.fresh.swap(false, Ordering::SeqCst);
-        let Inputs { listen, used } = inputs();
+        let Inputs {
+            listen,
+            used,
+            no_supernote,
+        } = inputs();
         let Some(listen) = listen else {
             known = None;
             publish(Addresses::default());
             shared.wake.wait(None);
             continue;
+        };
+        let only_here = !listen.is_empty() && listen.iter().all(|at| at.ip().is_loopback());
+        let publish = |addresses: Addresses| {
+            publish(Addresses {
+                only_here,
+                no_supernote,
+                ..addresses
+            });
         };
         let network = look.network();
         let reached = notedown_address::reached(&listen, &network);
@@ -406,7 +463,7 @@ fn judge(
         ..Addresses::default()
     };
     // Only where the Supernote can be too, an address can be the wrong one.
-    let at_home = addresses.now_at().is_some();
+    let at_home = addresses.at_home().is_some();
     let is_mine = |ip: &IpAddr| network.ips.iter().any(|i| i.ip == *ip);
     let near = |ip: IpAddr| {
         let mut local = network.ips.iter().filter(|i| i.kind.is_local());
@@ -443,7 +500,7 @@ fn judge(
     });
     let by_name = |used: &Used| used.host.parse::<IpAddr>().is_err();
     addresses.state = match &addresses.used {
-        Some(used) if used.found == Found::Gone => AddressState::Lost,
+        _ if addresses.moved().is_some() => AddressState::Lost,
         Some(used) if used.found == Found::Here && by_name(used) => AddressState::Stable,
         None if !addresses.names.is_empty() => AddressState::Stable,
         _ => AddressState::MayChange,

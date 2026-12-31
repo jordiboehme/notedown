@@ -18,6 +18,7 @@ pub mod server;
 pub mod supernote;
 
 use std::borrow::Cow;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 use notedown_app_core::actions::{LoggedIn, ProcessLogs};
@@ -60,15 +61,19 @@ pub enum Link {
     NotificationSettings,
     /// The networks, each with its private address.
     WifiSettings,
+    /// The page of the router with this address.
+    Router(Ipv4Addr),
 }
 
 impl Link {
-    pub const ALL: [Self; 5] = [
+    /// One of each kind.
+    pub const ALL: [Self; 6] = [
         Self::Support,
         Self::GitHub,
         Self::Download,
         Self::NotificationSettings,
         Self::WifiSettings,
+        Self::Router(Ipv4Addr::new(192, 168, 1, 1)),
     ];
 
     pub fn title(self) -> &'static str {
@@ -78,17 +83,20 @@ impl Link {
             Self::Download => "Update",
             Self::NotificationSettings => "Open System Settings",
             Self::WifiSettings => "Open Wi-Fi Settings",
+            Self::Router(_) => "Open Router Settings",
         }
     }
 
-    pub fn url(self) -> &'static str {
-        match self {
+    pub fn url(self) -> Cow<'static, str> {
+        let url = match self {
             Self::Support => ABOUT_LINKS[0],
             Self::GitHub => ABOUT_LINKS[1],
             Self::Download => DOWNLOAD_PAGE,
             Self::NotificationSettings => NOTIFICATIONS_PANE,
             Self::WifiSettings => WIFI_PANE,
-        }
+            Self::Router(ip) => return format!("http://{ip}").into(),
+        };
+        url.into()
     }
 }
 
@@ -163,7 +171,7 @@ pub enum Answer {
     Ran(Result<(), String>),
     LoggedIn(Result<Box<LoggedIn>, String>),
     LoggedOut(Result<(), String>),
-    NotOpened(String),
+    NotOpened(Link, String),
     /// The folder that somebody picked. Nothing comes after Cancel.
     Folder(PathBuf),
     /// The read of this did not work. The page shows what it showed.
@@ -185,7 +193,7 @@ impl Ask {
             Self::Run(_) => Answer::Ran(Err(why())),
             Self::LogIn { .. } => Answer::LoggedIn(Err(why())),
             Self::LogOut => Answer::LoggedOut(Err(why())),
-            Self::Open(_) => Answer::NotOpened(why()),
+            Self::Open(link) => Answer::NotOpened(*link, why()),
             Self::AtLogin(_)
             | Self::Permission(_)
             | Self::HasLogin(_)
@@ -313,7 +321,7 @@ pub struct Settings {
     pub account: Account,
     pub address: Address,
     pub about: About,
-    not_opened: Option<String>,
+    not_opened: Option<(Link, String)>,
 }
 
 impl Settings {
@@ -348,6 +356,7 @@ impl Settings {
         self.server.opened(&self.config);
         self.account.opened(&self.config);
         self.address.is_open = false;
+        self.address.comes_into_view = false;
         let mut asks = self.front();
         match page {
             SettingsPage::Server => asks.extend(self.logs()),
@@ -391,6 +400,13 @@ impl Settings {
         self.address.is(known, &self.config);
     }
 
+    /// Opens the page with the address for the Supernote, at the address.
+    pub fn show_address(&mut self) -> Vec<Ask> {
+        let asks = self.show(SettingsPage::Supernote);
+        self.address.comes_into_view = true;
+        asks
+    }
+
     /// The open page shows the address of this Mac, so somebody has to look for it.
     pub fn needs_address(&self) -> bool {
         address::is_on(self.page, self.config.mode)
@@ -415,7 +431,7 @@ impl Settings {
             }
             Answer::LoggedIn(answer) => self.account.logged_in(answer),
             Answer::LoggedOut(answer) => self.account.logged_out(answer),
-            Answer::NotOpened(why) => self.not_opened = Some(why),
+            Answer::NotOpened(link, why) => self.not_opened = Some((link, why)),
             Answer::Folder(folder) => self.server.form.folder = folder.display().to_string(),
             Answer::NotRead => {}
         }
@@ -452,7 +468,13 @@ impl Settings {
 
     /// Why the last link did not open.
     pub fn not_opened(&self) -> Option<&str> {
-        self.not_opened.as_deref()
+        self.failed_link().map(|(_, why)| why)
+    }
+
+    /// The last link that did not open, and why.
+    pub fn failed_link(&self) -> Option<(Link, &str)> {
+        let (link, why) = self.not_opened.as_ref()?;
+        Some((*link, why))
     }
 
     // General and Notifications.

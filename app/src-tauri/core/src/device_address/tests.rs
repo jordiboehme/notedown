@@ -16,8 +16,9 @@ fn host(text: &str, interface: &str, kind: Kind) -> HostIp {
         interface: interface.into(),
         index: None,
         kind,
-        mac: Some(Mac([0x02, 0, 0, 0, 0, 1])),
+        mac: Some(Mac([0x02, 0, 0x5e, 0, 0x53, 1])),
         route: (kind == Kind::WiFi).then_some(0),
+        router: (kind == Kind::WiFi).then_some([192, 168, 1, 1].into()),
     }
 }
 
@@ -55,6 +56,14 @@ fn judged_after(
     judge(network, reached, names, used, said.as_ref(), seen)
 }
 
+fn moved(from: &str, to: &str) -> Option<Moved> {
+    Some(Moved {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        other_port: from.contains("://"),
+    })
+}
+
 fn found(a: &Addresses) -> Found {
     a.used.as_ref().unwrap().found
 }
@@ -79,8 +88,9 @@ fn a_name_is_the_best_address_and_the_others_follow() {
     assert_eq!(a.ips[0].kind, Kind::WiFi);
     assert_eq!(a.ips[0].interface, "en0");
     assert!(a.ips[0].has_private_mac());
+    assert_eq!(a.ips[0].router, Some([192, 168, 1, 1].into()));
     assert_eq!(a.ips[1].kind, Kind::Vpn);
-    assert_eq!(a.lost(), None);
+    assert_eq!(a.moved(), None);
 }
 
 #[test]
@@ -106,10 +116,7 @@ fn an_old_ip_address_is_lost_and_both_are_named() {
     assert_eq!(a.state, AddressState::Lost);
     assert_eq!(found(&a), Found::Gone);
     assert!(a.used.as_ref().unwrap().same_network);
-    assert_eq!(
-        a.lost().as_deref(),
-        Some("The Supernote looks for this Mac at 192.168.1.20. It is now at 192.168.1.35.")
-    );
+    assert_eq!(a.moved(), moved("192.168.1.20", "192.168.1.35"));
 }
 
 #[test]
@@ -128,7 +135,7 @@ fn an_address_of_another_network_that_was_never_at_home_here_is_unknown() {
         let a = judged_after(&network, &[], Some(used), None, &[ip("192.168.1.20")]);
         assert_eq!(found(&a), Found::Unknown, "{used}");
         assert_eq!(
-            (a.state, a.lost()),
+            (a.state, a.moved()),
             (AddressState::MayChange, None),
             "{used}"
         );
@@ -154,7 +161,7 @@ fn a_network_without_a_default_route_is_not_where_the_mac_is_now() {
     ] {
         let a = judged_after(&only_here, &[], Some(used), said, &seen);
         assert_eq!(
-            (a.state, a.lost()),
+            (a.state, a.moved()),
             (AddressState::MayChange, None),
             "{used}"
         );
@@ -164,10 +171,7 @@ fn a_network_without_a_default_route_is_not_where_the_mac_is_now() {
     let mut both = only_here;
     both.ips.push(host("192.168.1.35", "en0", Kind::WiFi));
     let a = judged_after(&both, &[], Some("192.168.1.20:19072"), None, &seen);
-    assert_eq!(
-        a.lost().as_deref(),
-        Some("The Supernote looks for this Mac at 192.168.1.20. It is now at 192.168.1.35.")
-    );
+    assert_eq!(a.moved(), moved("192.168.1.20", "192.168.1.35"));
 }
 
 /// The router can be one for IPv6 only.
@@ -191,7 +195,7 @@ fn nothing_is_claimed_about_an_address_that_nobody_can_check_here() {
         let a = judged(&network, &[], Some(used), None);
         assert_eq!(found(&a), Found::Unknown, "{used}");
         assert_eq!(a.state, AddressState::MayChange, "{used}");
-        assert_eq!(a.lost(), None, "{used}");
+        assert_eq!(a.moved(), None, "{used}");
     }
 }
 
@@ -200,7 +204,7 @@ fn without_a_network_nothing_is_lost() {
     let a = judged(&Network::default(), &[], Some("192.168.1.20:19072"), None);
     assert_eq!(a.state, AddressState::MayChange);
     assert_eq!(found(&a), Found::Unknown);
-    assert_eq!((a.best(), a.lost()), (None, None));
+    assert_eq!((a.best(), a.moved()), (None, None));
     // A VPN alone is no place where the Supernote finds this Mac.
     let vpn = Network {
         ips: vec![host("10.8.0.2", "utun4", Kind::Vpn)],
@@ -225,7 +229,7 @@ fn an_address_that_no_interface_has_is_not_where_the_mac_is_now() {
         &[],
     );
     assert_eq!(a.ips[0].interface, "");
-    assert_eq!((a.state, a.lost()), (AddressState::MayChange, None));
+    assert_eq!((a.state, a.moved()), (AddressState::MayChange, None));
 }
 
 #[test]
@@ -258,10 +262,7 @@ fn a_used_name_is_judged_by_what_the_home_network_says() {
         assert_eq!(case(&[], said), (Found::Unknown, MayChange));
     }
     let a = judged(&network, &[], Some(name), Some(Known::No));
-    assert_eq!(
-        a.lost().as_deref(),
-        Some("The Supernote looks for this Mac at mac.home.example. It is now at 192.168.1.35.")
-    );
+    assert_eq!(a.moved(), moved("mac.home.example", "192.168.1.35"));
 }
 
 /// In another network its DNS server knows nothing about the names at home.
@@ -377,6 +378,7 @@ impl Following {
         let inputs = Arc::new(Mutex::new(Inputs {
             listen: Some(everywhere()),
             used: used.map(str::to_owned),
+            no_supernote: false,
         }));
         let ended = Arc::new(AtomicBool::new(false));
         let (tell, told): (Sender<Addresses>, _) = mpsc::channel();
@@ -769,4 +771,63 @@ fn a_name_does_not_stay_with_the_port_of_before() {
     assert_eq!(two.names, [""; 0]);
     let one = listen(["192.168.1.20:80", "192.168.2.5:80"]);
     assert_eq!(one.best().as_deref(), Some("http://mac.home.example:80"));
+}
+
+/// The Supernote finds the Mac, but not the server. Then both are whole addresses.
+#[test]
+fn another_port_is_another_place() {
+    let network = wifi("192.168.1.20");
+    let said = |used, names: &[&str], network: &Network| judged(network, names, Some(used), None);
+    let a = said("192.168.1.20:8080", &[], &network);
+    let (old, new) = ("http://192.168.1.20:8080", "http://192.168.1.20:19072");
+    assert_eq!((found(&a), a.moved()), (Found::Here, moved(old, new)));
+    assert_eq!(a.state, AddressState::Lost);
+    let a = said("mac.home.example:8080", &["mac.home.example"], &network);
+    let name = "http://mac.home.example";
+    let both = moved(&format!("{name}:8080"), &format!("{name}:19072"));
+    assert_eq!((a.moved(), a.state), (both, AddressState::Lost));
+    let a = said("192.168.1.20:8080", &[], &wifi("192.168.1.35"));
+    assert_eq!(a.moved(), moved(old, "http://192.168.1.35:19072"));
+    // Without a port nobody knows it, and a proxy can have its own.
+    assert_eq!(said("192.168.1.20", &[], &network).moved(), None);
+    assert_eq!(said("203.0.113.9:443", &[], &network).moved(), None);
+    // In no network with a router there is no new place.
+    let mut alone = network;
+    alone.ips[0].route = None;
+    assert_eq!(said("192.168.1.20:8080", &[], &alone).moved(), None);
+}
+
+/// The server can have more than one port.
+#[test]
+fn a_port_that_the_server_has_too_is_no_other_place() {
+    let network = wifi("192.168.1.20");
+    let listen = ["0.0.0.0:19072", "0.0.0.0:8080"].map(|at| at.parse().unwrap());
+    let reached = notedown_address::reached(&listen, &network);
+    let used = Some("192.168.1.20:8080");
+    let a = judge(&network, reached, Vec::new(), used, None, &[]);
+    assert_eq!(a.moved(), None);
+}
+
+#[test]
+fn it_says_that_only_this_mac_gets_to_the_server_and_that_no_supernote_is_there() {
+    let rig = Following::new(wifi("192.168.1.20"), &[], None);
+    let first = rig.settled();
+    assert_eq!((first.only_here, first.no_supernote), (false, false));
+    let change = |to: fn(&mut Inputs)| {
+        to(&mut rig.inputs.lock().unwrap());
+        rig.shared.wake.wake();
+        rig.settled()
+    };
+    assert!(change(|inputs| inputs.no_supernote = true).no_supernote);
+    let local = change(|inputs| {
+        inputs.listen = Some(vec!["127.0.0.1:19072".parse().unwrap()]);
+    });
+    assert!(local.only_here && local.ips.is_empty());
+    let both = change(|inputs| {
+        let listen = ["127.0.0.1:19072", "192.168.1.20:19072"];
+        inputs.listen = Some(listen.map(|at| at.parse().unwrap()).to_vec());
+    });
+    assert!(!both.only_here);
+    // Nothing is known of a server that listens nowhere.
+    assert!(!change(|inputs| inputs.listen = Some(Vec::new())).only_here);
 }

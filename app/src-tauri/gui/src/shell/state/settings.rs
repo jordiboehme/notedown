@@ -291,12 +291,12 @@ fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin) -> Option<Answer> {
             Answer::LoggedIn(engine.log_in_and_connect(&email, password).map(Box::new))
         }
         Ask::LogOut => Answer::LoggedOut(engine.log_out()),
-        Ask::Open(link) => match (engine.open_link(link.url()), link) {
+        Ask::Open(link) => match (engine.open_link(&link.url()), link) {
             (Ok(()), _) => return None,
             (Err(_), Link::NotificationSettings | Link::WifiSettings) => {
-                Answer::NotOpened("System Settings did not open.".to_owned())
+                Answer::NotOpened(link, "System Settings did not open.".to_owned())
             }
-            (Err(why), _) => Answer::NotOpened(why),
+            (Err(why), _) => Answer::NotOpened(link, why),
         },
         // They need no thread of their own.
         Ask::CheckUpdate | Ask::ChooseFolder(_) => return None,

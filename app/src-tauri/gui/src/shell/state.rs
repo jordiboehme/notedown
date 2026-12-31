@@ -18,7 +18,7 @@ use notedown_app_core::config::AppConfig;
 use notedown_app_core::device_address::Addresses;
 use notedown_app_core::menu_model::{
     CHECK_UPDATES_ID, OPEN_LIBRARY_ID, QUIT_ID, RESUME_OCR_ID, SETTINGS_ID, TrayEntry,
-    pause_choice, tray_entries,
+    TrayIconKind, pause_choice, tray_entries, tray_icon_for,
 };
 use notedown_app_core::notify::{LibraryAt, Target};
 use notedown_app_core::pause::local_clock;
@@ -436,12 +436,15 @@ impl State {
         }
         match message {
             Message::Status(status) => {
+                let has_dot = tray_icon_for(&status.attention) == TrayIconKind::Attention;
+                if std::mem::replace(&mut self.has_dot, has_dot) != has_dot {
+                    out.push(Effect::Icon(has_dot));
+                }
                 self.status = Some(Arc::new(*status));
-                self.dot(out);
                 self.look_if_seen();
                 self.look_at_settings();
             }
-            Message::Address(address) => self.has_address(*address, out),
+            Message::Address(address) => self.has_address(*address),
             Message::Bound => self.bound(world.now_ms),
             Message::ConfigChanged => self.config_changed(),
             Message::NotesChanged => self.read_notes(),
@@ -799,6 +802,11 @@ impl State {
             }
             Action::Quit => self.quit(out),
             Action::OpenSettings(page) => self.open_settings(page, world, out),
+            Action::ShowAddress => {
+                self.open_settings(Some(SettingsPage::Supernote), world, out);
+                let asks = self.pages.show_address();
+                self.do_asks(asks, out);
+            }
             Action::OpenLibrary => self.open_library(None, world, out),
             Action::OpenNewNotes => self.open_library(Some(LibraryAt::New), world, out),
             Action::OpenNote(path) => {

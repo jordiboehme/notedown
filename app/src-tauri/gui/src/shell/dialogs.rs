@@ -13,6 +13,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSDefaultRunLoopMode, NSPoint, NSRunLoop, NSString, NSURL};
 
 use super::inbox::{Inbox, Message};
+use super::mac::to_front;
 use super::state::{Dialog, DialogKind};
 use crate::worker::or_end;
 
@@ -73,8 +74,7 @@ fn path(url: Option<Retained<NSURL>>) -> Option<std::path::PathBuf> {
 
 /// Says it in a message of macOS, and waits for OK.
 pub fn tell(title: &str, text: &str, mtm: MainThreadMarker) {
-    #[allow(deprecated, reason = "the new one asks macOS, which can say no")]
-    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    to_front(&NSApplication::sharedApplication(mtm));
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(text));
@@ -91,6 +91,11 @@ thread_local! {
 /// The menu that is open now, of all that the app has.
 pub fn menu_is(open: Option<Retained<NSMenu>>) {
     OPEN_MENU.set(open);
+}
+
+#[cfg(feature = "fake")]
+pub fn has_menu() -> bool {
+    OPEN_MENU.with_borrow(Option::is_some)
 }
 
 /// The app quits: closes the message or the menu that is open, and no other one opens any more. True when

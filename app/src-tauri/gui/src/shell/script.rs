@@ -2,10 +2,13 @@
 //!
 //! It makes no mouse and no key events: a click on the icon goes in where tray-icon would send it, and all
 //! else where the menus do. It takes the focus once for the small window and once for the library.
+//!
+//! The first run in a folder ends with Quit while a message of macOS is open. The second one is short and ends
+//! with a log out while a menu is open.
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,12 +16,15 @@ use std::time::{Duration, Instant};
 use dispatch2::DispatchQueue;
 use notedown_app_core::menu_model::{OPEN_LIBRARY_ID, SETTINGS_ID};
 use notedown_app_core::notify::{LibraryAt, Target};
+use notedown_app_model::panel::Action;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSScreen, NSView, NSWindow};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
+use super::dialogs;
 use super::inbox::Message;
 use super::listen::{Sent, send_to_self};
 use super::mac::{self, Mac};
+use super::start::Places;
 use super::state::{LIBRARY_TITLE, SETTINGS_TITLE};
 use super::tray::area;
 use crate::fake::FakeCore;
@@ -74,13 +80,22 @@ pub fn is_quiet() -> bool {
     IS_QUIET.load(Ordering::SeqCst)
 }
 
-pub fn start(socket: PathBuf, core: Arc<FakeCore>) {
+pub fn start(places: Places, core: Arc<FakeCore>) {
+    // The run before wrote it at its end.
+    let is_first = !places.config.join("windows.json").exists();
+    let socket = places.socket;
     std::thread::spawn(|| {
         std::thread::sleep(LIMIT);
         println!("FAIL: the script took too long");
         std::process::exit(3);
     });
-    std::thread::spawn(move || run(&socket, &core));
+    std::thread::spawn(move || {
+        if is_first {
+            run(&socket, &core);
+        } else {
+            run_again();
+        }
+    });
 }
 
 fn on_main<T: Send + 'static>(act: impl FnOnce(&Mac) -> T + Send + 'static) -> T {
@@ -282,6 +297,7 @@ fn run(socket: &Path, core: &FakeCore) {
     let path = "INBOX/Garden plan.note".to_owned();
     send(Message::Notice(Target::Library(LibraryAt::Note { path })));
     wait(Duration::from_secs(2));
+    file_job("with the library open");
     println!(
         "memory with the library and a note open: {:.0} MB",
         memory()
@@ -306,6 +322,7 @@ fn run(socket: &Path, core: &FakeCore) {
         !has_dock_icon(mac)
     });
     wait(Duration::from_secs(10));
+    file_job("without a window");
     let after_one = in_use();
     println!(
         "memory 10 s after closing: {:.0} MB, {after_one:.1} MB in use",
@@ -346,6 +363,60 @@ fn run(socket: &Path, core: &FakeCore) {
     core.works.store(true, Ordering::SeqCst);
     send_event(Sent::Quit);
     soon("while a backup runs, quit asks", |mac| is_seen(mac.small()));
+    click_icon();
+    soon("a click is no answer", |mac| !mac.small().isVisible());
+    core.works.store(false, Ordering::SeqCst);
+    send(Message::Failed("A message of the scripted run.".to_owned()));
+    soon("a message of macOS is open", has_message);
+    says_result();
+    ends("Quit with an open message", Sent::Quit);
+}
+
+fn run_again() {
+    IS_QUIET.store(true, Ordering::SeqCst);
+    wait(Duration::from_secs(2));
+    file_job("before any window was open");
+    check("no draws", rest("nothing open") == 0);
+    click_icon();
+    soon("the small window opens", |mac| is_seen(mac.small()));
+    send(Message::Panel(Action::PauseMenu, egui::Pos2::ZERO));
+    soon("a menu is open", |_| dialogs::has_menu());
+    says_result();
+    ends("a log out with an open menu", Sent::ShutDown);
+}
+
+/// Nothing else happens in the app meanwhile, so the answer has to wake it.
+fn file_job(when: &str) {
+    let is_busy = |mac: &Mac| mac.state().is_some_and(|state| state.has_work());
+    let starts = on_main(move |mac| {
+        if let Some(mut state) = mac.state() {
+            state.changes_a_file();
+        }
+        is_busy(mac)
+    });
+    check("a change of a file starts", starts);
+    soon(&format!("and ends, {when}"), move |mac| !is_busy(mac));
+}
+
+fn has_message(mac: &Mac) -> bool {
+    let app = NSApplication::sharedApplication(mac.mtm());
+    app.modalWindow().is_some()
+}
+
+/// The app has to be gone soon.
+fn ends(how: &str, event: Sent) {
+    println!("{how}");
+    let from = Instant::now();
+    send_event(event);
+    while from.elapsed() < Duration::from_secs(5) {
+        wait(Duration::from_millis(50));
+        println!("still there after {} ms", from.elapsed().as_millis());
+    }
+    println!("FAIL: the app did not end");
+    std::process::exit(4);
+}
+
+fn says_result() {
     let is_well = !HAS_FAILED.load(Ordering::SeqCst);
     println!(
         "{}",
@@ -355,8 +426,6 @@ fn run(socket: &Path, core: &FakeCore) {
             "SOMETHING FAILED"
         }
     );
-    println!("the Mac shuts down");
-    send_event(Sent::ShutDown);
 }
 
 fn send_event(event: Sent) {

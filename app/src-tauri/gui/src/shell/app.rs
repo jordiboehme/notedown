@@ -191,7 +191,7 @@ impl App {
             events,
             inbox: inbox.clone(),
             clock: launch.clock.clone(),
-            config: launch.places.config,
+            config: launch.places.config.clone(),
         })?;
         let state = Arc::new(Mutex::new(state));
         mac::start(before, ctx, root, state.clone(), inbox, launch.clock, guard)?;
@@ -204,7 +204,7 @@ impl App {
         });
         #[cfg(feature = "fake")]
         if let Some(core) = launch.script {
-            super::script::start(launch.places.socket, core);
+            super::script::start(launch.places, core);
         }
         Ok(Self { state })
     }

@@ -436,6 +436,11 @@ impl Mac {
     }
 
     #[cfg(feature = "fake")]
+    pub fn state(&self) -> Option<std::sync::MutexGuard<'_, State>> {
+        lock(&self.state)
+    }
+
+    #[cfg(feature = "fake")]
     pub fn inbox(&self) -> &Inbox {
         &self.inbox
     }
@@ -489,7 +494,7 @@ fn viewport_of(window: &NSWindow) -> Option<ViewportId> {
     }
 }
 
-fn to_front(app: &NSApplication) {
+pub fn to_front(app: &NSApplication) {
     #[cfg(feature = "fake")]
     if super::script::is_quiet() {
         return;

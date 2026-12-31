@@ -846,6 +846,21 @@ impl State {
         );
     }
 
+    /// A change of a file, for the scripted run. The made-up core refuses it a moment later.
+    #[cfg(feature = "fake")]
+    pub fn changes_a_file(&mut self) {
+        let folder = notedown_app_model::actions::FolderAt {
+            path: "INBOX".to_owned(),
+            generation: 1,
+        };
+        self.files.run(self.work.new_folder(&folder, "New"));
+    }
+
+    #[cfg(feature = "fake")]
+    pub fn has_work(&self) -> bool {
+        self.work.is_busy()
+    }
+
     /// The app ends now, whoever wants it: the Mac shuts down, for example. It returns when all has
     /// stopped, and asks nobody.
     pub fn end_now(&mut self) {

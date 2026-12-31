@@ -223,8 +223,9 @@ fn a_click_takes_the_marks_away() {
 fn one_without_a_picture_has_no_large_view() {
     let mut app = just_opened(&with(&slow()));
     let place = app.diagrams()[0].1;
-    app.click_text(place.center_top() + vec2(0.0, 20.0));
+    app.double_click_at(place.center_top() + vec2(0.0, 20.0));
     assert!(!app.is_large());
+    assert_eq!(app.copy(), None);
     let mut app = self::app(&with("mindmap\n  Garden"));
     let line = app.painted("mindmap")[0];
     app.click_text(line.center());
@@ -377,6 +378,15 @@ fn the_text_keeps_its_place() {
     app.window.run_steps(5);
     assert_eq!(app.pictures(), [before]);
     assert_eq!(app.side(PAGES), pages);
+    // Also when the window had another size meanwhile.
+    app.click_diagram();
+    app.window.set_size(WIDE - vec2(0.0, 200.0));
+    app.window.run_steps(3);
+    app.window.set_size(WIDE);
+    app.window.run_steps(3);
+    app.key(Key::Escape);
+    app.settle();
+    assert_eq!(app.pictures(), [before]);
 }
 
 // The sign and the menu

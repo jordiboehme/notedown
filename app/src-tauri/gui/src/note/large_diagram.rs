@@ -145,8 +145,6 @@ impl Frame<'_> {
         let Some(large) = it.large.take() else {
             return false;
         };
-        // They take their places when they are drawn again.
-        (it.pages.is_set, it.text.is_set) = (true, true);
         if self.window.wants != Some(Part::Search) {
             self.window.wants = Some(Part::Note);
             it.back = Some(large.back);

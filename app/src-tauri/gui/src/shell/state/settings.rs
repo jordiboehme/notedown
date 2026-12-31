@@ -21,6 +21,8 @@ pub(super) struct Search {
     updates: Arc<Updates<Download>>,
     pub state: UpdateState,
     is_running: bool,
+    /// Somebody waits for the one that runs.
+    is_asked: bool,
     /// Somebody asked for one while a quiet one ran.
     asked_again: bool,
     /// When the server answered last.
@@ -37,6 +39,7 @@ impl Search {
             updates: Arc::new(Updates::new(Arc::new(listener))),
             state: UpdateState::Idle,
             is_running: false,
+            is_asked: false,
             asked_again: false,
             answered_ms,
             not_before: None,
@@ -193,6 +196,7 @@ impl State {
             return;
         }
         self.search.is_running = true;
+        self.search.is_asked = asked;
         self.asked += 1;
         let (updates, clock) = (self.search.updates.clone(), self.clock.clone());
         let ctx = self.ctx.clone();
@@ -222,6 +226,7 @@ impl State {
     pub(super) fn searched(&mut self, answer: Option<Option<String>>, world: &World) {
         self.asked -= 1;
         self.search.is_running = false;
+        let is_lost = answer.is_none();
         match answer {
             None => self.search.not_before = Some(world.now + WAKE_EVERY),
             Some(found) => {
@@ -235,11 +240,17 @@ impl State {
             }
         }
         if std::mem::take(&mut self.search.asked_again) {
-            self.search(true);
-        } else if self.search.state == UpdateState::Checking {
-            // It got lost, so nobody else says how it ended.
-            let reason = "the search ended early".to_owned();
-            self.search.state = UpdateState::Failed { reason };
+            return self.search(true);
+        }
+        if is_lost {
+            let has_failed = matches!(self.search.state, UpdateState::Failed { .. });
+            let was_asked = self.search.is_asked && !has_failed;
+            if was_asked || self.search.state == UpdateState::Checking {
+                // It got lost, so nobody else says how it ended.
+                let reason = "the search ended early".to_owned();
+                self.search.state = UpdateState::Failed { reason };
+            }
+            // Also when nothing of it was ever said: the page may still say that it checks.
             self.update_changed();
         }
     }

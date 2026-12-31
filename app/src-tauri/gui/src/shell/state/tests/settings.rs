@@ -612,6 +612,31 @@ fn a_search_that_gets_lost_does_not_check_for_ever() {
 }
 
 /// Each message is a turn that asks for the time of the next one.
+/// The quiet one ended well, and macOS gave no thread for the one that somebody waits for.
+#[test]
+fn a_search_that_is_lost_before_it_says_anything_failed() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::About);
+    rig.press(|pages| pages.check_update());
+    rig.settles();
+    rig.state.search(false);
+    rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
+    let checking = Some("Checking for an update...");
+    assert_eq!(update_line(&rig).as_deref(), checking);
+    rig.until(|rig| !rig.state.search.is_waited_for());
+    // All that the second one says is thrown away.
+    let until = Instant::now() + GUARD;
+    let ends = |one: &Message| matches!(one, Message::Checked(_));
+    while !rig.inbox.take().iter().any(ends) {
+        assert!(Instant::now() < until, "the second search did not come");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    rig.say(Message::Checked(None));
+    assert!(rig.pages().about.can_check());
+    let line = "The update could not be checked: the search ended early.";
+    assert_eq!(update_line(&rig).as_deref(), Some(line));
+}
+
 #[test]
 fn a_busy_day_does_not_put_the_search_off() {
     let mut rig = Rig::new();

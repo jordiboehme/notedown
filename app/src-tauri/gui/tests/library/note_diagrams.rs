@@ -515,3 +515,87 @@ fn picture_of_a_marked_diagram() {
         app.window.remove_cursor();
     });
 }
+
+// Measuring
+
+/// Run it with `--release --ignored --nocapture`, alone. The graphics card has no part in it.
+#[test]
+#[ignore = "measures frame times and memory"]
+fn cost_of_fifty_diagrams() {
+    let usual = include_str!("../data/diagrams-usual.md");
+    let sources: Vec<&str> = usual.split("```mermaid\n").skip(1).collect();
+    let sources = sources.iter().filter_map(|one| one.split("```").next());
+    let text: String = sources
+        .cycle()
+        .take(50)
+        .enumerate()
+        .map(|(n, source)| {
+            let kind = source.lines().next().unwrap();
+            // Each is another one.
+            let source = source.replacen(kind, &format!("{kind}\n%% {n}"), 1);
+            format!("{}\n\n", with(source.trim_end()))
+        })
+        .collect();
+    let memory = || {
+        let id = std::process::id().to_string();
+        let mut ps = std::process::Command::new("ps");
+        let said = ps.args(["-o", "rss=", "-p", &id]).output().unwrap().stdout;
+        let kilobytes: f32 = String::from_utf8(said).unwrap().trim().parse().unwrap();
+        kilobytes / 1024.0
+    };
+    let mut app = App::noted(WIDE, noted(page_of("Nothing")));
+    app.settle();
+    println!("before: {:.0} MB", memory());
+    let model = garden_with(Ok(page_of(&text)));
+    let mut app = App::with_frames_of(0.05, Theme::Light, WIDE, model);
+    app.window.input_mut().max_texture_side = Some(16_384);
+    app.state.borrow_mut().ticks_ms = 50;
+    for round in 0..12 {
+        app.change(|state| state.model.click("Garden plan.note"));
+        app.settle();
+        let side = app.side(TEXT).center();
+        let mut times = Vec::new();
+        let mut most = 0.0_f32;
+        let mut pixels = 0;
+        for step in 0..900 {
+            app.window.event(Event::PointerMoved(side));
+            app.window.event(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -40.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            });
+            let start = Instant::now();
+            app.window.step();
+            times.push(start.elapsed().as_secs_f32() * 1_000.0);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            if step % 50 == 0 {
+                most = most.max(memory());
+                let all = app.on_the_card();
+                pixels = pixels.max(all.iter().map(|[wide, high]| wide * high).sum());
+            }
+        }
+        app.settle();
+        let mut rest = Vec::new();
+        for _ in 0..100 {
+            let start = Instant::now();
+            app.window.step();
+            rest.push(start.elapsed().as_secs_f32() * 1_000.0);
+        }
+        for all in [&mut times, &mut rest] {
+            all.sort_by(f32::total_cmp);
+        }
+        let of = |all: &[f32]| format!("{:.2} / {:.2}", all[all.len() / 2], all[all.len() - 1]);
+        app.change(|state| state.model.act(|library| library.close_note()));
+        app.window.run_steps(5);
+        println!(
+            "{round}: scrolling {} ms, at rest {} ms, most {most:.0} MB, {:.1} megapixels, closed {:.0} MB, {} left",
+            of(&times),
+            of(&rest),
+            pixels as f32 / 1e6,
+            memory(),
+            app.on_the_card().len(),
+        );
+    }
+}

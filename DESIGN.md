@@ -366,7 +366,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   values for the router stand close together below their step, each with its copy button. An old
   address of the Supernote has a card on top of the page with the mark of waiting, never the red one: the
   network of somebody else can look like the own one, so its text begins with the condition. In a network
-  that is surely another one the card has the empty mark and no advice.
+  that is surely another one the card has the empty mark and no advice. A sync or a login after the change
+  proves the address, and then there is no card.
 - A button that opens something outside of Notedown and fails says so in its own row.
 
 ## Motion

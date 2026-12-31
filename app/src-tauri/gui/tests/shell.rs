@@ -260,6 +260,8 @@ fn the_mouse_counts_when_the_icon_is_elsewhere() {
     for wrong in [
         Some(icon_on(&all[0], 0.5)),
         Some(icon_on(&all[1], 0.9)),
+        // Three points beside the mouse: the icon next to ours.
+        Some(area(mouse.0 + 3.0, all[1].visible.top(), 30.0, 24.0)),
         Some(area(0.0, 0.0, 0.0, 0.0)),
         Some(area(f64::NAN, f64::INFINITY, 30.0, 24.0)),
         None,

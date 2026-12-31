@@ -223,6 +223,37 @@ impl Rig {
         self.core.calls();
     }
 
+    fn library_frame(&mut self, closes: bool) {
+        let id = library_id();
+        let mut info = ViewportInfo::default();
+        if closes {
+            info.events.push(egui::ViewportEvent::Close);
+        }
+        let input = RawInput {
+            viewport_id: id,
+            viewports: [(id, info)].into_iter().collect(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, metrics::LIBRARY_SIZE)),
+            focused: true,
+            ..Default::default()
+        };
+        let state = &mut self.state;
+        let mut output = self.ctx.run_ui(input, |ui| state.draw_library(ui));
+        output.textures_delta.clear();
+    }
+
+    /// Opens a note and draws until its text is there.
+    fn open_note(&mut self) {
+        let path = self.item().path;
+        self.say(Message::Notice(Target::Library(LibraryAt::Note { path })));
+        let until = Instant::now() + GUARD;
+        while self.library().note_to_save().is_none() {
+            assert!(Instant::now() < until, "the note did not come");
+            self.library_frame(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.did();
+    }
+
     fn library(&self) -> &notedown_app_model::library::Library {
         self.state.library.as_ref().unwrap().library()
     }
@@ -995,27 +1026,102 @@ fn a_link_that_does_not_open_says_so() {
 fn a_whole_frame_of_the_library_draws_and_closes() {
     let mut rig = Rig::new();
     rig.open_library();
-    let frame = |rig: &mut Rig, closes: bool| {
-        let id = library_id();
-        let mut info = ViewportInfo::default();
-        if closes {
-            info.events.push(egui::ViewportEvent::Close);
-        }
-        let input = RawInput {
-            viewport_id: id,
-            viewports: [(id, info)].into_iter().collect(),
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, metrics::LIBRARY_SIZE)),
-            focused: true,
-            ..Default::default()
-        };
-        let state = &mut rig.state;
-        let mut output = rig.ctx.run_ui(input, |ui| state.draw_library(ui));
-        output.textures_delta.clear();
-    };
-    frame(&mut rig, false);
-    frame(&mut rig, false);
+    rig.library_frame(false);
+    rig.library_frame(false);
     assert!(rig.state.library.is_some());
-    frame(&mut rig, true);
+    rig.library_frame(true);
     rig.until(|rig| rig.state.library.is_none());
     assert_eq!(rig.did(), ["Windows", "Dock off", "GiveBackMemory"]);
+}
+
+#[test]
+fn the_newest_places_of_the_windows_stay_whoever_writes_last() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = MemoryFile {
+        folder: folder.path().to_owned(),
+        written: Mutex::default(),
+        next: Default::default(),
+    };
+    let on = |settings_page| WindowMemory {
+        settings_page,
+        ..WindowMemory::default()
+    };
+    let (old, new) = (file.number(), file.number());
+    file.write(new, &on(SettingsPage::About));
+    file.write(old, &on(SettingsPage::Account));
+    let read = WindowMemory::read(folder.path());
+    assert_eq!(read.settings_page, SettingsPage::About);
+}
+
+#[test]
+fn the_core_knows_whether_the_settings_can_be_seen() {
+    let mut rig = Rig::new();
+    rig.say(Message::Menu(SETTINGS_ID.to_owned()));
+    assert_eq!(rig.core.calls(), ["visible settings"]);
+    rig.say(Message::Seen(Window::Settings, false));
+    assert_eq!(rig.core.calls(), ["visible"]);
+    rig.say(Message::Seen(Window::Settings, true));
+    assert_eq!(rig.core.calls(), ["visible settings"]);
+}
+
+#[test]
+fn a_late_answer_is_not_for_the_next_dialog() {
+    let mut rig = Rig::new();
+    rig.open_library();
+    rig.say(rig.page(PageAction::Save));
+    let first = rig.dialog();
+    rig.say(Message::Picked(first.number, Vec::new()));
+    rig.say(rig.page(PageAction::Save));
+    let second = rig.dialog();
+    let target = rig.folder.path().join("late.png");
+    rig.say(Message::Picked(first.number, vec![target]));
+    assert_eq!(rig.state.writing, 0);
+    assert!(rig.state.ask.is_some());
+    rig.say(Message::Picked(second.number, Vec::new()));
+    assert!(rig.state.ask.is_none());
+}
+
+#[test]
+fn save_markdown_is_off_only_while_it_saves() {
+    let mut rig = Rig::new();
+    rig.open_library();
+    rig.open_note();
+    let is_off = |rig: &Rig| rig.library().why_not_saved() == Some(SAVE_OPEN);
+    assert!(!is_off(&rig));
+    rig.say(Message::Library(Asks::SaveMarkdown(rig.item())));
+    assert!(is_off(&rig));
+    let dialog = rig.dialog();
+    rig.say(Message::Picked(dialog.number, Vec::new()));
+    assert!(!is_off(&rig));
+    rig.say(Message::Library(Asks::SaveMarkdown(rig.item())));
+    let dialog = rig.dialog();
+    let target = rig.folder.path().join("a.md");
+    rig.say(Message::Picked(dialog.number, vec![target]));
+    assert!(is_off(&rig));
+    rig.until(|rig| rig.state.writing == 0);
+    assert!(!is_off(&rig));
+}
+
+#[test]
+fn a_call_that_panics_still_gives_an_answer() {
+    let mut rig = Rig::new();
+    rig.open_small();
+    rig.state.runs(Action::CheckAgain, |_| panic!("on purpose"));
+    rig.until(|rig| rig.state.running.is_empty());
+    assert_eq!(rig.state.failed.as_ref().unwrap().reason, DID_NOT_WORK);
+}
+
+#[test]
+fn the_file_menu_saves_the_open_note() {
+    let mut rig = Rig::new();
+    rig.open_library();
+    let save = || Message::Menu(SAVE_MARKDOWN_ID.to_owned());
+    rig.say(save());
+    assert!(rig.state.ask.is_none());
+    rig.open_note();
+    // The frame said that it can be saved.
+    rig.until(|rig| rig.state.save_item);
+    rig.say(save());
+    let dialog = rig.dialog();
+    assert!(matches!(&dialog.what, DialogKind::Save { name, .. } if name == "Garden plan.md"));
 }

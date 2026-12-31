@@ -134,7 +134,7 @@ fn status(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
                 download(ui)
             }
             Step::Missing => {
-                state_beside(ui, State::Problem, "Not downloaded");
+                state_beside(ui, State::Waits, "Not downloaded");
                 download(ui)
             }
         }

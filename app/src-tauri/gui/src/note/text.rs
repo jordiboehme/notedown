@@ -204,8 +204,7 @@ impl Side<'_> {
         for number in pieces.clone() {
             self.ground(ui, doc, (page, number), at);
         }
-        // Half a point is nothing to scroll for.
-        if wide <= there + metrics::LINE * 0.5 {
+        if !layout::is_too_wide(wide, there) {
             for number in pieces {
                 self.cells(ui, doc, (page, number), at + vec2(inset, 0.0), wide);
             }
@@ -226,6 +225,10 @@ impl Side<'_> {
             .auto_shrink(false)
             .max_width(seen.width())
             .max_height(seen.height());
+        if is_code {
+            // It begins where the words begin, inside the round corners.
+            area = area.scroll_bar_rect(seen.shrink2(vec2(metrics::SPACE_12, 0.0)));
+        }
         if side.is_set {
             inner.spacing_mut().scroll.kinetic.rubber_band = false;
             area = area.horizontal_scroll_offset(side.at);
@@ -254,7 +257,8 @@ impl Side<'_> {
         let (top, height) = self.heights.place(page, number);
         let room = layout::room(doc, number);
         let from = at + vec2(0.0, top + room.gap);
-        let place = Rect::from_min_size(from, vec2(wide, height - room.gap));
+        let height = height - room.gap - self.heights.bar(doc, page, number);
+        let place = Rect::from_min_size(from, vec2(wide, height));
         if !ui.is_rect_visible(place) {
             return;
         }
@@ -286,6 +290,13 @@ impl Side<'_> {
             let column_place = Rect::from_min_size(at, vec2(width, place.height()));
             if ui.is_rect_visible(column_place) && !cell.is_empty() {
                 self.words(ui, doc, key, cell, at, width, layout::side(column.align));
+                // The pointer means the cell and not only its words.
+                let pads = metrics::CELL_PAD.x + metrics::CELL_PAD.x;
+                let whole =
+                    Rect::from_min_size(pos2(left, place.top()), vec2(width + pads, height));
+                if let Some(shown) = self.shown.last_mut() {
+                    shown.seen = whole.intersect(ui.clip_rect());
+                }
             }
             left += width + metrics::CELL_PAD.x + metrics::CELL_PAD.x;
         }
@@ -352,7 +363,8 @@ impl Side<'_> {
         }
         let (top, height) = self.heights.place(key.0, key.1);
         let gap = layout::room(doc, key.1).gap;
-        let size = vec2(self.width, height - gap);
+        let height = height - gap - self.heights.bar(doc, key.0, key.1);
+        let size = vec2(self.width, height);
         let place = Rect::from_min_size(at + vec2(0.0, top + gap), size);
         // The lines of a table and of code stand close to each other.
         let is_close = doc.pieces()[key.1].group.is_some() || self.raw;
@@ -369,7 +381,7 @@ impl Side<'_> {
     /// above the piece too.
     fn beside(&self, ui: &Ui, doc: &Doc, piece: &Piece, at: Pos2, place: Rect) {
         let levels = doc.levels(piece);
-        let left = |level: usize| at.x + self.heights.inset_of(doc, &levels[..level], self.width);
+        let left = |level: usize| at.x + self.heights.inset_of(doc, levels, level, self.width);
         let number = doc
             .pieces()
             .partition_point(|one| one.text.start < piece.text.start);
@@ -498,29 +510,59 @@ impl Side<'_> {
             seen: place.intersect(ui.clip_rect()),
             text,
         };
-        for (range, style) in doc.styles(part) {
-            if let Some(address) = style.link.and_then(|link| doc.link(link)) {
-                self.link(ui, doc, &shown, range, address);
-            }
-        }
+        self.links_of(ui, doc, &shown);
         self.shown.push(shown);
         place.width()
     }
 
+    /// The links of a text that can be seen.
+    fn links_of(&mut self, ui: &Ui, doc: &Doc, shown: &Shown) {
+        if !shown.seen.is_positive() {
+            return;
+        }
+        // A link with a strong word in it is still one.
+        let mut links: Vec<(Range<usize>, usize)> = Vec::new();
+        for (range, style) in doc.styles(&shown.part) {
+            let Some(link) = style.link else {
+                continue;
+            };
+            match links.last_mut() {
+                Some((before, one)) if *one == link && before.end == range.start => {
+                    before.end = range.end;
+                }
+                _ => links.push((range, link)),
+            }
+        }
+        if links.is_empty() {
+            return;
+        }
+        let clip = ui.clip_rect();
+        let ranges: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
+        let places = places_of(shown, &ranges, clip);
+        for ((range, link), places) in links.into_iter().zip(places) {
+            if let Some(address) = doc.link(link) {
+                self.link(ui, doc, shown.page, range, address, (places, clip));
+            }
+        }
+    }
+
     /// A link for the keyboard and for VoiceOver. The pointer goes through it to the text, so that its
     /// words can be marked.
-    fn link(&mut self, ui: &Ui, doc: &Doc, shown: &Shown, range: Range<usize>, address: &Address) {
-        let places = places_of(shown, &range);
-        let clip = ui.clip_rect();
-        let places: Vec<_> = places
-            .into_iter()
-            .map(|place| place.intersect(clip))
-            .collect();
-        let places: Vec<_> = places.into_iter().filter(Rect::is_positive).collect();
+    fn link(
+        &mut self,
+        ui: &Ui,
+        doc: &Doc,
+        page: usize,
+        range: Range<usize>,
+        address: &Address,
+        (places, clip): (Vec<Rect>, Rect),
+    ) {
+        let places = places.into_iter().map(|place| place.intersect(clip));
+        let places: Vec<_> = places.filter(Rect::is_positive).collect();
         let Some(place) = places.iter().copied().reduce(Rect::union) else {
             return;
         };
-        let id = self.id.with(("link", shown.page, range.start));
+        let id = self.id.with(("link", page, range.start));
         let response = ui.interact(place, id, Sense::focusable_noninteractive());
         let words = &doc.text()[range];
         response.widget_info(|| WidgetInfo::labeled(Role::Link, true, words));
@@ -546,29 +588,48 @@ impl Side<'_> {
     }
 }
 
-/// The places on the screen of a part of the text, one for each line or word.
-fn places_of(shown: &Shown, range: &Range<usize>) -> Vec<Rect> {
-    let mut places: Vec<Rect> = Vec::new();
+/// The places on the screen of parts of the text, for each one a place in each line. The parts are in
+/// the order of the text, and only lines in `clip` count. The letters are walked once for all of them:
+/// a page can be nothing but links.
+fn places_of(shown: &Shown, parts: &[Range<usize>], clip: Rect) -> Vec<Vec<Rect>> {
+    let mut places: Vec<Vec<Rect>> = vec![Vec::new(); parts.len()];
+    // The line of the last place of each part.
+    let mut rows = vec![usize::MAX; parts.len()];
     let lines = &shown.text.lines;
     let mut letters = lines.job.text.char_indices();
-    for row in &lines.rows {
-        let mut place: Option<Rect> = None;
+    for (number, row) in lines.rows.iter().enumerate() {
+        let y = shown.at.y + row.pos.y;
+        if y > clip.bottom() {
+            break;
+        }
+        if y + row.size.y < clip.top() {
+            let count = row.glyphs.len() + usize::from(row.ends_with_newline);
+            if count > 0 {
+                letters.nth(count - 1);
+            }
+            continue;
+        }
         for glyph in &row.glyphs {
             let Some((at, _)) = letters.next() else {
                 break;
             };
-            if range.contains(&(shown.part.start + shown.text.place(at))) {
-                let left = shown.at.x + row.pos.x + glyph.pos.x;
-                let top = shown.at.y + row.pos.y;
-                let size = vec2(glyph.advance_width, row.size.y);
-                let one = Rect::from_min_size(pos2(left, top), size);
-                place = Some(place.map_or(one, |place| place.union(one)));
+            let at = shown.part.start + shown.text.place(at);
+            let part = parts.partition_point(|part| part.end <= at);
+            if parts.get(part).is_none_or(|part| part.start > at) {
+                continue;
             }
+            let left = shown.at.x + row.pos.x + glyph.pos.x;
+            let size = vec2(glyph.advance_width, row.size.y);
+            let one = Rect::from_min_size(pos2(left, y), size);
+            match places[part].last_mut() {
+                Some(place) if rows[part] == number => *place = place.union(one),
+                _ => places[part].push(one),
+            }
+            rows[part] = number;
         }
         if row.ends_with_newline {
             letters.next();
         }
-        places.extend(place);
     }
     places
 }
@@ -658,7 +719,6 @@ impl Frame<'_> {
             }
         });
         let (shown, links, opened) = (side.shown, side.links, side.opened);
-        it.heights.texts.end_frame();
         it.text.at.y = output.state.clamped_offset().y;
         if let Some(address) = opened {
             self.open_link(address);
@@ -754,8 +814,7 @@ impl Frame<'_> {
             .filter(|_| response.contains_pointer());
         if let Some(link) = link {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
-            let address = link.address.as_str();
-            bidi::tooltip(response.clone(), address, Start::Left);
+            bidi::tooltip(response.clone(), &link.address.short(), Start::Left);
             let is_click = response.clicked() && !response.double_clicked();
             if is_click && !response.triple_clicked() && !modifiers.shift && !modifiers.ctrl {
                 self.open_link(link.address.clone());
@@ -773,8 +832,12 @@ impl Frame<'_> {
         }
         let seconds = ui.input(|input| input.stable_dt);
         let text = &mut self.window.note.text;
-        text.go_down_to(text.at.y + far * seconds * metrics::PULL);
-        ui.ctx().request_repaint();
+        let before = text.at.y;
+        text.go_down_to(before + far * seconds * metrics::PULL);
+        // At the end there is nothing more to draw.
+        if text.at.y != before {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Cmd+A, Cmd+C and the menu of the text.
@@ -853,7 +916,8 @@ impl super::NoteUi {
             seen: Rect::NOTHING,
             text,
         };
-        let place = places_of(&shown, word).into_iter().next()?;
+        let places = places_of(&shown, std::slice::from_ref(word), Rect::EVERYTHING);
+        let place = *places.first()?.first()?;
         if let Some(group) = piece.group {
             let there = width - inset;
             let most = (wide.all - there).max(0.0);

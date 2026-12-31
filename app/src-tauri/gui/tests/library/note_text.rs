@@ -460,6 +460,41 @@ fn the_end_of_each_line_of_code_can_be_reached() {
     assert!(line.right() < side.right(), "{line} {side}");
 }
 
+/// A tab is as wide as some letters, and a line with many of them has more than one line.
+#[test]
+fn lines_with_tabs_do_not_lie_over_each_other() {
+    let line = format!("{}end", "\t".repeat(13));
+    let mut app = shown(&format!("{line}\nnext"));
+    app.toggle_markdown();
+    let (tabs, next) = (app.painted(&line)[0], app.painted("next")[0]);
+    assert!(tabs.height() > metrics::CODE_LINE * 1.5, "{tabs}");
+    assert!(tabs.bottom() <= next.top() + 0.5, "{tabs} {next}");
+}
+
+/// The bar has room below the last row, and in code it begins where the words begin.
+#[test]
+fn the_sideways_bar_is_no_line_below_a_word() {
+    let bar = |app: &App| -> Rect {
+        let shapes = app.window.output().shapes.iter();
+        let bars = shapes.filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(it) if (1.5..3.0).contains(&it.rect.height()) => Some(it.rect),
+            _ => None,
+        });
+        let side = app.side(TEXT);
+        let mut bars = bars.filter(|bar| side.contains_rect(*bar) && bar.width() > 30.0);
+        bars.next().expect("a bar")
+    };
+    let app = shown(TABLES);
+    let words = app.painted("Lettuce")[0];
+    let below = bar(&app).top() - words.bottom();
+    assert!((8.0..18.0).contains(&below), "{below}");
+    let next = app.painted("A small one below it:")[0].top() - bar(&app).bottom();
+    assert!(next > 8.0, "{next}");
+    let app = shown(CODE);
+    let words = app.painted("import time")[0];
+    assert!((bar(&app).left() - words.left()).abs() < 1.0);
+}
+
 /// The words of a head are strong and wider than others.
 #[test]
 fn the_head_of_a_narrow_column_has_one_line() {
@@ -686,6 +721,45 @@ fn the_menu_copies() {
     assert_eq!(copied.as_deref(), Some("one two\n\nthree"));
 }
 
+/// Below and beside the words of a cell is still that cell.
+#[test]
+fn a_mark_in_a_table_goes_by_the_cell() {
+    let long = "word ".repeat(40);
+    let long = long.trim();
+    let mut app = shown(&format!("|a|b|\n|-|-|\n|{long}|short one|"));
+    let (cell, words) = (app.painted(long)[0], app.painted("short one")[0]);
+    let below = egui::pos2(words.right() - 2.0, cell.bottom() - 2.0);
+    assert!(below.y > words.bottom() + 20.0);
+    app.double_click_at(below);
+    assert_eq!(app.copy().as_deref(), Some("one"));
+    app.window.run_steps(20);
+    app.mark(words.left_center() + vec2(0.5, 0.0), below);
+    assert_eq!(app.copy().as_deref(), Some("short one"));
+    // Between two columns too.
+    app.window.run_steps(20);
+    app.mark(
+        words.left_center() + vec2(0.5, 0.0),
+        egui::pos2(words.left() - 5.0, words.center().y),
+    );
+    assert_eq!(app.copy(), None);
+}
+
+/// Nothing is left to scroll, so nothing has to be drawn again.
+#[test]
+fn a_held_pointer_below_the_end_lets_the_window_rest() {
+    let source: String = (0..60).map(|n| format!("Line {n}\n\n")).collect();
+    let mut app = shown(&source);
+    let side = app.side(TEXT);
+    app.window.drag_at(app.painted("Line 2")[0].left_center());
+    app.window.step();
+    app.window.hover_at(side.center_bottom() + vec2(0.0, 60.0));
+    let rests = (0..600).any(|_| {
+        app.window.step();
+        app.has("Line 59") && !app.asks_again()
+    });
+    assert!(rests, "it still asks for frames");
+}
+
 /// egui draws such a line in the order of the eye, so only the whole of it can be marked. The copy has
 /// it as it was written.
 #[test]
@@ -788,6 +862,28 @@ fn the_mark_is_only_for_the_text() {
     assert_ne!(app.focused(), TEXT);
     app.cmd_a();
     assert_eq!(app.copy(), None, "the keys belong to the other side");
+}
+
+/// The tooltip has a few lines at most, and the host is in it.
+#[test]
+fn a_long_address_does_not_fill_the_window() {
+    let address = format!("https://a.example/{}", "b".repeat(1_900));
+    let mut app = shown(&format!("[a link]({address})"));
+    let at = app.letter("a link", "link");
+    let texts = app.texts_after_a_rest_at(at);
+    let tip = texts
+        .iter()
+        .find(|text| text.starts_with("https://a.example/b"));
+    let place = app.painted(tip.expect("the tooltip"))[0];
+    assert!(place.height() < 100.0, "{place}");
+}
+
+#[test]
+fn a_link_with_a_strong_word_is_one_link() {
+    let app = shown("[one **two** three](https://a.example) [four](https://b.example)");
+    let nodes = app.nodes().filter(|(_, node)| node.role() == Role::Link);
+    let names: Vec<_> = nodes.filter_map(|(_, node)| said(node)).collect();
+    assert_eq!(names, ["one two three", "four"]);
 }
 
 #[test]

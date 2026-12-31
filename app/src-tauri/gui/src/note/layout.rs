@@ -18,8 +18,9 @@ use crate::theme::Palette;
 
 /// How many letters are laid out in a frame for what is not in view.
 const LETTERS: usize = 6_000;
-/// What a piece costs beside its letters, and one that is known without a layout, in letters.
+/// What a piece costs beside its letters, each part of it with an own look, and one that is known without a layout, in letters.
 const PIECE: usize = 40;
+const LOOK: usize = 20;
 const SHORT: usize = 4;
 
 /// What the heights are for.
@@ -325,7 +326,7 @@ impl Heights {
                     let cost = if is_short {
                         SHORT
                     } else {
-                        piece.text.len() + PIECE
+                        piece.text.len() + PIECE + doc.styles(&piece.text).count() * LOOK
                     };
                     left = left.saturating_sub(cost);
                 }
@@ -370,7 +371,22 @@ impl Heights {
                 self.texts.lay_out(ui, job).lines.size().y.max(line)
             }
         };
-        room.gap + room.above + words + room.below
+        room.gap + room.above + words + room.below + self.bar(doc, page, at)
+    }
+
+    /// The room for the bar below a table that scrolls sideways, in the height of its last row. The
+    /// width of the table is known.
+    pub fn bar(&self, doc: &Doc, page: usize, at: usize) -> f32 {
+        let piece = &doc.pieces()[at];
+        let group = piece.group.filter(|group| {
+            let is_row = matches!(piece.kind, Kind::Row { .. });
+            is_row && doc.groups()[*group].pieces.end == at + 1
+        });
+        let known = group.and_then(|group| self.pages.get(page)?.groups.get(&group));
+        let width = self.of.map_or(0.0, |of| of.width);
+        let room = width - self.inset(doc, piece, width);
+        let is_wide = known.is_some_and(|wide| is_too_wide(wide.all, room));
+        if is_wide { metrics::SPACE_8 } else { 0.0 }
     }
 
     /// Whether each cell of a row has one line for sure.
@@ -462,11 +478,12 @@ impl Heights {
 
     /// How far a piece stands to the right, for the lists and quotes that it is in.
     pub fn inset(&self, doc: &Doc, piece: &Piece, width: f32) -> f32 {
-        self.inset_of(doc, doc.levels(piece), width)
+        let levels = doc.levels(piece);
+        self.inset_of(doc, levels, levels.len(), width)
     }
 
-    /// The same for some of its levels.
-    pub fn inset_of(&self, doc: &Doc, levels: &[Level], width: f32) -> f32 {
+    /// The same for the first `count` of its levels.
+    pub fn inset_of(&self, doc: &Doc, levels: &[Level], count: usize, width: f32) -> f32 {
         let of = |level: &Level| match level {
             Level::Quote => metrics::SPACE_16,
             Level::List(list) => {
@@ -475,8 +492,11 @@ impl Heights {
                 number.max(metrics::LIST_INDENT)
             }
         };
-        // In a narrow window the words keep half of it.
-        levels.iter().map(of).sum::<f32>().min(width * 0.5)
+        // In a narrow window the words keep half of it, and each level gets its share of the rest.
+        let all: f32 = levels.iter().map(of).sum();
+        let some: f32 = levels[..count].iter().map(of).sum();
+        let most = width * 0.5;
+        if all > most { some * most / all } else { some }
     }
 }
 
@@ -513,11 +533,17 @@ fn shared(columns: &[(f32, f32)], room: f32) -> Vec<f32> {
     all(low)
 }
 
+/// Half a point is nothing to scroll for.
+pub(super) fn is_too_wide(wide: f32, room: f32) -> bool {
+    wide > room + metrics::LINE * 0.5
+}
+
 /// Whether a text has one line for sure, so that it does not have to be laid out. No letter is much
 /// wider than it is high.
 fn is_one_line(kind: Kind, words: &str, width: f32) -> bool {
     let letter = font(kind).size + metrics::SPACE_4;
-    !words.contains('\n') && words.len() as f32 * letter <= width
+    // A tab is wider than a letter.
+    !words.contains(['\n', '\t']) && words.len() as f32 * letter <= width
 }
 
 /// The room around a piece.
@@ -662,7 +688,11 @@ impl<'a> Look<'a> {
         let mut push = |to: usize, format: &TextFormat| {
             if at < to {
                 let range = ByteIndex(at - start)..ByteIndex(to - start);
-                job.sections.push(LayoutSection::new(range, format.clone()));
+                match job.sections.last_mut() {
+                    // Each section takes time.
+                    Some(last) if last.format == *format => last.byte_range.end = range.end,
+                    _ => job.sections.push(LayoutSection::new(range, format.clone())),
+                }
                 at = to;
             }
         };

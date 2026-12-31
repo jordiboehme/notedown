@@ -292,11 +292,14 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   is 21 points. There are 24 points above a big heading, 20 above a middle one and 16 above a small one,
   12 between paragraphs and 4 between the items of a list, so a heading belongs to what follows.
 - A table has thin lines between its rows and a stronger one below its head. Its cells wrap first. When it
-  is still too wide, it scrolls sideways in its own place, and so does a long line of code. A thin bar below
-  them is always there then. The arrow keys to the left and right move the first one in view.
+  is still too wide, it scrolls sideways in its own place, and so does a long line of code. A thin bar is
+  always there then, below the last row or in the ground of the code. The arrow keys to the left and right
+  move the first one in view.
 - Code stands on the ground of the sidebar, in a line of text too. Quotes have a line on their left.
 - A link has a line below it and says its address in the tooltip and to VoiceOver. A click opens it in
-  the browser. Only http and https are links, everything else is plain text with its address.
+  the browser. Only http and https are links, everything else is plain text with its address. So is an
+  address over 2,000 bytes, one with a name before its host and one with signs that nobody sees. The tooltip
+  cuts a long address behind the host with "...".
 - What a search found has the ground of a hovered row and a strong line on its left. The found words have a
   stronger ground and a line below them. In a table it is the row, in a list the item, in code the line.
   A click in the text takes the mark away.

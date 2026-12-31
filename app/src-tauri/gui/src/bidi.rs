@@ -332,8 +332,9 @@ impl Rich {
 /// which takes a while, so that is kept as long as it is asked for in each frame.
 #[derive(Default)]
 pub(crate) struct RichTexts {
-    /// By the number of the job, with whether it was asked for since the last frame.
+    /// By the number of the job, with whether it was asked for in this pass.
     kept: HashMap<u64, (Arc<Turned>, bool)>,
+    pass: u64,
 }
 
 impl RichTexts {
@@ -345,6 +346,11 @@ impl RichTexts {
                 lines: lay_out(ui, job),
                 turned: None,
             };
+        }
+        // What the last pass did not ask for is not in view any more.
+        let pass = ui.ctx().cumulative_pass_nr();
+        if std::mem::replace(&mut self.pass, pass) != pass {
+            self.kept.retain(|_, (_, is_used)| std::mem::take(is_used));
         }
         let key = egui::util::hash(&job);
         let known = self.kept.get_mut(&key).map(|(turned, is_used)| {
@@ -368,11 +374,6 @@ impl RichTexts {
             lines: lay_out(ui, turned.job.clone()),
             turned: Some(turned),
         }
-    }
-
-    /// Forgets what was not asked for since the last call.
-    pub fn end_frame(&mut self) {
-        self.kept.retain(|_, (_, is_used)| std::mem::take(is_used));
     }
 }
 
@@ -820,12 +821,30 @@ mod tests {
         assert_eq!(marked(&lines), ["חלב"]);
     }
 
+    /// A text is kept as long as each pass asks for it, so that they do not get more and more.
+    #[test]
+    fn a_text_that_nobody_asks_for_is_forgotten() {
+        let mut texts = RichTexts::default();
+        let ctx = Context::default();
+        crate::theme::install(&ctx);
+        for (asked, kept) in [("אחת", 1), ("אחת", 1), ("שתיים", 2), ("שתיים", 1)] {
+            let draw = |ui: &mut Ui| {
+                let font = metrics::body();
+                let job = LayoutJob::simple(asked.to_owned(), font, Color32::PLACEHOLDER, 90.0);
+                let first = texts.lay_out(ui, job.clone());
+                let again = texts.lay_out(ui, job);
+                assert_eq!(first.lines.text(), again.lines.text());
+            };
+            ctx.run_ui(Default::default(), draw).textures_delta.clear();
+            assert_eq!(texts.kept.len(), kept, "{asked}");
+        }
+    }
+
     /// Each part keeps its look and says where it stands in the text.
     #[test]
     fn parts_with_their_own_look_know_their_place() {
         let text = "קניות plan לשבת וגם חלב ולחם וביצים";
         let strong = text.find("חלב").unwrap();
-        let mut kept = None;
         let rich = drawn(|ui| {
             let plain = TextFormat::simple(metrics::body(), Color32::PLACEHOLDER);
             let bold = TextFormat::simple(metrics::body_strong(), Color32::PLACEHOLDER);
@@ -834,18 +853,10 @@ mod tests {
             job.append(&text[..strong], 0.0, plain.clone());
             job.append("חלב", 0.0, bold);
             job.append(&text[strong + "חלב".len()..], 0.0, plain);
-            let mut texts = RichTexts::default();
-            let rich = texts.lay_out(ui, job.clone());
-            texts.end_frame();
-            assert_eq!(texts.kept.len(), 1);
-            texts.end_frame();
-            assert!(texts.kept.is_empty(), "nobody asked for it any more");
-            kept = Some(texts.lay_out(ui, job).lines);
-            rich
+            RichTexts::default().lay_out(ui, job)
         });
         assert!(rich.is_turned());
         assert!(rich.lines.rows.len() > 1);
-        assert_eq!(kept.unwrap().text(), rich.lines.text());
         let job = &rich.lines.job;
         for section in &job.sections {
             let range = &section.byte_range;

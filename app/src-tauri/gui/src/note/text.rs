@@ -285,10 +285,13 @@ impl Side<'_> {
             return;
         };
         let mut left = from.x;
-        for ((cell, width), column) in doc.cells(piece).iter().zip(widths).zip(columns) {
+        // The text of a row leaves out empty cells at its end.
+        let end = piece.text.end..piece.text.end;
+        let cells = doc.cells(piece).iter().chain(std::iter::repeat(&end));
+        for ((cell, width), column) in cells.zip(widths).zip(columns) {
             let at = pos2(left + metrics::CELL_PAD.x, y);
             let column_place = Rect::from_min_size(at, vec2(width, place.height()));
-            if ui.is_rect_visible(column_place) && !cell.is_empty() {
+            if ui.is_rect_visible(column_place) {
                 self.words(ui, doc, key, cell, at, width, layout::side(column.align));
                 // The pointer means the cell and not only its words.
                 let pads = metrics::CELL_PAD.x + metrics::CELL_PAD.x;
@@ -798,7 +801,8 @@ impl Frame<'_> {
                 marking.selection = mark(paragraph_at(doc, there.piece));
             } else if response.double_clicked() {
                 let one = there.part_at(at);
-                let part = if there.text.is_turned() {
+                // An empty cell is no word of its neighbour.
+                let part = if there.text.is_turned() || there.part.is_empty() {
                     one
                 } else {
                     word_at(doc, &doc.pieces()[there.piece], one.start)

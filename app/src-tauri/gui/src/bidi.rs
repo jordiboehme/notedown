@@ -316,15 +316,29 @@ impl Rich {
         self.turned.is_some()
     }
 
-    /// Where the letter at this place of the lines stands in the text.
+    /// Where the letter that is drawn at this place of the lines stands in the text. In a word from right
+    /// to left the last letter is drawn first.
     pub fn place(&self, at: usize) -> usize {
         let Some(turned) = &self.turned else {
             return at;
         };
         let sections = &turned.job.sections;
         let after = sections.partition_point(|section| section.byte_range.start.0 <= at);
-        let section = after.checked_sub(1).and_then(|at| turned.places.get(at));
-        section.copied().unwrap_or_default()
+        let Some(number) = after.checked_sub(1) else {
+            return 0;
+        };
+        let range = &sections[number].byte_range;
+        let word = &turned.job.text[range.start.0..range.end.0];
+        let first = word.chars().next().map(bidi_class);
+        let is_from_right = matches!(first, Some(BidiClass::R | BidiClass::AL));
+        let before = if is_from_right {
+            let drawn = word[..at - range.start.0].chars().count();
+            let letter = word.char_indices().rev().nth(drawn);
+            letter.map_or(0, |(at, _)| at)
+        } else {
+            at - range.start.0
+        };
+        turned.places[number] + before
     }
 }
 
@@ -861,9 +875,17 @@ mod tests {
         for section in &job.sections {
             let range = &section.byte_range;
             let part = &job.text[range.start.0..range.end.0];
-            let at = rich.place(range.start.0);
+            let places = part.char_indices().map(|(at, _)| range.start.0 + at);
+            let places: Vec<_> = places.map(|at| rich.place(at)).collect();
+            let at = *places.iter().min().unwrap();
             if part != "\n" {
                 assert!(text[at..].starts_with(part), "{part} {at}");
+                // Letter by letter, and from right to left the last one is drawn first.
+                let mut there: Vec<_> = part.char_indices().map(|(i, _)| at + i).collect();
+                if goes_left(part) {
+                    there.reverse();
+                }
+                assert_eq!(places, there, "{part}");
             }
             let is_strong = section.format.font_id == metrics::body_strong();
             let is_there = (strong..strong + "חלב".len()).contains(&at);

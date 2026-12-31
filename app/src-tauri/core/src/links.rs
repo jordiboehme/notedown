@@ -6,6 +6,9 @@ pub const ABOUT_LINKS: [&str; 2] = [
     "https://github.com/jordiboehme/notedown",
 ];
 
+/// Where a new version can be downloaded by hand.
+pub const DOWNLOAD_PAGE: &str = "https://github.com/jordiboehme/notedown/releases/latest";
+
 /// The setup's links to the instructions on GitHub: getting started, the server on another
 /// machine and the pipeline on a Mac.
 pub const SETUP_LINKS: [&str; 3] = [
@@ -21,12 +24,13 @@ pub const FLATCRAFT: &str = "https://flatcraft.diy/";
 pub const NOTIFICATIONS_PANE: &str =
     "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
-/// Whether `open_link` opens `url`: an About or setup link, FlatCraft's website, the
+/// Whether `open_link` opens `url`: an About or setup link, the download page, FlatCraft's website, the
 /// Notifications pane, or one of `model_pages`, the pages of the models the licences named (only
 /// when it is a model page on Hugging Face).
 pub fn allowed_link(url: &str, model_pages: &[String]) -> bool {
     ABOUT_LINKS.contains(&url)
         || SETUP_LINKS.contains(&url)
+        || url == DOWNLOAD_PAGE
         || url == FLATCRAFT
         || url == NOTIFICATIONS_PANE
         || (model_page(url) && model_pages.iter().any(|page| page == url))
@@ -60,6 +64,10 @@ mod tests {
         for link in SETUP_LINKS {
             assert!(allowed_link(link, &[]), "{link}");
         }
+        // A found update opens the page of the newest release, no other one.
+        let releases = "https://github.com/jordiboehme/notedown/releases";
+        assert!(allowed_link(&format!("{releases}/latest"), &[]));
+        assert!(!allowed_link(&format!("{releases}/tag/v0.1.0"), &[]));
         assert!(!allowed_link(
             "https://github.com/jordiboehme/notedown/blob/main/docs/other.md",
             &[]

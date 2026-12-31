@@ -6,6 +6,7 @@
 pub mod actions;
 pub mod bin;
 pub mod command;
+pub mod diagram;
 pub mod drag;
 pub mod escape;
 pub mod file_command;
@@ -32,6 +33,7 @@ pub mod rows;
 pub mod search;
 pub mod seen;
 pub mod selection;
+pub mod settings;
 pub mod sort;
 pub mod text;
 pub mod time;

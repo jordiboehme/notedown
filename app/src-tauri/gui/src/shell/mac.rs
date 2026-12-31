@@ -263,7 +263,7 @@ impl Macos for Mac {
                 }
             }
             Effect::Ask(dialog) => {
-                let window = window(LIBRARY_TITLE, self.mtm);
+                let window = window(title(dialog.what.window()), self.mtm);
                 dialogs::ask(dialog, window.as_deref(), &self.inbox, self.mtm);
             }
             Effect::CopyImage(png) => {

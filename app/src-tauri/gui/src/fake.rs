@@ -5,23 +5,28 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use notedown_app_core::actions::ShownListing;
-use notedown_app_core::config::{ExistingSetup, Mode};
+use notedown_app_core::actions::{LoggedIn, ProcessLogs, ShownListing};
+use notedown_app_core::config::{AppConfig, ExistingSetup, Mode, NotificationChoices};
 use notedown_app_core::info::{Info, Wanted};
 use notedown_app_core::library::{
     Binding, CHANGED, Choice, Entry, EntryKind, FolderState, Found, Job, JobKind, JobState, Key,
     LibraryError, LibraryState, Listed, RecyclePage, StateView, UploadAsk, Which,
 };
+use notedown_app_core::login::Password;
 use notedown_app_core::notes::{NOTE_GONE, NoteSummary, ReadLists, ReadNew};
+use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::page_image::write_share;
 use notedown_app_core::pause::{OcrPause, PauseChoice, pause_for};
 use notedown_app_core::process::ChildKind;
 use notedown_app_core::review::{BlockView, NoteView, PageState, PageView};
 use notedown_app_core::search::ContentHit;
+use notedown_app_core::state::is_new_server;
 use notedown_app_core::status::{
     Connection, DeviceStatus, OcrStatus, PipelineStatus, ServerStatus, Setup, Status,
 };
 use notedown_app_core::supervisor::{ChildState, Clock};
+use notedown_app_core::update::latest::Download;
+use notedown_app_core::update::{Checked, UpdateInfo};
 
 use crate::files::{FileCore, FindInBin};
 use crate::shell::engine::{Engine, Saves, Shown};
@@ -62,9 +67,15 @@ pub struct FakeCore {
     pub is_new: AtomicBool,
 }
 
-#[derive(Default)]
 struct Said {
     account: Option<String>,
+    /// All but the account.
+    config: AppConfig,
+    allowed: Authorization,
+    /// The last line of the server.
+    output: &'static str,
+    /// The version that the search for a new one finds.
+    update: Result<Option<&'static str>, &'static str>,
     pause: Option<OcrPause>,
     /// What was called, in words.
     calls: Vec<String>,
@@ -91,6 +102,13 @@ impl FakeCore {
                 changed_ms: now.saturating_sub(n as u64 * 37 * MINUTE) as i64,
             }
         });
+        let config = AppConfig {
+            mode: Mode::Local,
+            data_dir: "/Users/somebody/notedown-data".into(),
+            email: Some("somebody@example.com".to_owned()),
+            last_update_check_ms: Some(now),
+            ..AppConfig::default()
+        };
         Self {
             notes: notes.collect(),
             places,
@@ -99,7 +117,14 @@ impl FakeCore {
             searches: AtomicU64::new(0),
             said: Mutex::new(Said {
                 account: Some("somebody".to_owned()),
-                ..Said::default()
+                config,
+                allowed: Authorization::Allowed,
+                output: "listening",
+                update: Ok(None),
+                pause: None,
+                calls: Vec::new(),
+                fails: Vec::new(),
+                folders: Vec::new(),
             }),
             works: AtomicBool::new(false),
             is_new: AtomicBool::new(false),
@@ -159,6 +184,21 @@ impl FakeCore {
 
     pub fn log_in(&self, account: Option<&str>) {
         self.said().account = account.map(str::to_owned);
+    }
+
+    /// What macOS allows from now on.
+    pub fn allows(&self, allowed: Authorization) {
+        self.said().allowed = allowed;
+    }
+
+    /// The server says it.
+    pub fn prints(&self, line: &'static str) {
+        self.said().output = line;
+    }
+
+    /// What the next searches for a new version find.
+    pub fn has_update(&self, update: Result<Option<&'static str>, &'static str>) {
+        self.said().update = update;
     }
 
     /// From now on this call fails with this reason.
@@ -476,6 +516,20 @@ impl Engine for FakeCore {
         self.said().pause
     }
 
+    fn config(&self) -> AppConfig {
+        let said = self.said();
+        let account = said.account.clone();
+        AppConfig {
+            email: said.config.email.clone().filter(|_| account.is_some()),
+            account,
+            ..said.config.clone()
+        }
+    }
+
+    fn program(&self) -> String {
+        "/Applications/Notedown.app/Contents/MacOS/notedown".to_owned()
+    }
+
     fn look_outside(&self) {
         let _ = self.call("look outside", "");
     }
@@ -542,6 +596,98 @@ impl Engine for FakeCore {
 
     fn open_link(&self, url: &str) -> Result<(), String> {
         self.call("open link", url)
+    }
+
+    fn notification_permission(&self) -> Authorization {
+        self.said().allowed
+    }
+
+    fn set_notifications(&self, choices: NotificationChoices) -> Result<Authorization, String> {
+        self.call("notices", "")?;
+        let mut said = self.said();
+        said.config.notifications = choices;
+        Ok(said.allowed)
+    }
+
+    fn has_login(&self) -> bool {
+        self.said().account.is_some()
+    }
+
+    fn log_in_and_connect(&self, email: &str, _: Password) -> Result<LoggedIn, String> {
+        self.call("log in", email)?;
+        let mut said = self.said();
+        said.account = email.split('@').next().map(str::to_owned);
+        said.config.email = Some(email.to_owned());
+        drop(said);
+        Ok(LoggedIn {
+            config: Engine::config(self),
+            keychain: None,
+            not_connected: None,
+        })
+    }
+
+    fn log_out(&self) -> Result<(), String> {
+        self.call("log out", "")?;
+        self.said().account = None;
+        Ok(())
+    }
+
+    fn set_place(
+        &self,
+        mode: Mode,
+        folder: &str,
+        address: Option<String>,
+        at_login: &dyn Fn(),
+    ) -> Result<Option<String>, String> {
+        self.call("place", folder)?;
+        let before = Engine::config(self);
+        let mut said = self.said();
+        if is_new_server(&before, mode, folder, address.as_deref()) {
+            said.account = None;
+        }
+        said.config.mode = mode;
+        said.config.data_dir = folder.into();
+        said.config.server_url = address;
+        drop(said);
+        if mode == Mode::Local && before.mode != Mode::Local {
+            at_login();
+        }
+        Ok(None)
+    }
+
+    fn start_programs(&self) -> Result<(), String> {
+        self.call("start", "")
+    }
+
+    fn stop_programs(&self) {
+        let _ = self.call("stop programs", "");
+    }
+
+    fn process_logs(&self) -> ProcessLogs {
+        ProcessLogs {
+            server: vec![self.said().output.to_owned()],
+            pipeline: Vec::new(),
+        }
+    }
+
+    fn check_update(&self) -> Checked<Download> {
+        self.call("check update", "")?;
+        let found = self.said().update?;
+        Ok(found.map(|version| {
+            let info = UpdateInfo {
+                version: version.to_owned(),
+                notes: Some("What is new.".to_owned()),
+            };
+            let download = Download {
+                url: String::new(),
+                signature: String::new(),
+            };
+            (info, download)
+        }))
+    }
+
+    fn update_checked(&self, at_ms: u64) {
+        self.said().config.last_update_check_ms = Some(at_ms);
     }
 
     fn take_first_start(&self) -> bool {

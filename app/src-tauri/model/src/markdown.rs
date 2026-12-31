@@ -301,6 +301,15 @@ impl Doc {
         &self.levels[piece.levels.clone()]
     }
 
+    /// The source of a group that is a diagram, whether it can be drawn or not.
+    pub fn diagram(&self, group: usize) -> Option<&str> {
+        let group = self.groups.get(group)?;
+        let is_one = matches!(&group.of, Of::Code { language, .. } if language == "mermaid");
+        let pieces = &self.pieces[group.pieces.clone()];
+        let (first, last) = pieces.first().zip(pieces.last())?;
+        is_one.then(|| &self.text[first.text.start..last.text.end])
+    }
+
     /// The highest number of a list, for the room that its numbers need. 0 when it has none.
     pub fn highest(&self, list: usize) -> u64 {
         self.lists.get(list).copied().unwrap_or_default()
@@ -518,7 +527,7 @@ impl<'a> Reader<'a> {
                 Event::End(tag) => self.end(tag, at),
                 Event::Rule => {
                     self.end_words(Kind::Paragraph);
-                    self.begin(true);
+                    self.begin(true, true);
                     let text = self.doc.text.len();
                     self.piece(Kind::Rule, text..text, at, None);
                 }
@@ -597,7 +606,7 @@ impl<'a> Reader<'a> {
                 self.end_words(Kind::Paragraph);
                 // An item without a word has its place too.
                 if !self.marks.is_empty() {
-                    self.begin(true);
+                    self.begin(true, true);
                     let text = self.doc.text.len();
                     self.piece(Kind::Paragraph, text..text, at, None);
                 }
@@ -644,7 +653,7 @@ impl<'a> Reader<'a> {
         };
         let words = std::mem::take(&mut self.words);
         let before = self.doc.text.len();
-        self.begin(true);
+        self.begin(true, true);
         let start = self.doc.text.len();
         self.write(&words);
         // The same room again: a page can have a paragraph for each letter.
@@ -676,7 +685,7 @@ impl<'a> Reader<'a> {
 
     /// A part of the Markdown as it was written.
     fn plain(&mut self, at: Range<usize>) {
-        self.begin(true);
+        self.begin(true, true);
         let source = self.source;
         let shown = source[at.clone()].trim_end();
         let start = self.doc.text.len();
@@ -719,7 +728,8 @@ impl<'a> Reader<'a> {
         let mut widest = (0, 0..0);
         let ends: Vec<_> = lines.iter().skip(1).map(|(_, from)| *from).collect();
         for (number, (line, from)) in lines.iter().enumerate() {
-            self.begin(number == 0);
+            // The spaces before a line of code mean something, so only a mark stands there.
+            self.begin(number == 0, !self.marks.is_empty());
             let end = ends.get(number).copied().unwrap_or(at.end).max(*from);
             let start = self.doc.text.len();
             self.put(line, &(*from..end), true);
@@ -757,7 +767,7 @@ impl<'a> Reader<'a> {
         while let Some((event, place)) = self.events.next() {
             match event {
                 Event::Start(Tag::TableHead | Tag::TableRow) => {
-                    self.begin(self.doc.pieces.len() == first);
+                    self.begin(self.doc.pieces.len() == first, true);
                     row = self.doc.text.len();
                     cells = self.doc.cells.len();
                 }
@@ -841,8 +851,9 @@ impl<'a> Reader<'a> {
     // Writing.
 
     /// What stands before a piece in the text: the line end, and the marks of its items. `is_new`
-    /// is not set for another line of the same table or code.
-    fn begin(&mut self, is_new: bool) {
+    /// is not set for another line of the same table or code, and `indents` when it stands below the
+    /// words of its item.
+    fn begin(&mut self, is_new: bool, indents: bool) {
         self.origins.clear();
         let before = self.doc.pieces.last();
         let lists = |levels: &[Level]| {
@@ -860,6 +871,7 @@ impl<'a> Reader<'a> {
             .marks
             .first()
             .map_or(self.levels.len(), |mark| mark.level);
+        let inside = if indents { inside } else { 0 };
         for _ in 0..lists(&self.levels[..inside]) {
             self.doc.text.push_str("  ");
         }

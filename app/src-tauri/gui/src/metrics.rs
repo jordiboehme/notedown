@@ -50,6 +50,8 @@ pub const JOBS_MAX_H: f32 = 220.0;
 pub const CARD: f32 = 96.0;
 /// The row of a setting.
 pub const SETTING_ROW: f32 = 76.0;
+/// The same for one without a line below its title.
+pub const SETTING_LINE: f32 = 56.0;
 /// A button, a field, a drop-down.
 pub const CONTROL: f32 = 28.0;
 /// The room left and right of the text on a button.
@@ -140,6 +142,31 @@ pub const DISPLAY_LINE: f32 = 26.0;
 pub const CODE_LINE: f32 = 18.0;
 /// How far the words of a list stand to the right. Its marks are in this room.
 pub const LIST_INDENT: f32 = SPACE_24;
+/// The words in a diagram, and as small as they get so that all of it is in view. With less room it
+/// scrolls, and then they are as small as [`DIAGRAM_TEXT_SCROLLS`].
+pub const DIAGRAM_TEXT: f32 = 13.5;
+pub const DIAGRAM_TEXT_WHOLE: f32 = 9.5;
+pub const DIAGRAM_TEXT_SCROLLS: f32 = 11.0;
+/// How far the renderer puts the words below the middle of their box in IBM Plex.
+pub const DIAGRAM_TEXT_LOW: f32 = SPACE_2;
+/// How high the renderer makes some of its lines, for each point of their words.
+pub const DIAGRAM_LINE: f32 = 1.1;
+/// The ground around the words of a message, over the lines that go through them.
+pub const DIAGRAM_GROUND: f32 = SPACE_6;
+/// The line of an arrow in a diagram.
+pub const DIAGRAM_ARROW: f32 = 1.25;
+/// A second try for a diagram that is too wide: many are drawn from top to bottom then.
+pub const DIAGRAM_NARROW: f32 = 340.0;
+/// A smaller picture has nothing in it.
+pub const DIAGRAM_MIN: f32 = 20.0;
+/// How many times as large a diagram is in the large view at most, before anybody zooms.
+pub const DIAGRAM_LARGEST: f32 = 2.0;
+/// How many times as large as in the text its zoom makes it there at least.
+pub const DIAGRAM_ZOOM: f32 = 2.0;
+/// The sign that a diagram gets large.
+pub const DIAGRAM_SIGN: f32 = SPACE_20;
+/// The room below a diagram for the bar that scrolls it.
+pub const DIAGRAM_BAR: f32 = SPACE_12;
 /// The dot before an item of a list.
 pub const LIST_DOT: f32 = SPACE_4;
 /// The room around the words of a cell.
@@ -188,11 +215,15 @@ pub const TRAY_DOT: Pos2 = pos2(14.2, 3.8);
 pub const TRAY_DOT_RADIUS: f32 = 3.5;
 /// The pixels of its pictures for each point.
 pub const TRAY_SCALE: f64 = 2.0;
-/// The bar of macOS above the settings, or a little more.
-pub const TITLE_BAR: f32 = 32.0;
-/// The settings window and its sidebar.
+/// The settings when they open for the first time, their smallest size and their sidebar.
 pub const SETTINGS_SIZE: Vec2 = vec2(780.0, 500.0);
+pub const SETTINGS_MIN: Vec2 = vec2(640.0, 480.0);
 pub const SETTINGS_SIDEBAR_W: f32 = 200.0;
+/// The room around a page of the settings. In a wide window its rows are not wider than the second.
+pub const SETTINGS_PAD: Vec2 = vec2(32.0, SPACE_24);
+pub const SETTINGS_ROW_W: f32 = 640.0;
+/// The icon of the app on the page About.
+pub const APP_ICON: f32 = 96.0;
 /// The bar on top of a column: the path, the search field.
 pub const TOP_BAR: f32 = 50.0;
 /// The bar at the foot of a column.

@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use egui::accesskit::{Action as NodeAction, Role};
+use egui::emath::GuiRounding as _;
 use egui::text::{CCursor, LayoutJob};
 use egui::text_selection::text_cursor_state::{
     byte_index_from_char_index, char_index_from_byte_index,
@@ -15,21 +16,26 @@ use egui::text_selection::text_cursor_state::{
 use egui::text_selection::{CCursorRange, visuals::paint_text_selection};
 use egui::{
     Align, Align2, CornerRadius, CursorIcon, Event, Id, Key, Modifiers, Popup, Pos2, Rect,
-    Response, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use notedown_app_model::markdown::{Address, Doc, Kind, Level, Mark, Of, Piece, Sign};
 use notedown_app_model::note::{Found, Marked, Note, NoteRead};
 use notedown_app_model::selection::{Selection, paragraph_at, word_at};
 
+use super::diagrams::{Diagrams, State};
+use super::large_diagram::{Ask, Back};
 use super::layout::{self, Heights, Look, Shown};
-use crate::bidi::{self, Start};
+use crate::bidi::{self, Rich, Start};
 use crate::icons::{self, Icon};
 use crate::library::{Action, Frame};
 use crate::theme::Palette;
+use crate::widgets::MenuStep;
 use crate::{metrics, theme, widgets};
 
 const NAME: &str = "Text of the note";
 const FOUND: &str = "Found by the search";
+const SHOW_LARGE: &str = "Show Large";
+const COPY_SOURCE: &str = "Copy Source";
 const COPY: &str = "Copy";
 const SELECT_ALL: &str = "Select All";
 
@@ -45,7 +51,7 @@ fn left(side: f32) -> f32 {
 }
 
 /// A table or a block of code: its page, and which one of [`Doc::groups`] it is.
-type PieceOf = (usize, usize);
+pub(super) type PieceOf = (usize, usize);
 
 /// Where what is wider than the text is scrolled to.
 #[derive(Clone, Copy, Debug, Default)]
@@ -66,6 +72,10 @@ pub(super) struct Marking {
     sideways: HashMap<PieceOf, Sideways>,
     /// The first one in view that the arrows move.
     first_wide: Option<PieceOf>,
+    /// Whether the last press closed a menu, and did nothing else.
+    closed_menu: bool,
+    /// The diagram that the open menu is about.
+    menu_of: Option<Ask>,
 }
 
 impl Marking {
@@ -98,6 +108,14 @@ struct LinkAt {
     address: Address,
 }
 
+/// A diagram whose picture can be seen.
+struct PictureAt {
+    id: Id,
+    /// The part that is in view.
+    place: Rect,
+    source: Arc<str>,
+}
+
 /// What one frame draws of the text.
 struct Side<'a> {
     id: Id,
@@ -107,11 +125,42 @@ struct Side<'a> {
     palette: &'static Palette,
     found: Option<&'a Found>,
     heights: &'a mut Heights,
+    diagrams: &'a Diagrams,
     marking: &'a mut Marking,
     shown: Vec<Shown>,
     links: Vec<LinkAt>,
+    pictures: Vec<PictureAt>,
     /// The link that the keyboard or VoiceOver pressed.
     opened: Option<Address>,
+    /// The diagram that they pressed, and the one whose menu they asked for, with its place.
+    large: Option<Ask>,
+    menu: Option<(Ask, Pos2)>,
+}
+
+/// What can be seen of the text.
+struct Seen {
+    shown: Vec<Shown>,
+    links: Vec<LinkAt>,
+    pictures: Vec<PictureAt>,
+}
+
+/// Where the sign of a picture stands: in its upper right corner, over it.
+fn sign_of(picture: Rect) -> Rect {
+    let size = Vec2::splat(metrics::DIAGRAM_SIGN);
+    let inner = picture.shrink(metrics::SPACE_4);
+    let place = Align2::RIGHT_TOP.align_size_within_rect(size, inner);
+    place.translate(vec2(0.0, (inner.top() - place.top()).max(0.0)))
+}
+
+/// Says that a diagram gets large.
+fn paint_sign(ui: &Ui, clip: Rect, picture: Rect) {
+    let (p, place) = (theme::palette(ui), sign_of(picture));
+    let painter = ui.painter_at(clip);
+    let radius = CornerRadius::same(metrics::RADIUS_INNER);
+    let line = Stroke::new(metrics::LINE, p.edge);
+    painter.rect(place, radius, p.field, line, StrokeKind::Inside);
+    let size = metrics::ICON_SMALL;
+    icons::paint_on(&painter, Icon::ZoomIn, place.center(), size, p.ink);
 }
 
 impl Side<'_> {
@@ -144,6 +193,11 @@ impl Side<'_> {
                 continue;
             };
             let end = doc.groups()[group].pieces.end.min(pieces.end);
+            if let Some(State::Waits | State::Drawn(_)) = self.heights.diagram(page, group) {
+                self.diagram(ui, doc, (page, group), at, view);
+                next = end;
+                continue;
+            }
             self.group(ui, doc, (page, group), next..end, at, view);
             next = end;
         }
@@ -156,7 +210,14 @@ impl Side<'_> {
     }
 
     /// A text of ours around the one of the page.
-    fn line(&self, ui: &Ui, key: (usize, &str), at: Pos2, lines: Arc<egui::Galley>, text: &str) {
+    fn line(
+        &self,
+        ui: &Ui,
+        key: impl egui::AsIdSalt,
+        at: Pos2,
+        lines: Arc<egui::Galley>,
+        text: &str,
+    ) {
         let place = Rect::from_min_size(at, lines.size());
         if ui.is_rect_visible(place) {
             ui.painter().galley(at, lines, self.palette.muted);
@@ -172,8 +233,6 @@ impl Side<'_> {
 
     /// The lines of a table or of code that are in view. When they are too wide they scroll sideways in
     /// their own place.
-    ///
-    /// The language and the place of a diagram are here: [`Of::Code`] says "mermaid".
     fn group(
         &mut self,
         ui: &mut Ui,
@@ -189,8 +248,9 @@ impl Side<'_> {
         let wide = self.heights.wide(ui, doc, page, first).all;
         let (top, _) = self.heights.place(page, pieces.start);
         let (last, height) = self.heights.place(page, pieces.end - 1);
-        let gap = layout::room(doc, pieces.start).gap;
-        let is_code = matches!(doc.groups()[key.1].of, Of::Code { .. });
+        let gap = self.heights.room(doc, page, pieces.start).gap;
+        let group = &doc.groups()[key.1];
+        let is_code = matches!(group.of, Of::Code { .. });
         let there = self.width - inset;
         let place = Rect::from_min_max(
             at + vec2(inset, top + gap),
@@ -201,6 +261,15 @@ impl Side<'_> {
             ui.painter().rect_filled(place, radius, self.palette.side);
         }
         self.beside(ui, doc, first, at, place.with_min_y(at.y + top));
+        if self.heights.diagram(page, key.1) == Some(State::Fails)
+            && pieces.start == group.pieces.start
+        {
+            let (font, muted) = (metrics::small_medium(), self.palette.muted);
+            let words = layout::NOT_DRAWN;
+            let line = bidi::one_line(ui, words, font, muted, there);
+            let at = place.min - vec2(0.0, line.size().y + metrics::SPACE_4);
+            self.line(ui, (page, ("no diagram", key.1)), at, line, words);
+        }
         for number in pieces.clone() {
             self.ground(ui, doc, (page, number), at);
         }
@@ -211,6 +280,26 @@ impl Side<'_> {
             return;
         }
         let seen = place.intersect(view);
+        // In code it begins where the words begin, inside the round corners.
+        let pad = if is_code { metrics::SPACE_12 } else { 0.0 };
+        let bar = seen.shrink2(vec2(pad, 0.0));
+        self.sideways(ui, key, (seen, bar), wide, |side, ui, left| {
+            for number in pieces {
+                side.cells(ui, doc, (page, number), pos2(left, at.y), wide);
+            }
+        });
+    }
+
+    /// Scrolls what is wider than its place, which is `seen` of it, with its bar at the lower edge of
+    /// `bar`. `draw` begins at a left edge.
+    fn sideways(
+        &mut self,
+        ui: &mut Ui,
+        key: PieceOf,
+        (seen, bar): (Rect, Rect),
+        wide: f32,
+        draw: impl FnOnce(&mut Self, &mut Ui, f32),
+    ) {
         if !seen.is_positive() {
             return;
         }
@@ -224,11 +313,8 @@ impl Side<'_> {
             .id_salt("sideways")
             .auto_shrink(false)
             .max_width(seen.width())
-            .max_height(seen.height());
-        if is_code {
-            // It begins where the words begin, inside the round corners.
-            area = area.scroll_bar_rect(seen.shrink2(vec2(metrics::SPACE_12, 0.0)));
-        }
+            .max_height(seen.height())
+            .scroll_bar_rect(bar);
         if side.is_set {
             inner.spacing_mut().scroll.kinetic.rubber_band = false;
             area = area.horizontal_scroll_offset(side.at);
@@ -237,9 +323,7 @@ impl Side<'_> {
             let left = ui.max_rect().left();
             let whole = Rect::from_min_size(pos2(left, seen.top()), vec2(wide, seen.height()));
             ui.expand_to_include_rect(whole);
-            for number in pieces {
-                self.cells(ui, doc, (page, number), pos2(left, at.y), wide);
-            }
+            draw(self, ui, left);
         });
         side = Sideways {
             at: output.state.clamped_offset().x,
@@ -250,12 +334,149 @@ impl Side<'_> {
         self.marking.first_wide.get_or_insert(key);
     }
 
+    /// The picture of a diagram, or its empty place until it is there.
+    fn diagram(&mut self, ui: &mut Ui, doc: &Doc, key: PieceOf, at: Pos2, view: Rect) {
+        let (page, group) = key;
+        let Some(source) = doc.diagram(group) else {
+            return;
+        };
+        let pieces = doc.groups()[group].pieces.clone();
+        let first = &doc.pieces()[pieces.start];
+        let part = first.text.start..first.text.start + source.len();
+        let inset = self.heights.inset(doc, first, self.width);
+        let (top, height) = self.heights.place(page, pieces.start);
+        let gap = self.heights.room(doc, page, pieces.start).gap;
+        let place = Rect::from_min_size(
+            at + vec2(inset, top + gap),
+            vec2(self.width - inset, height - gap),
+        );
+        let seen = place.intersect(view);
+        if !seen.is_positive() {
+            return;
+        }
+        self.beside(ui, doc, first, at, place.with_min_y(at.y + top));
+
+        let is_found = pieces.clone().any(|piece| self.is_marked((page, piece)));
+        let picture = self.diagrams.texture(source).is_some();
+        let sense = if picture {
+            Sense::focusable_noninteractive()
+        } else {
+            Sense::hover()
+        };
+        let back = Back::Diagram(self.id, (page, pieces.start));
+        let words = self.diagrams.said(source);
+        let response = ui.interact(place, back.id(), sense);
+        response.widget_info(|| WidgetInfo::labeled(Role::Image, true, &words));
+        if is_found {
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_description(FOUND));
+        }
+
+        let selection = self.marking.selection.as_ref();
+        let marked = selection.filter(|marked| !marked.is_empty());
+        let is_marked = marked.is_some_and(|marked| marked.part(page, &part).is_some());
+        let size = match self.heights.diagram(page, group) {
+            Some(State::Drawn(size)) => size,
+            _ => place.size(),
+        };
+        let (texture, palette) = (
+            self.diagrams.texture(source).map(|it| it.id()),
+            self.palette,
+        );
+        let paint = |ui: &Ui, at: Pos2| {
+            let at = at.round_to_pixels(ui.pixels_per_point());
+            let picture = Rect::from_min_size(at, size);
+            if let Some(texture) = texture {
+                egui::Image::from_texture((texture, size)).paint_at(ui, picture);
+            }
+            if is_marked {
+                let radius = CornerRadius::ZERO;
+                ui.painter()
+                    .rect_filled(picture, radius, palette.over_marked());
+            }
+        };
+        if layout::is_too_wide(size.x, place.width()) {
+            self.sideways(ui, key, (seen, seen), size.x, |_, ui, left| {
+                paint(ui, pos2(left, place.top()));
+            });
+        } else {
+            paint(ui, place.min);
+        }
+        let whole = Rect::from_min_size(place.min, size);
+        if picture {
+            self.is_control(ui, &response, whole.intersect(seen), (source, back));
+        }
+        if is_found {
+            let place = place.with_max_x(place.right().min(place.left() + size.x));
+            let frame = place.expand(metrics::SPACE_4);
+            let line = Stroke::new(metrics::LINE, self.palette.ink);
+            let radius = CornerRadius::ZERO;
+            ui.painter()
+                .rect_stroke(frame, radius, line, StrokeKind::Outside);
+            // Much stronger than the frame, or nobody sees that it is there.
+            let bar = frame.with_max_x(frame.left() + metrics::SPACE_4);
+            let bar = bar.translate(vec2(-metrics::SPACE_4, 0.0));
+            ui.painter().rect_filled(bar, radius, self.palette.ink);
+        }
+        self.shown.push(Shown {
+            page,
+            piece: pieces.start,
+            part,
+            at: place.min,
+            seen: seen.with_max_x(seen.right().min(place.left() + size.x)),
+            text: None,
+        });
+    }
+
+    /// A picture for the keyboard and for VoiceOver. The pointer goes through it to the text, so that it
+    /// can be marked.
+    fn is_control(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        place: Rect,
+        (source, back): (&str, Back),
+    ) {
+        if !place.is_positive() {
+            return;
+        }
+        let id = response.id;
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_tooltip(SHOW_LARGE);
+            node.add_action(NodeAction::Click);
+        });
+        let source: Arc<str> = source.into();
+        let ask = || Ask {
+            source: Arc::clone(&source),
+            back,
+            by_pointer: false,
+        };
+        let has_focus = response.has_focus();
+        if has_focus {
+            paint_sign(ui, ui.clip_rect(), place);
+            if crate::library::menu_key(ui.ctx()) {
+                self.menu = Some((ask(), place.center()));
+            }
+        }
+        let is_pressed = ui.input(|input| {
+            input.has_accesskit_action_request(id, NodeAction::Click)
+                || has_focus
+                    && (widgets::key_goes_down(input, Key::Enter)
+                        || widgets::key_goes_down(input, Key::Space))
+        });
+        if is_pressed {
+            self.large = Some(ask());
+        }
+        widgets::focus_ring(ui, response, place, metrics::RADIUS_INNER);
+        self.pictures.push(PictureAt { id, place, source });
+    }
+
     /// A line of code or a row of a table, from `at.x` on.
     fn cells(&mut self, ui: &mut Ui, doc: &Doc, key: PieceOf, at: Pos2, wide: f32) {
         let (page, number) = key;
         let piece = &doc.pieces()[number];
         let (top, height) = self.heights.place(page, number);
-        let room = layout::room(doc, number);
+        let room = self.heights.room(doc, page, number);
         let from = at + vec2(0.0, top + room.gap);
         let height = height - room.gap - self.heights.bar(doc, page, number);
         let place = Rect::from_min_size(from, vec2(wide, height));
@@ -310,7 +531,7 @@ impl Side<'_> {
         let (page, number) = key;
         let piece = &doc.pieces()[number];
         let (top, height) = self.heights.place(page, number);
-        let gap = layout::room(doc, number).gap;
+        let gap = self.heights.room(doc, page, number).gap;
         let inset = self.heights.inset(doc, piece, self.width);
         let from = at + vec2(inset, top + gap);
         let place = Rect::from_min_size(from, vec2(self.width - inset, height - gap));
@@ -365,7 +586,7 @@ impl Side<'_> {
             return;
         }
         let (top, height) = self.heights.place(key.0, key.1);
-        let gap = layout::room(doc, key.1).gap;
+        let gap = self.heights.room(doc, key.0, key.1).gap;
         let height = height - gap - self.heights.bar(doc, key.0, key.1);
         let size = vec2(self.width, height);
         let place = Rect::from_min_size(at + vec2(0.0, top + gap), size);
@@ -511,7 +732,7 @@ impl Side<'_> {
             part: part.clone(),
             at,
             seen: place.intersect(ui.clip_rect()),
-            text,
+            text: Some(text),
         };
         self.links_of(ui, doc, &shown);
         self.shown.push(shown);
@@ -598,7 +819,10 @@ fn places_of(shown: &Shown, parts: &[Range<usize>], clip: Rect) -> Vec<Vec<Rect>
     let mut places: Vec<Vec<Rect>> = vec![Vec::new(); parts.len()];
     // The line of the last place of each part.
     let mut rows = vec![usize::MAX; parts.len()];
-    let lines = &shown.text.lines;
+    let Some(text) = &shown.text else {
+        return places;
+    };
+    let lines = &text.lines;
     let mut letters = lines.job.text.char_indices();
     for (number, row) in lines.rows.iter().enumerate() {
         let y = shown.at.y + row.pos.y;
@@ -616,7 +840,7 @@ fn places_of(shown: &Shown, parts: &[Range<usize>], clip: Rect) -> Vec<Vec<Rect>
             let Some((at, _)) = letters.next() else {
                 break;
             };
-            let at = shown.part.start + shown.text.place(at);
+            let at = shown.part.start + text.place(at);
             let part = parts.partition_point(|part| part.end <= at);
             if parts.get(part).is_none_or(|part| part.start > at) {
                 continue;
@@ -653,11 +877,17 @@ fn part_at(shown: &[Shown], at: Pos2) -> Option<&Shown> {
 }
 
 impl Shown {
+    /// Whether it is only marked as a whole.
+    fn is_one(&self) -> bool {
+        self.text.as_ref().is_none_or(Rich::is_turned)
+    }
+
     fn part_at(&self, at: Pos2) -> Range<usize> {
-        if self.text.is_turned() {
+        let text = self.text.as_ref().filter(|text| !text.is_turned());
+        let Some(text) = text else {
             return self.part.clone();
-        }
-        let lines = &self.text.lines;
+        };
+        let lines = &text.lines;
         let cursor = lines.cursor_from_pos(at - self.at);
         let at = byte_index_from_char_index(&lines.job.text, cursor.index).0;
         let at = self.part.start + at;
@@ -702,10 +932,14 @@ impl Frame<'_> {
             palette: theme::palette(ui),
             found: note.found(),
             heights: &mut it.heights,
+            diagrams: &it.diagrams,
             marking: &mut it.marking,
             shown: Vec::new(),
             links: Vec::new(),
+            pictures: Vec::new(),
             opened: None,
+            large: None,
+            menu: None,
         };
         let output = area.show_viewport(&mut inner, |ui, viewport| {
             let whole = Rect::from_min_size(ui.max_rect().min, vec2(place.width(), content.y));
@@ -721,13 +955,21 @@ impl Frame<'_> {
                 );
             }
         });
-        let (shown, links, opened) = (side.shown, side.links, side.opened);
+        let (opened, mut large, menu) = (side.opened, side.large, side.menu);
+        let seen = Seen {
+            shown: side.shown,
+            links: side.links,
+            pictures: side.pictures,
+        };
         it.text.at.y = output.state.clamped_offset().y;
         if let Some(address) = opened {
             self.open_link(address);
         }
-        self.point_at_text(ui, &response, &read, &shown, &links);
-        self.text_keys(ui, &response, &read);
+        large = large.or(self.point_at_text(ui, &response, &read, &seen));
+        large = large.or(self.text_keys(ui, &response, &read, menu));
+        if let Some(large) = large {
+            self.show_large(ui.ctx(), large);
+        }
         if response.has_focus() && self.window.by_key {
             widgets::paint_ring(ui, place.shrink(metrics::SPACE_4), metrics::RADIUS);
         }
@@ -737,21 +979,33 @@ impl Frame<'_> {
         self.commands.app.push(Action::OpenLink(address));
     }
 
-    /// What the pointer does in the text.
+    /// What the pointer does in the text. Gives the diagram that was clicked.
     fn point_at_text(
         &mut self,
         ui: &Ui,
         response: &Response,
         read: &NoteRead,
-        shown: &[Shown],
-        links: &[LinkAt],
-    ) {
+        seen: &Seen,
+    ) -> Option<Ask> {
         let ctx = ui.ctx();
+        let shown = &seen.shown[..];
         let raw = self.window.columns.markdown;
         let doc = |shown: &Shown| read.pages()[shown.page].doc(raw);
         let (pointer, modifiers) = ui.input(|input| (input.pointer.clone(), input.modifiers));
         let at = pointer.latest_pos().unwrap_or_default();
+        let picture = seen.pictures.iter().find(|one| one.place.contains(at));
+        let ask = picture.map(|one| Ask {
+            source: Arc::clone(&one.source),
+            back: Back::Text(response.id),
+            by_pointer: true,
+        });
         let marking = &mut self.window.note.marking;
+        if pointer.any_pressed() {
+            marking.closed_menu = Popup::is_any_open(ctx);
+        }
+        if widgets::right_clicked(response) {
+            marking.menu_of.clone_from(&ask);
+        }
 
         // With Ctrl it is a right click.
         let is_press = pointer.primary_pressed() && !modifiers.ctrl;
@@ -794,7 +1048,8 @@ impl Frame<'_> {
             .contains(at)
             .then(|| part_at(shown, at))
             .flatten();
-        if let Some(there) = place {
+        // A click in a diagram shows it, and only a drag marks it.
+        if let Some(there) = place.filter(|there| there.text.is_some()) {
             let doc = doc(there);
             let mark = |part| Some(Selection::new(there.page, part));
             if response.triple_clicked() {
@@ -802,7 +1057,7 @@ impl Frame<'_> {
             } else if response.double_clicked() {
                 let one = there.part_at(at);
                 // An empty cell is no word of its neighbour.
-                let part = if there.text.is_turned() || there.part.is_empty() {
+                let part = if there.is_one() || there.part.is_empty() {
                     one
                 } else {
                     word_at(doc, &doc.pieces()[there.piece], one.start)
@@ -812,20 +1067,40 @@ impl Frame<'_> {
         }
 
         let is_over = |link: &&LinkAt| link.places.iter().any(|place| place.contains(at));
-        let link = links
+        let link = seen
+            .links
             .iter()
             .find(is_over)
             .filter(|_| response.contains_pointer());
+        let is_click = response.clicked()
+            && !response.double_clicked()
+            && !response.triple_clicked()
+            && !modifiers.shift
+            && !modifiers.ctrl;
         if let Some(link) = link {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
             bidi::tooltip(response.clone(), &link.address.short(), Start::Left);
-            let is_click = response.clicked() && !response.double_clicked();
-            if is_click && !response.triple_clicked() && !modifiers.shift && !modifiers.ctrl {
+            if is_click {
                 self.open_link(link.address.clone());
             }
-        } else if response.hovered() && shown.iter().any(|shown| shown.seen.contains(at)) {
+        } else if let Some(one) = picture.filter(|_| response.contains_pointer()) {
+            if !response.dragged() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                paint_sign(ui, response.rect, one.place);
+                let sign = sign_of(one.place).intersect(response.rect);
+                let sign = ui.interact(sign, one.id.with("sign"), Sense::hover());
+                sign.on_hover_text(SHOW_LARGE);
+            }
+            if is_click && !self.window.note.marking.closed_menu {
+                return ask;
+            }
+        } else if response.hovered()
+            && let mut words = shown.iter().filter(|shown| shown.text.is_some())
+            && words.any(|shown| shown.seen.contains(at))
+        {
             ctx.set_cursor_icon(CursorIcon::Text);
         }
+        None
     }
 
     /// The text scrolls while the pointer pulls above or below it, faster when it is farther away.
@@ -844,8 +1119,15 @@ impl Frame<'_> {
         }
     }
 
-    /// Cmd+A, Cmd+C and the menu of the text.
-    fn text_keys(&mut self, ui: &Ui, response: &Response, read: &NoteRead) {
+    /// Cmd+A, Cmd+C and the menu of the text. `by_key` is the diagram whose menu was asked for with a key.
+    /// Gives the one that is to be shown large.
+    fn text_keys(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        read: &NoteRead,
+        by_key: Option<(Ask, Pos2)>,
+    ) -> Option<Ask> {
         let ctx = ui.ctx();
         let raw = self.window.columns.markdown;
         let marking = &mut self.window.note.marking;
@@ -853,13 +1135,34 @@ impl Frame<'_> {
             .selection
             .as_ref()
             .is_some_and(|marked| !marked.is_empty());
-        let entries: &[&str] = if has_mark {
-            &[COPY, SELECT_ALL]
-        } else {
-            &[SELECT_ALL]
+        let by_key = by_key.map(|(ask, at)| {
+            marking.menu_of = Some(ask);
+            at
+        });
+        let mut entries = Vec::new();
+        if marking.menu_of.is_some() {
+            entries.extend([SHOW_LARGE, COPY_SOURCE]);
+        }
+        if has_mark {
+            entries.push(COPY);
+        }
+        entries.push(SELECT_ALL);
+        let step = widgets::right_click_menu_at(response, NAME, &entries, by_key);
+        let chosen = match step {
+            Some(MenuStep::Chosen(entry)) => entries.get(entry).copied(),
+            _ => None,
         };
-        let chosen = widgets::right_click_menu(response, NAME, entries);
-        let chosen = chosen.and_then(|entry| entries.get(entry).copied());
+        let of = match step {
+            Some(MenuStep::Chosen(_) | MenuStep::Closed) => marking.menu_of.take(),
+            _ => None,
+        };
+        if let Some(of) = of.as_ref().filter(|of| !of.by_pointer) {
+            // It had the focus before.
+            ctx.memory_mut(|memory| memory.request_focus(of.back.id()));
+        }
+        if let Some(of) = of.as_ref().filter(|_| chosen == Some(COPY_SOURCE)) {
+            ctx.copy_text(of.source.to_string());
+        }
 
         let is_in = widgets::focus_is_in(ctx, response.rect);
         let all = || ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::A));
@@ -872,6 +1175,12 @@ impl Frame<'_> {
         if let Some(marked) = marking.selection.as_ref().filter(|_| copy) {
             ctx.copy_text(marked.text(read, raw));
         }
+        let of = of.filter(|_| chosen == Some(SHOW_LARGE))?;
+        // The second click of a menu is no danger.
+        Some(Ask {
+            by_pointer: false,
+            ..of
+        })
     }
 }
 
@@ -889,6 +1198,13 @@ impl super::NoteUi {
         let pieces = doc.pieces();
         let number = pieces.partition_point(|piece| piece.text.end <= word.start);
         let piece = pieces.get(number)?;
+        // A diagram is one picture. Its top is the place.
+        let state = piece
+            .group
+            .and_then(|group| self.heights.diagram(page, group));
+        if let Some(State::Waits | State::Drawn(_)) = state {
+            return None;
+        }
         let inset = self.heights.inset(doc, piece, width);
         let wide = self.heights.wide_of(ui, doc, page, piece);
         let mut left = 0.0;
@@ -918,7 +1234,7 @@ impl super::NoteUi {
             part: part.0,
             at: Pos2::ZERO,
             seen: Rect::NOTHING,
-            text,
+            text: Some(text),
         };
         let places = places_of(&shown, std::slice::from_ref(word), Rect::EVERYTHING);
         let place = *places.first()?.first()?;
@@ -935,7 +1251,7 @@ impl super::NoteUi {
                 self.marking.sideways.insert((page, group), side);
             }
         }
-        let room = layout::room(doc, number);
+        let room = self.heights.room(doc, page, number);
         let (top, _) = self.heights.place(page, number);
         Some(top + room.gap + room.above + place.top())
     }

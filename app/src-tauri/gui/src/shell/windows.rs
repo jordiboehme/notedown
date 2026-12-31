@@ -14,8 +14,6 @@ pub struct Wanted {
     pub first: Vec2,
     /// It is not smaller, as long as the screen has the room.
     pub least: Vec2,
-    /// The height of the bar of macOS above its content.
-    pub title: f32,
 }
 
 impl Wanted {
@@ -46,9 +44,9 @@ impl Wanted {
             .saved
             .map_or(self.first, |saved| Vec2::new(saved.width, saved.height))
             .max(self.least)
-            .min(Vec2::new(room.width, room.height - self.title));
+            .min(Vec2::new(room.width, room.height));
         // How far its left top corner can go.
-        let free = Vec2::new(room.width, room.height - self.title) - size;
+        let free = Vec2::new(room.width, room.height) - size;
         let (x, y) = match self.saved.filter(|_| had.is_some()) {
             Some(saved) => (saved.x, saved.y),
             None => (

@@ -3,6 +3,7 @@
 //! `notedown-app-model`.
 
 mod bidi;
+pub mod diagram;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod files;
@@ -15,6 +16,7 @@ mod motion;
 mod note;
 pub mod page_picture;
 pub mod panel;
+pub mod settings;
 pub mod shell;
 pub mod theme;
 pub mod widgets;

@@ -11,6 +11,7 @@ use notedown_app_core::save_markdown::{ERROR_TITLE, file_name, write_atomically}
 use notedown_app_model::actions::{FolderAt, Item};
 use notedown_app_model::page_images::Png;
 use notedown_app_model::pdfs::PdfPlace;
+use notedown_app_model::settings::Answer;
 
 use super::super::engine::Saves;
 use super::super::inbox::{Message, Window};
@@ -37,6 +38,8 @@ enum Asked {
     },
     Pdf(PdfPlace),
     Files(FolderAt),
+    /// The folder with the notes, for the page Server.
+    DataFolder,
 }
 
 const NOT_SAVED: &str = "The file was not saved.";
@@ -48,7 +51,7 @@ impl State {
         let number = self.last_ask;
         self.ask = Some(Ask {
             number,
-            account: self.engine.account(),
+            account: self.account.clone(),
             what,
         });
         number
@@ -198,6 +201,28 @@ impl State {
         self.save_item(out);
     }
 
+    pub(super) fn ask_folder(&mut self, from: String, out: &mut Vec<Effect>) {
+        if self.ask.is_some() {
+            let text = SAVE_OPEN.to_owned();
+            return out.push(Effect::Alert {
+                title: "Notedown",
+                text,
+            });
+        }
+        let number = self.begin(Asked::DataFolder);
+        out.push(Effect::Ask(Dialog {
+            number,
+            what: DialogKind::Folder(from.into()),
+        }));
+        self.save_item(out);
+    }
+
+    /// The settings close, and a dialog on them too.
+    pub(super) fn drop_folder_dialog(&mut self) {
+        self.ask
+            .take_if(|ask| matches!(ask.what, Asked::DataFolder));
+    }
+
     /// The dialog closed, with nothing in `paths` after Cancel.
     pub(super) fn picked(
         &mut self,
@@ -211,6 +236,12 @@ impl State {
         };
         self.save_item(out);
         let Ask { account, what, .. } = ask;
+        if matches!(what, Asked::DataFolder) {
+            if let Some(folder) = paths.pop() {
+                self.answered(Answer::Folder(folder), now_ms, out);
+            }
+            return;
+        }
         // It would be a note of somebody else, or go to them. The core can know it before a message says so.
         if !paths.is_empty() && account != self.engine.account() {
             let from_menu = match what {
@@ -244,7 +275,7 @@ impl State {
                 });
             }
             (Asked::Text { .. }, true) => self.saves_text(false),
-            (_, true) => {}
+            (Asked::DataFolder, _) | (_, true) => {}
         }
         self.ctx.request_repaint_of(library_id());
     }

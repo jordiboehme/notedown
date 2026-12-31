@@ -483,6 +483,92 @@ fn a_connected_pipeline_starts() {
     running_pid(core.processes.pipeline());
 }
 
+fn remote(server: &Routed, rig: &Rig) -> AppConfig {
+    AppConfig {
+        server_url: Some(format!("http://127.0.0.1:{}", server.port)),
+        account: None,
+        ..rig.config(Mode::Remote)
+    }
+}
+
+#[test]
+fn a_login_on_another_machine_connects_the_ocr_with_the_same_password() {
+    let rig = Rig::new();
+    rig.also(TAKES_PASSWORD);
+    let server = Routed::start_with(login_routes("jordi"), |_| {});
+    let started = rig.start(&remote(&server, &rig));
+    let core = &started.core;
+    wait_for(core.processes.pipeline(), |s| {
+        *s == ChildState::NotConnected
+    });
+    let done = core
+        .log_in_and_connect("me@example.org", password())
+        .unwrap();
+    assert_eq!(done.config.account.as_deref(), Some("jordi"));
+    assert_eq!((done.keychain, done.not_connected), (None, None));
+    let read = std::fs::read_to_string(rig.path("password")).unwrap();
+    assert_eq!(read, format!("{PASSWORD}\n"));
+    running_pid(core.processes.pipeline());
+}
+
+#[test]
+fn a_login_stays_when_the_ocr_does_not_connect() {
+    let rig = Rig::new();
+    rig.also(r#"case "$1" in connect) echo "the server refused the login" >&2; exit 1 ;; esac"#);
+    let server = Routed::start_with(login_routes("jordi"), |_| {});
+    let started = rig.start(&remote(&server, &rig));
+    started.first_start_is_over();
+    let core = &started.core;
+    let done = core
+        .log_in_and_connect("me@example.org", password())
+        .unwrap();
+    let why = done.not_connected.unwrap();
+    assert!(why.contains("the server refused the login"), "{why}");
+    assert!(!why.contains(PASSWORD), "{why}");
+    assert!(core.has_login().unwrap());
+}
+
+#[test]
+fn a_login_that_fails_connects_nothing() {
+    let rig = Rig::new();
+    rig.also(TAKES_PASSWORD);
+    let started = rig.start(&rig.config(Mode::Remote));
+    started.first_start_is_over();
+    let core = &started.core;
+    assert!(
+        core.log_in_and_connect("me@example.org", password())
+            .is_err()
+    );
+    assert!(!rig.path("password").exists());
+}
+
+/// The rule of the released app: only another machine has a login of its own for the OCR, and that is
+/// made when there is none or when the server refused it.
+#[test]
+fn the_ocr_connects_only_where_its_login_is_missing_or_refused() {
+    for (mode, there, refused, connects) in [
+        (Mode::Remote, false, false, true),
+        (Mode::Remote, true, false, false),
+        (Mode::Remote, true, true, true),
+        (Mode::Remote, false, true, true),
+        (Mode::Local, false, false, false),
+        (Mode::Local, true, true, false),
+        (Mode::NotSet, false, false, false),
+    ] {
+        let said = needs_connection(mode, there, refused);
+        assert_eq!(said, connects, "{mode:?} {there} {refused}");
+    }
+}
+
+#[test]
+fn the_permission_is_read_without_asking_for_it() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::NotSet));
+    let allowed = started.core.notification_permission();
+    assert_eq!(allowed, Authorization::Allowed);
+    assert_eq!(rig.deliver.requests(), 0);
+}
+
 #[test]
 fn a_new_place_starts_the_children_and_the_first_on_this_mac_the_autostart() {
     let rig = Rig::new();

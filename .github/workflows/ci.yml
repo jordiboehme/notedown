@@ -795,9 +795,12 @@ jobs:
 
       - name: cargo test
         if: ${{ needs.changes.outputs.tested != 'true' }}
-        run: |
-          cargo test --workspace --locked
-          cargo test -p notedown-gui --features fake --lib --test shell --locked
+        run: cargo test --workspace --locked --no-fail-fast
+        working-directory: app/src-tauri
+
+      - name: cargo test of the shell with made-up data
+        if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
+        run: cargo test -p notedown-gui --features fake --lib --test shell --locked --no-fail-fast
         working-directory: app/src-tauri
 
   # Static checks of the workflows. actionlint catches expression, type and

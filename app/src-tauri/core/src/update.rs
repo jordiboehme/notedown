@@ -5,6 +5,8 @@
 //! ([`crate::quit::QuitFlow::restart_with`]). The tray item "Check for Updates..." and the About
 //! page check at once.
 
+pub mod latest;
+
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 

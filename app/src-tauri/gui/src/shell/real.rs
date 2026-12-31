@@ -5,10 +5,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock, mpsc};
 
+use notedown_app_core::actions::{LoggedIn, ProcessLogs};
 use notedown_app_core::app::{AppCore, Outside, Paths};
+use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
 use notedown_app_core::identifier;
 use notedown_app_core::library::CHANGED;
+use notedown_app_core::login::Password;
 use notedown_app_core::notes::{NOTE_GONE, NoteSummary, ReadNew};
+use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::notify::macos::MacDeliver;
 use notedown_app_core::page_image::{self, write_share};
 use notedown_app_core::pause::{OcrPause, PauseChoice};
@@ -16,6 +20,8 @@ use notedown_app_core::process::{ChildKind, sidecar_path};
 use notedown_app_core::save_markdown::{NO_TEXT, markdown_of, start_folder};
 use notedown_app_core::supervisor::system_clock;
 use notedown_app_core::token::{KeychainStore, token_key};
+use notedown_app_core::update::Checked;
+use notedown_app_core::update::latest::{self, Download};
 use objc2_app_kit::NSView;
 
 use super::app::{Launch, Told};
@@ -102,6 +108,18 @@ fn places() -> Result<&'static Places, String> {
     PLACES.get().ok_or_else(|| "Notedown did not start.".into())
 }
 
+/// What `read` gives, when `account` is the one of `config`.
+fn text_for(
+    config: &AppConfig,
+    account: Option<&str>,
+    read: impl FnOnce(&AppConfig) -> Result<String, String>,
+) -> Result<String, String> {
+    if token_key(config).as_deref() != account {
+        return Err(CHANGED.to_owned());
+    }
+    read(config)
+}
+
 impl Engine for AppCore {
     fn account(&self) -> Option<String> {
         token_key(&self.config.current())
@@ -125,6 +143,14 @@ impl Engine for AppCore {
 
     fn pause(&self) -> Option<OcrPause> {
         self.config.current().ocr_pause
+    }
+
+    fn config(&self) -> AppConfig {
+        self.config.current()
+    }
+
+    fn program(&self) -> String {
+        self.mcp_info().sidecar
     }
 
     fn look_outside(&self) {
@@ -166,12 +192,9 @@ impl Engine for AppCore {
     }
 
     fn markdown(&self, key: &str, account: Option<&str>) -> Result<String, String> {
-        // The same config for both.
-        let config = self.config.current();
-        if token_key(&config).as_deref() != account {
-            return Err(CHANGED.to_owned());
-        }
-        markdown_of(&self.sidecar, &config, key)
+        text_for(&self.config.current(), account, |config| {
+            markdown_of(&self.sidecar, config, key)
+        })
     }
 
     fn save_folder(&self, what: Saves) -> PathBuf {
@@ -207,11 +230,98 @@ impl Engine for AppCore {
         }
     }
 
+    fn notification_permission(&self) -> Authorization {
+        self.notification_permission()
+    }
+
+    fn set_notifications(&self, choices: NotificationChoices) -> Result<Authorization, String> {
+        self.set_notifications(choices)
+            .map(|answer| answer.authorization)
+    }
+
+    fn has_login(&self) -> bool {
+        // As without one when the Keychain does not say it.
+        self.has_login().unwrap_or(false)
+    }
+
+    fn log_in_and_connect(&self, email: &str, password: Password) -> Result<LoggedIn, String> {
+        self.log_in_and_connect(email, password)
+    }
+
+    fn log_out(&self) -> Result<(), String> {
+        self.log_out().map(|_| ())
+    }
+
+    fn set_place(
+        &self,
+        mode: Mode,
+        folder: &str,
+        address: Option<String>,
+        at_login: &dyn Fn(),
+    ) -> Result<Option<String>, String> {
+        self.set_mode(mode, Some(folder.into()), address, at_login)
+            .map(|answer| answer.keychain)
+    }
+
+    fn start_programs(&self) -> Result<(), String> {
+        self.start_processes().map(|_| ())
+    }
+
+    fn stop_programs(&self) {
+        self.stop_processes();
+    }
+
+    fn process_logs(&self) -> ProcessLogs {
+        self.process_logs()
+    }
+
+    fn check_update(&self) -> Checked<Download> {
+        latest::check(latest::LATEST, env!("CARGO_PKG_VERSION"), latest::LIMIT)
+    }
+
+    fn update_checked(&self, at_ms: u64) {
+        self.check_done(at_ms);
+    }
+
     fn take_first_start(&self) -> bool {
         self.take_first_start()
     }
 
     fn stop_for_good(&self) {
         self.stop_for_good();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use notedown_app_core::config::Mode;
+
+    use super::*;
+
+    /// Only the check: nothing of the real app starts here.
+    #[test]
+    fn the_text_of_a_note_is_only_for_its_own_account() {
+        let config = AppConfig {
+            mode: Mode::Local,
+            data_dir: "/made/up".into(),
+            account: Some("mia".to_owned()),
+            ..AppConfig::default()
+        };
+        let own = token_key(&config).unwrap();
+        let read = |_: &AppConfig| Ok("the text".to_owned());
+        let text = text_for(&config, Some(&own), read);
+        assert_eq!(text, Ok("the text".to_owned()));
+        let nobody = AppConfig {
+            account: None,
+            ..config.clone()
+        };
+        for (config, account) in [
+            (&config, Some("else")),
+            (&config, None),
+            (&nobody, Some(own.as_str())),
+        ] {
+            let text = text_for(config, account, |_| panic!("it was read"));
+            assert_eq!(text, Err(CHANGED.to_owned()));
+        }
     }
 }

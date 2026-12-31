@@ -82,12 +82,29 @@ pub(crate) fn right_clicked(target: &Response) -> bool {
 /// The menu that a right click on `target` opens under the pointer. `None` while nothing was chosen.
 /// Leave the menu out when it has nothing to do.
 pub(crate) fn right_click_menu(target: &Response, name: &str, entries: &[&str]) -> Option<usize> {
+    match right_click_menu_at(target, name, entries, None)? {
+        MenuStep::Chosen(entry) => Some(entry),
+        MenuStep::Stays | MenuStep::Closed => None,
+    }
+}
+
+/// The same menu, which a key opens too: `by_key` is where. `None` while it is not there.
+pub(crate) fn right_click_menu_at(
+    target: &Response,
+    name: &str,
+    entries: &[&str],
+    by_key: Option<egui::Pos2>,
+) -> Option<MenuStep> {
     let ctx = &target.ctx;
     let id = target.id.with("right click");
-    let is_new = right_clicked(target);
-    if is_new {
+    let opened = if right_clicked(target) {
         let at = ctx.input(|input| input.pointer.interact_pos());
-        ctx.data_mut(|data| data.insert_temp(id, at.unwrap_or(target.rect.center())));
+        Some((at.unwrap_or(target.rect.center()), OpenedBy::Pointer))
+    } else {
+        by_key.map(|at| (at, OpenedBy::Keys))
+    };
+    if let Some((at, _)) = opened {
+        ctx.data_mut(|data| data.insert_temp(id, at));
     } else if !Popup::is_id_open(ctx, id) {
         return None;
     }
@@ -100,10 +117,7 @@ pub(crate) fn right_click_menu(target: &Response, name: &str, entries: &[&str]) 
         name,
         entries: &entries,
     };
-    match menu.show(ctx, is_new.then_some(OpenedBy::Pointer)) {
-        MenuStep::Chosen(entry) => Some(entry),
-        MenuStep::Stays | MenuStep::Closed => None,
-    }
+    Some(menu.show(ctx, opened.map(|(_, by)| by)))
 }
 
 /// An entry of a menu.

@@ -116,6 +116,21 @@ impl App {
         app
     }
 
+    /// Until no diagram is drawn any more. The clock stands still, because how many frames it takes is up
+    /// to the machine.
+    pub(super) fn settle(&mut self) {
+        let start = std::time::Instant::now();
+        let ticks = std::mem::take(&mut self.state.borrow_mut().ticks_ms);
+        self.window.run_steps(2);
+        while self.state.borrow().ui.draws_a_diagram() {
+            assert!(start.elapsed().as_secs() < 60, "a diagram does not end");
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            self.window.step();
+        }
+        self.window.run();
+        self.state.borrow_mut().ticks_ms = ticks;
+    }
+
     fn page<'a>(&'a self, name: &'a str) -> Option<Node<'a>> {
         self.window
             .query_by_role_and_label(Role::ListBoxOption, name)
@@ -149,7 +164,7 @@ impl App {
         self.window.run_steps(30);
     }
 
-    fn pinch(&mut self, at: Pos2, factor: f32) {
+    pub(super) fn pinch(&mut self, at: Pos2, factor: f32) {
         self.window.event(Event::PointerMoved(at));
         self.window.event(Event::Zoom(factor));
         self.window.run();
@@ -2089,6 +2104,9 @@ pub(super) fn take_all(
         let mut app = App::with_frames_of(0.05, theme, size, model);
         app.state.borrow_mut().ticks_ms = 50;
         change(&mut app);
+        if app.state.borrow().ui.draws_a_diagram() {
+            app.settle();
+        }
         app.window.snapshot(format!("{name}-{ending}"));
         results.extend_harness(&mut app.window);
     }

@@ -128,6 +128,11 @@ impl LibraryUi {
         self.columns
     }
 
+    /// Whether a thread draws a diagram of the open note. The window is drawn again when it has ended.
+    pub fn draws_a_diagram(&self) -> bool {
+        self.note.is_drawing()
+    }
+
     /// Forgets what can have a name of the account of before.
     pub(super) fn leave_account(&mut self, ctx: &Context) {
         for id in [self.search_id, self.name_id].into_iter().flatten() {

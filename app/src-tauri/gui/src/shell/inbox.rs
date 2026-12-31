@@ -10,10 +10,12 @@ use egui::Pos2;
 use notedown_app_core::notes::NoteSummary;
 use notedown_app_core::notify::Target;
 use notedown_app_core::status::Status;
+use notedown_app_core::update::UpdateState;
 use notedown_app_model::panel::{self, NewNotes, PanelView};
+use notedown_app_model::settings::{Answer, Words};
 
-use crate::library;
 use crate::panel::Height;
+use crate::{library, settings};
 
 /// The windows with a title. The small window is none of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +42,8 @@ pub enum Message {
     Bound,
     NotesChanged,
     PauseChanged,
+    /// The core saved something in its config.
+    ConfigChanged,
 
     // macOS.
     /// The mouse button went down on the icon.
@@ -76,6 +80,7 @@ pub enum Message {
     /// The small window is painted as it is to be seen, with the view of this number.
     PanelPainted(u64),
     Library(library::Action),
+    Settings(settings::Action),
     /// Whether the note that is open has a text to save.
     CanSave(bool),
     /// The first frame of the window is painted.
@@ -88,6 +93,14 @@ pub enum Message {
     /// `None` when it could not be made.
     View(u64, Option<Box<PanelView>>),
     Notes(u64, Result<NewNotes, String>),
+    /// The words of the settings. `None` when they could not be made.
+    Words(u64, Option<Box<Words>>),
+    /// What came of something that a page of the settings asked for. `None` when there is nothing to say.
+    Answer(Option<Box<Answer>>),
+    /// What the search for a new version is at.
+    Update(UpdateState),
+    /// The search ended, with the version that it found. `None` stands for a search without an answer.
+    Checked(Option<Option<String>>),
     Did(panel::Action, Result<(), String>),
     NoteToSave(u64, Result<(NoteSummary, PathBuf), String>),
     /// Where the dialog with this number opens.

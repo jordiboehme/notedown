@@ -1,6 +1,7 @@
-//! The dialogs of macOS. They hang on the library, and nothing waits for them.
+//! The dialogs of macOS. They hang on the library or on the settings, and nothing waits for them.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
@@ -28,10 +29,7 @@ pub fn ask(dialog: Dialog, window: Option<&NSWindow>, inbox: &Inbox, mtm: MainTh
         DialogKind::Save { name, folder, kind } => {
             let panel = NSSavePanel::savePanel(mtm);
             panel.setNameFieldStringValue(&NSString::from_str(&name));
-            if !folder.as_os_str().is_empty() {
-                let folder = NSString::from_str(&folder.to_string_lossy());
-                panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&folder, true)));
-            }
+            begins_at(&panel, &folder);
             // With the ending in the hand of macOS, its question before it replaces a file is about the
             // name that is written.
             #[allow(
@@ -54,18 +52,37 @@ pub fn ask(dialog: Dialog, window: Option<&NSWindow>, inbox: &Inbox, mtm: MainTh
             panel.setCanChooseFiles(true);
             panel.setCanChooseDirectories(true);
             panel.setAllowsMultipleSelection(true);
-            let own = panel.clone();
-            let done = RcBlock::new(move |response: NSModalResponse| {
-                let urls = match response == NSModalResponseOK {
-                    true => own.URLs().to_vec(),
-                    false => Vec::new(),
-                };
-                let paths = urls.into_iter().filter_map(|url| path(Some(url)));
-                inbox.send(Message::Picked(number, paths.collect()));
-            });
-            panel.beginSheetModalForWindow_completionHandler(window, &done);
+            open(&panel, window, number, inbox);
+        }
+        DialogKind::Folder(from) => {
+            let panel = NSOpenPanel::openPanel(mtm);
+            panel.setCanChooseFiles(false);
+            panel.setCanChooseDirectories(true);
+            panel.setCanCreateDirectories(true);
+            begins_at(&panel, &from);
+            open(&panel, window, number, inbox);
         }
     }
+}
+
+fn begins_at(panel: &NSSavePanel, folder: &Path) {
+    if !folder.as_os_str().is_empty() {
+        let folder = NSString::from_str(&folder.to_string_lossy());
+        panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&folder, true)));
+    }
+}
+
+fn open(panel: &Retained<NSOpenPanel>, window: &NSWindow, number: u64, inbox: Inbox) {
+    let own = panel.clone();
+    let done = RcBlock::new(move |response: NSModalResponse| {
+        let urls = match response == NSModalResponseOK {
+            true => own.URLs().to_vec(),
+            false => Vec::new(),
+        };
+        let paths = urls.into_iter().filter_map(|url| path(Some(url)));
+        inbox.send(Message::Picked(number, paths.collect()));
+    });
+    panel.beginSheetModalForWindow_completionHandler(window, &done);
 }
 
 fn path(url: Option<Retained<NSURL>>) -> Option<std::path::PathBuf> {

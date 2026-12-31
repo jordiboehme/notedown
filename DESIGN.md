@@ -296,21 +296,67 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   always there then, below the last row or in the ground of the code. The arrow keys to the left and right
   move the first one in view.
 - Code stands on the ground of the sidebar, in a line of text too. Quotes have a line on their left.
+- A Mermaid flowchart or sequence diagram shows as a picture at the left edge of the lines, without a ground
+  or a frame of its own, and without an empty edge. Its words are 13.5 points. A wide one gets smaller, so
+  that all of it is in view, as long as its words keep 9.5 points. When that is not enough, a flowchart is
+  laid out for a narrow place, and what is still too wide has words of 11 points and scrolls sideways like a
+  table. While the side gets another width the picture is stretched, and 200 ms after that there is a sharp
+  one. The words of a message have a small ground, so that no line goes through them. A box has the ground
+  of a field, a line of 1 point in `edge` and round corners of 6. A choice, a circle and a note have `tint`,
+  a group `side`, and an arrow is 1.25 points in `muted`. The colours and links that the source asks for are
+  not used.
+- Until its picture is there, the place of a diagram is empty and as high as its source, and what is in view
+  does not move when it comes. One that cannot be drawn shows its source as code, with "This diagram cannot
+  be drawn." above it. When it only took too long, it is tried again after 30 seconds, when it comes back
+  into view.
+- A click on a diagram shows it over the whole window, and so do Return and the space bar when it has the
+  focus. The pointer is a hand there, and with the pointer or the focus on the diagram a small sign with a
+  magnifying glass stands in its upper right corner, on the ground of a field with a line in `edge`. Its
+  tooltip is "Show Large". A drag, Shift and a click, and a click that closes a menu do not open it.
+- The large view of a diagram is the one of a page, without the buttons to other pages. Its title is
+  "Diagram", and the zoom at 100 percent is "Whole Diagram": all of it is in view, but not more than twice as
+  large as in the text. It is laid out for the window, in the arrangement with the largest words, so it can
+  be another one than in the text. Its zoom has the steps of the pages. When they do not make it twice as
+  large as in the text, there are more: 400, 600, 800, 1200 percent and so on. The arrow keys scroll it. When
+  the text around the diagram changes, it stays as it is. It closes when the diagram changes or goes.
+- The menu of a diagram has "Show Large" and "Copy Source" above the entries of the text.
 - A link has a line below it and says its address in the tooltip and to VoiceOver. A click opens it in
   the browser. Only http and https are links, everything else is plain text with its address. So is an
   address over 2,000 bytes, one with a name before its host and one with signs that nobody sees. The tooltip
   cuts a long address behind the host with "...".
 - What a search found has the ground of a hovered row and a strong line on its left. The found words have a
-  stronger ground and a line below them. In a table it is the row, in a list the item, in code the line.
+  stronger ground and a line below them. In a table it is the row, in a list the item, in code the line. A
+  diagram gets a line of 1 point in ink around it, 4 points away, and one of 4 points on its left.
   A click in the text takes the mark away.
 - The mouse marks text over paragraphs, lists, tables and pages, two clicks a word, three a paragraph. Shift
   and a click goes on from there, and Cmd+A marks the whole note. A text from the right to the left is marked
-  as a whole. A copy has the words as they were written, with tabs between the cells of a table.
+  as a whole. So is a diagram, whose copy is its source, but clicks do not mark it. A copy has the words as
+  they were written, with tabs between the cells of a table. Code in a list is copied without the indent of
+  the list.
 - The switch "Markdown" at the foot shows the Markdown as it is, and a copy then gives the Markdown. The
   window keeps the choice.
 - A page over 1 MB shows its start and says so.
 - A note counts as seen when its text or the picture of a page was on the screen for one second, also in the
   large view.
+
+## The settings
+
+- The window opens with 780 x 500 points and is never smaller than 640 x 480. The sidebar has the pages in
+  three groups, and the row of the open page has the stronger ground. Both sides scroll by themselves.
+- A page is one column, 640 points wide at most, that starts with its name. Only About stands in the
+  middle and starts with the icon of the app.
+- One row for each setting: its name, a line that explains it, and the control at the right edge. A thin
+  line stands between two rows. A row with a line of explanation is 76 points high at least, one without
+  56. The next part of a page has its name in small letters and more room above it than below.
+- A change takes effect at once. The switch shows the new value while it is saved. When that fails, it goes
+  back and the line below its name says why, with the red mark. What went well has the green mark. Only a
+  new place for the server and a login have a button, because they need more than one field.
+- A button that works says so ("Saving...") and keeps its place and the focus. The controls that wait for
+  it are off.
+- What deletes the login asks first, right below its button. "Cancel" has the focus, and Escape is Cancel.
+- The field of a password is empty after each try and when another page opens. After a mistake it has the
+  focus again.
+- A page that waits for the status says "Looking at the status..." and nothing moves in it.
 
 ## Motion
 

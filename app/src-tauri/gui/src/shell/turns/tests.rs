@@ -13,6 +13,7 @@ use notedown_app_core::supervisor::{Clock, system_clock};
 use notedown_app_model::page_images::Png;
 use notedown_app_model::panel::Action;
 
+use super::super::autostart::AtLogin;
 use super::super::inbox::{Message, Window};
 use super::super::panel_place::{Area, Screen};
 use super::super::start::Places;
@@ -241,6 +242,7 @@ impl Rig {
             inbox: inbox.clone(),
             clock,
             config: places.config,
+            at_login: AtLogin::new(&places.agents, folder.path().join("Notedown")),
         });
         let state = Arc::new(Mutex::new(state.unwrap()));
         let turns = Rc::new(Turns::new(state.clone(), inbox.clone()));
@@ -466,7 +468,8 @@ fn the_timer_shows_a_window_that_never_gets_its_words() {
     rig.after(Duration::from_millis(400));
     assert_eq!(rig.count("RevealPanel"), 0);
     let timers = rig.macos.timers.borrow().clone();
-    assert_eq!(timers.len(), 1);
+    // The first one is for the search for a new version tomorrow.
+    assert_eq!(timers.len(), 2);
     rig.after(Duration::from_millis(100));
     assert_eq!(rig.count("RevealPanel"), 1);
     // One that does not count any more orders no other one.
@@ -476,7 +479,7 @@ fn the_timer_shows_a_window_that_never_gets_its_words() {
     rig.click();
     let ordered = rig.macos.timers.borrow().len();
     assert!(ordered > 0);
-    rig.turns.rings(timers[0], &rig.macos);
+    rig.turns.rings(*timers.last().unwrap(), &rig.macos);
     assert_eq!(rig.macos.timers.borrow().len(), ordered);
 }
 
@@ -486,7 +489,7 @@ fn a_timer_that_rings_twice_shows_nothing_twice() {
     rig.click();
     let timers = rig.macos.timers.borrow().clone();
     rig.after(Duration::from_millis(500));
-    rig.turns.rings(timers[0], &rig.macos);
+    rig.turns.rings(*timers.last().unwrap(), &rig.macos);
     rig.after(Duration::from_secs(1));
     assert_eq!(rig.count("RevealPanel"), 1);
 }
@@ -533,4 +536,19 @@ fn messages_that_were_put_back_come_first() {
     let mut all = inbox.take();
     assert!(is_menu(all.pop_front(), "1"));
     assert!(is_menu(all.pop_front(), "2"));
+}
+
+/// The library needs a turn in a minute, and then the small window one in a second.
+#[test]
+fn an_earlier_time_gets_a_timer_of_its_own() {
+    let rig = Rig::new(Says::AtOnce);
+    let now = rig.macos.now();
+    let [early, middle, late] = [1, 30, 60].map(|seconds| now + Duration::from_secs(seconds));
+    rig.turns.order(middle, &rig.macos);
+    // One that rings before is enough for it.
+    rig.turns.order(late, &rig.macos);
+    rig.turns.order(middle, &rig.macos);
+    assert_eq!(*rig.macos.timers.borrow(), [middle]);
+    rig.turns.order(early, &rig.macos);
+    assert_eq!(*rig.macos.timers.borrow(), [middle, early]);
 }

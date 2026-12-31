@@ -18,7 +18,7 @@ const FOUND: &str = "Found by the search";
 const SHOW_MARKDOWN: &str = "Show Markdown";
 
 /// A note of one page, with a block for each part between empty lines, as the OCR gives them.
-fn page_of(source: &str) -> NoteView {
+pub(super) fn page_of(source: &str) -> NoteView {
     let mut view = note_view(PLAN, &[""]);
     let mut blocks: Vec<String> = Vec::new();
     for part in source.trim_end().split("\n\n") {
@@ -54,7 +54,7 @@ fn opened(view: NoteView, size: Vec2) -> App {
 }
 
 /// The note as a search for `query` opens it at the block with `words`.
-fn found(source: &str, query: &str, words: &str) -> Model {
+pub(super) fn found(source: &str, query: &str, words: &str) -> Model {
     let view = page_of(source);
     let blocks = &view.pages[0].blocks;
     let block = blocks.iter().find(|block| block.text.contains(words));
@@ -91,7 +91,7 @@ impl App {
     }
 
     /// Where a letter of a painted text stands.
-    fn letter(&self, text: &str, part: &str) -> Pos2 {
+    pub(super) fn letter(&self, text: &str, part: &str) -> Pos2 {
         let shapes = &self.window.output().shapes;
         let found = shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(it) if it.galley.job.text == text => {
@@ -126,7 +126,7 @@ impl App {
         found.unwrap()
     }
 
-    fn mark(&mut self, from: Pos2, to: Pos2) {
+    pub(super) fn mark(&mut self, from: Pos2, to: Pos2) {
         self.window.drag_at(from);
         self.window.run();
         self.window.hover_at(to);
@@ -149,13 +149,13 @@ impl App {
     }
 
     /// What Cmd+C puts on the clipboard.
-    fn copy(&mut self) -> Option<String> {
+    pub(super) fn copy(&mut self) -> Option<String> {
         self.window.event(Event::Copy);
         self.window.step();
         self.copied()
     }
 
-    fn copied(&self) -> Option<String> {
+    pub(super) fn copied(&self) -> Option<String> {
         let commands = &self.window.output().platform_output.commands;
         commands.iter().find_map(|command| match command {
             egui::OutputCommand::CopyText(text) => Some(text.clone()),
@@ -163,16 +163,16 @@ impl App {
         })
     }
 
-    fn cmd_a(&mut self) {
+    pub(super) fn cmd_a(&mut self) {
         cmd(&mut self.window, Key::A);
         self.window.run();
     }
 
-    fn click_text(&mut self, at: Pos2) {
+    pub(super) fn click_text(&mut self, at: Pos2) {
         self.click_at(at, PointerButton::Primary);
     }
 
-    fn click_with(&mut self, at: Pos2, modifiers: Modifiers) {
+    pub(super) fn click_with(&mut self, at: Pos2, modifiers: Modifiers) {
         self.window.event(Event::PointerMoved(at));
         for pressed in [true, false] {
             let event = Event::PointerButton {
@@ -200,7 +200,7 @@ impl App {
         self.state.borrow().ui.columns().markdown
     }
 
-    fn toggle_markdown(&mut self) {
+    pub(super) fn toggle_markdown(&mut self) {
         self.window
             .get_by_role_and_label(Role::Switch, SHOW_MARKDOWN)
             .click();
@@ -209,13 +209,13 @@ impl App {
     }
 
     /// Whether the window wants to be drawn again at once.
-    fn asks_again(&self) -> bool {
+    pub(super) fn asks_again(&self) -> bool {
         let mut windows = self.window.output().viewport_output.values();
         windows.any(|window| window.repaint_delay.is_zero())
     }
 
     /// The parts of the text that have the mark of the search.
-    fn found_parts(&self) -> Vec<String> {
+    pub(super) fn found_parts(&self) -> Vec<String> {
         let nodes = self.nodes().map(|(_, node)| node);
         let marked = nodes.filter(|node| node.description() == Some(FOUND));
         marked.filter_map(said).collect()

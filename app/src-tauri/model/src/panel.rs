@@ -14,7 +14,7 @@ use notedown_app_core::update::UpdateState;
 use crate::SettingsPage;
 use crate::paths::{folder_label, short_folder_label};
 use crate::text::{ERROR, Handwriting, NAME, count, grouped, notes_reason, one_line};
-use crate::time::{DAY, LocalTime, Said, ago, day};
+use crate::time::{DAY, LocalTime, Times};
 
 pub const QUIT_QUESTION: &str =
     "The Supernote cannot sync while Notedown is not running. Quit anyway?";
@@ -306,11 +306,7 @@ pub fn ready_version<'a>(state: &'a UpdateState, remembered: Option<&'a str>) ->
 
 /// What the small window shows at `now_ms`.
 pub fn view(known: &Known<'_>, now_ms: u64, local: &dyn LocalTime) -> PanelView {
-    let mut times = Times {
-        now_ms,
-        local,
-        next_ms: None,
-    };
+    let mut times = Times::new(now_ms, local);
     let mut view = PanelView {
         quit_asked: known.quit_asked,
         entries: Vec::new(),
@@ -351,43 +347,20 @@ pub fn view(known: &Known<'_>, now_ms: u64, local: &dyn LocalTime) -> PanelView 
         .map(|version| format!("Notedown {} is ready", one_line(version, AGENT)));
     view.notes = notes_part(known, &mut times);
     view.live = live(&view.entries);
-    view.next_change_ms = times.next_ms;
+    view.next_change_ms = times.next_ms();
     view
-}
-
-/// Says times and keeps the first moment at which one of them changes.
-struct Times<'a> {
-    now_ms: u64,
-    local: &'a dyn LocalTime,
-    next_ms: Option<u64>,
-}
-
-impl Times<'_> {
-    fn say(&mut self, said: Said) -> String {
-        self.next_ms = self.next_ms.into_iter().chain(said.until_ms).min();
-        said.text
-    }
-
-    fn ago(&mut self, at_ms: u64) -> String {
-        self.say(ago(at_ms, self.now_ms, self.local))
-    }
-
-    fn day(&mut self, at_ms: u64) -> String {
-        self.say(day(at_ms, self.now_ms, self.local))
-    }
-
-    /// The whole days since a sync that the core calls old. It does so only after [`OLD_SYNC`], so
-    /// with fewer days the clock was set back.
-    fn days_of_old_sync(&mut self, at_ms: u64) -> u64 {
-        let days = (self.now_ms.saturating_sub(at_ms) / DAY).max(OLD_SYNC);
-        let until_ms = at_ms.saturating_add((days + 1) * DAY);
-        self.next_ms = self.next_ms.into_iter().chain([until_ms]).min();
-        days
-    }
 }
 
 /// The days after which the core calls the last sync old.
 const OLD_SYNC: u64 = 7;
+
+/// The whole days since a sync that the core calls old. It does so only after [`OLD_SYNC`], so with
+/// fewer days the clock was set back.
+fn days_of_old_sync(at_ms: u64, times: &mut Times<'_>) -> u64 {
+    let days = (times.now_ms().saturating_sub(at_ms) / DAY).max(OLD_SYNC);
+    times.ends_at(at_ms.saturating_add((days + 1) * DAY));
+    days
+}
 
 /// The entry of a paused OCR.
 const PAUSED: &str = "paused";
@@ -506,8 +479,8 @@ fn problem(problem: Attention, status: &Status, times: &mut Times<'_>) -> Entry 
             entry.button(button, show(SettingsPage::Ocr))
         }
         Attention::OldSync => {
-            let at_ms = status.device.last_sync_ms.unwrap_or(times.now_ms);
-            let days = times.days_of_old_sync(at_ms);
+            let at_ms = status.device.last_sync_ms.unwrap_or(times.now_ms());
+            let days = days_of_old_sync(at_ms, times);
             Entry::new(
                 "old sync",
                 Mark::Problem,

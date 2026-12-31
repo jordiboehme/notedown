@@ -22,8 +22,9 @@ use egui::epaint::text::{
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId, Id};
 use objc2_core_foundation::{CFRange, CFString, CFURL};
 use objc2_core_text::{CTFont, kCTFontURLAttribute};
+use skrifa::instance::{LocationRef, Size};
 use skrifa::string::StringId;
-use skrifa::{FontRef, MetadataProvider as _, instance::Size};
+use skrifa::{FontRef, MetadataProvider as _};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
@@ -112,6 +113,62 @@ pub fn loaded(ctx: &Context) -> Vec<String> {
     names
 }
 
+/// The same fonts for a picture that egui does not draw. Each face has a number.
+///
+/// It looks fonts up like [`ensure`], so it is for a worker too.
+#[derive(Clone)]
+pub(crate) struct Faces(Arc<MacFonts>);
+
+/// The numbers of our own ones. Those of the Mac come behind them.
+const OWN: [&[u8]; 4] = [REGULAR, MEDIUM, SEMIBOLD, MONO];
+
+impl Faces {
+    /// `None` before the fonts are installed.
+    pub fn of(ctx: &Context) -> Option<Self> {
+        mac_fonts(ctx).map(Self)
+    }
+
+    /// IBM Plex Sans with this weight, from 100 to 900.
+    pub fn sans(weight: u16) -> usize {
+        match weight {
+            0..=449 => 0,
+            450..=549 => 1,
+            _ => 2,
+        }
+    }
+
+    pub fn mono() -> usize {
+        3
+    }
+
+    /// The face of the Mac that has a letter.
+    pub fn with(&self, c: char) -> Option<usize> {
+        let face = self.0.find(c)?;
+        let found = self.0.lock();
+        let at = found.faces.iter().position(|one| Arc::ptr_eq(one, &face))?;
+        Some(OWN.len() + at)
+    }
+
+    /// The file of a face, and which one of it.
+    pub fn file(&self, face: usize) -> Option<(Blob, u32)> {
+        if let Some(own) = OWN.get(face) {
+            return Some((Arc::new(*own), 0));
+        }
+        let found = self.0.lock();
+        let face = found.faces.get(face - OWN.len())?;
+        Some((face.file.clone(), face.index))
+    }
+
+    /// How wide a letter is in a face with a size of one point. `None` when the face does not have it.
+    pub fn width(&self, face: usize, c: char) -> Option<f32> {
+        let (file, index) = self.file(face)?;
+        let font = FontRef::from_index((*file).as_ref(), index).ok()?;
+        let glyph = font.charmap().map(c)?;
+        let widths = font.glyph_metrics(Size::new(1.0), LocationRef::default());
+        widths.advance_width(glyph)
+    }
+}
+
 /// Whether both IBM Plex Sans and IBM Plex Mono have the letter.
 fn in_plex(c: char) -> bool {
     static LETTERS: LazyLock<[Option<skrifa::charmap::Charmap<'static>>; 2]> =
@@ -125,7 +182,7 @@ fn in_plex(c: char) -> bool {
 
 /// Marks on another letter and characters that only steer the text. They come with the font of the
 /// letter beside them, or need none.
-fn is_unseen(c: char) -> bool {
+pub(crate) fn is_unseen(c: char) -> bool {
     use GeneralCategory::{EnclosingMark, Format, NonspacingMark, SpacingMark};
     matches!(
         get_general_category(c),

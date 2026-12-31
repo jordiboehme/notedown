@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use egui::{Color32, ColorImage, Id, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2, pos2};
+use egui::{
+    Color32, ColorImage, Id, Painter, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2, pos2,
+};
 use resvg::{tiny_skia, usvg};
 
 macro_rules! icons {
@@ -95,14 +97,19 @@ icons! {
 ///
 /// It is only a picture: whoever paints it gives the control a name for VoiceOver.
 pub fn paint(ui: &Ui, icon: Icon, center: Pos2, size: f32, color: Color32) {
-    let scale = ui.pixels_per_point();
+    paint_on(ui.painter(), icon, center, size, color);
+}
+
+/// The same over something else than the content of a `Ui`.
+pub(crate) fn paint_on(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
+    let scale = painter.pixels_per_point();
     let pixels = (size * scale).round().max(1.0);
     // The edges of the picture on the edges of pixels, or its lines get blurred.
     let min = (center * scale - Vec2::splat(pixels * 0.5)).round();
     let rect = Rect::from_min_size(min / scale, Vec2::splat(pixels / scale));
     let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-    let texture = texture(ui.ctx(), icon, pixels as u16);
-    ui.painter().image(texture.id(), rect, whole, color);
+    let texture = texture(painter.ctx(), icon, pixels as u16);
+    painter.image(texture.id(), rect, whole, color);
 }
 
 #[derive(Clone, Default)]

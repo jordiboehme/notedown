@@ -153,6 +153,10 @@ impl Engine for AppCore {
         self.clock_moved();
     }
 
+    fn look_at_address(&self) {
+        self.look_at_address();
+    }
+
     fn is_working(&self) -> bool {
         self.is_working()
     }

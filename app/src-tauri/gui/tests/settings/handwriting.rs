@@ -1133,7 +1133,8 @@ fn the_result_exports_links_and_goes_back() {
     rig.0.click("Get FlatCraft");
     assert_eq!(rig.names(), ["Open(FlatCraft)"]);
     let why = "The browser did not open.";
-    rig.0.answer(Answer::NotOpened(why.to_owned()));
+    rig.0
+        .answer(Answer::NotOpened(Link::FlatCraft, why.to_owned()));
     let row = rig.0.place("Write with a plotter");
     let mut all = rig.0.window.query_all_by(|node| {
         node.label().as_deref() == Some(why) || node.value().as_deref() == Some(why)

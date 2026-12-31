@@ -8,9 +8,6 @@ use crate::panel::Mark;
 use crate::text::{ERROR, NAME, count, one_line};
 use crate::time::Times;
 
-/// Below the addresses of this Mac.
-pub const ADDRESS_NOTE: &str = "Enter this address in the private cloud settings of the Supernote.";
-
 pub(super) fn rows(status: Option<&Status>, times: &mut Times<'_>) -> Vec<Row> {
     let Some(device) = status.map(|status| &status.device) else {
         return vec![Row::new("Status").note("Looking at the status...")];

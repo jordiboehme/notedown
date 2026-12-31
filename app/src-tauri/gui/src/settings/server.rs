@@ -1,15 +1,13 @@
 use egui::Ui;
 use notedown_app_model::settings::Tone;
-use notedown_app_model::settings::server::{
-    FIXED_ADDRESS, NO_ADDRESS, NO_ADDRESS_NOTE, QUESTION_LINE, RUN_NOTE, Run,
-};
-use notedown_app_model::settings::supernote::ADDRESS_NOTE;
+use notedown_app_model::settings::server::{QUESTION_LINE, RUN_NOTE, Run};
 
-use super::{Page, line, part, row, rows, says, server_form};
+use super::{Page, address, line, part, row, rows, says, server_form};
 use crate::metrics;
 use crate::widgets::{Answer, Button, Kind, code_box, footer, question_in, rule, settings_row};
 
 pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
+    address::alert(ui, page.settings.address.part());
     place(ui, page);
     if !page.words.programs.is_empty() {
         part(ui, "State");
@@ -17,17 +15,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
         rule(ui);
         run(ui, page);
     }
-    if page.settings.is_local() {
-        part(ui, "Address for the Supernote");
-        let urls = &page.words.device_urls;
-        if urls.is_empty() {
-            settings_row(ui, NO_ADDRESS, NO_ADDRESS_NOTE, |_| {});
-        }
-        rows(ui, urls, |ui, url| {
-            settings_row(ui, url, ADDRESS_NOTE, |_| {});
-        });
-        footer(ui, FIXED_ADDRESS);
-    }
+    address::folded(ui, page);
     let logs = ["Server", "OCR"]
         .into_iter()
         .zip(page.settings.server.logs());

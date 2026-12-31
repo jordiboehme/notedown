@@ -175,6 +175,11 @@ pub struct Device {
     /// in files of older versions and until the first finished sync.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sync_ms: Option<u64>,
+    /// The host and the port that the device used for this server in its last request with a
+    /// good token, checked and in small letters (`api::host`). Missing in files of older versions
+    /// and behind a reverse proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_host: Option<String>,
 }
 
 impl Device {
@@ -188,6 +193,7 @@ impl Device {
             token_generation: 0,
             last_login_ms: 0,
             last_sync_ms: None,
+            last_host: None,
         }
     }
 }

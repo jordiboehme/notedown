@@ -22,4 +22,6 @@ pulldown-cmark = { version = "=0.13.6", default-features = false }
 serde_json = "=1.0.157"
 
 [dev-dependencies]
+# The time of the processor for one thread.
+libc = "=0.2.192"
 tempfile = "=3.27.0"

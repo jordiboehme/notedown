@@ -93,18 +93,19 @@ fn the_front_reads_what_macos_can_have_changed() {
     assert_eq!(said(&settings.front()), NOTHING);
 }
 
-/// Each link of the settings opens, and nothing else can be asked for.
+/// The app before this one has the same links, but no page of a router.
 #[test]
 fn every_link_is_one_that_the_core_opens() {
     for link in Link::ALL {
         let url = link.url();
-        assert!(notedown_app_core::links::allowed_link(url, &[]), "{url}");
+        let allows = notedown_app_core::links::allowed_link(&url, &[]);
+        assert_eq!(allows, !matches!(link, Link::Router(_)), "{url}");
     }
     let flatcraft = Link::ALL
         .into_iter()
         .find(|link| link.title() == "Get FlatCraft");
     let url = flatcraft.map(Link::url);
-    assert_eq!(url, Some("https://flatcraft.diy/"));
+    assert_eq!(url.as_deref(), Some("https://flatcraft.diy/"));
 }
 
 #[test]
@@ -113,11 +114,11 @@ fn a_link_that_does_not_open_says_so_until_the_next_try() {
     let asked = settings.open_link(Link::GitHub);
     assert!(matches!(asked[..], [Ask::Open(Link::GitHub)]));
     let why = "The browser did not open.";
-    settings.answer(Answer::NotOpened(why.to_owned()), NOW);
+    settings.answer(Answer::NotOpened(Link::GitHub, why.to_owned()), NOW);
     assert_eq!(settings.not_opened(), Some(why));
     settings.open_link(Link::Support);
     assert_eq!(settings.not_opened(), None);
-    settings.answer(Answer::NotOpened(why.to_owned()), NOW);
+    settings.answer(Answer::NotOpened(Link::Support, why.to_owned()), NOW);
     settings.show(SettingsPage::General);
     assert_eq!(settings.not_opened(), None);
 }

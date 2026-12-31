@@ -154,11 +154,13 @@ impl State {
     fn make_words(&self, number: u64) {
         let (ctx, clock, local) = (self.ctx.clone(), self.clock.clone(), self.local.clone());
         let (status, config) = (self.status.clone(), self.config.clone());
+        let address = self.address.clone();
         let mcp = self.pages.mcp_config();
         self.worker.run(
             move || Message::Words(number, None),
             move |_| {
-                let words = Words::new(status.as_deref(), &config, clock(), &local);
+                let words = Words::new(status.as_deref(), &config, clock(), &local)
+                    .at_address(address.as_deref(), &config);
                 for text in words.texts().chain([mcp.as_str()]) {
                     fonts::ensure(&ctx, text);
                 }
@@ -321,16 +323,16 @@ fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin, inbox: &Inbox) -> O
             Answer::LoggedIn(engine.log_in_and_connect(&email, password).map(Box::new))
         }
         Ask::LogOut => Answer::LoggedOut(engine.log_out()),
-        Ask::Open(link) => match (engine.open_own_link(link.url()), link) {
+        Ask::Open(link) => match (open(link, engine), link) {
             (Ok(()), _) => return None,
-            (Err(_), Link::NotificationSettings) => {
-                Answer::NotOpened("System Settings did not open.".to_owned())
+            (Err(_), Link::NotificationSettings | Link::WifiSettings) => {
+                Answer::NotOpened(link, "System Settings did not open.".to_owned())
             }
-            (Err(why), _) => Answer::NotOpened(why),
+            (Err(why), _) => Answer::NotOpened(link, why),
         },
         Ask::OpenPage(page) => match engine.open_own_link(&page) {
             Ok(()) => return None,
-            Err(why) => Answer::NotOpened(why),
+            Err(why) => Answer::PageNotOpened(why),
         },
         Ask::Ocr(ask) => Answer::Ocr(ocr_answer(ask, engine)),
         Ask::Model(ask) => Answer::Model(model_answer(&ask, engine)),
@@ -338,6 +340,14 @@ fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin, inbox: &Inbox) -> O
         // They need no thread of their own.
         Ask::CheckUpdate | Ask::ChooseFolder(_) | Ask::ChooseMarkdown(_) => return None,
     })
+}
+
+fn open(link: Link, engine: &dyn Engine) -> Result<(), String> {
+    match link {
+        // The core knows no page of a router. `Link::router` made sure that it is one at home.
+        Link::Router(_) => engine.open_link(&link.url()),
+        _ => engine.open_own_link(&link.url()),
+    }
 }
 
 fn ocr_answer(ask: OcrAsk, engine: &dyn Engine) -> OcrAnswer {

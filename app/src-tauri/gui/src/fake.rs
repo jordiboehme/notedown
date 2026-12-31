@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use notedown_app_core::actions::{LoggedIn, ProcessLogs, ShownListing};
 use notedown_app_core::config::{AppConfig, ExistingSetup, Mode, NotificationChoices};
+use notedown_app_core::device_address::{Address, AddressState, Addresses, Kind, Mac};
 use notedown_app_core::hand::{HandInfo, HandJob, HandLine, HandLook, Practice, Written};
 use notedown_app_core::info::{Info, Wanted};
 use notedown_app_core::library::{
@@ -234,6 +235,34 @@ impl FakeCore {
             account: None,
             connection: Connection::Reached,
             first_sync_error: None,
+        }
+    }
+
+    /// Where the made-up Supernote finds the made-up Mac.
+    pub fn address(&self) -> Addresses {
+        let at = |ip: [u8; 4], kind, name: &str, mac| Address {
+            ip: ip.into(),
+            port: 19072,
+            kind,
+            interface: name.to_owned(),
+            mac,
+            default_route: kind == Kind::WiFi,
+            router: (kind == Kind::WiFi).then_some([192, 168, 1, 1].into()),
+        };
+        Addresses {
+            names: vec!["garden-mac.fritz.box".to_owned()],
+            ips: vec![
+                at(
+                    [192, 168, 1, 20],
+                    Kind::WiFi,
+                    "en0",
+                    Some(Mac([0, 0, 0x5e, 0, 0x53, 1])),
+                ),
+                at([10, 8, 0, 2], Kind::Vpn, "utun4", None),
+            ],
+            state: AddressState::Stable,
+            host_name: Some("garden-mac".to_owned()),
+            ..Addresses::default()
         }
     }
 
@@ -571,6 +600,10 @@ impl Engine for FakeCore {
 
     fn clock_moved(&self) {
         let _ = self.call("clock moved", "");
+    }
+
+    fn look_at_address(&self) {
+        let _ = self.call("look at address", "");
     }
 
     fn is_working(&self) -> bool {

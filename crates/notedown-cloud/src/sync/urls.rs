@@ -296,16 +296,6 @@ impl SignedTarget {
     }
 }
 
-/// A `Host` header value that is safe to put into a URL: a host name or address with an
-/// optional port, nothing else.
-fn host_ok(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 255
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
-}
-
 /// The base URL the device must use: `external_base_url` without a trailing slash when it is
 /// set, else `http://<Host header>`. Without a usable `Host` header: `http://localhost`.
 pub fn base_url(external_base_url: Option<&str>, host: Option<&str>) -> String {
@@ -313,7 +303,7 @@ pub fn base_url(external_base_url: Option<&str>, host: Option<&str>) -> String {
         return base.trim_end_matches('/').to_string();
     }
     match host.map(str::trim) {
-        Some(h) if host_ok(h) => format!("http://{h}"),
+        Some(h) if crate::api::host::is_host(h) => format!("http://{h}"),
         _ => "http://localhost".to_string(),
     }
 }

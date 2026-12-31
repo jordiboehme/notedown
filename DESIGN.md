@@ -72,6 +72,7 @@ IBM Plex Sans for everything, IBM Plex Mono for code, commands and paths to copy
 | `raised` | Regular | 10 | A letter above or below its line in a note |
 | `heading` | SemiBold | 16 | A heading in a note |
 | `mono` | Mono | 13 | Code and commands |
+| `mono_large` | Mono | 20 | An address to type off the screen |
 
 Letters that IBM Plex does not have, like Japanese or Hebrew, come from the fonts of the Mac. They are
 loaded when a text needs them. Emoji come from there too. You only see a box
@@ -361,6 +362,14 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - The field of a password is empty after each try and when another page opens. After a mistake it has the
   focus again.
 - A page that waits for the status says "Looking at the status..." and nothing moves in it.
+- The address for the Supernote stands in large letters in a box and can be selected. The steps to keep it
+  are closed at first, and the line at their button says what is open. In the setup they are open. The
+  values for the router stand close together below their step, each with its copy button. An old
+  address of the Supernote has a card on top of the page with the mark of waiting, never the red one: the
+  network of somebody else can look like the own one, so its text begins with the condition. In a network
+  that is surely another one the card has the empty mark and no advice. A sync or a login after the change
+  proves the address, and then there is no card.
+- A button that opens something outside of Notedown and fails says so in its own row.
 - What runs for a long time has its progress and its Stop or Pause where the button was that started it.
   Both are one control, so the focus stays when it starts or stops. When the control with the focus goes
   away, the next step of the page gets the focus, but never a button that deletes.

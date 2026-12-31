@@ -53,6 +53,7 @@ impl Told {
                 Message::NotesChanged
             }
             Event::PauseChanged => Message::PauseChanged,
+            Event::Address(address) => Message::Address(address),
             Event::SetupRecord => Message::ConfigChanged,
             Event::Model(event) => {
                 if let ModelEvent::Progress(progress) = &event
@@ -115,6 +116,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use notedown_app_core::device_address::Addresses;
     use notedown_app_core::hand::{HandEvent, HandJob, HandState};
     use notedown_app_core::library::Binding;
     use notedown_app_core::model::{ModelState, Progress};
@@ -149,6 +151,12 @@ mod tests {
         // All else about the library goes to its window and to the jobs.
         told.tell(Event::Library(LibraryEvent::Recycle));
         assert!(told.inbox.take().is_empty());
+        let address = Addresses {
+            host_name: Some("garden-mac".to_owned()),
+            ..Addresses::default()
+        };
+        told.tell(Event::Address(Box::new(address.clone())));
+        assert!(matches!(&came(&told)[..], [Message::Address(a)] if **a == address));
         told.tell(Event::SetupRecord);
         assert!(matches!(came(&told)[..], [Message::ConfigChanged]));
     }

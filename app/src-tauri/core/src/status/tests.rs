@@ -1041,3 +1041,75 @@ fn the_next_change_is_when_the_status_changes() {
     };
     changes_at("the pause ends before the sync is old", &both, until);
 }
+
+#[test]
+fn the_host_is_the_one_of_the_device_that_synced_last() {
+    let device = |bound, last_sync_ms, host: Option<&str>| Device {
+        bound,
+        last_sync_ms,
+        host: host.map(str::to_owned),
+        ..Device::default()
+    };
+    let info = |devices| AccountInfo {
+        devices,
+        ..AccountInfo::default()
+    };
+    let host = |info: &AccountInfo| info.supernote(NOW).host;
+    let old = Device {
+        // It only logged in later.
+        last_login_ms: Some(NOW - 1),
+        ..device(true, Some(NOW - 9), Some("192.168.1.20:19072"))
+    };
+    let new = device(true, Some(NOW - 5), Some("192.168.1.35:19072"));
+    let never = Device {
+        last_login_ms: Some(NOW - 7),
+        ..device(true, None, Some("192.168.1.99:19072"))
+    };
+    let gone = device(false, Some(NOW), Some("192.168.1.98:19072"));
+    let silent = device(true, Some(NOW), None);
+    let all = info(vec![never.clone(), old, new, gone.clone(), silent]);
+    assert_eq!(host(&all).as_deref(), Some("192.168.1.35:19072"));
+    // The first sync did not come yet, but the device was there.
+    let first = host(&info(vec![never]));
+    assert_eq!(first.as_deref(), Some("192.168.1.99:19072"));
+    assert_eq!(host(&info(Vec::new())), None);
+    // One that was taken away from the account is none.
+    let missing = |devices| info(devices).supernote(NOW).is_missing;
+    assert!(missing(Vec::new()) && missing(vec![gone]));
+    assert!(!missing(vec![device(true, None, None)]));
+}
+
+/// The server does not hear of a Supernote that logged out somewhere else, or that is gone for good.
+#[test]
+fn the_host_of_a_supernote_counts_for_30_days() {
+    let host = |sync: Option<u64>, login: Option<u64>| {
+        let device = Device {
+            bound: true,
+            last_sync_ms: sync,
+            last_login_ms: login,
+            host: Some("192.168.1.20:19072".to_owned()),
+            ..Device::default()
+        };
+        let info = AccountInfo {
+            devices: vec![device],
+            ..AccountInfo::default()
+        };
+        let supernote = info.supernote(NOW);
+        assert!(!supernote.is_missing);
+        let seen = supernote.host.as_ref().and(sync.max(login));
+        assert_eq!(supernote.seen_ms, seen, "the newer one of both");
+        supernote.host.is_some()
+    };
+    let (new, old) = (Some(NOW - 30 * DAY), Some(NOW - 30 * DAY - 1));
+    assert!(host(new, old) && host(old, new) && host(None, new));
+    assert!(!host(old, old) && !host(old, None) && !host(None, None));
+    // The clock of the Mac was set back.
+    assert!(host(Some(NOW + DAY), None));
+}
+
+#[test]
+fn the_account_of_an_older_server_has_no_host() {
+    let text = r#"{"slug":"jordi","devices":[{"serial":"SN1","bound":true}]}"#;
+    let info: AccountInfo = serde_json::from_str(text).unwrap();
+    assert_eq!(info.supernote(NOW).host, None);
+}

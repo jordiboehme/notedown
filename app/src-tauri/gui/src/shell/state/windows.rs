@@ -358,6 +358,8 @@ impl State {
         if std::mem::take(&mut open.is_new) {
             when_painted(ui, &self.inbox, Message::Painted, Window::Settings);
         }
+        // Another page can have the address.
+        self.needs_address();
         self.at_page(self.pages.page());
     }
 

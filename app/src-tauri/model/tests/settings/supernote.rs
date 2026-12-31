@@ -144,7 +144,6 @@ fn the_steps_name_the_address_of_this_mac_when_it_is_known() {
     let said = words(Some(&now));
     let own = format!("Open Private Cloud and enter this address: {url}");
     assert_eq!(said.connect[1].note.as_deref(), Some(own.as_str()));
-    assert_eq!(said.device_urls, [url, "http://other"]);
     // On another machine nobody knows it from here.
     let there = Words::new(Some(&now), &remote(), NOW, &Utc);
     assert_eq!(there.connect[1].note.as_deref(), Some(general));
@@ -172,7 +171,8 @@ fn the_texts_from_outside_are_named_for_the_fonts() {
     };
     let said = Words::new(Some(&now), &config, NOW, &Utc);
     let texts: Vec<_> = said.texts().collect();
-    for text in ["ノマド", "Läuft", "http://a", "さくら", "mia@example.com"] {
+    for text in ["ノマド", "Läuft", "さくら", "mia@example.com"] {
         assert!(texts.contains(&text), "{text}");
     }
+    assert!(texts.iter().any(|text| text.ends_with("http://a")));
 }

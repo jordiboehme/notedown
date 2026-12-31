@@ -59,6 +59,7 @@ fn launch(start: Start) -> Result<Launch, String> {
         script: script.then(|| core.clone()),
         engine: Box::new(move |told| {
             told.tell(Event::Status(Box::new(core.status())));
+            told.tell(Event::Address(Box::new(core.address())));
             Ok(core)
         }),
         places,

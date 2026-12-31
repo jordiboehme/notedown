@@ -16,15 +16,11 @@ pub const QUESTION_LINE: &str =
 
 pub const SERVER_NOTE: &str =
     "This Mac runs the server for the Supernote, or another machine does.";
-pub const ADDRESS_NOTE: &str = "The address of the Notedown server, such as http://pi.local:19072.";
+pub const ADDRESS_NOTE: &str =
+    "The address of the Notedown server, such as http://192.168.1.20:19072.";
 /// In the empty field of the address.
-pub const ADDRESS_HINT: &str = "http://pi.local:19072";
+pub const ADDRESS_HINT: &str = "http://192.168.1.20:19072";
 pub const RUN_NOTE: &str = "Stop ends the server and the OCR on this Mac. Start runs them again.";
-/// Instead of the addresses while there is none.
-pub const NO_ADDRESS: &str = "No address yet";
-pub const NO_ADDRESS_NOTE: &str = "The address shows while the server runs.";
-pub const FIXED_ADDRESS: &str = "Give this Mac a fixed address in your router. The Supernote \
-                                 finds the server only at this address.";
 
 /// The output is read again after so long.
 const LOGS_EVERY_MS: u64 = 5_000;

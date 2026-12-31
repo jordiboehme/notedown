@@ -364,7 +364,9 @@ fn each_model_opens_its_page() {
     shown.window.drop_at(place.center());
     shown.window.run();
     assert_eq!(shown.asked(), ["OpenPage"]);
-    shown.answer(Answer::NotOpened("The browser did not open.".to_owned()));
+    shown.answer(Answer::PageNotOpened(
+        "The browser did not open.".to_owned(),
+    ));
     assert_eq!(read_out(&shown), ["The browser did not open."]);
 }
 

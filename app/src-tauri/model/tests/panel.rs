@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use notedown_app_core::config::Mode;
+use notedown_app_core::device_address::Addresses;
 use notedown_app_core::process::ChildKind::{Pipeline, Server};
 use notedown_app_core::status::{Attention, Connection, InWork, RESET_NOTE, Status};
 use notedown_app_core::supervisor::ChildState;
@@ -18,6 +19,7 @@ use notedown_app_model::time::LocalTime;
 fn known<'a>(status: &'a Status, notes: &'a NewNotes) -> Known<'a> {
     Known {
         status: Some(status),
+        address: None,
         update: None,
         notes,
         quit_asked: false,
@@ -1124,4 +1126,75 @@ fn no_long_dashes() {
         assert!(!words.contains(['\u{2013}', '\u{2014}']), "{words}");
     }
     assert_eq!(Utc.midnight(NOW, 0), 20_800 * DAY);
+}
+
+fn with_address(known_address: &Addresses, change: impl FnOnce(&mut Status)) -> PanelView {
+    let mut status = status();
+    change(&mut status);
+    let notes = NewNotes::default();
+    let known = Known {
+        address: Some(known_address),
+        ..known(&status, &notes)
+    };
+    view(&known, NOW, &Utc)
+}
+
+/// Nobody knows whether this is the own network, so it is a hint and stands below what is really wrong.
+#[test]
+fn a_lost_address_is_a_hint_below_the_problems() {
+    let lost = address::lost("192.168.1.20", true);
+    let v = with_address(&lost, |_| {});
+    let entry = &v.entries[0];
+    assert_eq!((entry.id, entry.mark), ("lost address", Mark::Waits));
+    assert_eq!(
+        entry.title,
+        "If this is your home network: the Supernote looks at an old address"
+    );
+    let text = "This Mac is now at 192.168.1.35, not at 192.168.1.20.";
+    assert_eq!(entry.text.as_deref(), Some(text));
+    assert_eq!(entry.buttons[0].text, "Show Address");
+    assert_eq!(actions(&v), [Action::ShowAddress]);
+    assert!(v.synced.is_some());
+    assert_eq!(v.live, format!("Notedown: {}", entry.title));
+    let ids = |change: &[Attention]| {
+        let v = with_address(&lost, |s| s.attention = change.to_vec());
+        v.entries.iter().map(|entry| entry.id).collect::<Vec<_>>()
+    };
+    let (old, silent) = (Attention::OldSync, Attention::ServerUnreachable);
+    assert_eq!(ids(&[old]), ["old sync", "lost address"]);
+    let stopped = Attention::ServerBackoff;
+    for (change, last) in [
+        (vec![old, silent], "old sync"),
+        (vec![stopped], "server stopped"),
+    ] {
+        let ids = ids(&change);
+        let at = ids.iter().position(|id| *id == "lost address").unwrap();
+        assert_eq!(ids[at - 1], last, "{ids:?}");
+    }
+    // The note about the reset stays at the top.
+    let v = with_address(&lost, |s| {
+        s.setup.note = Some("Notedown began again.".to_owned())
+    });
+    assert_eq!(v.entries[1].id, "lost address");
+}
+
+#[test]
+fn another_port_is_in_the_small_window_too() {
+    let v = with_address(
+        &address::used(address::wifi(), "192.168.1.20", 8080),
+        |_| {},
+    );
+    let text = "This Mac is now at http://192.168.1.20:19072, not at http://192.168.1.20:8080.";
+    assert_eq!(v.entries[0].text.as_deref(), Some(text));
+}
+
+#[test]
+fn an_address_that_nobody_has_to_change_says_nothing() {
+    let all_well = with(|_| {});
+    let away = address::lost("192.168.7.20", false);
+    assert_eq!(with_address(&away, |_| {}), all_well);
+    assert_eq!(with_address(&address::wifi(), |_| {}), all_well);
+    let stopped = |s: &mut Status| s.server.state = Some(ChildState::Stopped);
+    let lost = address::lost("192.168.1.20", true);
+    assert_eq!(with_address(&lost, stopped), with(stopped));
 }

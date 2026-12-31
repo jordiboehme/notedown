@@ -55,6 +55,10 @@ pub struct DeviceView {
     pub last_login_ms: u64,
     /// The end of the last good sync; only servers of this version on record it.
     pub last_sync_ms: Option<u64>,
+    /// The host and the port under which the device reached the server in its last request, such
+    /// as `192.168.1.20:19072`; `None` from older servers and behind a reverse proxy.
+    #[serde(default)]
+    pub host: Option<String>,
     /// This device holds the sync lock now.
     pub syncing: bool,
     /// The device has an open auto-sync socket that is alive.

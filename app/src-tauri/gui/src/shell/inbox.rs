@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
 
 use egui::Pos2;
+use notedown_app_core::device_address::Addresses;
 use notedown_app_core::model::ModelEvent;
 use notedown_app_core::notes::NoteSummary;
 use notedown_app_core::notify::Target;
@@ -44,6 +45,8 @@ pub enum Message {
     Bound,
     NotesChanged,
     PauseChanged,
+    /// Another address of this Mac, or of the Supernote's.
+    Address(Box<Addresses>),
     /// The core saved something in its config.
     ConfigChanged,
     /// The download of the OCR model goes on, or it ended.

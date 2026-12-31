@@ -46,6 +46,9 @@ pub trait Engine: Core + FileCore {
     fn library_again(&self);
     /// The Mac woke up, or somebody set its clock.
     fn clock_moved(&self);
+    /// Looks for the address of this Mac, and from now on also when something changes. The result comes as
+    /// a message.
+    fn look_at_address(&self);
     /// A backup, an import, the download of the model or a step of the handwriting runs.
     fn is_working(&self) -> bool;
     fn pause(&self) -> Option<OcrPause>;

@@ -7,6 +7,7 @@
 
 mod about;
 mod account;
+pub mod address;
 mod agents;
 mod general;
 mod handwriting;
@@ -331,8 +332,12 @@ fn says(ui: &Ui, name: &str, (text, tone): (&str, Tone)) {
 
 /// Why the last link did not open.
 fn not_opened(ui: &mut Ui, page: &Page<'_>) {
-    let why = page.settings.not_opened();
-    live_text_unseen(ui, "Links", why.unwrap_or_default());
+    failed(ui, "Links", page.settings.not_opened());
+}
+
+/// Why something did not work, below its button. `name` is only for the memory of egui.
+fn failed(ui: &mut Ui, name: &str, why: Option<&str>) {
+    live_text_unseen(ui, name, why.unwrap_or_default());
     if let Some(why) = why {
         state_line(ui, State::Problem, why);
     }

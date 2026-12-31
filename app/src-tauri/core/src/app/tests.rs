@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::config::{AppConfig, Mode, NotificationChoices, StartView};
+use crate::import_job::Host as _;
 use crate::notify::deliver::FakeDeliver;
 use crate::notify::store::{KeyRecord, SyncCount};
 use crate::pause::{OcrPause, PauseChoice};
@@ -1087,12 +1088,40 @@ fn a_notedown_that_a_start_finds_wakes_the_look_outside() {
     let other = TestServer::start(Some(notedown_401()));
     rig.listen_on(other.port);
     core.processes.start_with(|| core.config.current());
-    assert!(core.processes.is_outside());
+    // On a busy Mac only the second question gets its answer.
+    assert!(wait_until(|| core.processes.is_outside()));
     assert!(
         wait_until(|| sleeps().flatten().is_some_and(|time| time <= REPROBE_EVERY)),
         "{:?}",
         sleeps()
     );
+}
+
+/// An import reads it from the real children.
+#[test]
+fn what_is_not_decided_yet_is_known_to_the_import() {
+    let rig = processes::tests::Rig::new();
+    let other = TestServer::slow(|question| (question > 1).then_some(Duration::ZERO));
+    rig.ask_for(Duration::from_millis(100), HANG_GUARD);
+    let (config, processes) = not_started(&rig);
+    rig.listen_on(other.port);
+    let started = Rig::new();
+    let started = started.start(&started.config(Mode::NotSet));
+    let host = AppHost {
+        config,
+        processes,
+        poller: started.core.poller.clone(),
+    };
+    assert!(!host.undecided());
+    host.start();
+    assert!(host.undecided() && !host.outside());
+    host.stop_all();
+    assert!(!host.undecided());
+    // Now it answers.
+    host.start();
+    assert!(wait_until(|| !host.undecided()));
+    assert!(host.outside());
+    host.stop_all();
 }
 
 #[test]
@@ -1103,7 +1132,8 @@ fn a_notedown_outside_the_app_is_still_noticed_when_it_ends() {
     let other = TestServer::start(Some(notedown_401()));
     rig.listen_on(other.port);
     core.processes.start_with(|| core.config.current());
-    assert!(core.processes.is_outside());
+    // On a busy Mac only the second question gets its answer.
+    assert!(wait_until(|| core.processes.is_outside()));
 
     // A look like the one of the core, which waits less.
     let ending = Ending::default();
@@ -1247,4 +1277,263 @@ fn a_late_first_start_after_quit_starts_nothing() {
     p.quit();
     first_start(&config, &p, &ServerUse::default());
     assert_eq!(p.states().server, ChildState::Stopped);
+}
+
+/// The server says where the Supernote looks for it, and the network where it is.
+#[test]
+fn a_lost_address_is_told_once_somebody_asked_for_it() {
+    use crate::device_address::AddressState;
+    use crate::device_address::tests::{Fake, wifi};
+
+    let rig = Rig::new();
+    let now = crate::supervisor::system_clock()();
+    let account = &format!(
+        r#"{{"slug":"jordi","userId":7,"devices":[
+        {{"serial":"SN1","bound":true,"lastSyncMs":{now},"host":"192.168.1.20"}}]}}"#
+    );
+    let server = Routed::start_with(
+        vec![(
+            "GET /rest/v1/account".to_owned(),
+            Act::Answer(answer("200 OK", account)),
+        )],
+        |_| (),
+    );
+    rig.also(&format!(
+        r#"if [ "$1" = serve ]; then
+  while [ ! -e "$dir/go" ]; do "$dir/sleep" 0.1; done
+  echo "notedown cloud server"
+  echo "listening on: 0.0.0.0:{}"
+fi"#,
+        server.port
+    ));
+    let started = rig.start_asleep(&rig.config(Mode::Local), LOCAL_START);
+    let core = &started.core;
+    // Not before the start is over: its first poll would take the word of the server for its own
+    // and ask the port of `server.toml`.
+    std::fs::write(rig.path("go"), "").unwrap();
+    assert!(wait_until(|| core
+        .poller
+        .supernote()
+        .is_some_and(|one| one.host.is_some())));
+    assert_eq!(core.address(), None, "nobody asked yet");
+
+    let world = Fake::at(wifi("192.168.1.20"));
+    core.look_at_address_with(world.clone());
+    let address = |what: &str| {
+        started.next(what, |event| match event {
+            Event::Address(a) if !a.looking => Some(*a),
+            _ => None,
+        })
+    };
+    let first = address("address");
+    assert_eq!(first.state, AddressState::MayChange);
+    let url = format!("http://192.168.1.20:{}", server.port);
+    assert_eq!(first.best(), Some(url));
+    assert_eq!(core.address(), Some(first));
+
+    // Another address after the sleep of the Mac.
+    world.0.lock().unwrap().network = wifi("192.168.1.35");
+    core.clock_moved();
+    assert_eq!(
+        address("lost address").moved().map(|m| (m.from, m.to)),
+        Some(("192.168.1.20".to_owned(), "192.168.1.35".to_owned()))
+    );
+
+    // A page that opens asks again, on the same thread.
+    let asked = || world.0.lock().unwrap().names_asked;
+    assert!(wait_until(|| core.ending.address.sleeps() == Some(None)));
+    let before = asked();
+    core.look_at_address_with(world.clone());
+    assert!(wait_until(|| asked() == before + 1));
+
+    // A saved change of the config is looked at too.
+    core.config
+        .set_mode(
+            Mode::Remote,
+            None,
+            Some(format!("http://127.0.0.1:{}", free_port())),
+        )
+        .unwrap();
+    started.next("empty address", |event| match event {
+        Event::Address(a) => a.ips.is_empty().then_some(()),
+        _ => None,
+    });
+}
+
+#[test]
+fn a_stop_ends_the_look_after_the_address() {
+    use crate::device_address::tests::{Fake, wifi};
+
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::NotSet));
+    let core = &started.core;
+    let world = Fake::at(wifi("192.168.1.20"));
+    core.look_at_address_with(world.clone());
+    assert!(wait_until(|| core.ending.address.sleeps() == Some(None)));
+    // Before the setup too: the port is the one of `server.toml`.
+    assert!(core.address().is_some());
+    core.stop_for_good();
+    assert!(
+        wait_until(|| Arc::strong_count(&core.ending) == 1),
+        "the thread still sleeps"
+    );
+}
+
+/// Nothing but the start line of the server wakes the look here: its port is closed, so no
+/// answer comes with it.
+#[test]
+fn a_server_that_comes_up_has_its_address_at_once() {
+    use crate::device_address::tests::{Fake, wifi};
+
+    let rig = Rig::new();
+    let port = free_port();
+    rig.also(&format!(
+        r#"if [ "$1" = serve ]; then
+  while [ ! -e "$dir/go" ]; do "$dir/sleep" 0.1; done
+  echo "notedown cloud server"
+  echo "listening on: 0.0.0.0:{port}"
+fi"#
+    ));
+    let started = rig.start_asleep(&rig.config(Mode::Local), LOCAL_START);
+    let core = &started.core;
+    core.look_at_address_with(Fake::at(wifi("192.168.1.35")));
+    // `server.toml` names loopback only.
+    assert!(wait_until(|| core.address().is_some()));
+    assert_eq!(core.address().unwrap().best(), None);
+    std::fs::write(rig.path("go"), "").unwrap();
+    let url = Some(format!("http://192.168.1.35:{port}"));
+    started.next("address", |event| match event {
+        Event::Address(a) => (a.best() == url).then_some(()),
+        _ => None,
+    });
+    // While it does not run its file counts. The new state of the server is the only word of it.
+    core.processes.server().stop();
+    started.next("address without the server", |event| match event {
+        Event::Address(a) => a.best().is_none().then_some(()),
+        _ => None,
+    });
+}
+
+#[test]
+fn another_host_of_the_supernote_changes_the_address_that_is_told() {
+    use crate::device_address::AddressState;
+    use crate::device_address::tests::{Fake, wifi};
+
+    let rig = Rig::new();
+    let now = crate::supervisor::system_clock()();
+    let answers = |host: &str| {
+        let account = format!(
+            r#"{{"slug":"jordi","userId":7,"devices":[
+                {{"serial":"SN1","bound":true,"lastSyncMs":{now},"host":"{host}"}}]}}"#
+        );
+        (
+            "GET /rest/v1/account".to_owned(),
+            Act::Answer(answer("200 OK", &account)),
+        )
+    };
+    // Each answers once; after them the server only fails.
+    let routes = vec![answers("192.168.1.20"), answers("192.168.1.35")];
+    let server = Routed::start_with(routes, |_| ());
+    rig.also(&format!(
+        r#"if [ "$1" = serve ]; then
+  while [ ! -e "$dir/go" ]; do "$dir/sleep" 0.1; done
+  echo "notedown cloud server"
+  echo "listening on: 0.0.0.0:{}"
+fi"#,
+        server.port
+    ));
+    let started = rig.start_asleep(&rig.config(Mode::Local), LOCAL_START);
+    let core = &started.core;
+    core.look_at_address_with(Fake::at(wifi("192.168.1.35")));
+    std::fs::write(rig.path("go"), "").unwrap();
+    let state = |want: AddressState| {
+        started.next("state of the address", |event| match event {
+            Event::Address(a) => (a.used.is_some() && a.state == want).then_some(()),
+            _ => None,
+        });
+    };
+    state(AddressState::Lost);
+    assert!(wait_until(|| core.poller.asleep()));
+    // Somebody logged in again on the Supernote.
+    core.poller.poll_now();
+    state(AddressState::MayChange);
+    let host = || core.poller.supernote().and_then(|one| one.host);
+    assert_eq!(host().as_deref(), Some("192.168.1.35"));
+    // A server that fails says nothing about the Supernote.
+    assert!(wait_until(|| core.poller.asleep()));
+    let polls = server.received().len();
+    core.poller.poll_now();
+    let mut more = 0;
+    assert!(wait_until(|| {
+        more += server.received().len();
+        more > 0 && core.poller.asleep()
+    }));
+    assert_eq!(polls, 2);
+    assert_eq!(host().as_deref(), Some("192.168.1.35"));
+    // It is the one of the account that was asked.
+    let other = core.config.try_update(|c| {
+        c.account = Some("kirsten".into());
+        Ok::<(), ()>(())
+    });
+    assert!(other.is_ok());
+    assert_eq!(host(), None);
+}
+
+/// The proof wakes the look only while it can change something.
+#[test]
+fn a_newer_sync_wakes_the_look_only_while_the_address_counts_as_moved() {
+    use crate::device_address::Found;
+    use crate::device_address::tests::{Fake, wifi};
+
+    let rig = Rig::new();
+    let start = crate::supervisor::system_clock()();
+    let synced = |at: u64| {
+        let account = format!(
+            r#"{{"slug":"jordi","userId":7,"devices":[
+                {{"serial":"SN1","bound":true,"lastSyncMs":{at},"host":"192.168.1.2"}}]}}"#
+        );
+        (
+            "GET /rest/v1/account".to_owned(),
+            Act::Answer(answer("200 OK", &account)),
+        )
+    };
+    let routes = vec![synced(start - 5), synced(start + 5), synced(start + 8)];
+    let server = Routed::start_with(routes, |_| ());
+    rig.also(&format!(
+        r#"if [ "$1" = serve ]; then
+  while [ ! -e "$dir/go" ]; do "$dir/sleep" 0.1; done
+  echo "notedown cloud server"
+  echo "listening on: 0.0.0.0:{}"
+fi"#,
+        server.port
+    ));
+    let started = rig.start_asleep(&rig.config(Mode::Local), LOCAL_START);
+    let core = &started.core;
+    let world = Fake::at(wifi("192.168.1.35"));
+    world.0.lock().unwrap().now_ms = Some(start);
+    core.look_at_address_with(world.clone());
+    std::fs::write(rig.path("go"), "").unwrap();
+    let becomes = |want: Found| {
+        started.next("where the host leads", |event| match event {
+            Event::Address(a) => a.used.is_some_and(|used| used.found == want).then_some(()),
+            _ => None,
+        });
+    };
+    let rests = || {
+        assert!(wait_until(|| core.poller.asleep()));
+        assert!(wait_until(|| core.ending.address.sleeps() == Some(None)));
+    };
+    becomes(Found::Gone);
+    rests();
+    world.0.lock().unwrap().now_ms = Some(start + 10);
+    core.poller.poll_now();
+    becomes(Found::Works);
+    rests();
+    let looks = || world.0.lock().unwrap().looks;
+    let before = looks();
+    core.poller.poll_now();
+    let seen = || core.poller.supernote().and_then(|one| one.seen_ms);
+    assert!(wait_until(|| seen() == Some(start + 8)));
+    rests();
+    assert_eq!(looks(), before);
 }

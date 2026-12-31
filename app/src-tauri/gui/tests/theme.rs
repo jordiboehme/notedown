@@ -86,6 +86,7 @@ fn the_text_sizes_are_the_ones_of_design_md() {
         ("raised", metrics::raised()),
         ("heading", metrics::heading()),
         ("mono", metrics::mono()),
+        ("mono_large", metrics::mono_large()),
     ]
     .into_iter()
     .map(|(name, font)| {

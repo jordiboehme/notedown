@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/notedown-note", "crates/notedown-ocr", "crates/notedown-cloud", "crates/notedown-pipeline", "crates/notedown-convert", "crates/notedown-hand", "crates/notedown"]
+members = ["crates/notedown-note", "crates/notedown-ocr", "crates/notedown-cloud", "crates/notedown-pipeline", "crates/notedown-convert", "crates/notedown-hand", "crates/notedown-address", "crates/notedown"]
 
 [workspace.package]
 version = "0.3.1"
@@ -16,6 +16,7 @@ notedown-cloud = { path = "crates/notedown-cloud", version = "0.3.1" }
 notedown-convert = { path = "crates/notedown-convert", version = "0.3.1" }
 notedown-pipeline = { path = "crates/notedown-pipeline", version = "0.3.1" }
 notedown-hand = { path = "crates/notedown-hand", version = "0.3.1" }
+notedown-address = { path = "crates/notedown-address", version = "0.3.1" }
 thiserror = "=2.0.24"
 anyhow = "=1.0.105"
 base64 = "=0.23.1"
@@ -42,6 +43,11 @@ rand = "=0.10.5"
 subtle = "=2.6.1"
 rpassword = "=7.5.5"
 if-addrs = "=0.16.0"
+# What macOS knows of its networks (notedown-address): the interfaces, their DNS servers and the
+# news that they changed. The two others are what its functions take.
+objc2-system-configuration = { version = "=0.3.2", default-features = false, features = ["std", "SCDynamicStore", "SCDynamicStoreCopySpecific", "SCNetworkConfiguration", "dispatch2"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFRunLoop", "CFString"] }
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
 axum = { version = "=0.8.9", features = ["ws", "multipart"] }
 tokio = { version = "=1.55.0", features = ["net", "rt-multi-thread", "sync", "time", "signal"] }
 tower-http = { version = "=0.7.1", features = ["catch-panic"] }

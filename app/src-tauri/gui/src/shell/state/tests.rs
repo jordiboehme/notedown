@@ -1144,6 +1144,30 @@ fn the_text_of_a_note_is_saved_where_the_user_says() {
     assert_eq!(rig.state.writing, 0);
 }
 
+/// The core has the new account at once and says so a moment later. Until then the library shows the
+/// notes of the old one, so what is saved then is not for the new one.
+#[test]
+fn a_dialog_of_the_moment_before_the_other_account_saves_nothing() {
+    let asks: [fn(&Rig) -> Message; 2] = [
+        |rig| rig.page(PageAction::Save),
+        |rig| Message::Library(Asks::SaveMarkdown(rig.item())),
+    ];
+    for (n, ask) in asks.into_iter().enumerate() {
+        let mut rig = Rig::new();
+        rig.open_library();
+        rig.open_note();
+        rig.core.log_in(Some("else"));
+        rig.say(ask(&rig));
+        let dialog = rig.dialog();
+        rig.say(Message::Bound);
+        let target = rig.folder.path().join("a file");
+        rig.say(Message::Picked(dialog.number, vec![target.clone()]));
+        rig.until(|rig| rig.state.writing == 0);
+        assert!(!target.exists(), "{n}");
+        assert_eq!(rig.notice(), Some(CHANGED), "{n}");
+    }
+}
+
 #[test]
 fn another_account_during_a_dialog_saves_nothing_and_says_why() {
     let asks: [fn(&Rig) -> Message; 4] = [

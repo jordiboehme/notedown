@@ -48,7 +48,7 @@ impl State {
         let number = self.last_ask;
         self.ask = Some(Ask {
             number,
-            account: self.engine.account(),
+            account: self.account.clone(),
             what,
         });
         number

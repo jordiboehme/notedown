@@ -376,6 +376,11 @@ impl HandJobs {
         }
     }
 
+    /// Whether a long job runs. Quit would cut it off.
+    pub fn is_running(&self) -> bool {
+        lock(&self.inner.run).running.is_some()
+    }
+
     /// Ends the running job without an event. A job that ended by itself still sends its
     /// event. Answers what is there after it.
     pub fn stop(&self) -> Result<HandState, String> {

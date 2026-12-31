@@ -177,7 +177,7 @@ fn parse_paths(text: &str) -> Option<Paths> {
     let line = |key: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(key))
-            .map(|v| PathBuf::from(v.trim()))
+            .map(PathBuf::from)
     };
     let cache = line("cache: ")?;
     let files = FILE_KEYS

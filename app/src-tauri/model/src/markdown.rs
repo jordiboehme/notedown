@@ -12,9 +12,11 @@
 //! of a table and with the numbers of a list. A part of it is what a copy gives. Each piece knows its
 //! part, and which part of the Markdown it came from.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::catch_unwind;
+use std::sync::Arc;
 
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
@@ -29,8 +31,16 @@ pub const LONGEST: usize = 1 << 20;
 const PIECE: usize = 4_000;
 /// The same for a line of code, which does not wrap.
 const CODE_PIECE: usize = 1_000;
+/// How many parts with a look of their own a piece can have. Each one is laid out on its own.
+const LOOKS: usize = 100;
 /// How many lists and quotes can stand in each other. What is deeper shows as it was written.
 pub const DEEPEST: usize = 8;
+/// The most of an address that can be opened, and of its host with the port, in bytes.
+const LONGEST_ADDRESS: usize = 2_000;
+const LONGEST_HOST: usize = 260;
+/// How many signs of the start and of the end of a longer address show. The host shows in any case.
+const SHOWN_START: usize = 160;
+const SHOWN_END: usize = 40;
 /// A table with more columns shows as it was written.
 pub const COLUMNS: usize = 64;
 /// How many signs a `<br />` has at most.
@@ -172,7 +182,7 @@ pub enum Shift {
 /// An address of the web, `http` or `https`. There is no other way to make one than from a link that
 /// may be opened.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Address(String);
+pub struct Address(Arc<str>);
 
 impl Address {
     pub fn new(address: &str) -> Option<Self> {
@@ -180,7 +190,9 @@ impl Address {
         let is_web = ["http", "https"]
             .iter()
             .any(|one| one.eq_ignore_ascii_case(scheme));
-        let has_host = rest.starts_with(|sign: char| !"/?#".contains(sign));
+        let host = host(rest);
+        // What stands before an @ only looks like the host.
+        let has_host = !host.is_empty() && host.len() <= LONGEST_HOST && !host.contains('@');
         // A sign that cannot be seen, or that turns the others round, hides where it leads to.
         let is_seen = |sign: char| {
             !sign.is_whitespace()
@@ -188,23 +200,48 @@ impl Address {
                 && !"\"<>".contains(sign)
                 && !is_hidden(sign)
         };
-        let is_good = is_web && has_host && address.chars().all(is_seen);
-        is_good.then(|| Self(address.to_owned()))
+        let is_short = address.len() <= LONGEST_ADDRESS;
+        let is_good = is_web && has_host && is_short && address.chars().all(is_seen);
+        is_good.then(|| Self(address.into()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The address for the user to read. In a long one "..." stands for a part behind the host.
+    pub fn short(&self) -> Cow<'_, str> {
+        let count = self.0.chars().count();
+        let rest = self.0.find("://").map_or(0, |at| at + "://".len());
+        // With the sign that ends it, so that nothing else looks like the host.
+        let host = rest + host(&self.0[rest..]).len();
+        let first = (self.0[..host].chars().count() + 1).max(SHOWN_START);
+        if count <= first + SHOWN_END {
+            return Cow::Borrowed(&self.0);
+        }
+        let start = self.0.chars().take(first);
+        let end = self.0.chars().skip(count - SHOWN_END);
+        Cow::Owned(start.chain("...".chars()).chain(end).collect())
+    }
 }
 
 silent!(Doc, Address);
+
+/// The host of an address without its scheme, with what stands before it. A browser takes a \ for a /.
+fn host(rest: &str) -> &str {
+    &rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())]
+}
 
 /// Signs without a shape, and those that change the direction of the text.
 fn is_hidden(sign: char) -> bool {
     matches!(
         sign,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}'
+        '\u{ad}' | '\u{34f}' | '\u{61c}'
+            | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+            | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
     )
 }
 
@@ -317,12 +354,38 @@ impl Doc {
         after.saturating_sub(1)
     }
 
+    /// How long a piece can be that begins like this one, in bytes.
+    fn most(&self, rest: &Piece) -> usize {
+        let most = match rest.kind {
+            Kind::Code => CODE_PIECE,
+            _ => PIECE,
+        };
+        let end = rest.text.end.min(rest.text.start + most);
+        let mut last: Option<(usize, Style)> = None;
+        let mut looks = 0;
+        for (at, style) in self.styles(&(rest.text.start..end)) {
+            // Two links that touch look like one.
+            let look = Style {
+                link: style.link.map(|_| 0),
+                ..style
+            };
+            if last != Some((at.start, look)) {
+                looks += 1;
+            }
+            if looks > LOOKS {
+                return at.start - rest.text.start;
+            }
+            last = Some((at.end, look));
+        }
+        most
+    }
+
     /// Adds a piece, as more than one when it is long. `source` says where a place in the text came
     /// from.
     fn add(&mut self, piece: Piece, source: impl Fn(usize) -> usize) {
         let mut rest = piece;
         loop {
-            let end = rest.text.start + piece_end(&self.text[rest.text.clone()], rest.kind);
+            let end = rest.text.start + piece_end(&self.text[rest.text.clone()], self.most(&rest));
             if end == rest.text.end {
                 self.pieces.push(rest);
                 return;
@@ -341,11 +404,7 @@ impl Doc {
 }
 
 /// Where a piece of a long text ends: behind a word if there is one, and never inside a sign.
-fn piece_end(text: &str, kind: Kind) -> usize {
-    let most = match kind {
-        Kind::Code => CODE_PIECE,
-        _ => PIECE,
-    };
+fn piece_end(text: &str, most: usize) -> usize {
     if text.len() <= most {
         return text.len();
     }
@@ -666,7 +725,7 @@ impl<'a> Reader<'a> {
             self.put(line, &(*from..end), true);
             let text = start..self.doc.text.len();
             // A line that is cut is as wide as its first part.
-            let text_end = start + piece_end(&self.doc.text[text.clone()], Kind::Code);
+            let text_end = start + piece_end(&self.doc.text[text.clone()], CODE_PIECE);
             let room = room(&self.doc.text[start..text_end]);
             if number == 0 || room > widest.0 {
                 widest = (room, start..text_end);

@@ -27,7 +27,7 @@ version="$(bash "$here/workspace-version.sh")"
 . "$here/remove-made.sh"
 # On a line of its own: without a folder the test stops here, before there is
 # anything to delete.
-base="$(mktemp -d)"
+base="$(make_made)"
 base="$(cd "$base" && pwd -P)"
 # The space in the name is on purpose: every path of the script gets one.
 tmp="$base/notedown bundle"
@@ -86,18 +86,60 @@ run() { bash "$script" "$@"; }
 
 # ----------------------------------------------------------------- deletes
 
-mkdir -p "$tmp/deletes/made/in" "$tmp/deletes/made-too"
-ln -s made "$tmp/deletes/link"
+mkdir "$tmp/deletes" "$tmp/deletes/outside" "$tmp/deletes/not-marked" "$tmp/deletes/empty-mark"
+: >"$tmp/deletes/empty-mark/.made-by"
 cd "$tmp/deletes"
-for bad in "" made/in "$tmp/deletes/made/../made-too" "$tmp/deletes/made-too" "$tmp/deletes" "$tmp/deletes/made/in/.."; do
-  expect "remove_made refuses '${bad##*/deletes}'" 1 "not deleted" remove_made "$tmp/deletes/made" "$bad"
+made="$(make_made "$tmp/deletes/made.XXXXXX")"
+too="$made-too"
+mkdir "$made/in" "$made/deep" "$too"
+: >"$tmp/deletes/outside/keep"
+: >"$tmp/deletes/not-marked/keep"
+ln -s "$made" "$tmp/deletes/link"
+ln -s "$tmp/deletes/outside" "$made/out"
+ln -s "$tmp/deletes/outside" "$made/deep/out"
+# A folder that another run made, with its own mark, and one with a link to
+# our mark.
+others="$(bash -c '. "$1"; make_made "$2"' _ "$here/remove-made.sh" "$tmp/deletes/others.XXXXXX")"
+: >"$others/keep"
+mkdir "$tmp/deletes/borrowed"
+ln -s "$made/.made-by" "$tmp/deletes/borrowed/.made-by"
+before="$(find . | LC_ALL=C sort)"
+# not_deleted <name> <made> <path>
+not_deleted() {
+  expect "remove_made refuses $1" 1 "not deleted" remove_made "$2" "$3"
+}
+not_deleted "an empty path" "$made" ""
+not_deleted "a path that is not full" "$made" "${made##*/}/in"
+not_deleted "a way out with dots" "$made" "$made/../outside"
+not_deleted "dots at the end" "$made" "$made/in/.."
+not_deleted "a neighbour with the same beginning" "$made" "$too"
+not_deleted "the folder above" "$made" "$tmp/deletes"
+not_deleted "without a folder" "" "$made/in"
+not_deleted "a path through a link" "$made" "$made/out/keep"
+not_deleted "a path through a deeper link" "$made" "$made/deep/out/keep"
+not_deleted "a path through a link, with a slash" "$made" "$made/out/keep/"
+not_deleted "a path through a link, with two slashes" "$made" "$made//out//keep"
+for slashes in "" / //; do
+  not_deleted "a link$slashes as the folder" "$tmp/deletes/link$slashes" "$tmp/deletes/link/in"
+  not_deleted "a link$slashes as both" "$tmp/deletes/link$slashes" "$tmp/deletes/link$slashes"
 done
-expect "remove_made refuses without a folder" 1 "not deleted" remove_made "" "$tmp/deletes/made/in"
-expect "remove_made refuses a link as the folder" 1 "not deleted" remove_made "$tmp/deletes/link" "$tmp/deletes/link/in"
-is "a refused delete deletes nothing" "$(find . | LC_ALL=C sort)" $'.\n./link\n./made\n./made-too\n./made/in'
-expect "remove_made deletes what is in the folder" 0 "" remove_made "$tmp/deletes/made" "$tmp/deletes/made/in"
-expect "remove_made deletes the folder" 0 "" remove_made "$tmp/deletes/made" "$tmp/deletes/made"
-is "the delete deletes only that" "$(find . | LC_ALL=C sort)" $'.\n./link\n./made-too'
+not_deleted "a folder without a mark" "$tmp/deletes/not-marked" "$tmp/deletes/not-marked/keep"
+not_deleted "the folder of another run" "$others" "$others"
+not_deleted "a file of another run" "$others" "$others/keep"
+not_deleted "a link to our mark" "$tmp/deletes/borrowed" "$tmp/deletes/borrowed"
+expect "remove_made refuses when it has no mark" 1 "not deleted" \
+  bash -c '. "$1"; made_mark=""; remove_made "$2" "$2"' _ "$here/remove-made.sh" "$tmp/deletes/empty-mark"
+expect "the mark never comes from the environment" 0 "" \
+  env made_mark=known bash -c '. "$1"; [ "${#made_mark}" = 32 ]' _ "$here/remove-made.sh"
+is "a refused delete deletes nothing" "$(find . | LC_ALL=C sort)" "$before"
+expect "what is not there is fine" 0 "" remove_made "$made" "$made/none/x"
+expect "remove_made deletes a link, not its target" 0 "" remove_made "$made" "$made/out/"
+if [ -L "$made/out" ]; then fail "the link is gone"; else pass "the link is gone"; fi
+expect "remove_made deletes what is in the folder" 0 "" remove_made "$made" "$made/in/"
+if [ -e "$made/in" ]; then fail "it is gone"; else pass "it is gone"; fi
+expect "remove_made deletes the folder" 0 "" remove_made "$made/" "$made"
+is "the delete deletes only that" "$(find . | LC_ALL=C sort)" \
+  "$({ grep -vF "./${made##*/}" <<<"$before"; echo "./${too##*/}"; } | LC_ALL=C sort)"
 
 # This test with a mktemp that fails, started in a folder of its own: the
 # folder must still be there.
@@ -370,6 +412,42 @@ for file in x.dmg x.app.tar.gz; do
   expect "$command writes nothing there" 1 "is where installed apps live" \
     homed "$command" "$app" "$tmp/home/Applications/new/$file"
 done
+# Paths that are there only when a part of them was made first.
+roundabout="$tmp/home/nope/../Applications"
+expect "app does not take a way around" 1 "goes back with .." homed app "$gui" "$cli" "$notices" "$roundabout"
+expect "dmg does not take a way around" 1 "goes back with .." homed dmg "$app" "$roundabout/x.dmg"
+expect "pack does not take a way around" 1 "goes back with .." homed pack "$app" "$roundabout/x.app.tar.gz"
+expect "sign does not take a way around" 1 "there is no" homed sign "$roundabout/Some.app/tool"
+if [ -e "$tmp/home/nope" ]; then fail "and no folder was made for it"; else pass "and no folder was made for it"; fi
+ln -s "$tmp/home/Applications/none" "$tmp/home/nowhere"
+expect "app does not take a link to nowhere" 1 "is a link to nowhere" homed app "$gui" "$cli" "$notices" "$tmp/home/nowhere/new"
+expect "a way back through a folder that is there is fine" 0 "made" \
+  homed app "$gui" "$cli" "$notices" "$tmp/home/Applications/../back"
+# A home that has no Applications yet.
+mkdir "$tmp/empty-home"
+for place in Applications applications/new; do
+  expect "app does not make ~/$place" 1 "is where installed apps live" \
+    env HOME="$tmp/empty-home" bash "$script" app "$gui" "$cli" "$notices" "$tmp/empty-home/$place"
+done
+is "and it is not there" "$(ls -A "$tmp/empty-home")" ""
+# The folder turns into a link to the installed apps after the first look: a
+# stub `mkdir` does it when the script makes the folder.
+mkdir "$tmp/late-link"
+cat >"$tmp/late-link/mkdir" <<'STUB'
+#!/bin/bash
+if [ "$1" = -p ] && [ "$2" = "$LINK_AT" ]; then exec ln -s "$HOME/Applications" "$2"; fi
+exec /bin/mkdir "$@"
+STUB
+chmod +x "$tmp/late-link/mkdir"
+# late_link <command and its arguments>, the folder is $tmp/turned
+late_link() {
+  remove "$tmp/turned"
+  expect "$1 looks again when the folder is there" 1 "is where installed apps live" \
+    env HOME="$tmp/home" LINK_AT="$tmp/turned" PATH="$tmp/late-link:$PATH" bash "$script" "$@"
+}
+late_link app "$gui" "$cli" "$notices" "$tmp/turned"
+late_link dmg "$app" "$tmp/turned/x.dmg"
+late_link pack "$app" "$tmp/turned/x.app.tar.gz"
 is "nothing changed there" "$(cd "$tmp/home/Applications" && find . | LC_ALL=C sort)" $'.\n./Some.app\n./Some.app/tool'
 
 for command in "sign $tmp/none" "check $app" "app a b c d"; do
@@ -601,19 +679,26 @@ is "it waits longer each time" "$(tr '\n' ' ' <"$tmp/stub/waits")" "5 10 "
 
 fresh_stubs
 echo 99 >"$tmp/stub/sign-fails"
-mkdir -p "$tmp/kept/Notedown.app"
-echo old >"$tmp/kept/Notedown.app/old"
+# old_app <folder> [bundle id]: what counts as an old app, and is easy to see.
+old_app() {
+  mkdir -p "$1/Contents"
+  plutil -create xml1 "$1/Contents/Info.plist"
+  plutil -insert CFBundleIdentifier -string "${2:-io.github.jordiboehme.notedown}" "$1/Contents/Info.plist"
+  echo old >"$1/old"
+}
+old_app "$tmp/kept/Notedown.app"
+old_files=$'.\n./Notedown.app\n./Notedown.app/Contents\n./Notedown.app/Contents/Info.plist\n./Notedown.app/old'
 expect "codesign always fails" 1 "could not sign" stubbed CODESIGN_IDENTITY="$identity" STUB_SEEN=good \
   app "$gui" "$cli" "$notices" "$tmp/kept"
 is "codesign is tried 5 times" "$(wc -l <"$tmp/stub/signed" | tr -d ' ')" 5
 is "a failed signature keeps the old app and leaves nothing" \
-  "$(cd "$tmp/kept" && find . | LC_ALL=C sort)" $'.\n./Notedown.app\n./Notedown.app/old'
+  "$(cd "$tmp/kept" && find . | LC_ALL=C sort)" "$old_files"
 
 fresh_stubs
 : >"$tmp/stub/no-runtime"
 expect "app checks what it made" 1 "has no hardened runtime" stubbed app "$gui" "$cli" "$notices" "$tmp/kept"
 kept="$(cd "$tmp/kept" && find . | LC_ALL=C sort)"
-is "a wrong new app is not put in place" "$kept" $'.\n./Notedown.app\n./Notedown.app/old'
+is "a wrong new app is not put in place" "$kept" "$old_files"
 
 # The old app is renamed, then the new one. What can go wrong between them:
 # between <what> <at which rename> <exit> <text>
@@ -640,13 +725,35 @@ is "the app of another run stays as it is" "$(cd "$tmp/kept/Notedown.app" && fin
 is "and the old app is beside it" "$(cat "$tmp/kept/Notedown.app.old/old")" old
 expect "two apps stop the next run" 1 "are both there" run app "$gui" "$cli" "$notices" "$tmp/kept"
 # A signal when the new app is in place already.
-mkdir -p "$tmp/late/Notedown.app"
-echo old >"$tmp/late/Notedown.app/old"
+old_app "$tmp/late/Notedown.app"
 fresh_stubs
 echo term >"$tmp/stub/rename-2"
 expect "a signal after the second rename" 143 "" stubbed app "$gui" "$cli" "$notices" "$tmp/late"
 is "then the new app stays alone" "$(ls -A "$tmp/late")" Notedown.app
 expect "and it is the new one" 0 "is fine" run check "$tmp/late/Notedown.app"
+# What has the name of an old app and is none stays as it is.
+# not_old <what> <with or without an app at the place> <command that makes $odd>
+# shellcheck disable=SC2034 # the commands below use it
+odd="$tmp/odd/Notedown.app.old"
+not_old() {
+  local before
+  remove "$tmp/odd"
+  mkdir "$tmp/odd"
+  if [ "$2" = with ]; then old_app "$tmp/odd/Notedown.app"; fi
+  eval "$3"
+  before="$(ls -lAR "$tmp/odd")"
+  expect "$1 is no old app, $2 an app" 1 "is not an old Notedown.app" run app "$gui" "$cli" "$notices" "$tmp/odd"
+  is "and it stays, $1 $2 an app" "$(ls -lAR "$tmp/odd")" "$before"
+}
+old_app "$tmp/real-old"
+for with in with without; do
+  not_old "a file" "$with" 'echo text >"$odd"'
+  not_old "a link to an old app" "$with" 'ln -s "$tmp/real-old" "$odd"'
+  not_old "a link to nowhere" "$with" 'ln -s "$tmp/none" "$odd"'
+  not_old "an empty folder" "$with" 'mkdir "$odd"'
+  not_old "another app" "$with" 'old_app "$odd" com.example.notes'
+done
+is "the target of the link stays too" "$(cat "$tmp/real-old/old")" old
 mkdir "$tmp/link-target" "$tmp/out-link"
 ln -s "$tmp/link-target" "$tmp/out-link/Notedown.app"
 expect "app does not replace a link" 1 "is not an app" run app "$gui" "$cli" "$notices" "$tmp/out-link"

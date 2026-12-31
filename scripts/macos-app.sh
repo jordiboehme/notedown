@@ -35,8 +35,8 @@
 # becomes Notedown.app.old, then the new one gets the name. A failure or a
 # signal between the two puts the old app back. After kill -9 or a power cut
 # just there, Notedown.app is missing and Notedown.app.old is the old app: the
-# next run puts it back. The hidden folder of such a run stays and can be
-# deleted.
+# next run puts it back. Anything else with that name stops the run. The hidden
+# folder of a killed run stays and can be deleted.
 #
 # Nothing is written to /Applications or ~/Applications. Exit 2 on a usage
 # error, 1 on any other failure.
@@ -113,11 +113,22 @@ rename() {
 }
 
 # not_installed <path>: stops when the path is in a folder of installed apps,
-# through a link too. The path does not have to exist yet.
+# through a link too. The path does not have to exist yet, but then the part
+# that is missing must say plainly where it will be.
 not_installed() {
-  local path="$1" installed
-  while [ ! -e "$path" ]; do path="$(dirname "$path")"; done
+  local path="$1" installed name
+  while [ ! -e "$path" ]; do
+    [ ! -L "$path" ] || die "$path is a link to nowhere"
+    name="$(basename "$path")"
+    [ "$name" != .. ] || die "$1 goes back with .. from a folder that does not exist"
+    # The Applications of a home folder that has none yet.
+    if [ "$(tr '[:upper:]' '[:lower:]' <<<"$name")" = applications ] && [ "$(dirname "$path")" -ef "${HOME:-}" ]; then
+      die "$path is where installed apps live. Take another folder than $1"
+    fi
+    path="$(dirname "$path")"
+  done
   path="$(perl -MCwd=abs_path -e 'print abs_path($ARGV[0])' "$path")"
+  [[ "$path" == /* ]] || die "could not find out where $1 is"
   while :; do
     for installed in /Applications "${HOME:-}/Applications"; do
       if [ "$path" -ef "$installed" ]; then die "$installed is where installed apps live. Take another folder than $1"; fi
@@ -127,13 +138,20 @@ not_installed() {
   done
 }
 
-# work_in <folder>: the hidden folder in it, on the same disk as the target,
-# so that the last move is a rename.
-work_in() {
-  local folder
+# go_to <folder>: makes the folder of the target when it is missing. $folder is
+# its real path, and everything is written there. The look before this one was
+# at a path that perhaps was not there yet, this one is at the real folder.
+folder=""
+go_to() {
   mkdir -p "$1"
   folder="$(cd "$1" && pwd -P)"
-  work="$(mktemp -d "$folder/.macos-app.XXXXXX")"
+  not_installed "$folder"
+}
+
+# work_in_folder: the hidden folder in $folder, on the same disk as the target,
+# so that the last move is a rename.
+work_in_folder() {
+  work="$(make_made "$folder/.macos-app.XXXXXX")" || die "could not make a folder in $folder"
 }
 
 # five_tries <command>...: hdiutil fails with "Resource busy" on a busy
@@ -293,7 +311,12 @@ not_a_folder() {
 
 # find_old_app: what a killed run left between its two renames.
 find_old_app() {
-  [ -e "$place.old" ] || return 0
+  local id
+  if [ ! -e "$place.old" ] && [ ! -L "$place.old" ]; then return 0; fi
+  id="$(plutil -extract CFBundleIdentifier raw "$place.old/Contents/Info.plist" 2>/dev/null)" || id=""
+  if [ -L "$place.old" ] || [ ! -d "$place.old" ] || [ "$id" != "$app_id" ]; then
+    die "$place.old is not an old $app_name.app, so nothing was changed. Move it away first"
+  fi
   if [ -e "$place" ]; then
     die "$place and $place.old are both there. Another run is at work, or one was stopped: delete the one you do not need"
   fi
@@ -317,11 +340,7 @@ replace_app() {
 
 make_app() {
   local gui="$1" cli="$2" notices="$3" out="$4" app contents
-  place="$out/$app_name.app"
   not_installed "$out"
-  if [ -L "$place" ] || { [ -e "$place" ] && [ ! -d "$place" ]; }; then
-    die "$place is not an app, so it is not replaced"
-  fi
   check_program "$gui"
   check_program "$cli"
   if [ "$(basename "$gui")" = "$cli_name" ]; then
@@ -329,8 +348,13 @@ make_app() {
   fi
   check_notices "$notices"
 
+  go_to "$out"
+  place="$folder/$app_name.app"
+  if [ -L "$place" ] || { [ -e "$place" ] && [ ! -d "$place" ]; }; then
+    die "$place is not an app, so it is not replaced"
+  fi
   find_old_app
-  work_in "$out"
+  work_in_folder
   app="$work/$app_name.app"
   contents="$app/Contents"
   mkdir -p "$contents/MacOS" "$contents/Resources"
@@ -359,7 +383,9 @@ make_dmg() {
   not_a_folder "$file"
   not_installed "$file"
   check_app "$app"
-  work_in "$(dirname "$file")"
+  go_to "$(dirname "$file")"
+  file="$folder/$(basename "$file")"
+  work_in_folder
   stage="$work/stage"
   mkdir "$stage"
   cp -RX "$app" "$stage/"
@@ -400,7 +426,9 @@ make_archive() {
   not_a_folder "$file"
   not_installed "$file"
   check_app "$app"
-  work_in "$(dirname "$file")"
+  go_to "$(dirname "$file")"
+  file="$folder/$(basename "$file")"
+  work_in_folder
   # As 0.3.1: folders before their files (a sorted list, -n: nothing else),
   # owner 501:20 without names. The format and the two --no options keep the
   # ._ files of macOS out; tar -t would not show them, so the test looks.

@@ -18,7 +18,7 @@ path = "src/main.rs"
 [features]
 # The app with made-up notes, for a scripted run. Such a build cannot start the real app: the code that
 # knows its folders, its socket and the Keychain is not in it. Never on in a release.
-fake = ["dep:libc"]
+fake = ["dep:libc", "dep:serde_json"]
 
 [dependencies]
 # What the app knows and does. The password of a field goes into its type.
@@ -74,12 +74,15 @@ winit = { version = "=0.30.13", default-features = false }
 dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
 # How much memory and time the scripted run needs.
 libc = { version = "=0.2.192", optional = true }
+# What a made-up import says at its end.
+serde_json = { version = "=1.0.157", optional = true }
 
 [dev-dependencies]
 # The test helpers of the core: it runs whole in tests/worker.rs, with a server and a sidecar of the
 # test in a temp folder.
 notedown-app-core = { path = "../core", features = ["testing"] }
 tempfile = "=3.27.0"
+serde_json = "=1.0.157"
 # Writes the file for the login in the released app: tests/shell.rs compares ours with it.
 auto-launch = "=0.6.1"
 # Without its wgpu feature: tests/common draws the pictures on the CPU.

@@ -22,10 +22,10 @@ use notedown_app_model::settings::{Link, Settings, Tone};
 use super::*;
 use crate::settings::Action as Asks;
 
-const HOUR: u64 = 60 * 60_000;
+pub(super) const HOUR: u64 = 60 * 60_000;
 
 impl Rig {
-    fn open_settings(&mut self, page: SettingsPage) {
+    pub(super) fn open_settings(&mut self, page: SettingsPage) {
         self.say(Message::Notice(Target::Settings(page.id().to_owned())));
         self.settles();
         self.did();
@@ -33,37 +33,40 @@ impl Rig {
     }
 
     /// Until everything that was asked has its answer.
-    fn settles(&mut self) {
+    pub(super) fn settles(&mut self) {
         self.until(|rig| rig.state.asked == 0 && !rig.state.wordings.is_running);
         self.settle();
     }
 
     /// Does what a page does with the settings.
-    fn press(&mut self, act: impl FnOnce(&mut Settings) -> Vec<notedown_app_model::settings::Ask>) {
+    pub(super) fn press(
+        &mut self,
+        act: impl FnOnce(&mut Settings) -> Vec<notedown_app_model::settings::Ask>,
+    ) {
         for ask in act(&mut self.state.pages) {
             self.say(Message::Settings(Asks::Ask(ask)));
         }
     }
 
-    fn pages(&self) -> &Settings {
+    pub(super) fn pages(&self) -> &Settings {
         &self.state.pages
     }
 
-    fn settings_frame(&mut self, closes: bool) {
+    pub(super) fn settings_frame(&mut self, closes: bool) {
         self.window_frame(settings_id(), State::draw_settings, info(closes));
     }
 
-    fn close_settings(&mut self) {
+    pub(super) fn close_settings(&mut self) {
         self.say(Message::Closed(Window::Settings));
         self.did();
     }
 
     /// What the file says after the last write.
-    fn file(&self) -> WindowMemory {
+    pub(super) fn file(&self) -> WindowMemory {
         WindowMemory::read(&self.folder.path().join("config"))
     }
 
-    fn file_says(&self, right: impl Fn(&WindowMemory) -> bool) {
+    pub(super) fn file_says(&self, right: impl Fn(&WindowMemory) -> bool) {
         let until = Instant::now() + GUARD;
         while !right(&self.file()) {
             assert!(Instant::now() < until, "the file was not written");
@@ -189,7 +192,7 @@ fn a_login_goes_to_the_core_and_its_password_nowhere_else() {
     assert!(!format!("{calls:?}").contains("korrekt"));
     rig.open_settings(SettingsPage::Account);
     assert!(rig.pages().may_write());
-    assert_eq!(rig.pages().account_rows()[0], ("Account", "mia"));
+    assert_eq!(rig.pages().account_rows()[0], ("Account", "mia".into()));
 }
 
 #[test]
@@ -725,7 +728,7 @@ fn show_address_opens_the_page_at_the_address() {
 
 impl Rig {
     /// Whether the settings are asked for a frame while this happens.
-    fn draws_settings(&mut self, act: impl FnOnce(&mut Self)) -> bool {
+    pub(super) fn draws_settings(&mut self, act: impl FnOnce(&mut Self)) -> bool {
         // egui asks once until the frame came.
         for _ in 0..6 {
             self.settings_frame(false);

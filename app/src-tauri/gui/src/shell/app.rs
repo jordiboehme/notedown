@@ -60,6 +60,8 @@ fn launch(start: Start) -> Result<Launch, String> {
         engine: Box::new(move |told| {
             told.tell(Event::Status(Box::new(core.status())));
             told.tell(Event::Address(Box::new(core.address())));
+            core.tells(told);
+            core.plays()?;
             Ok(core)
         }),
         places,

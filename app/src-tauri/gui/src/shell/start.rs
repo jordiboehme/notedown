@@ -120,6 +120,8 @@ pub struct Places {
     pub socket: PathBuf,
     /// For the file that starts the app at login.
     pub agents: PathBuf,
+    /// Where the setup looks for an earlier Notedown and offers a folder for a backup.
+    pub home: PathBuf,
 }
 
 impl Places {
@@ -133,6 +135,7 @@ impl Places {
             // The path of a socket has room for 100 letters only.
             socket: folder.join("s"),
             agents: folder.join("agents"),
+            home: folder.join("home"),
         }
     }
 
@@ -144,6 +147,7 @@ impl Places {
             &self.cache,
             &self.downloads,
             &self.agents,
+            &self.home,
         ] {
             fs::create_dir_all(folder)?;
         }

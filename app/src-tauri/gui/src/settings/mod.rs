@@ -25,6 +25,7 @@ use notedown_app_model::memory::OpensWith;
 use notedown_app_model::panel::Mark;
 use notedown_app_model::settings::pages::GROUPS;
 use notedown_app_model::settings::{Ask, Link, Row, Settings, Tone, Words};
+use notedown_app_model::time::LocalTime;
 
 use crate::icons::Icon;
 use crate::widgets::{
@@ -37,12 +38,16 @@ use crate::{bidi, metrics, theme};
 pub enum Action {
     Ask(Ask),
     OpensWith(OpensWith),
+    /// The library at its recycle bin.
+    OpenBin,
 }
 
 /// What the window shows and does not change.
 pub struct Around<'a> {
     pub words: &'a Words,
     pub opens_with: OpensWith,
+    pub now_ms: u64,
+    pub local: &'a dyn LocalTime,
 }
 
 /// The window while it is open.

@@ -9,7 +9,7 @@ use crate::widgets::{
 
 pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     rows(ui, page.settings.account_rows(), |ui, (title, text)| {
-        settings_row(ui, title, "", |ui| value(ui, text));
+        settings_row(ui, title, "", |ui| value(ui, &text));
     });
     if page.settings.may_write() {
         rule(ui);

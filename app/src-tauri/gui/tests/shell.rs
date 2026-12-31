@@ -134,8 +134,9 @@ fn everything_of_a_fake_start_is_in_its_folder() {
         downloads,
         socket,
         agents,
+        home,
     } = Places::within(folder);
-    for place in [&config, &data, &cache, &downloads, &socket, &agents] {
+    for place in [&config, &data, &cache, &downloads, &socket, &agents, &home] {
         assert!(place.starts_with(folder), "{}", place.display());
     }
 }

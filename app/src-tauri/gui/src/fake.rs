@@ -9,6 +9,7 @@ use notedown_app_core::actions::{LoggedIn, ProcessLogs, ShownListing};
 use notedown_app_core::config::{AppConfig, ExistingSetup, Mode, NotificationChoices};
 use notedown_app_core::device_address::{Address, AddressState, Addresses, Kind, Mac};
 use notedown_app_core::hand::{HandInfo, HandJob, HandLine, HandLook, Practice, Written};
+use notedown_app_core::import_job::{BackupFolder, JobKind as SetupJob};
 use notedown_app_core::info::{Info, Wanted};
 use notedown_app_core::library::{
     Binding, CHANGED, Choice, Entry, EntryKind, FolderState, Found, Job, JobKind, JobState, Key,
@@ -25,11 +26,14 @@ use notedown_app_core::review::{BlockView, NoteView, PageState, PageView};
 use notedown_app_core::search::ContentHit;
 use notedown_app_core::state::is_new_server;
 use notedown_app_core::status::{
-    Connection, DeviceStatus, OcrStatus, PipelineStatus, ServerStatus, Setup, Status,
+    Connection, DeviceStatus, OcrStatus, PipelineStatus, ServerStatus, Setup as Ready, Status,
+    Subject,
 };
 use notedown_app_core::supervisor::{ChildState, Clock};
 use notedown_app_core::update::latest::Download;
 use notedown_app_core::update::{Checked, UpdateInfo};
+use notedown_app_model::settings::import_flow::Run;
+use notedown_app_model::settings::setup::Found as Setups;
 
 use crate::files::{FileCore, FindInBin};
 use crate::shell::engine::{Engine, Saves, Shown};
@@ -38,6 +42,9 @@ use crate::worker::Core;
 
 #[path = "../tests/common/handwriting.rs"]
 mod handwriting;
+pub mod setup;
+
+use setup::Setup;
 
 const MINUTE: u64 = 60_000;
 /// The pixels of a page of a Nomad.
@@ -86,6 +93,7 @@ struct Said {
     pause: Option<OcrPause>,
     model: ModelState,
     hand: HandInfo,
+    setup: Setup,
     /// What was called, in words.
     calls: Vec<String>,
     /// These calls fail with this reason.
@@ -104,6 +112,58 @@ fn no_model() -> ModelState {
         problem: None,
         old_files: false,
         old_bytes: 0,
+    }
+}
+
+/// All is well.
+fn well(now: u64) -> Status {
+    let running = || ChildState::Running {
+        pid: 0,
+        since_ms: 1,
+    };
+    Status {
+        subject: Subject::default(),
+        setup: Ready {
+            mode: Mode::Local,
+            ready: true,
+            line: None,
+            note: None,
+        },
+        server: ServerStatus {
+            line: "Runs on this Mac".to_owned(),
+            state: Some(running()),
+            device_urls: Vec::new(),
+        },
+        pipeline: PipelineStatus {
+            line: "Runs".to_owned(),
+            state: running(),
+        },
+        device: DeviceStatus {
+            line: None,
+            name: Some("Nomad".to_owned()),
+            last_sync_ms: Some(now.saturating_sub(4 * MINUTE)),
+            syncing: false,
+            online: true,
+            files_changed: None,
+        },
+        ocr: OcrStatus {
+            line: "Caught up".to_owned(),
+            in_work: None,
+            last_error: None,
+            queued: 0,
+            pending: 0,
+            waiting: 0,
+            last_run_ms: None,
+            facts: true,
+            token_refused: false,
+            paused: false,
+        },
+        agents: Vec::new(),
+        attention: Vec::new(),
+        existing: ExistingSetup::default(),
+        account: None,
+        connection: Connection::Reached,
+        first_sync_error: None,
     }
 }
 
@@ -178,63 +238,13 @@ impl FakeCore {
                 pause: None,
                 model: no_model(),
                 hand: hand(),
+                setup: Setup::new(well(now)),
                 calls: Vec::new(),
                 fails: Vec::new(),
                 folders: Vec::new(),
             }),
             works: AtomicBool::new(false),
             is_new: AtomicBool::new(false),
-        }
-    }
-
-    /// All is well.
-    pub fn status(&self) -> Status {
-        let running = || ChildState::Running {
-            pid: 0,
-            since_ms: 1,
-        };
-        Status {
-            setup: Setup {
-                mode: Mode::Local,
-                ready: true,
-                line: None,
-                note: None,
-            },
-            server: ServerStatus {
-                line: "Runs on this Mac".to_owned(),
-                state: Some(running()),
-                device_urls: Vec::new(),
-            },
-            pipeline: PipelineStatus {
-                line: "Runs".to_owned(),
-                state: running(),
-            },
-            device: DeviceStatus {
-                line: None,
-                name: Some("Nomad".to_owned()),
-                last_sync_ms: Some((self.clock)().saturating_sub(4 * MINUTE)),
-                syncing: false,
-                online: true,
-                files_changed: None,
-            },
-            ocr: OcrStatus {
-                line: "Caught up".to_owned(),
-                in_work: None,
-                last_error: None,
-                queued: 0,
-                pending: 0,
-                waiting: 0,
-                last_run_ms: None,
-                facts: true,
-                token_refused: false,
-                paused: false,
-            },
-            agents: Vec::new(),
-            attention: Vec::new(),
-            existing: ExistingSetup::default(),
-            account: None,
-            connection: Connection::Reached,
-            first_sync_error: None,
         }
     }
 
@@ -607,7 +617,7 @@ impl Engine for FakeCore {
     }
 
     fn is_working(&self) -> bool {
-        self.works.load(Ordering::SeqCst)
+        self.works.load(Ordering::SeqCst) || self.has_job().is_some()
     }
 
     fn pause(&self) -> Option<OcrPause> {
@@ -650,6 +660,54 @@ impl Engine for FakeCore {
 
     fn check_again(&self) {
         let _ = self.call("check again", "");
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.call("check", "")?;
+        self.knows(|_| {});
+        Ok(())
+    }
+
+    fn create_account(&self, name: &str, email: &str, _: Password) -> Result<LoggedIn, String> {
+        self.make_account(name, email)
+    }
+
+    fn find_setups(&self) -> Setups {
+        self.find()
+    }
+
+    fn see_first_sync(&self) -> Result<(), String> {
+        self.call("see first sync", "")?;
+        self.said().config.setup.sync_acknowledged = true;
+        Ok(())
+    }
+
+    fn begin_job(&self, run: &Run) -> Result<(), String> {
+        self.begin(run)
+    }
+
+    fn pause_backup(&self) -> Result<(), String> {
+        self.pause_job()
+    }
+
+    fn running_job(&self) -> Option<SetupJob> {
+        self.has_job()
+    }
+
+    fn backup_found(&self) -> Option<(PathBuf, BackupFolder)> {
+        self.found_backup()
+    }
+
+    fn free_backup_folder(&self) -> Option<PathBuf> {
+        Some(self.free_folder())
+    }
+
+    fn snbak_found(&self) -> Option<(PathBuf, u64)> {
+        self.snbak()
+    }
+
+    fn use_snbak(&self, file: &Path) -> Result<(PathBuf, u64), String> {
+        self.take_snbak(file)
     }
 
     fn pause_ocr(&self, choice: PauseChoice) -> Result<(), String> {
@@ -750,7 +808,9 @@ impl Engine for FakeCore {
         said.config.mode = mode;
         said.config.data_dir = folder.into();
         said.config.server_url = address;
+        said.config.setup.autostart_offered |= mode == Mode::Local;
         drop(said);
+        self.starts_at(mode);
         if mode == Mode::Local && before.mode != Mode::Local {
             at_login();
         }

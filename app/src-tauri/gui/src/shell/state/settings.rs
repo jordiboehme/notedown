@@ -4,10 +4,12 @@
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use notedown_app_core::notify::LibraryAt;
 use notedown_app_core::update::latest::Download;
 use notedown_app_core::update::{CHECK_EVERY_MS, UpdateState, Updates, WAKE_EVERY, should_check};
 use notedown_app_model::SettingsPage;
 use notedown_app_model::settings::hand::{HandAnswer, HandAsk};
+use notedown_app_model::settings::import_flow::{Command, Reply};
 use notedown_app_model::settings::model_files::{ModelAnswer, ModelAsk};
 use notedown_app_model::settings::ocr::{OcrAnswer, OcrAsk};
 use notedown_app_model::settings::server::Run;
@@ -16,6 +18,7 @@ use notedown_app_model::settings::{Answer, Ask, Link, Words};
 use super::super::autostart::AtLogin;
 use super::super::engine::{Engine, Saves};
 use super::super::inbox::{Inbox, Message};
+use super::save::Asked;
 use super::{Effect, State, World, settings_id};
 use crate::fonts;
 use crate::settings::Action;
@@ -74,22 +77,28 @@ impl Search {
 
 impl State {
     /// Something that a page of the settings wants.
-    pub(super) fn settings_ask(&mut self, action: Action, out: &mut Vec<Effect>) {
+    pub(super) fn settings_ask(&mut self, action: Action, world: &World, out: &mut Vec<Effect>) {
         match action {
             Action::Ask(ask) => self.do_asks(vec![ask], out),
+            Action::OpenBin => self.open_library(Some(LibraryAt::Bin), world, out),
             Action::OpensWith(opens_with) => {
                 self.memory.opens_with = opens_with;
                 self.write_memory();
             }
         }
-        self.ctx.request_repaint_of(settings_id());
+        self.draw_settings_again();
     }
 
     pub(super) fn do_asks(&mut self, asks: Vec<Ask>, out: &mut Vec<Effect>) {
         for ask in asks {
             match ask {
-                Ask::ChooseFolder(from) => self.ask_folder(from, false, out),
-                Ask::ChooseMarkdown(from) => self.ask_folder(from, true, out),
+                Ask::ChooseFolder(from) => self.ask_folder(Asked::DataFolder, &from, out),
+                Ask::ChooseMarkdown(from) => self.ask_folder(Asked::MarkdownFolder, &from, out),
+                Ask::Import(Command::ChooseFolder(from)) => {
+                    let from = from.map_or_else(String::new, |from| from.display().to_string());
+                    self.ask_folder(Asked::BackupFolder, &from, out);
+                }
+                Ask::Import(Command::ChooseSnbak) => self.ask_folder(Asked::Snbak, "", out),
                 Ask::CheckUpdate => self.search(true),
                 ask => {
                     self.asked += 1;
@@ -115,7 +124,7 @@ impl State {
         self.config_changed(out);
         let asks = self.pages.answer(answer, now_ms);
         self.do_asks(asks, out);
-        self.ctx.request_repaint_of(settings_id());
+        self.draw_settings_again();
     }
 
     /// The config can be another one now.
@@ -126,14 +135,21 @@ impl State {
             let asks = self.pages.know(config);
             self.do_asks(asks, out);
             self.look_at_settings();
-            self.ctx.request_repaint_of(settings_id());
+            self.draw_settings_again();
         }
     }
 
-    /// The core told something that `page` shows. Nobody draws it while the page is not to be seen.
-    pub(super) fn heard(&mut self, page: SettingsPage, asks: Vec<Ask>, out: &mut Vec<Effect>) {
+    /// The core told something that `pages` show. Nobody draws it while the page is not to be seen.
+    pub(super) fn heard(&mut self, pages: &[SettingsPage], asks: Vec<Ask>, out: &mut Vec<Effect>) {
         self.do_asks(asks, out);
-        if self.settings_are_seen() && self.pages.page() == page {
+        if pages.contains(&self.pages.page()) {
+            self.draw_settings_again();
+        }
+    }
+
+    /// Asks for a frame of the settings. A window that nobody sees gets its frame when it is seen again.
+    pub(super) fn draw_settings_again(&self) {
+        if self.settings_are_seen() {
             self.ctx.request_repaint_of(settings_id());
         }
     }
@@ -173,7 +189,7 @@ impl State {
         let (_, next) = self.wordings.ended(number);
         if let Some(words) = words {
             self.words = Arc::new(*words);
-            self.ctx.request_repaint_of(settings_id());
+            self.draw_settings_again();
         }
         if let Some(number) = next {
             self.make_words(number);
@@ -290,7 +306,7 @@ impl State {
         };
         self.pages.update(state, found);
         self.look();
-        self.ctx.request_repaint_of(settings_id());
+        self.draw_settings_again();
     }
 }
 
@@ -326,10 +342,7 @@ fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin, inbox: &Inbox) -> O
             Answer::LoggedIn(engine.log_in_and_connect(&email, password).map(Box::new))
         }
         Ask::LogOut => Answer::LoggedOut(engine.log_out()),
-        Ask::CheckAgain => {
-            engine.check_again();
-            Answer::CheckedAgain(Ok(()))
-        }
+        Ask::CheckAgain => Answer::CheckedAgain(engine.check()),
         Ask::Open(link) => match (open(link, engine), link) {
             (Ok(()), _) => return None,
             (Err(_), Link::NotificationSettings | Link::WifiSettings) => {
@@ -344,10 +357,17 @@ fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin, inbox: &Inbox) -> O
         Ask::Ocr(ask) => Answer::Ocr(ocr_answer(ask, engine)),
         Ask::Model(ask) => Answer::Model(model_answer(&ask, engine)),
         Ask::Hand(place, ask) => Answer::Hand(place, hand_answer(ask, engine, inbox)),
-        // The page Setup is not drawn yet, and only it asks for these.
-        ask @ (Ask::CreateAccount { .. } | Ask::Import(_) | Ask::Find(_) | Ask::SeeFirstSync) => {
-            ask.lost()
+        Ask::CreateAccount {
+            name,
+            email,
+            password,
+        } => {
+            let made = engine.create_account(&name, &email, password);
+            Answer::AccountCreated(made.map(Box::new))
         }
+        Ask::Find(number) => Answer::Found(number, engine.find_setups()),
+        Ask::SeeFirstSync => Answer::FirstSyncSeen(engine.see_first_sync()),
+        Ask::Import(command) => Answer::Import(import_answer(command, engine)),
         // They need no thread of their own.
         Ask::CheckUpdate | Ask::ChooseFolder(_) | Ask::ChooseMarkdown(_) => return None,
     })
@@ -358,6 +378,20 @@ fn open(link: Link, engine: &dyn Engine) -> Result<(), String> {
         // The core knows no page of a router. `Link::router` made sure that it is one at home.
         Link::Router(_) => engine.open_link(&link.url()),
         _ => engine.open_own_link(&link.url()),
+    }
+}
+
+fn import_answer(command: Command, engine: &dyn Engine) -> Reply {
+    match command {
+        Command::Run(turn, run) => Reply::Began(turn, engine.begin_job(&run)),
+        Command::Pause => Reply::Paused(engine.pause_backup()),
+        Command::ReadFolder(number) => Reply::Folder(number, Ok(engine.backup_found())),
+        Command::FindFolder(number) => Reply::Found(number, engine.free_backup_folder()),
+        Command::ReadSnbak(number) => Reply::Snbak(number, engine.snbak_found()),
+        Command::UseSnbak(number, file) => Reply::SnbakUsed(number, engine.use_snbak(&file)),
+        Command::ReadJob(turn) => Reply::Job(turn, engine.running_job()),
+        // The dialogs need no thread of their own.
+        Command::ChooseFolder(_) | Command::ChooseSnbak => Reply::NotChosen,
     }
 }
 

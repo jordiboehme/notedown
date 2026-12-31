@@ -98,6 +98,11 @@ pub enum DialogKind {
     },
     /// Files and folders that are there.
     Open,
+    /// One file, with this ending.
+    File {
+        says: &'static str,
+        kind: &'static str,
+    },
     /// A folder, new or there.
     Folder {
         /// Where the dialog begins.
@@ -113,7 +118,7 @@ impl DialogKind {
         match self {
             Self::Save { on, .. } => *on,
             Self::Open => Window::Library,
-            Self::Folder { .. } => Window::Settings,
+            Self::File { .. } | Self::Folder { .. } => Window::Settings,
         }
     }
 }
@@ -444,12 +449,16 @@ impl State {
         }
         match message {
             Message::Status(status) => {
+                // What the status says belongs to the newest place.
+                self.config_changed(out);
+                // This one was on its way when the place or the account changed. The next one is coming.
+                if status.subject != self.pages.subject() {
+                    return;
+                }
                 let has_dot = tray_icon_for(&status.attention) == TrayIconKind::Attention;
                 if std::mem::replace(&mut self.has_dot, has_dot) != has_dot {
                     out.push(Effect::Icon(has_dot));
                 }
-                // What the status says belongs to the newest place.
-                self.config_changed(out);
                 let asks = self.pages.know_status(&status, world.now_ms);
                 self.do_asks(asks, out);
                 self.status = Some(Arc::new(*status));
@@ -461,11 +470,20 @@ impl State {
             Message::ConfigChanged => self.config_changed(out),
             Message::Model(event) => {
                 let asks = self.pages.hear_model(*event);
-                self.heard(SettingsPage::Ocr, asks, out);
+                self.heard(&[SettingsPage::Ocr, SettingsPage::Setup], asks, out);
             }
+            Message::Job(event) => {
+                let asks = self.pages.hear_job(*event, world.now_ms);
+                self.heard(&[SettingsPage::Setup], asks, out);
+            }
+            Message::Process if self.settings_are_seen() => {
+                let asks = self.pages.program_changed();
+                self.do_asks(asks, out);
+            }
+            Message::Process => {}
             Message::Hand(news) => {
                 let asks = self.pages.hand.hear(*news);
-                self.heard(SettingsPage::Handwriting, asks, out);
+                self.heard(&[SettingsPage::Handwriting], asks, out);
             }
             Message::NotesChanged => self.read_notes(),
             Message::PauseChanged => out.push(self.icon_menu(world.now_ms)),
@@ -543,7 +561,7 @@ impl State {
                 }
             }
             Message::Library(action) => self.library_asks(action, world, out),
-            Message::Settings(action) => self.settings_ask(action, out),
+            Message::Settings(action) => self.settings_ask(action, world, out),
             Message::CanSave(can_save) => {
                 self.can_save = can_save;
                 self.save_item(out);

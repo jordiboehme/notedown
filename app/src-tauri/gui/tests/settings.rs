@@ -119,6 +119,8 @@ impl Shown {
             let around = Around {
                 words: &says.borrow(),
                 opens_with: opens_with.get(),
+                now_ms: NOW,
+                local: &Utc,
             };
             for action in open.show(ui, &mut own.borrow_mut(), &around) {
                 if let Action::OpensWith(one) = action {
@@ -145,6 +147,7 @@ impl Shown {
         let words = |action: &Action| match action {
             Action::Ask(ask) => format!("{ask:?}"),
             Action::OpensWith(one) => format!("OpensWith({one:?})"),
+            Action::OpenBin => "OpenBin".to_owned(),
         };
         asked.iter().map(words).collect()
     }

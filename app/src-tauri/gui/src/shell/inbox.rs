@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use egui::Pos2;
 use notedown_app_core::device_address::Addresses;
+use notedown_app_core::import_job::JobEvent;
 use notedown_app_core::model::ModelEvent;
 use notedown_app_core::notes::NoteSummary;
 use notedown_app_core::notify::Target;
@@ -51,6 +52,10 @@ pub enum Message {
     ConfigChanged,
     /// The download of the OCR model goes on, or it ended.
     Model(Box<ModelEvent>),
+    /// How far a backup or an import is, or how it ended.
+    Job(Box<JobEvent>),
+    /// A program of this Mac began or ended.
+    Process,
     /// The same for a step of the handwriting.
     Hand(Box<HandNews>),
 

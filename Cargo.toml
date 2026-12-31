@@ -66,6 +66,13 @@ gargot-learn = { version = "=0.1.0", default-features = false }
 # Page OCR from rezzer, pinned to a commit on its main branch.
 pagevision = { git = "https://github.com/jordiboehme/rezzer", rev = "4ed6e451888b4eb226c30f95e05051e5b0ae5232", default-features = false }
 
+# The programs that people download are smaller with it: 12.2 instead of 13.4 MB on a Mac, packed, and
+# as fast. No `lto`: it saves only 0.2 MB more, and llama.cpp then lacks a function of macOS at the
+# link (`___isPlatformVersionAtLeast`). No `strip`: a crash report names our functions only with the
+# symbols, and release.yml looks into them to see which parts of llama.cpp are linked.
+[profile.release]
+codegen-units = 1
+
 # Lean debug builds: our own code keeps line tables (readable backtraces), dependencies carry no
 # debug info. This keeps target/ small and links faster.
 [profile.dev]

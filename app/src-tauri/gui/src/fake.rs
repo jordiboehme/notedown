@@ -58,6 +58,8 @@ pub struct FakeCore {
     said: Mutex<Said>,
     /// A backup runs.
     pub works: AtomicBool,
+    /// This is the first start of the app.
+    pub is_new: AtomicBool,
 }
 
 #[derive(Default)]
@@ -100,6 +102,7 @@ impl FakeCore {
                 ..Said::default()
             }),
             works: AtomicBool::new(false),
+            is_new: AtomicBool::new(false),
         }
     }
 
@@ -542,7 +545,7 @@ impl Engine for FakeCore {
     }
 
     fn take_first_start(&self) -> bool {
-        false
+        self.is_new.swap(false, Ordering::SeqCst)
     }
 
     fn stop_for_good(&self) {

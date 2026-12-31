@@ -2,9 +2,9 @@
 //! in a folder of the test.
 
 use std::sync::Condvar;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use egui::{Event, Key, Modifiers, RawInput, Rect, Vec2, ViewportInfo, pos2};
+use egui::{Event, Key, Modifiers, RawInput, Rect, Ui, Vec2, ViewportInfo, pos2};
 use notedown_app_core::library::{CHANGED, Job, JobKind, JobState, LibraryEvent};
 use notedown_app_core::status::{Attention, InWork, LastError};
 use notedown_app_model::actions::{FolderAt, Item};
@@ -14,6 +14,7 @@ use notedown_app_model::memory::Frame;
 use super::*;
 use crate::fake::FakeCore;
 use crate::library::{Action as Asks, PageDo};
+use crate::shell::engine::Saves;
 use crate::shell::start::Places;
 use notedown_app_core::page_image::{PageAction, SAVE_OPEN};
 use notedown_app_core::save_markdown::ERROR_TITLE;
@@ -251,11 +252,10 @@ impl Rig {
     }
 
     fn library_frame(&mut self, closes: bool) {
-        let id = library_id();
-        let mut info = ViewportInfo::default();
-        if closes {
-            info.events.push(egui::ViewportEvent::Close);
-        }
+        self.window_frame(library_id(), State::draw_library, info(closes));
+    }
+
+    fn window_frame(&mut self, id: ViewportId, draw: fn(&mut State, &mut Ui), info: ViewportInfo) {
         let input = RawInput {
             viewport_id: id,
             viewports: [(id, info)].into_iter().collect(),
@@ -264,7 +264,7 @@ impl Rig {
             ..Default::default()
         };
         let state = &mut self.state;
-        let mut output = self.ctx.run_ui(input, |ui| state.draw_library(ui));
+        let mut output = self.ctx.run_ui(input, |ui| draw(state, ui));
         output.textures_delta.clear();
     }
 
@@ -322,6 +322,15 @@ impl Rig {
 }
 
 const NOTHING: [&str; 0] = [];
+
+/// What macOS says of a window: nothing, or that somebody clicked its red button.
+fn info(closes: bool) -> ViewportInfo {
+    let mut info = ViewportInfo::default();
+    if closes {
+        info.events.push(egui::ViewportEvent::Close);
+    }
+    info
+}
 
 fn job(state: JobState) -> LibraryEvent {
     LibraryEvent::Job {
@@ -886,6 +895,81 @@ fn the_edit_menu_goes_to_the_window() {
 }
 
 #[test]
+fn the_words_are_made_again_after_a_sleep_and_in_another_time_zone() {
+    let mut rig = Rig::new();
+    let looks = |message: Message, rig: &mut Rig| {
+        let before = rig.state.views.asked;
+        rig.say(message);
+        rig.settle();
+        rig.state.views.asked - before
+    };
+    // Nobody sees them.
+    assert_eq!(looks(Message::Woke, &mut rig), 0);
+    assert_eq!(looks(Message::TimeChanged, &mut rig), 0);
+    rig.open_small();
+    assert_eq!(looks(Message::Woke, &mut rig), 1);
+    assert_eq!(looks(Message::TimeChanged, &mut rig), 1);
+}
+
+/// Draws the library until its rows have words that run out.
+fn with_rows(rig: &mut Rig) {
+    rig.open_library();
+    let until = Instant::now() + GUARD;
+    while rig.library().next_change_ms().is_none() {
+        assert!(Instant::now() < until, "no rows");
+        rig.library_frame(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn the_rows_of_the_library_are_made_again_in_another_time_zone() {
+    let mut rig = Rig::new();
+    with_rows(&mut rig);
+    rig.say(Message::TimeChanged);
+    assert_eq!(rig.library().next_change_ms(), None);
+    rig.library_frame(false);
+    assert!(rig.library().next_change_ms().is_some());
+}
+
+#[test]
+fn a_hidden_library_waits_for_nothing() {
+    let mut rig = Rig::new();
+    with_rows(&mut rig);
+    rig.say(Message::Seen(Window::Library, false));
+    assert_eq!(rig.library().next_change_ms(), None);
+    rig.say(Message::Seen(Window::Library, true));
+    assert!(rig.library().next_change_ms().is_some());
+}
+
+#[test]
+fn the_first_start_opens_the_setup_once() {
+    let mut rig = Rig::new();
+    assert!(rig.state.settings.is_none());
+    rig.core.is_new.store(true, Ordering::SeqCst);
+    rig.state.start(NOW);
+    rig.until(|rig| rig.state.settings.is_some());
+    assert_eq!(rig.state.memory.settings_page, SettingsPage::Setup);
+    assert_eq!(rig.did(), ["Dock on", "Windows"]);
+}
+
+#[test]
+fn an_update_is_forgotten_when_it_is_installed() {
+    for (found, stays) in [(env!("CARGO_PKG_VERSION"), false), ("99.0.0", true)] {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        let memory = WindowMemory {
+            update: Some(found.to_owned()),
+            ..WindowMemory::default()
+        };
+        memory.write(&config).unwrap();
+        let rig = Rig::in_folder(folder);
+        assert_eq!(rig.state.memory.update.is_some(), stays, "{found}");
+    }
+}
+
+#[test]
 fn after_a_sleep_the_core_looks_at_the_clock() {
     let mut rig = Rig::new();
     rig.say(Message::Woke);
@@ -947,6 +1031,35 @@ fn while_something_runs_quit_asks_first() {
     assert_eq!(calls.count(), 1);
 }
 
+/// The question needs the small window, and that needs a screen.
+#[test]
+fn without_a_screen_quit_does_not_ask() {
+    let mut rig = Rig::new();
+    rig.core.works.store(true, Ordering::SeqCst);
+    rig.world.screens.clear();
+    rig.say(Message::Menu(QUIT_ID.to_owned()));
+    rig.until(|rig| rig.state.has_ended);
+    assert_eq!(rig.did(), ["HideAll", "Dock off", "End"]);
+}
+
+#[test]
+fn a_job_with_files_makes_quit_ask() {
+    let mut rig = Rig::new();
+    rig.events.library(job(JobState::Running));
+    rig.until(|rig| rig.state.work.is_busy());
+    rig.say(Message::Menu(QUIT_ID.to_owned()));
+    // And once more, as somebody who is impatient does.
+    rig.say(Message::Menu(QUIT_ID.to_owned()));
+    assert_eq!(rig.did(), ["ShowPanel"]);
+    assert!(rig.state.quit_asked && !rig.state.is_quitting);
+    rig.click();
+    rig.did();
+    rig.events.library(job(JobState::Done));
+    rig.until(|rig| !rig.state.work.is_busy());
+    rig.say(Message::Menu(QUIT_ID.to_owned()));
+    assert_eq!(rig.did(), ["HideAll", "Dock off"]);
+}
+
 #[test]
 fn a_save_makes_quit_ask() {
     let mut rig = Rig::new();
@@ -966,10 +1079,18 @@ fn a_save_makes_quit_ask() {
 fn the_end_of_the_mac_asks_nobody_and_waits_for_the_end() {
     let mut rig = Rig::new();
     rig.open_library();
+    let frame = Frame {
+        x: 31.0,
+        y: 61.0,
+        width: 1001.0,
+        height: 701.0,
+    };
+    rig.state.library.as_mut().unwrap().stands_at(frame);
     rig.core.works.store(true, Ordering::SeqCst);
     rig.state.end_now();
     assert_eq!(rig.core.calls(), ["stop"]);
-    assert!(rig.folder.path().join("config/windows.json").is_file());
+    let written = WindowMemory::read(&rig.folder.path().join("config"));
+    assert_eq!(written.library_frame, Some(frame));
     rig.state.end_now();
     assert_eq!(rig.core.calls(), NOTHING);
     assert_eq!(rig.did(), NOTHING);
@@ -1195,6 +1316,131 @@ fn the_app_hears_of_a_job_of_the_core_at_once() {
     rig.until(|rig| rig.state.work.is_busy());
     rig.events.library(job(JobState::Done));
     rig.until(|rig| !rig.state.work.is_busy());
+}
+
+/// The core says it with an event, and the window asks for nothing.
+#[test]
+fn the_library_draws_what_happens_to_its_files() {
+    let mut rig = Rig::new();
+    rig.open_library();
+    let asked = Arc::new(AtomicBool::new(true));
+    let to = asked.clone();
+    rig.ctx.set_request_repaint_callback(move |info| {
+        if info.viewport_id == library_id() && info.delay.is_zero() {
+            to.store(true, Ordering::SeqCst);
+        }
+    });
+    // Until it is at rest. A frame for the next minute is ordered then.
+    let until = Instant::now() + GUARD;
+    while asked.swap(false, Ordering::SeqCst) {
+        assert!(Instant::now() < until, "it draws and draws");
+        std::thread::sleep(Duration::from_millis(5));
+        rig.library_frame(false);
+    }
+    rig.events.library(job(JobState::Running));
+    rig.until(|rig| rig.state.work.is_busy());
+    assert!(asked.load(Ordering::SeqCst));
+}
+
+#[test]
+fn without_a_window_the_rows_of_the_jobs_go_too() {
+    let mut rig = Rig::new();
+    rig.events.library(job(JobState::Running));
+    rig.until(|rig| rig.state.work.is_busy());
+    rig.events.library(job(JobState::Done));
+    rig.until(|rig| !rig.state.work.is_busy());
+    assert_eq!(rig.state.work.jobs.lines().len(), 1);
+    rig.after(notedown_app_model::jobs::CLEAR_AFTER_MS);
+    // Whatever wakes it next. Until then nobody sees them.
+    rig.say(Message::PauseChanged);
+    assert!(rig.state.work.jobs.lines().is_empty());
+}
+
+#[test]
+fn a_pdf_goes_where_the_user_says() {
+    let mut rig = Rig::new();
+    rig.open_library();
+    for (n, is_open) in [true, false].into_iter().enumerate() {
+        let item = rig.item();
+        let place = rig.state.work.ask_pdf(item, &mut Vec::new()).unwrap();
+        rig.say(Message::Library(Asks::SavePdf(place)));
+        let dialog = rig.dialog();
+        let is_right = |what: &DialogKind| matches!(what, DialogKind::Save { name, kind: "pdf", .. } if name == "Garden plan.pdf");
+        assert!(is_right(&dialog.what));
+        if !is_open {
+            rig.say(Message::Closed(Window::Library));
+        }
+        let target = rig.folder.path().join(format!("{n}.pdf"));
+        rig.say(Message::Picked(dialog.number, vec![target]));
+        assert!(rig.state.is_busy());
+        rig.called(&format!("save pdf {n}.pdf"));
+        rig.until(|rig| !rig.state.is_busy());
+    }
+}
+
+#[test]
+fn a_save_that_fails_does_not_move_the_next_dialog() {
+    let mut rig = Rig::new();
+    rig.open_library();
+    let first = rig.core.save_folder(Saves::Image);
+    rig.say(rig.page(PageAction::Save));
+    let dialog = rig.dialog();
+    let target = rig.folder.path().join("no such folder/a.png");
+    rig.say(Message::Picked(dialog.number, vec![target]));
+    rig.until(|rig| rig.state.writing == 0);
+    assert!(rig.notice().is_some());
+    assert_eq!(rig.core.save_folder(Saves::Image), first);
+}
+
+#[test]
+fn the_library_opens_the_small_window() {
+    let mut rig = Rig::new();
+    rig.open_library();
+    rig.say(Message::Library(Asks::OpenSmallWindow));
+    assert_eq!(rig.did(), ["ShowPanel"]);
+    // The click that asked for it is no reason to close it.
+    rig.say(Message::Library(Asks::OpenSmallWindow));
+    assert_eq!(rig.did(), NOTHING);
+}
+
+#[test]
+fn the_red_button_closes_the_settings() {
+    let mut rig = Rig::new();
+    rig.say(Message::Menu(SETTINGS_ID.to_owned()));
+    rig.window_frame(settings_id(), State::draw_settings, info(false));
+    assert!(rig.state.settings.is_some());
+    rig.window_frame(settings_id(), State::draw_settings, info(true));
+    rig.until(|rig| rig.state.settings.is_none());
+}
+
+/// The next start opens the window as it was before.
+#[test]
+fn a_window_over_the_whole_screen_or_in_the_dock_keeps_its_place() {
+    let rect = |x, width| Some(Rect::from_min_size(pos2(x, 50.0), Vec2::new(width, 700.0)));
+    let plain = ViewportInfo {
+        outer_rect: rect(40.0, 1000.0),
+        inner_rect: rect(40.0, 1000.0),
+        ..info(false)
+    };
+    let mut rig = Rig::new();
+    rig.open_library();
+    rig.window_frame(library_id(), State::draw_library, plain.clone());
+    let large = ViewportInfo {
+        outer_rect: rect(0.0, 1512.0),
+        inner_rect: rect(0.0, 1512.0),
+        ..plain
+    };
+    for (fullscreen, minimized) in [(Some(true), None), (None, Some(true))] {
+        let info = ViewportInfo {
+            fullscreen,
+            minimized,
+            ..large.clone()
+        };
+        rig.window_frame(library_id(), State::draw_library, info);
+    }
+    rig.say(Message::Closed(Window::Library));
+    let frame = rig.state.memory.library_frame.unwrap();
+    assert_eq!((frame.x, frame.width), (40.0, 1000.0));
 }
 
 #[test]

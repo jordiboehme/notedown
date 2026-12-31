@@ -251,3 +251,34 @@ impl eframe::App for App {
         mac::with(mac::Mac::has_ended);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use notedown_app_core::library::Binding;
+
+    use super::*;
+
+    #[test]
+    fn the_shell_hears_of_another_account() {
+        let wakes = Arc::new(AtomicU32::new(0));
+        let count = wakes.clone();
+        let told = Told {
+            events: Events::default(),
+            inbox: Inbox::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        };
+        told.tell(Event::Library(LibraryEvent::Relist {
+            leave: true,
+            binding: Binding::default(),
+        }));
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        let messages: Vec<_> = told.inbox.take().into();
+        assert!(matches!(messages[..], [Message::Bound]));
+        // All else about the library goes to its window and to the jobs.
+        told.tell(Event::Library(LibraryEvent::Recycle));
+        assert!(told.inbox.take().is_empty());
+    }
+}

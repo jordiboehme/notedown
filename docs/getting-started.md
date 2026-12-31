@@ -152,7 +152,21 @@ The first start writes `server.toml` with the defaults. Leave `protect = true` a
 
 If the device reaches the server through a reverse proxy, set `external_base_url` in `server.toml`, for example `external_base_url = "https://notes.example.org"`. The device gets the upload and download URLs from this base, so it must be an address the device can reach. Without it, Notedown uses the host of the request. Restart the server after you change it.
 
-The output shows one or more lines like `device URL: http://192.168.1.10:19072`. Use the one of your home network. macOS may ask if Notedown may accept incoming connections. Allow it.
+The output shows one or more lines like `device URL: http://192.168.1.10:19072`. Use the first one. macOS may ask if Notedown may accept incoming connections. Allow it.
+
+Some routers know a name for each machine. If your router has one for this machine, the first line shows it, for example `device URL: http://mac.home.example:19072`. The name stays when the IP address changes, so it is the better one. Notedown asks only the DNS server of your home network for it.
+
+### Keep the address
+
+The device keeps the address of its Private Cloud. If the address changes, you have to log out of the cloud on the device and set it up again. So give the machine a fixed address before you log in. On a Mac, do it in this order, because the first step changes the address too:
+
+1. With Wi-Fi: open Apple menu > System Settings, click Wi-Fi in the sidebar and then Details next to the name of your home network. Set "Private Wi-Fi address" to Off. With a private address the router may not recognize the Mac later. This is only for your home network, the other networks keep their setting. With a cable you don't need this step.
+2. Open the settings of your router. In the DHCP settings, always give this machine the same IP address. Routers call this fixed lease, DHCP reservation or static DHCP.
+3. Start the server again and use the address that it prints now.
+
+I recommend this also when the router has a name for the machine.
+
+The Supernote syncs only while the Mac is on and awake.
 
 ### 6. Log out of Ratta's cloud
 
@@ -160,7 +174,7 @@ The device asks what to do with digests and to-dos: "Retain locally" or "Delete 
 
 ### 7. Log in to the Private Cloud
 
-Use the Private Cloud login on the device. Enter the device URL from step 5 and the email and password from step 2.
+Use the Private Cloud login on the device. Enter the first device URL from step 5 and the email and password from step 2.
 
 ### 8. Select the folders to sync
 
@@ -237,7 +251,7 @@ This build has `serve`, `cloud` and `render`. It has no OCR, so there is no `pip
 Set up the account, the import and the server as in part 2, with the installed `notedown`. Two things to know:
 
 - The machine needs the right time. Most Raspberry Pis have no clock that runs while they are off, so they need NTP after every start (Raspberry Pi OS does this by default). Check that NTP runs on your machine too. The server signs the upload and download URLs with the time. It refuses a URL that is more than 5 minutes in the future or older than its time limit (30 minutes for uploads and 24 hours for downloads).
-- The device keeps the address of its Private Cloud. If the address of the server changes, you have to log out of the cloud on the device and set it up again. Give the server a fixed address: a fixed lease in your router or a static address.
+- The device keeps the address of its Private Cloud. If the address of the server changes, you have to log out of the cloud on the device and set it up again. Give the server a fixed address first, see [Keep the address](#keep-the-address).
 
 Note text for an agent needs the OCR build, so it does not run on this build. Read the server from a Mac instead, as described in the next section.
 

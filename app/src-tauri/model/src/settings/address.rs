@@ -424,11 +424,7 @@ fn copies(all: &Addresses, connections: &Connections<'_>) -> Vec<Copy> {
 const TAKES: &str = "Only then this Mac takes the address from the router.";
 
 fn alert(known: &Addresses) -> Option<Alert> {
-    let Moved {
-        from,
-        to,
-        other_port,
-    } = known.moved()?;
+    let Moved { from, to } = known.moved()?;
     if moved_at_home(known).is_none() {
         return Some(Alert {
             mark: Mark::Off,
@@ -439,8 +435,8 @@ fn alert(known: &Addresses) -> Option<Alert> {
         });
     }
     let is_ip = from.parse::<IpAddr>().is_ok();
-    // The router can give back an address, but no name and no port.
-    let way_out = if is_ip && !other_port {
+    // The router can give back an address, but no name and no port. With another port `from` is a URL.
+    let way_out = if is_ip {
         "Give this Mac its old address back in your router, or log in again on the Supernote with the new \
          address."
     } else {

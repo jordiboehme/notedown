@@ -240,6 +240,10 @@ fn wifi_besides_a_cable_keeps_its_step() {
         of(&at_wifi),
         [(wire, None), (air, BELONGS), ("IP address", USED)]
     );
+    let choose = "the connection that this Mac always uses";
+    for known in [&both, &at_wifi] {
+        assert!(!lease(&part(known)).note.contains(choose));
+    }
     // Nobody knows which of the two had the old one.
     let gone = Addresses {
         ips: both.ips,
@@ -247,10 +251,7 @@ fn wifi_besides_a_cable_keeps_its_step() {
     };
     assert_eq!(of(&gone), [(wire, None), (air, None), ("IP address", USED)]);
     let note = &lease(&part(&gone)).note.clone();
-    assert!(
-        note.contains("the connection that this Mac always uses"),
-        "{note}"
-    );
+    assert!(note.contains(choose), "{note}");
 }
 
 /// An IPv6 address of the same interface has the same MAC address.

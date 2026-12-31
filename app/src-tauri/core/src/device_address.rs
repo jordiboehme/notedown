@@ -47,7 +47,6 @@ pub struct Addresses {
 pub struct Moved {
     pub from: String,
     pub to: String,
-    pub other_port: bool,
 }
 
 /// One IP address of this Mac with the port of the server.
@@ -173,12 +172,10 @@ impl Addresses {
             Some(port) => Moved {
                 from: url_of(&used.host, port),
                 to: url_of(&to, now.port),
-                other_port: true,
             },
             None => Moved {
                 from: used.host.clone(),
                 to,
-                other_port: false,
             },
         })
     }

@@ -60,7 +60,6 @@ fn moved(from: &str, to: &str) -> Option<Moved> {
     Some(Moved {
         from: from.to_owned(),
         to: to.to_owned(),
-        other_port: from.contains("://"),
     })
 }
 

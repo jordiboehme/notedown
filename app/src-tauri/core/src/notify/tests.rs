@@ -13,6 +13,7 @@ pub(super) const NOW: u64 = 1_763_300_000_000;
 
 pub(super) fn base_status() -> Status {
     Status {
+        subject: Default::default(),
         setup: Setup {
             mode: Mode::Local,
             ready: true,

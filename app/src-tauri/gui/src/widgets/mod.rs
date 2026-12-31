@@ -54,8 +54,8 @@ pub use picker::{
 };
 pub use progress::progress;
 pub use row::{
-    Line, banner, footer, group_name, keyed_row, live_text, live_text_unseen, nav_row, page_title,
-    rule, settings_row,
+    Line, banner, banner_of, footer, group_name, keyed_row, live_text, live_text_unseen, nav_row,
+    page_title, rule, settings_row,
 };
 pub(crate) use sheet::asks_in_page;
 pub use sheet::{Answer, SheetResponse, question, question_in, sheet};
@@ -70,6 +70,17 @@ pub(crate) fn place(ui: &mut Ui, name: &str, size: Vec2, sense: Sense) -> (Rect,
     let id = focus::id_of(ui, name);
     let (_, rect) = ui.allocate_space(size);
     (rect, press_area(ui, rect, id, sense))
+}
+
+/// The same for a title that is no stop of Tab. It keeps the focus when somebody gave it to it.
+pub(crate) fn place_title(ui: &mut Ui, name: &str, size: Vec2) -> (Rect, Response) {
+    let id = focus::id_of(ui, name);
+    let sense = match ui.memory(|memory| memory.has_focus(id)) {
+        true => Sense::focusable_noninteractive(),
+        false => Sense::hover(),
+    };
+    let (_, rect) = ui.allocate_space(size);
+    (rect, ui.interact(rect, id, sense))
 }
 
 /// What the keyboard and the mouse can press. egui counts every repeat of a held key as a press, and

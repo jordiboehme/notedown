@@ -33,7 +33,7 @@ fn licences() -> Vec<LicenceFile> {
     files.into()
 }
 
-fn missing() -> ModelState {
+pub fn missing() -> ModelState {
     ModelState {
         installed: false,
         size_bytes: 0,
@@ -47,7 +47,7 @@ fn missing() -> ModelState {
     }
 }
 
-fn installed() -> ModelState {
+pub fn installed() -> ModelState {
     let files = [
         "Qwen3.5-4B-Q4_K_M.gguf",
         "mmproj-F16.gguf",

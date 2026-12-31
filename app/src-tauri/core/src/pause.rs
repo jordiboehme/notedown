@@ -53,17 +53,29 @@ pub fn clock_text(hour: u32, minute: u32) -> String {
     format!("{hour:02}:{minute:02}")
 }
 
-/// The local clock time of `ms` (ms since 1970), as [`clock_text`] writes it.
-pub fn local_clock(ms: u64) -> String {
+/// The local time of `ms` (ms since 1970), when there is one.
+fn local(ms: u64) -> Option<libc::tm> {
     let secs = libc::time_t::try_from(ms / 1000).unwrap_or(libc::time_t::MAX);
     // SAFETY: `localtime_r` only reads `secs` and writes the zeroed `tm` it is given.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let local = unsafe { libc::localtime_r(&secs, &mut tm) };
-    if local.is_null() {
+    (!local.is_null()).then_some(tm)
+}
+
+/// The local day of `ms`: "2026-11-17".
+pub fn local_day(ms: u64) -> Option<String> {
+    let tm = local(ms)?;
+    let year = i64::from(tm.tm_year) + 1900;
+    Some(format!("{year:04}-{:02}-{:02}", tm.tm_mon + 1, tm.tm_mday))
+}
+
+/// The local clock time of `ms` (ms since 1970), as [`clock_text`] writes it.
+pub fn local_clock(ms: u64) -> String {
+    let Some(tm) = local(ms) else {
         // No local time known: the time in UTC.
         let minutes = ms / MINUTE_MS;
         return clock_text(((minutes / 60) % 24) as u32, (minutes % 60) as u32);
-    }
+    };
     clock_text(tm.tm_hour as u32, tm.tm_min as u32)
 }
 
@@ -117,6 +129,21 @@ mod tests {
         assert_eq!(clock_text(9, 5), "09:05");
         assert_eq!(clock_text(14, 32), "14:32");
         assert_eq!(clock_text(0, 0), "00:00");
+    }
+
+    /// Also late in the evening and right after midnight.
+    #[test]
+    fn the_local_day_is_the_one_of_the_wall() {
+        for ms in [NOW, NOW + 12 * 3_600_000, 1_798_758_000_000] {
+            for ms in [ms, ms + 3 * 3_600_000] {
+                let date = std::process::Command::new("/bin/date")
+                    .args(["-r", &(ms / 1000).to_string(), "+%Y-%m-%d"])
+                    .output()
+                    .unwrap();
+                let day = String::from_utf8(date.stdout).unwrap();
+                assert_eq!(local_day(ms).as_deref(), Some(day.trim()));
+            }
+        }
     }
 
     #[test]

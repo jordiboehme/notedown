@@ -74,6 +74,10 @@ pub const MENU_MAX_H: f32 = 320.0;
 pub const CODE_MAX_H: f32 = 240.0;
 /// The most height of a box with notes, without its edge.
 pub const NOTES_MAX_H: f32 = 114.0;
+/// The most lines of a list that stands on a page of the settings with all of its words. A longer one gets
+/// a box with this height, where each line is as high as [`READING_LINE`].
+pub const LIST_LINES: usize = 8;
+pub const LIST_MAX_H: f32 = 168.0;
 /// The least width of the text of a row. With less, the control goes below the text.
 pub const ROW_TEXT_MIN: f32 = 200.0;
 /// The width of a question or a form on top of a window, when the window has the room.

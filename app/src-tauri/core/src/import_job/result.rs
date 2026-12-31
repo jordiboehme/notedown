@@ -119,6 +119,7 @@ mod tests {
             kind,
             ok: true,
             json,
+            checked: None,
         }
     }
 

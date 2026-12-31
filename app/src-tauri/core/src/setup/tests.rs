@@ -606,15 +606,52 @@ fn the_setup_looks_in_the_config_folder_and_the_two_usual_ones() {
         data_dir: PathBuf::from("/x/data"),
         ..AppConfig::default()
     };
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let home = Path::new("/Users/mia");
     assert_eq!(
-        setup_folders(&config),
+        setup_folders(&config, Some(home)),
         vec![
             PathBuf::from("/x/data"),
             home.join("notedown-data"),
             home.join("notedown-mac"),
         ]
     );
+    assert_eq!(setup_folders(&config, None), [Path::new("/x/data")]);
+}
+
+#[test]
+fn a_new_backup_gets_a_folder_that_is_free() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let now_ms = 1_795_000_000_000;
+    let day = crate::pause::local_day(now_ms).unwrap();
+    let base = format!("supernote-backup-{day}");
+    let free = || {
+        let folder = free_backup_folder(home, now_ms);
+        assert_eq!(folder.parent(), Some(home));
+        folder.file_name().unwrap().to_str().unwrap().to_owned()
+    };
+    assert_eq!(free(), base);
+    // An empty one can be used.
+    std::fs::create_dir(home.join(&base)).unwrap();
+    assert_eq!(free(), base);
+    let fill = |name: &str| {
+        std::fs::create_dir_all(home.join(name)).unwrap();
+        std::fs::write(home.join(name).join("a.note"), "x").unwrap();
+    };
+    fill(&base);
+    assert_eq!(free(), format!("{base}-2"));
+    // A backup, whole or not, is not free either.
+    std::fs::create_dir(home.join(format!("{base}-2"))).unwrap();
+    std::fs::write(
+        home.join(format!("{base}-2")).join("backup.json"),
+        r#"{"time":"2026-11-17T12:00:00Z","complete":false}"#,
+    )
+    .unwrap();
+    assert_eq!(free(), format!("{base}-3"));
+    for n in 3..=20 {
+        fill(&format!("{base}-{n}"));
+    }
+    assert_eq!(free(), format!("{base}-21"));
 }
 
 // The check of the first sync after the import.

@@ -349,6 +349,7 @@ mod tests {
                 kind,
                 ok: true,
                 json: json!({ "files": 3 }),
+                checked: None,
             })),
             &EVERYWHERE,
             "setup-job-done",

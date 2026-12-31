@@ -3,7 +3,7 @@
 
 use egui::{Response, Ui};
 use notedown_app_model::settings::Tone;
-use notedown_app_model::settings::model_files::{Licences, NOTE, Question, SIZE, Step};
+use notedown_app_model::settings::model_files::{Licences, NOTE, Question, Step, size_line};
 
 use super::{Page, line, not_opened, says, state_beside, value};
 use crate::metrics;
@@ -15,7 +15,7 @@ use crate::widgets::{
 /// Gives the controls that can take the focus when another one is gone. None of them deletes something.
 pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) -> Vec<Response> {
     let mut stops = Vec::new();
-    settings_row(ui, "Model", NOTE, |ui| value(ui, SIZE));
+    settings_row(ui, "Model", NOTE, |ui| value(ui, &size_line()));
     stops.extend(licences(ui, page));
     rule(ui);
     stops.extend(status(ui, page));
@@ -70,7 +70,10 @@ fn licences(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
         }
     }
     page.asks(asks);
-    not_opened(ui, page);
+    // Another link of the page has its own place for that.
+    if page.settings.failed_link().is_none() {
+        not_opened(ui, page);
+    }
     ui.add_space(metrics::SPACE_16);
     retry
 }
@@ -90,11 +93,12 @@ fn status(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
     let removes = model.is_busy_with() == Some(Question::Remove);
     let can_remove = model.can_delete(Question::Remove);
     let mut pressed = None;
+    let main = page.main;
     // The button that starts and the one that pauses take turns, so they are one control for the focus.
     const ID: &str = "Download";
     let shown = settings_row(ui, "Status", line(note), |ui| {
         let mut download = |ui: &mut Ui| {
-            let start = |ui: &mut Ui| Button::new("Download", Kind::Main).id(ID).show(ui);
+            let start = |ui: &mut Ui| Button::new("Download", main).id(ID).show(ui);
             let button = ui.add_enabled_ui(can_download, start).inner;
             if button.clicked() {
                 pressed = Some(Press::Download);
@@ -130,7 +134,7 @@ fn status(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
                 download(ui)
             }
             Step::Missing => {
-                state_beside(ui, State::Problem, "Not downloaded");
+                state_beside(ui, State::Waits, "Not downloaded");
                 download(ui)
             }
         }

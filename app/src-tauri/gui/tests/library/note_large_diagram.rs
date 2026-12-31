@@ -496,10 +496,11 @@ fn its_words_get_larger_than_in_the_text() {
 fn it_is_drawn_once() {
     let mut app = app(&with(LITTLE));
     app.click_diagram();
-    for _ in 0..2_000 {
-        if app.on_the_card().len() == 2 {
-            break;
-        }
+    // Until the thread that draws it has answered, however busy the Mac is. A second picture would come
+    // after that.
+    let start = std::time::Instant::now();
+    while app.on_the_card().len() < 2 {
+        assert!(start.elapsed().as_secs() < 60, "a diagram does not end");
         std::thread::sleep(std::time::Duration::from_millis(1));
         app.window.step();
     }

@@ -17,6 +17,7 @@ mod notifications;
 mod ocr;
 mod server;
 mod server_form;
+mod setup;
 mod supernote;
 
 use egui::{Context, Rect, Response, ScrollArea, TextureHandle, Ui, UiBuilder, vec2};
@@ -25,10 +26,11 @@ use notedown_app_model::memory::OpensWith;
 use notedown_app_model::panel::Mark;
 use notedown_app_model::settings::pages::GROUPS;
 use notedown_app_model::settings::{Ask, Link, Row, Settings, Tone, Words};
+use notedown_app_model::time::LocalTime;
 
 use crate::icons::Icon;
 use crate::widgets::{
-    self, Line, Secret, State, group_name, live_text_unseen, nav_row, page_title, rule,
+    self, Kind, Line, Secret, State, group_name, live_text_unseen, nav_row, page_title, rule,
     settings_row, state_line, state_mark,
 };
 use crate::{bidi, metrics, theme};
@@ -37,12 +39,16 @@ use crate::{bidi, metrics, theme};
 pub enum Action {
     Ask(Ask),
     OpensWith(OpensWith),
+    /// The library at its recycle bin.
+    OpenBin,
 }
 
 /// What the window shows and does not change.
 pub struct Around<'a> {
     pub words: &'a Words,
     pub opens_with: OpensWith,
+    pub now_ms: u64,
+    pub local: &'a dyn LocalTime,
 }
 
 /// The window while it is open.
@@ -51,6 +57,8 @@ pub struct Window {
     /// The page of the last frame.
     page: Option<SettingsPage>,
     password: Secret,
+    /// The password belongs to this round, see [`Settings::place_round`].
+    round: u64,
     /// The field of the password takes the focus with the next frame.
     to_password: bool,
     icon: Option<TextureHandle>,
@@ -58,7 +66,10 @@ pub struct Window {
     opened_at: u64,
     /// How far below the top of the page the control stands that had the focus last.
     focus_at: f32,
+    /// How far the page is scrolled in the next pass, when it says that itself.
+    scroll_to: Option<f32>,
     hand: handwriting::Seen,
+    setup: setup::Seen,
 }
 
 /// What a page draws with.
@@ -66,6 +77,10 @@ struct Page<'a> {
     settings: &'a mut Settings,
     words: &'a Words,
     opens_with: OpensWith,
+    now_ms: u64,
+    local: &'a dyn LocalTime,
+    /// The kind of the button that most people want here. In the setup only one step has a main button.
+    main: Kind,
     window: &'a mut Window,
     /// Where the page begins, which moves when it scrolls.
     top: f32,
@@ -103,10 +118,18 @@ impl Window {
         }
         let open = settings.page();
         self.opens(ui.ctx(), open);
+        // It was typed for the server from before.
+        if std::mem::replace(&mut self.round, settings.place_round()) != settings.place_round() {
+            self.password.clear();
+        }
+        let scroll_to = self.scroll_to.take();
         let mut page = Page {
             settings,
             words: around.words,
             opens_with: around.opens_with,
+            now_ms: around.now_ms,
+            local: around.local,
+            main: Kind::Main,
             window: self,
             top: 0.0,
             actions: Vec::new(),
@@ -119,28 +142,30 @@ impl Window {
             // say that there is more.
             ui.spacing_mut().scroll.dormant_handle_opacity = metrics::BAR_AT_REST;
             // Each page has its own place in its scroll area.
-            ScrollArea::vertical()
+            let mut area = ScrollArea::vertical()
                 .id_salt(("page", open.id()))
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    let width = (place.width() - metrics::SETTINGS_PAD.x - metrics::SETTINGS_PAD.x)
-                        .min(metrics::SETTINGS_ROW_W);
-                    page.top = ui.max_rect().top();
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(metrics::SETTINGS_PAD.x);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing =
-                                vec2(metrics::SPACE_8, metrics::SPACE_8);
-                            ui.set_width(width);
-                            ui.add_space(metrics::SETTINGS_PAD.y);
-                            draw(ui, open, &mut page);
-                            // The last thing has its own room below. More would only make a page that
-                            // fits scroll a little.
-                            ui.add_space(metrics::SPACE_16);
-                        });
+                .auto_shrink(false);
+            if let Some(to) = scroll_to {
+                area = area.vertical_scroll_offset(to);
+            }
+            area.show(ui, |ui| {
+                let width = (place.width() - metrics::SETTINGS_PAD.x - metrics::SETTINGS_PAD.x)
+                    .min(metrics::SETTINGS_ROW_W);
+                page.top = ui.max_rect().top();
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(metrics::SETTINGS_PAD.x);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(metrics::SPACE_8, metrics::SPACE_8);
+                        ui.set_width(width);
+                        ui.add_space(metrics::SETTINGS_PAD.y);
+                        draw(ui, open, &mut page);
+                        // The last thing has its own room below. More would only make a page that
+                        // fits scroll a little.
+                        ui.add_space(metrics::SPACE_16);
                     });
                 });
+            });
         });
         page.actions
     }
@@ -171,6 +196,8 @@ impl Window {
         self.password.clear();
         self.to_password = false;
         self.hand.forget(ctx);
+        self.setup = setup::Seen::default();
+        self.scroll_to = None;
     }
 }
 
@@ -240,8 +267,7 @@ fn draw(ui: &mut Ui, open: SettingsPage, page: &mut Page<'_>) {
         SettingsPage::About => about::show(ui, page),
         SettingsPage::Ocr => ocr::show(ui, page),
         SettingsPage::Handwriting => handwriting::show(ui, page),
-        // It has only its name until it is made.
-        SettingsPage::Setup => {}
+        SettingsPage::Setup => setup::show(ui, page),
     }
 }
 

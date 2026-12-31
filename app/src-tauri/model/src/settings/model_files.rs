@@ -10,7 +10,12 @@ use crate::format::size;
 use crate::text::silent;
 
 pub const NOTE: &str = "Qwen3.5-4B reads your notes on your Mac.";
-pub const SIZE: &str = "About 3.6 GB";
+/// How much is loaded, about.
+pub const SIZE: &str = "3.6 GB";
+
+pub fn size_line() -> String {
+    format!("About {SIZE}")
+}
 
 const READING: &str = "Reading the licences...";
 /// An answer without a file. Nobody can say what is downloaded then.
@@ -338,6 +343,11 @@ impl ModelFiles {
         })
     }
 
+    /// `None` until it was read.
+    pub(super) fn state(&self) -> Option<&ModelState> {
+        self.state.as_ref()
+    }
+
     /// The question that is open.
     pub fn asks(&self) -> Option<Question> {
         self.asks
@@ -462,7 +472,7 @@ fn share(progress: &Progress) -> f32 {
 impl Settings {
     /// Something happened to the download. It goes on without the page.
     pub fn hear_model(&mut self, event: ModelEvent) -> Vec<Ask> {
-        let is_there = self.page == SettingsPage::Ocr;
+        let is_there = matches!(self.page, SettingsPage::Ocr | SettingsPage::Setup);
         let reads = self.model.hear(event) && is_there;
         reads.then(|| self.model.read()).into_iter().collect()
     }

@@ -2,9 +2,11 @@
 //! agents, in short lines, and the problems that light the dot of the tray icon.
 //! [`status_from`] is pure: the poller gathers the [`Parts`] and calls it.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
-use crate::config::{AppConfig, ExistingSetup, Mode};
+use crate::config::{AppConfig, ExistingSetup, Mode, without_userinfo};
 use crate::notify::store::SyncCount;
 use crate::pause;
 use crate::supervisor::ChildState;
@@ -207,9 +209,46 @@ pub enum Attention {
     OldSync,
 }
 
+/// The place and the account that an answer is about.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Subject {
+    mode: Mode,
+    data_dir: PathBuf,
+    account: Option<String>,
+    server_url: Option<String>,
+}
+
+impl Subject {
+    pub fn of(config: &AppConfig) -> Self {
+        Self {
+            mode: config.mode,
+            data_dir: config.data_dir.clone(),
+            account: config.account.clone(),
+            server_url: config.server_url.clone(),
+        }
+    }
+}
+
+/// Without a login in the address.
+impl std::fmt::Debug for Subject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let url = self.server_url.as_deref().map(without_userinfo);
+        f.debug_struct("Subject")
+            .field("mode", &self.mode)
+            .field("data_dir", &self.data_dir)
+            .field("account", &self.account)
+            .field("server_url", &url)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
+    /// What it is about. One that was on its way while the config changed is about the old place. A new
+    /// place always brings a new status, also when all else in it stays the same.
+    #[serde(skip)]
+    pub subject: Subject,
     pub setup: Setup,
     pub server: ServerStatus,
     pub pipeline: PipelineStatus,
@@ -400,6 +439,7 @@ pub fn status_from(parts: &Parts, now_ms: u64) -> Status {
     let (connection, account) = account_state(parts.account.as_ref());
 
     Status {
+        subject: Subject::of(config),
         setup,
         server,
         pipeline,
@@ -480,6 +520,7 @@ const NOT_SET_UP: &str = "Not set up yet";
 fn not_set_up(parts: &Parts, note: Option<String>) -> Status {
     let (connection, account) = account_state(parts.account.as_ref());
     Status {
+        subject: Subject::of(&parts.config),
         setup: Setup {
             mode: Mode::NotSet,
             ready: false,

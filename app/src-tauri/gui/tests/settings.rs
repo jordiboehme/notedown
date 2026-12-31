@@ -7,6 +7,8 @@ mod facts;
 mod handwriting;
 #[path = "settings/ocr.rs"]
 mod ocr;
+#[path = "settings/setup.rs"]
+mod setup;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -119,6 +121,8 @@ impl Shown {
             let around = Around {
                 words: &says.borrow(),
                 opens_with: opens_with.get(),
+                now_ms: NOW,
+                local: &Utc,
             };
             for action in open.show(ui, &mut own.borrow_mut(), &around) {
                 if let Action::OpensWith(one) = action {
@@ -145,6 +149,7 @@ impl Shown {
         let words = |action: &Action| match action {
             Action::Ask(ask) => format!("{ask:?}"),
             Action::OpensWith(one) => format!("OpensWith({one:?})"),
+            Action::OpenBin => "OpenBin".to_owned(),
         };
         asked.iter().map(words).collect()
     }
@@ -592,7 +597,7 @@ fn loads(done: u64) -> UpdateState {
 /// Types into the field with this name.
 fn type_into(shown: &mut Shown, name: &str, text: &str) {
     let role = match name {
-        "Password" => Role::PasswordInput,
+        "Password" | "Repeat the password" => Role::PasswordInput,
         _ => Role::TextInput,
     };
     let field = shown.window.get_by_role_and_label(role, name);

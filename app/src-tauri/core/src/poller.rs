@@ -11,7 +11,7 @@ use reqwest::header::{AUTHORIZATION, HeaderValue};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::config::{self, AppConfig, ExistingSetup, Mode, SyncCheck, SyncMark};
@@ -21,8 +21,8 @@ use crate::process::{self, SpawnFn};
 use crate::processes::ProcessStates;
 use crate::serve_info::{self, ServeInfo};
 use crate::status::{
-    AccountAnswer, AccountInfo, AccountPoll, Parts, PipelineCall, PipelineFacts, Status, Supernote,
-    next_change_ms, status_from,
+    AccountAnswer, AccountInfo, AccountPoll, Parts, PipelineCall, PipelineFacts, Status, Subject,
+    Supernote, next_change_ms, status_from,
 };
 use crate::supervisor::Clock;
 use crate::token::{Token, TokenStore, token_key};
@@ -39,6 +39,10 @@ pub const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// The longest a `pipeline status` call may take before it is ended.
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The longest a check waits: for the call that runs and for its own.
+const CHECK_LIMIT: Duration = Duration::from_secs(2 * STATUS_TIMEOUT.as_secs());
+const NOT_CHECKED: &str = "The check took too long. Press Check again.";
 
 /// The connect and the whole-request timeouts of `GET /account`.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -169,6 +173,8 @@ struct Inner {
     /// Held for a moment only, never during a call or a look at a file: the thread of the UI
     /// takes it too.
     state: Mutex<State>,
+    /// Goes with `state`: a poll ended, or the poller stopped.
+    ended: Condvar,
     /// Taken before `state` while a status is made and handed out, so listeners see the
     /// statuses in order.
     listeners: Mutex<Vec<Listener>>,
@@ -222,7 +228,7 @@ struct State {
     sync_seen: Option<SyncSeen>,
     /// The Supernote and the host that it uses, of the last `/account` answer that was an account. It
     /// stays while the server does not answer, such as between two runs.
-    supernote: Option<(Key, Supernote)>,
+    supernote: Option<(Subject, Supernote)>,
 }
 
 /// The newest device sync of one `/account` answer, for `SyncCount::counted_at_ms`.
@@ -261,10 +267,15 @@ const AT_ONCE: u64 = 0;
 /// One kind of poll: its last result, whether a call runs and when the last one ended.
 struct Slot<T> {
     /// The config the result belongs to; a result of another config is dropped.
-    key: Option<Key>,
+    key: Option<Subject>,
     last: Option<T>,
     busy: bool,
     ended_ms: Option<u64>,
+    /// How many calls began, and how many of them have their status out.
+    begun: u64,
+    done: u64,
+    /// A check waits for a call that begins from now on.
+    is_wanted: bool,
 }
 
 impl<T> Default for Slot<T> {
@@ -274,33 +285,16 @@ impl<T> Default for Slot<T> {
             last: None,
             busy: false,
             ended_ms: None,
-        }
-    }
-}
-
-/// What a result depends on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Key {
-    mode: Mode,
-    data_dir: PathBuf,
-    account: Option<String>,
-    server_url: Option<String>,
-}
-
-impl Key {
-    fn of(config: &AppConfig) -> Self {
-        Self {
-            mode: config.mode,
-            data_dir: config.data_dir.clone(),
-            account: config.account.clone(),
-            server_url: config.server_url.clone(),
+            begun: 0,
+            done: 0,
+            is_wanted: false,
         }
     }
 }
 
 impl<T> Slot<T> {
     /// A result of another config is no result: start over.
-    fn follow(&mut self, key: &Key) {
+    fn follow(&mut self, key: &Subject) {
         if self.key.as_ref() != Some(key) {
             self.key = Some(key.clone());
             self.last = None;
@@ -309,17 +303,37 @@ impl<T> Slot<T> {
     }
 
     /// The last result, when it belongs to `key`.
-    fn of(&self, key: &Key) -> Option<&T> {
+    fn of(&self, key: &Subject) -> Option<&T> {
         self.last
             .as_ref()
             .filter(|_| self.key.as_ref() == Some(key))
     }
 
+    /// One more call, also after one that runs. Gives how many have to be done then.
+    fn want(&mut self) -> u64 {
+        self.is_wanted = true;
+        self.begun + 1
+    }
+
+    fn begins(&mut self) {
+        self.busy = true;
+        self.begun += 1;
+        self.is_wanted = false;
+    }
+
+    fn ends(&mut self) {
+        self.busy = false;
+        self.done = self.begun;
+    }
+
     /// When the next call is due: `every` after the last one for `key` ended, [`AT_ONCE`]
     /// without one. `None` while a call runs: its end wakes the poller.
-    fn next_ms(&self, key: &Key, every: Duration) -> Option<u64> {
+    fn next_ms(&self, key: &Subject, every: Duration) -> Option<u64> {
         if self.busy {
             return None;
+        }
+        if self.is_wanted {
+            return Some(AT_ONCE);
         }
         let every = u64::try_from(every.as_millis()).unwrap_or(u64::MAX);
         let ended = self.ended_ms.filter(|_| self.key.as_ref() == Some(key));
@@ -346,7 +360,12 @@ impl State {
     /// When the next `pipeline status` and the next `/account` are due. The queue and the
     /// visibility of this moment give the cadence. This Mac's server is asked at once when
     /// it `listens` now.
-    fn next_polls(&self, key: &Key, polls: &Polls, listens: bool) -> (Option<u64>, Option<u64>) {
+    fn next_polls(
+        &self,
+        key: &Subject,
+        polls: &Polls,
+        listens: bool,
+    ) -> (Option<u64>, Option<u64>) {
         let queue = queue_not_empty(self.pipeline.of(key));
         let pipeline = pipeline_every(self.visible, queue);
         let account = account_every(self.visible);
@@ -393,6 +412,7 @@ impl Poller {
                 inputs,
                 clock,
                 state: Mutex::new(State::default()),
+                ended: Condvar::new(),
                 listeners: Mutex::new(Vec::new()),
                 marks: Mutex::new(None),
                 checks: Mutex::new(None),
@@ -484,6 +504,32 @@ impl Poller {
         self.inner.wake.wake();
     }
 
+    /// Asks the pipeline and the server how they are, and waits until the status has both answers. A call
+    /// that runs already does not count: it can be older than what somebody wants to see checked. The error
+    /// is for the user.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let inner = &self.inner;
+        let polls = inner.polls(&(inner.inputs)());
+        let mut state = lock(&inner.state);
+        let pipeline = polls.pipeline.then(|| state.pipeline.want());
+        let account = polls.account.map(|_| state.account.want());
+        inner.wake.wake();
+        let waits = |state: &mut State| {
+            let is_open = |needs: Option<u64>, done| needs.is_some_and(|needs| done < needs);
+            let waits =
+                is_open(pipeline, state.pipeline.done) || is_open(account, state.account.done);
+            waits && !inner.stopped.load(Ordering::SeqCst)
+        };
+        let (mut state, _) = inner
+            .ended
+            .wait_timeout_while(state, CHECK_LIMIT, waits)
+            .unwrap_or_else(PoisonError::into_inner);
+        match waits(&mut state) || inner.stopped.load(Ordering::SeqCst) {
+            true => Err(NOT_CHECKED.to_owned()),
+            false => Ok(()),
+        }
+    }
+
     /// Makes the status again from the last answers and tells the listeners when it changed
     /// (a child changed its state).
     pub(crate) fn refresh(&self) {
@@ -565,6 +611,9 @@ impl Poller {
     pub(crate) fn stop(&self) {
         self.inner.stopped.store(true, Ordering::SeqCst);
         self.inner.wake.wake();
+        // With the lock, so that a check that is just about to wait hears it.
+        let _state = lock(&self.inner.state);
+        self.inner.ended.notify_all();
     }
 }
 
@@ -592,7 +641,7 @@ impl Inner {
     /// The status was made at `made_ms` or later.
     fn next_due_ms(&self, made_ms: u64) -> Option<u64> {
         let inputs = (self.inputs)();
-        let key = Key::of(&inputs.config);
+        let key = Subject::of(&inputs.config);
         let polls = self.polls(&inputs);
         let (pipeline, account, folder) = {
             let state = lock(&self.state);
@@ -626,7 +675,7 @@ impl Inner {
         #[cfg(test)]
         this.hooks.ticks.fetch_add(1, Ordering::SeqCst);
         let inputs = (this.inputs)();
-        let key = Key::of(&inputs.config);
+        let key = Subject::of(&inputs.config);
         let now = (this.clock)();
         let polls = this.polls(&inputs);
         let due = |state: &mut State| {
@@ -672,9 +721,11 @@ impl Inner {
         let (pipeline, account) = {
             let mut state = lock(&this.state);
             let (pipeline, account) = due(&mut state);
-            state.pipeline.busy |= pipeline;
-            state.account.busy |= account;
+            if pipeline {
+                state.pipeline.begins();
+            }
             if account {
+                state.account.begins();
                 // This poll is sent after the server said so.
                 this.listens.store(false, Ordering::SeqCst);
             }
@@ -695,7 +746,7 @@ impl Inner {
 
     fn poll_pipeline(&self, config: &AppConfig) {
         let call = self.sources.pipeline_status(&pipeline_status_args(config));
-        let key = Key::of(config);
+        let key = Subject::of(config);
         let current = self.current_key();
         {
             let mut state = lock(&self.state);
@@ -708,7 +759,7 @@ impl Inner {
         self.refresh();
         // Busy until the status with this answer is out, so a poll never overlaps its own
         // hand-out.
-        self.poll_ended(|state| state.pipeline.busy = false);
+        self.poll_ended(|state| state.pipeline.ends());
     }
 
     fn poll_account(&self, config: &AppConfig, base: &str) {
@@ -741,7 +792,7 @@ impl Inner {
                 self.count_sync(config, base, token, info);
             }
         }
-        let key = Key::of(config);
+        let key = Subject::of(config);
         let current = self.current_key();
         let mut changed = None;
         {
@@ -785,7 +836,7 @@ impl Inner {
             }
         }
         self.refresh();
-        self.poll_ended(|state| state.account.busy = false);
+        self.poll_ended(|state| state.account.ends());
     }
 
     /// Lets go of a slot and wakes the poller in one step: the next due time counts from this
@@ -793,6 +844,7 @@ impl Inner {
     fn poll_ended(&self, free: impl FnOnce(&mut State)) {
         let mut state = lock(&self.state);
         free(&mut state);
+        self.ended.notify_all();
         self.wake.wake();
     }
 
@@ -1058,14 +1110,14 @@ impl Inner {
         }
     }
 
-    fn current_key(&self) -> Key {
-        Key::of(&(self.inputs)().config)
+    fn current_key(&self) -> Subject {
+        Subject::of(&(self.inputs)().config)
     }
 
     /// What the status is made from: `inputs` and the last answers that belong to its config.
     /// And why the last check of a first sync failed, with its mark.
     fn parts(&self, inputs: &Inputs) -> (Parts, Option<(SyncMark, String)>) {
-        let key = Key::of(&inputs.config);
+        let key = Subject::of(&inputs.config);
         let sync_count = token_key(&inputs.config)
             .and_then(|k| inputs.notify.read().keys.get(&k).and_then(|r| r.last_count));
         let state = lock(&self.state);

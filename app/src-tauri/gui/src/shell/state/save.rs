@@ -29,7 +29,7 @@ pub(super) struct Ask {
     what: Asked,
 }
 
-enum Asked {
+pub(super) enum Asked {
     /// The text of the note with this key. `None` until it is known that it has one.
     Text {
         key: Option<String>,
@@ -45,6 +45,9 @@ enum Asked {
     DataFolder,
     /// The folder for the Markdown, for the page OCR.
     MarkdownFolder,
+    /// The folder for a new backup and the .snbak file, for the page Setup.
+    BackupFolder,
+    Snbak,
     /// Where the model of the handwriting goes. A thread waits for it.
     Export(mpsc::Sender<PathBuf>),
 }
@@ -54,7 +57,11 @@ impl Asked {
     fn is_of_settings(&self) -> bool {
         matches!(
             self,
-            Self::DataFolder | Self::MarkdownFolder | Self::Export(_)
+            Self::DataFolder
+                | Self::MarkdownFolder
+                | Self::BackupFolder
+                | Self::Snbak
+                | Self::Export(_)
         )
     }
 }
@@ -218,8 +225,8 @@ impl State {
         self.save_item(out);
     }
 
-    /// For the folder of the notes, or for the one of the Markdown.
-    pub(super) fn ask_folder(&mut self, from: String, markdown: bool, out: &mut Vec<Effect>) {
+    /// For one of the folders of the settings, or for the .snbak file.
+    pub(super) fn ask_folder(&mut self, what: Asked, from: &str, out: &mut Vec<Effect>) {
         if self.ask.is_some() {
             let text = SAVE_OPEN.to_owned();
             return out.push(Effect::Alert {
@@ -228,16 +235,19 @@ impl State {
             });
         }
         // A folder that is no whole path begins where macOS wants.
-        let from = expand_home(Path::new(&from)).unwrap_or_default();
-        let (what, says) = match markdown {
-            true => (Asked::MarkdownFolder, Some("Choose the Markdown folder")),
-            false => (Asked::DataFolder, None),
+        let from = expand_home(Path::new(from)).unwrap_or_default();
+        let folder = |says| DialogKind::Folder { from, says };
+        let kind = match what {
+            Asked::MarkdownFolder => folder(Some("Choose the Markdown folder")),
+            Asked::BackupFolder => folder(Some("Choose an empty folder for the backup")),
+            Asked::Snbak => DialogKind::File {
+                says: "Choose the .snbak file",
+                kind: "snbak",
+            },
+            _ => folder(None),
         };
         let number = self.begin(what);
-        out.push(Effect::Ask(Dialog {
-            number,
-            what: DialogKind::Folder { from, says },
-        }));
+        out.push(Effect::Ask(Dialog { number, what: kind }));
         self.save_item(out);
     }
 
@@ -295,6 +305,10 @@ impl State {
                     self.answered(Answer::Ocr(OcrAnswer::FolderSet(why)), now_ms, out);
                 }
                 Asked::MarkdownFolder => self.answered(Answer::MarkdownFolder(path), now_ms, out),
+                // The page is another one for somebody else, and it asks anew.
+                Asked::BackupFolder | Asked::Snbak if account != self.engine.account() => {}
+                Asked::BackupFolder => self.answered(Answer::BackupFolder(path), now_ms, out),
+                Asked::Snbak => self.answered(Answer::SnbakFile(path), now_ms, out),
                 _ => self.answered(Answer::Folder(path), now_ms, out),
             };
         }
@@ -332,7 +346,14 @@ impl State {
             }
             (Asked::Text { .. }, true) => self.saves_text(false),
             (_, true) => {}
-            (Asked::DataFolder | Asked::MarkdownFolder | Asked::Export(_), _) => {}
+            (
+                Asked::DataFolder
+                | Asked::MarkdownFolder
+                | Asked::BackupFolder
+                | Asked::Snbak
+                | Asked::Export(_),
+                _,
+            ) => {}
         }
         self.ctx.request_repaint_of(library_id());
     }

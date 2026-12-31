@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use notedown_app_core::actions::LoggedIn;
-use notedown_app_core::config::{AppConfig, Mode};
+use notedown_app_core::config::{AppConfig, Mode, without_userinfo};
 use notedown_app_core::login::NO_MODE;
 
 use super::Tone;
@@ -23,6 +23,8 @@ const OCR_STAYS: &str = "Log out leaves the OCR connection to the other machine.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Doing {
     LogIn,
+    /// Makes an account, then logs in with it.
+    Create,
     LogOut,
 }
 
@@ -66,8 +68,14 @@ impl Account {
         self.asks
     }
 
+    /// Also with an account that is made for it.
     pub fn logs_in(&self) -> bool {
-        self.doing == Some(Doing::LogIn)
+        matches!(self.doing, Some(Doing::LogIn | Doing::Create))
+    }
+
+    /// Nothing runs.
+    pub(super) fn is_free(&self) -> bool {
+        self.doing.is_none()
     }
 
     pub fn logs_out(&self) -> bool {
@@ -128,7 +136,7 @@ impl Account {
         self.asks = false;
         self.changes += 1;
         match doing {
-            Doing::LogIn => self.login = None,
+            Doing::LogIn | Doing::Create => self.login = None,
             Doing::LogOut => self.logout = None,
         }
     }
@@ -136,6 +144,19 @@ impl Account {
     /// The number of a read of the Keychain.
     pub(super) fn read(&self) -> u64 {
         self.changes
+    }
+
+    /// The place or the account is another one, so an older read says nothing. Gives the number of the next.
+    pub(super) fn another_login(&mut self) -> u64 {
+        self.changes += 1;
+        self.has_login = false;
+        self.changes
+    }
+
+    /// What came of the last login says nothing of another server.
+    pub(super) fn another_place(&mut self) {
+        self.login = None;
+        self.logout = None;
     }
 
     pub(super) fn was_read(&mut self, number: u64, has_login: bool) {
@@ -155,12 +176,12 @@ impl Account {
         };
         self.has_login = true;
         self.logout = None;
-        let who = done.config.account.as_deref().unwrap_or_default();
-        let who = format!("Logged in as {who}.");
-        self.login = Some(match (done.keychain, done.not_connected) {
-            (Some(keychain), _) => (format!("{who} {keychain}"), Tone::Bad),
-            (None, Some(why)) => (format!("{who} The OCR did not connect: {why}"), Tone::Bad),
-            (None, None) => (who, Tone::Fine),
+        let (who, tone) = logged_in_line(&done);
+        self.login = Some(match done.not_connected {
+            Some(why) if tone == Tone::Fine => {
+                (format!("{who} The OCR did not connect: {why}"), Tone::Bad)
+            }
+            _ => (who, tone),
         });
     }
 
@@ -178,16 +199,35 @@ impl Account {
     }
 }
 
+/// That the login worked, with what the Keychain said.
+pub(super) fn logged_in_line(done: &LoggedIn) -> (String, Tone) {
+    let who = done.config.account.as_deref().unwrap_or_default();
+    let who = format!("Logged in as {who}.");
+    match &done.keychain {
+        Some(keychain) => (format!("{who} {keychain}"), Tone::Bad),
+        None => (who, Tone::Fine),
+    }
+}
+
 /// Who is logged in where: the names of the rows and what they say.
-pub(super) fn rows(config: &AppConfig) -> [(&'static str, &str); 3] {
+pub(super) fn rows(config: &AppConfig) -> [(&'static str, Cow<'_, str>); 3] {
     let server = match config.mode {
-        Mode::Local => "This Mac",
-        Mode::Remote => config.server_url.as_deref().unwrap_or("Not set"),
-        Mode::NotSet => "Not set up yet",
+        Mode::Local => "This Mac".into(),
+        Mode::Remote => match &config.server_url {
+            Some(url) => without_userinfo(url).into(),
+            None => "Not set".into(),
+        },
+        Mode::NotSet => "Not set up yet".into(),
     };
     [
-        ("Account", config.account.as_deref().unwrap_or("None yet")),
-        ("E-mail", config.email.as_deref().unwrap_or("None yet")),
+        (
+            "Account",
+            config.account.as_deref().unwrap_or("None yet").into(),
+        ),
+        (
+            "E-mail",
+            config.email.as_deref().unwrap_or("None yet").into(),
+        ),
         ("Server", server),
     ]
 }

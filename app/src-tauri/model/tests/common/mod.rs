@@ -89,6 +89,7 @@ pub fn outside() -> ChildState {
 /// All is well, and the last sync was four minutes ago.
 pub fn status() -> Status {
     Status {
+        subject: Default::default(),
         setup: Setup {
             mode: Mode::Local,
             ready: true,
@@ -335,4 +336,16 @@ pub fn notes_read_with(all: &[NoteSummary], new: &[&NoteSummary], paths: &[Strin
 pub fn before_the_change(s: &mut Status) {
     s.device.last_sync_ms = Some(NOW - 2 * DAY);
     s.device.online = false;
+}
+
+/// Numbers in an order that is the same in each run. It starts with any number but 0.
+pub struct Random(pub u64);
+
+impl Random {
+    pub fn below(&mut self, most: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % most as u64) as usize
+    }
 }

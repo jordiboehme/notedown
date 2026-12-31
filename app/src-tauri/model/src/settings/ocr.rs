@@ -18,8 +18,8 @@ use crate::time::{Times, alone};
 
 const LOOKING: &str = "Looking at the status...";
 /// Instead of the text of the pipeline, which names a command of the terminal: the page can connect again.
-const REFUSED: &str = "The server no longer accepts the OCR's login.";
-const RECONNECT: &str = "The server no longer accepts the OCR's login. This happens after a password \
+pub(super) const REFUSED: &str = "The server no longer accepts the OCR's login.";
+pub(super) const RECONNECT: &str = "The server no longer accepts the OCR's login. This happens after a password \
                          change. Enter the password to connect again.";
 const CONNECTED: &str = "The OCR on this Mac is connected to the server.";
 
@@ -204,6 +204,8 @@ pub struct Ocr {
     not_switched: Option<(Switch, String)>,
     connects: bool,
     connected: Option<(String, Tone)>,
+    /// What connects now is for a server from before, so its answer says nothing here.
+    is_for_another: bool,
     saves_folder: bool,
     /// Why the folder was not saved or not shown.
     folder_problem: Option<String>,
@@ -224,6 +226,13 @@ impl Ocr {
     /// Another account has another folder.
     pub(super) fn another_account(&mut self) {
         self.folder_problem = None;
+        self.connected = None;
+    }
+
+    /// Another server knows nothing of the last try to connect.
+    pub(super) fn another_place(&mut self) {
+        self.connected = None;
+        self.is_for_another = self.connects;
     }
 
     /// A pause begins or ends.
@@ -233,6 +242,12 @@ impl Ocr {
 
     pub fn connects(&self) -> bool {
         self.connects
+    }
+
+    /// What the last try to connect did.
+    pub(super) fn connected(&self) -> Option<(&str, Tone)> {
+        let last = self.connected.as_ref();
+        last.map(|(text, tone)| (text.as_str(), *tone))
     }
 
     pub fn saves_folder(&self) -> bool {
@@ -257,7 +272,8 @@ impl Ocr {
             OcrAnswer::Resumed(answer) => self.switched(Switch::Resume, answer),
             OcrAnswer::Connected(answer) => {
                 self.connects = false;
-                self.connected = Some(match answer {
+                let is_own = !std::mem::take(&mut self.is_for_another);
+                self.connected = is_own.then(|| match answer {
                     Ok(()) => (CONNECTED.to_owned(), Tone::Fine),
                     Err(why) => (why, Tone::Bad),
                 });

@@ -428,6 +428,13 @@ fn paths_needs_four_files() {
     }
 }
 
+/// A blank at the end of a folder belongs to its name.
+#[test]
+fn a_path_of_the_model_keeps_its_blanks() {
+    let text = "cache: /c \nmodel: /c /m\nmmproj: /c /p\nlayout: /c /l\nlines: /c /d\n";
+    assert_eq!(parse_paths(text).unwrap().cache, PathBuf::from("/c "));
+}
+
 #[test]
 fn all_lists_parts_of_four_files() {
     let paths = Paths {

@@ -1,6 +1,6 @@
 use notedown_app_core::model::{LicenceFile, ModelEvent, ModelState, Progress};
 use notedown_app_model::settings::model_files::{
-    Licences, ModelAnswer, ModelAsk, NOTE, Question, SIZE, Step, licence_groups,
+    Licences, ModelAnswer, ModelAsk, NOTE, Question, Step, licence_groups, size_line,
 };
 use notedown_app_model::settings::{Answer, Ask};
 
@@ -191,7 +191,7 @@ fn licences_that_cannot_be_read_are_asked_for_again() {
 #[test]
 fn it_says_how_much_of_the_model_is_there() {
     assert_eq!(NOTE, "Qwen3.5-4B reads your notes on your Mac.");
-    assert_eq!(SIZE, "About 3.6 GB");
+    assert_eq!(size_line(), "About 3.6 GB");
     let (unread, _) = unread();
     assert_eq!(unread.model.step(), Step::Checking);
     assert!(unread.model.size().is_none());

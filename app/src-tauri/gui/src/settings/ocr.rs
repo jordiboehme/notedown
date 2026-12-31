@@ -89,14 +89,22 @@ fn connect(ui: &mut Ui, page: &mut Page<'_>) {
     page.window.to_password &= is_needed;
     let is_busy = page.settings.ocr.connects();
     rule(ui);
+    let password = is_needed.then(|| {
+        let password = settings_row(ui, "Password", "", |ui| {
+            password_field(ui, "Password", &mut page.window.password)
+        });
+        rule(ui);
+        password
+    });
+    if let Some(password) = &password
+        && std::mem::take(&mut page.window.to_password)
+    {
+        password.request_focus();
+    }
     let pressed = settings_row(ui, "Connect the OCR", line(note), |ui| {
-        if !is_needed {
+        let Some(password) = &password else {
             return false;
-        }
-        let password = password_field(ui, "Password", &mut page.window.password);
-        if std::mem::take(&mut page.window.to_password) {
-            password.request_focus();
-        }
+        };
         let can = !page.window.password.is_empty();
         ui.add_enabled_ui(is_busy || can, |ui| {
             let text = if is_busy {
@@ -107,7 +115,7 @@ fn connect(ui: &mut Ui, page: &mut Page<'_>) {
             Button::new(text, Kind::Main)
                 .id("Connect again")
                 .busy(is_busy)
-                .on_return(&password)
+                .on_return(password)
                 .show(ui)
                 .clicked()
         })

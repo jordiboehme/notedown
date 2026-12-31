@@ -46,7 +46,8 @@ pub const SETUP_JOB_PAUSED_EVENT: &str = "setup-job-paused";
 
 /// What a second step hears while one runs.
 pub const ANOTHER_RUNS: &str = "Another step is running.";
-/// What an import hears while the children start or a command uses the server.
+/// What an import hears while the children start, also when something on the port of the server has
+/// not said yet whether it is a Notedown, or while a command uses the server.
 pub const SERVER_IN_USE: &str =
     "Notedown is still starting or changing the server. Try again in a moment.";
 /// What the commands that touch the server or the login hear while an import runs.
@@ -158,6 +159,9 @@ pub trait Host: Send + Sync {
     fn config(&self) -> AppConfig;
     /// The server or the pipeline runs outside the app.
     fn outside(&self) -> bool;
+    /// It is not known yet whether the server runs outside the app. Asked before
+    /// [`outside`](Self::outside).
+    fn undecided(&self) -> bool;
     /// Stops the app's server and pipeline (before an import).
     fn stop_all(&self);
     /// Starts them again as the config asks (after an import).
@@ -924,6 +928,9 @@ impl Inner {
         after_stop: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let holds = kind.holds_server();
+        if holds && self.host.undecided() {
+            return Err(SERVER_IN_USE.to_owned());
+        }
         if holds && self.host.outside() {
             return Err(OUTSIDE_LINE.to_owned());
         }
@@ -1232,6 +1239,10 @@ impl Host for AppHost {
         [states.server, states.pipeline]
             .iter()
             .any(|s| matches!(s, ChildState::Outside { .. }))
+    }
+
+    fn undecided(&self) -> bool {
+        self.processes.is_undecided()
     }
 
     fn stop_all(&self) {

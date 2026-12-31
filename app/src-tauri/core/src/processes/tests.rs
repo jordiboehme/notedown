@@ -17,6 +17,8 @@ use crate::supervisor::system_clock;
 
 const GRACE: Duration = Duration::from_millis(200);
 const WAIT: Duration = crate::test_procs::HANG_GUARD;
+/// A limit that a server which does not answer reaches soon.
+const SHORT: Duration = Duration::from_millis(100);
 /// The start of the injected clock of [`Rig::paused_processes`].
 pub(crate) const NOW: u64 = 1_763_300_000_000;
 const MIN: u64 = 60_000;
@@ -37,6 +39,7 @@ pub(crate) struct Rig {
     spawned: Arc<AtomicUsize>,
     pipeline_spawned: Arc<AtomicUsize>,
     now: Arc<AtomicU64>,
+    ask: Mutex<AskLimits>,
 }
 
 impl Rig {
@@ -46,6 +49,10 @@ impl Rig {
             spawned: Arc::new(AtomicUsize::new(0)),
             pipeline_spawned: Arc::new(AtomicUsize::new(0)),
             now: Arc::new(AtomicU64::new(NOW)),
+            ask: Mutex::new(AskLimits {
+                first: WAIT,
+                again: WAIT,
+            }),
         };
         std::fs::create_dir_all(rig.data()).unwrap();
         std::fs::write(rig.dir.path().join("serve.sh"), SERVE).unwrap();
@@ -96,6 +103,12 @@ impl Rig {
     /// How many pipelines were spawned.
     pub(crate) fn pipeline_spawns(&self) -> usize {
         self.pipeline_spawned.load(Ordering::SeqCst)
+    }
+
+    /// The limits of the children that are made after it. Without it they are so long that no busy
+    /// Mac gets there.
+    pub(crate) fn ask_for(&self, first: Duration, again: Duration) {
+        *lock(&self.ask) = AskLimits { first, again };
     }
 
     pub(crate) fn set_now(&self, ms: u64) {
@@ -166,6 +179,7 @@ impl Rig {
             parent: std::process::id(),
             server_grace: GRACE,
             pipeline_grace: GRACE,
+            ask: *lock(&self.ask),
         })
     }
 }
@@ -199,6 +213,10 @@ pub(crate) fn running_pid(sup: &ProcessSupervisor) -> u32 {
         ChildState::Running { pid, .. } => pid,
         _ => unreachable!(),
     }
+}
+
+fn is_outside(state: &ChildState) -> bool {
+    matches!(state, ChildState::Outside { .. })
 }
 
 fn outside(what: &str) -> ChildState {
@@ -592,8 +610,10 @@ fn a_notedown_that_answers_too_late_is_still_outside() {
     let rig = Rig::new();
     let other = TestServer::start(Some(notedown_401()));
     rig.listen_on(other.port);
-    let p = rig.processes(Path::new("/bin/sleep"));
+    // Only the looks are too short: the first start still gets its answer.
+    let mut p = rig.processes(Path::new("/bin/sleep"));
     p.start_all(&rig.config());
+    p.ask.first = SHORT;
     let states = server_states(&p);
     other.fall_silent();
     p.reprobe(&rig.config());
@@ -614,13 +634,146 @@ fn a_notedown_that_answers_too_late_is_still_outside() {
 #[test]
 fn a_program_that_never_answered_is_not_outside() {
     let rig = Rig::new();
-    let other = TestServer::start(None);
-    other.fall_silent();
+    let other = TestServer::slow(|_| None);
     rig.listen_on(other.port);
+    rig.ask_for(SHORT, SHORT);
     let p = rig.processes(Path::new("/bin/sleep"));
     p.start_all(&rig.config());
     running_pid(p.server());
+    assert_eq!(other.questions(), 2);
+    assert!(!p.is_undecided());
     p.stop_all();
+}
+
+/// Too late for the first question, in time for the second one.
+const LATE: Duration = Duration::from_millis(400);
+
+#[test]
+fn a_notedown_that_answers_the_first_question_too_late_is_found() {
+    type Wait = fn(usize) -> Option<Duration>;
+    let waits: [Wait; 2] = [
+        |_| Some(LATE),
+        // It has forgotten the first one.
+        |question| (question > 0).then_some(Duration::ZERO),
+    ];
+    for wait in waits {
+        let rig = Rig::new();
+        let other = TestServer::slow(wait);
+        rig.listen_on(other.port);
+        rig.ask_for(SHORT, WAIT);
+        let p = rig.processes(Path::new("/bin/sleep"));
+        let states = server_states(&p);
+        p.start_all(&rig.config());
+        // The other child does not wait for it.
+        running_pid(p.pipeline());
+        assert_eq!(wait_for(p.server(), is_outside), outside("server"));
+        assert!(wait_until(|| !p.is_undecided()));
+        assert_eq!(*lock(&states), [ChildState::Starting, outside("server")]);
+        p.stop_all();
+    }
+}
+
+/// Its answer comes after all limits, as after 20 s in the app. The own server cannot take the port
+/// then, and one of its next tries finds the other one.
+#[test]
+fn a_notedown_that_wakes_up_later_is_found_by_a_later_try() {
+    let rig = Rig::new();
+    let other = TestServer::slow(|question| (question > 2).then_some(Duration::ZERO));
+    rig.listen_on(other.port);
+    let taken = "echo 'the port is taken' >&2\nexit 3";
+    std::fs::write(rig.dir.path().join("serve.sh"), taken).unwrap();
+    rig.ask_for(SHORT, SHORT);
+    let p = rig.processes(Path::new("/bin/sleep"));
+    let undecided = Arc::new(Mutex::new(Vec::new()));
+    let states = server_states(&p);
+    p.start_all(&rig.config());
+    assert!(wait_until(|| {
+        let asks = p.is_undecided();
+        lock(&undecided).push((asks, other.questions()));
+        is_outside(&p.server().state())
+    }));
+    let failed = |state: &ChildState| matches!(state, ChildState::Backoff { last_error, .. } if last_error == "the port is taken");
+    assert!(lock(&states).iter().any(failed), "{:?}", lock(&states));
+    // Also while a later try asks: the third question gets no answer.
+    assert!(lock(&undecided).contains(&(true, 3)));
+    assert!(wait_until(|| !p.is_undecided()));
+    p.stop_all();
+}
+
+/// The usual start: nothing is asked again and nothing waits, neither the first time nor later.
+#[test]
+fn a_free_port_costs_no_wait() {
+    let rig = Rig::new();
+    rig.listen_on(free_port());
+    let p = Arc::new(rig.processes(Path::new("/bin/sleep")));
+    let (weak, waited) = (Arc::downgrade(&p), Arc::new(AtomicBool::new(false)));
+    let saw = waited.clone();
+    p.server().on_change(move |state| {
+        let asks = weak.upgrade().is_some_and(|p| p.is_undecided());
+        if *state == ChildState::Starting && asks {
+            saw.store(true, Ordering::SeqCst);
+        }
+    });
+    let start = Instant::now();
+    p.start_all(&rig.config());
+    running_pid(p.server());
+    assert!(!waited.load(Ordering::SeqCst), "it was asked again");
+    // With a wait it would be the limit of the rig.
+    assert!(start.elapsed() < WAIT / 4, "{:?}", start.elapsed());
+    p.stop_all();
+
+    std::fs::write(rig.dir.path().join("serve.sh"), "echo boom >&2\nexit 3").unwrap();
+    p.start_all(&rig.config());
+    wait_for(p.server(), |state| {
+        matches!(state, ChildState::Backoff { .. })
+    });
+    let start = Instant::now();
+    std::fs::write(rig.dir.path().join("serve.sh"), SERVE).unwrap();
+    running_pid(p.server());
+    assert!(start.elapsed() < WAIT / 4, "{:?}", start.elapsed());
+    p.stop_all();
+}
+
+/// Each of them ends the question, in the start as well as in the thread of the child.
+#[test]
+fn quit_stop_and_another_server_do_not_wait_for_an_answer() {
+    type End = fn(&Processes, &AppConfig);
+    let ends: [End; 3] = [
+        |p, _| p.stop_all(),
+        |p, _| p.quit(),
+        |p, config| p.start_all(config),
+    ];
+    for first in [SHORT, WAIT] {
+        for (at, end) in ends.iter().enumerate() {
+            let rig = Rig::new();
+            let other = TestServer::slow(|_| None);
+            rig.listen_on(other.port);
+            rig.ask_for(first, WAIT);
+            let p = rig.processes(Path::new("/bin/sleep"));
+            let questions = if first == SHORT { 2 } else { 1 };
+            std::thread::scope(|s| {
+                s.spawn(|| p.start_all(&rig.config()));
+                assert!(wait_until(|| other.questions() == questions));
+                if questions == 2 {
+                    assert!(p.is_undecided());
+                    assert_eq!(p.server().state(), ChildState::Starting);
+                }
+                // Another server has a port of its own.
+                rig.listen_on(free_port());
+                let start = Instant::now();
+                end(&p, &rig.config());
+                assert!(start.elapsed() < WAIT / 4, "{first:?} {at}");
+            });
+            if at == 2 {
+                running_pid(p.server());
+            } else {
+                assert_eq!(p.server().state(), ChildState::Stopped);
+            }
+            assert!(!p.is_undecided());
+            assert_eq!(other.questions(), questions);
+            p.stop_all();
+        }
+    }
 }
 
 #[test]

@@ -40,6 +40,7 @@ struct FakeHost {
     calls: PathBuf,
     config: Mutex<AppConfig>,
     outside: AtomicBool,
+    undecided: AtomicBool,
     /// The lock of the jobs, to note whether the import still holds the server at its start.
     server: Mutex<Option<ServerUse>>,
     /// Runs in `stop_all`, after the note: what happens while the server stops.
@@ -57,6 +58,7 @@ impl FakeHost {
                 ..AppConfig::default()
             }),
             outside: AtomicBool::new(false),
+            undecided: AtomicBool::new(false),
             server: Mutex::new(None),
             on_stop: Mutex::new(None),
         })
@@ -76,6 +78,9 @@ impl Host for FakeHost {
     }
     fn outside(&self) -> bool {
         self.outside.load(Ordering::SeqCst)
+    }
+    fn undecided(&self) -> bool {
+        self.undecided.load(Ordering::SeqCst)
     }
     fn stop_all(&self) {
         self.note("stop");
@@ -699,6 +704,21 @@ exec "$S" 333"#;
             .iter()
             .any(|e| matches!(e, JobEvent::Progress(p) if p.phase.as_deref() == Some(RESTARTING)))
     );
+}
+
+/// It can be a Notedown that works in the folder.
+#[test]
+fn the_import_waits_until_it_is_known_what_is_on_the_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = FakeHost::new(dir.path());
+    host.undecided.store(true, Ordering::SeqCst);
+    let (jobs, _) = jobs(sidecar(dir.path(), "exit 0"), host.clone());
+    let backup = backup_dir(dir.path());
+    let not_yet = Err(SERVER_IN_USE.to_owned());
+    assert_eq!(jobs.import(&backup, false, false), not_yet);
+    assert_eq!(jobs.app_data(None, false), not_yet);
+    assert!(!jobs.busy());
+    assert!(calls(dir.path()).is_empty());
 }
 
 #[test]

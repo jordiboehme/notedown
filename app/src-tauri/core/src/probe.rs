@@ -25,22 +25,24 @@ pub enum ServerProbe {
     Slow,
 }
 
-/// How long the probe waits for the connection and for the answer.
+/// How long the probe waits for the connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
-const ANSWER_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long the wait for an answer goes on at most after its `ended` said yes.
+const STEP: Duration = Duration::from_millis(50);
 /// The most of an answer the probe reads.
 const MAX_ANSWER: usize = 16 * 1024;
 
 /// Asks `addr` whether it is a Notedown server: `GET /rest/v1/account` without a token must
 /// give 401 with the error code `token_refused`. The whole probe takes at most the connect
-/// timeout plus [`ANSWER_TIMEOUT`], however slowly the other side answers.
-pub fn server_at(addr: SocketAddr) -> ServerProbe {
+/// timeout plus `limit`, however slowly the other side answers. When `ended` says that nobody
+/// waits for the answer any more, it is [`ServerProbe::Slow`] at once.
+pub fn server_at(addr: SocketAddr, limit: Duration, ended: &dyn Fn() -> bool) -> ServerProbe {
     let mut stream = match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
         Ok(s) => s,
         Err(_) => return ServerProbe::None,
     };
-    let deadline = Instant::now() + ANSWER_TIMEOUT;
-    match is_notedown(&mut stream, addr, deadline) {
+    let deadline = Instant::now() + limit;
+    match is_notedown(&mut stream, addr, deadline, ended) {
         Ok(true) => ServerProbe::Notedown,
         Err(e) if is_timeout(&e) => ServerProbe::Slow,
         _ => ServerProbe::Other,
@@ -67,6 +69,7 @@ fn is_notedown(
     stream: &mut TcpStream,
     addr: SocketAddr,
     deadline: Instant,
+    ended: &dyn Fn() -> bool,
 ) -> std::io::Result<bool> {
     stream.set_write_timeout(left(deadline)?)?;
     write!(
@@ -79,10 +82,15 @@ fn is_notedown(
     // Each read waits at most the time left, so a peer that sends a byte now and then cannot
     // stretch the probe.
     while answer.len() < MAX_ANSWER && !complete(&answer) {
-        stream.set_read_timeout(left(deadline)?)?;
-        match stream.read(&mut buf)? {
-            0 => break,
-            n => answer.extend_from_slice(&buf[..n]),
+        if ended() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(left(deadline)?.map(|left| left.min(STEP)))?;
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => answer.extend_from_slice(&buf[..n]),
+            Err(e) if is_timeout(&e) => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(token_refused(&answer))
@@ -144,14 +152,15 @@ pub(crate) mod test_server {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread::JoinHandle;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     pub struct TestServer {
         pub port: u16,
         stop: Arc<AtomicBool>,
         silent: Arc<AtomicBool>,
+        questions: Arc<AtomicUsize>,
         thread: Option<JoinHandle<()>>,
     }
 
@@ -200,21 +209,45 @@ pub(crate) mod test_server {
 
         /// [`start`](Self::start) on another address, such as `[::1]:0`.
         pub fn start_on(addr: &str, response: Option<String>) -> Self {
+            Self::start_with(addr, response, |_| Some(Duration::ZERO))
+        }
+
+        /// A Notedown that waits before its answer to each question, counted from 0. `None`: it
+        /// never answers that one.
+        pub fn slow(wait: impl Fn(usize) -> Option<Duration> + Send + 'static) -> Self {
+            Self::start_with("127.0.0.1:0", Some(notedown_401()), wait)
+        }
+
+        fn start_with(
+            addr: &str,
+            response: Option<String>,
+            wait: impl Fn(usize) -> Option<Duration> + Send + 'static,
+        ) -> Self {
             let listener = TcpListener::bind(addr).unwrap();
             listener.set_nonblocking(true).unwrap();
             let port = listener.local_addr().unwrap().port();
             let stop = Arc::new(AtomicBool::new(false));
             let silent = Arc::new(AtomicBool::new(false));
+            let questions = Arc::new(AtomicUsize::new(0));
             let (flag, says_nothing) = (stop.clone(), silent.clone());
+            let count = questions.clone();
             let thread = std::thread::spawn(move || {
-                let mut waiting = Vec::new();
+                // Open until the server ends, each with the time of its answer.
+                let mut waiting: Vec<(Option<Instant>, TcpStream)> = Vec::new();
                 while !flag.load(Ordering::SeqCst) {
                     match listener.accept() {
-                        Ok((stream, _)) if says_nothing.load(Ordering::SeqCst) => {
-                            waiting.push(stream);
+                        Ok((stream, _)) => {
+                            let wait = wait(count.fetch_add(1, Ordering::SeqCst));
+                            let wait = wait.filter(|_| !says_nothing.load(Ordering::SeqCst));
+                            waiting.push((wait.map(|wait| Instant::now() + wait), stream));
                         }
-                        Ok((stream, _)) => answer(stream, response.as_deref()),
                         Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                    }
+                    let is_due = |(at, _): &mut (Option<Instant>, _)| {
+                        at.is_some_and(|at| at <= Instant::now())
+                    };
+                    for (_, stream) in waiting.extract_if(.., is_due) {
+                        answer(stream, response.as_deref());
                     }
                 }
             });
@@ -222,8 +255,14 @@ pub(crate) mod test_server {
                 port,
                 stop,
                 silent,
+                questions,
                 thread: Some(thread),
             }
+        }
+
+        /// How many connections there were.
+        pub fn questions(&self) -> usize {
+            self.questions.load(Ordering::SeqCst)
         }
 
         /// From now on it takes connections and never answers, as on a Mac that is too busy.
@@ -312,9 +351,26 @@ mod tests {
     use std::net::{Ipv4Addr, TcpListener};
     use std::time::{Duration, Instant};
 
+    const LIMIT: Duration = Duration::from_millis(1500);
+
+    fn ask(addr: SocketAddr) -> ServerProbe {
+        server_at(addr, LIMIT, &|| false)
+    }
+
     /// Asks `127.0.0.1:<port>`.
     fn server(port: u16) -> ServerProbe {
-        server_at(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+        ask(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+    }
+
+    #[test]
+    fn nobody_waits_for_an_answer_that_is_not_needed_any_more() {
+        let silent = TestServer::slow(|_| None);
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, silent.port));
+        let started = Instant::now();
+        let ended = || silent.questions() > 0;
+        let limit = crate::test_procs::HANG_GUARD;
+        assert_eq!(server_at(addr, limit, &ended), ServerProbe::Slow);
+        assert!(started.elapsed() < limit / 4);
     }
 
     #[test]
@@ -402,10 +458,10 @@ mod tests {
     fn a_server_on_ipv6_loopback_is_recognised() {
         let s = TestServer::start_on("[::1]:0", Some(notedown_401()));
         let addr: SocketAddr = format!("[::1]:{}", s.port).parse().unwrap();
-        assert_eq!(server_at(addr), ServerProbe::Notedown);
+        assert_eq!(ask(addr), ServerProbe::Notedown);
         let other = TestServer::start_on("[::1]:0", Some(http("200 OK", "{}")));
         let addr: SocketAddr = format!("[::1]:{}", other.port).parse().unwrap();
-        assert_eq!(server_at(addr), ServerProbe::Other);
+        assert_eq!(ask(addr), ServerProbe::Other);
     }
 
     #[test]

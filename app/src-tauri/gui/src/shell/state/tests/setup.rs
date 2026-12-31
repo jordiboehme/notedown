@@ -229,7 +229,7 @@ fn a_new_mac_gets_to_its_first_sync() {
     });
     rig.hears();
     assert_eq!(rig.states(), [Done, Done, Done, Done, Done, Done, Optional]);
-    let good = "The first sync worked. Nothing was deleted.";
+    let good = "The first sync worked. Now turn Auto Sync on, on the Supernote.";
     assert_eq!(rig.step(StepId::Supernote).1, good);
 }
 
@@ -400,6 +400,26 @@ fn each_dialog_answers_who_asked() {
     );
 }
 
+/// Somebody else logs in while the dialog is open. The next backup is not for the folder of the first one.
+#[test]
+fn a_backup_folder_belongs_to_who_picked_it() {
+    let mut rig = Rig::before_the_import();
+    let folder = |rig: &Rig| {
+        let view = rig.pages().import_view(&rig.state.local).unwrap();
+        let row = view
+            .rows
+            .into_iter()
+            .find(|row| row.title == "Backup folder");
+        row.unwrap().note
+    };
+    let before = folder(&rig);
+    rig.presses(Press::ChooseFolder);
+    let dialog = rig.dialog();
+    rig.core.log_in(Some("else"));
+    rig.say(Message::Picked(dialog.number, vec!["/theirs".into()]));
+    assert_eq!(folder(&rig), before);
+}
+
 #[test]
 fn a_dialog_that_is_open_already_leaves_the_page_as_it_was() {
     let mut rig = Rig::before_the_import();
@@ -422,9 +442,19 @@ fn what_the_status_said_of_the_old_place_is_not_shown() {
         mode: Mode::Remote,
         ..rig.state.engine.config()
     });
+    old.attention.push(Attention::OcrError);
     let before = rig.states();
+    let status = rig.state.status.clone();
+    rig.did();
     rig.say(Message::Status(Box::new(old)));
     assert_eq!(rig.states(), before);
+    // Nor does the rest of the app use it.
+    assert!(!rig.did().iter().any(|did| did.starts_with("Icon")));
+    let same = match (&status, &rig.state.status) {
+        (Some(before), Some(now)) => std::sync::Arc::ptr_eq(before, now),
+        (before, now) => before.is_none() && now.is_none(),
+    };
+    assert!(same, "the panel and the settings read it");
     let rows = rig.pages().connection_rows();
     assert_ne!(rows[1].mark, Some(Mark::Fine));
 }

@@ -798,3 +798,32 @@ fn a_long_line_of_code_is_cut_short() {
     };
     assert!((900..=1_000).contains(&widest.len()), "{widest:?}");
 }
+
+/// The indent of the list belongs to the list, and what is more than that to the code.
+#[test]
+fn code_in_a_list_has_no_indent_of_the_list() {
+    let code = "graph TD\n  A --> B\n\nC --> D";
+    let inside = |first: &str, others: &str| {
+        let lines = format!("```mermaid\n{code}\n```");
+        let mut all = format!("{first}{}", lines.replace('\n', &format!("\n{others}")));
+        all.push('\n');
+        all
+    };
+    for source in [
+        inside("- ", "  "),
+        inside("1. ", "   "),
+        inside("10. ", "    "),
+        inside("- one\n\n  ", "  "),
+        inside("- one\n  - two\n\n    ", "    "),
+        inside("- > ", "  > "),
+        inside("> - ", ">   "),
+        inside("- [ ] one\n\n  ", "  "),
+        inside("- ", "  ").replace('\n', "\r\n"),
+        // An empty line without the spaces.
+        inside("- ", "  ").replace("\n  \n", "\n\n"),
+    ] {
+        let doc = parse(&source);
+        // The copy is a part of this too.
+        assert_eq!(doc.diagram(0), Some(code), "{source:?}");
+    }
+}

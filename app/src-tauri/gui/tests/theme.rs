@@ -82,6 +82,8 @@ fn the_text_sizes_are_the_ones_of_design_md() {
         ("title", metrics::title()),
         ("display", metrics::display()),
         ("reading", metrics::reading()),
+        ("reading_strong", metrics::reading_strong()),
+        ("raised", metrics::raised()),
         ("heading", metrics::heading()),
         ("mono", metrics::mono()),
     ]

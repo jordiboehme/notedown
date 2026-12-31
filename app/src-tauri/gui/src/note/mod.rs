@@ -292,7 +292,8 @@ impl NoteUi {
             }
         }
         self.text.to_end = false;
-        self.draw_diagrams(ui, read, shows.text && !shows.raw);
+        // The Markdown has none.
+        self.draw_diagrams(ui, read, shows.text);
         if is_other_view {
             // A higher view can end behind the text. Else the scroll area moves it, and that looks as if
             // the user had scrolled.

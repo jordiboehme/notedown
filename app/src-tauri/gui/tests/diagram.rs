@@ -136,6 +136,33 @@ fn a_long_line_of_boxes_fits() {
     assert!(drawn.size.y > drawn.size.x, "{}", drawn.size);
 }
 
+/// The same boxes from left to right are wider than there is room, and the words would be too small.
+#[test]
+fn one_that_is_too_wide_is_laid_out_for_a_narrow_place() {
+    let ctx = context();
+    let source = find("23-ampersand");
+    let drawn = draw(&ctx, &source, &usual()).unwrap();
+    assert!(drawn.size.x <= metrics::READING_W, "{}", drawn.size);
+}
+
+/// The words stand in the middle of their box, as they do in the rest of the window.
+#[test]
+fn the_words_are_in_the_middle_of_their_box() {
+    let ctx = context();
+    let drawn = draw(&ctx, "graph TD\nA[HHHHHH]", &usual()).unwrap();
+    let [width, height] = drawn.image.resolution();
+    let rows = |is_one: &dyn Fn(Color32) -> bool| {
+        let row = |row: usize| &drawn.image.pixels()[row * width..(row + 1) * width];
+        let mut rows = (0..height).filter(|at| row(*at).iter().any(|pixel| is_one(*pixel)));
+        let first = rows.next().unwrap();
+        (first + rows.next_back().unwrap()) as f32 / 2.0
+    };
+    let words = rows(&|pixel| pixel == LIGHT.ink);
+    let all = rows(&|pixel| pixel == LIGHT.field);
+    // Two pixels are one point.
+    assert!((words - all).abs() <= 2.0, "{words} {all}");
+}
+
 #[test]
 fn voiceover_hears_the_boxes() {
     let ctx = context();

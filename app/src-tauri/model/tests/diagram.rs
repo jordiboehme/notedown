@@ -151,6 +151,7 @@ fn colours_links_and_settings_are_dropped() {
         ),
         ("A:::red --> B[b]:::big-one", "A --> B[\"b\"]"),
         ("A\nclick A \"https://example.com\"\nclick A callback", "A"),
+        ("A\nclick A href https://example.com/a;b", "A"),
         ("A %%{init: {\"theme\": \"dark\"}}%% --> B", "A   --> B"),
         ("%% note\nA\n  %% note", "A"),
         ("%%{init: {\n\"theme\": \"dark\"\n}}%%\nA", "A"),

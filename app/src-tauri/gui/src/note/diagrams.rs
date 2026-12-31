@@ -244,3 +244,96 @@ fn draw(
         ctx.request_repaint_of(viewport);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{DARK, LIGHT};
+
+    const SOURCE: &str = "graph TD\nA --> B";
+    const LOOK: Look = Look {
+        palette: &LIGHT,
+        width: 0.0,
+        pixels: 2.0,
+        limit: 2_048,
+    };
+
+    /// One that a thread draws, which the test is.
+    fn drawing(diagrams: &mut Diagrams) -> (Stop, Arc<Slot>) {
+        diagrams.add(SOURCE, 456.0);
+        let (stop, slot) = (Stop::default(), Arc::default());
+        diagrams.drawing = Some(Drawing {
+            source: SOURCE.into(),
+            look: LOOK,
+            stop: stop.clone(),
+            slot: Arc::clone(&slot),
+        });
+        (stop, slot)
+    }
+
+    #[test]
+    fn the_work_ends_with_the_note_and_out_of_view() {
+        let mut diagrams = Diagrams::default();
+        let (stop, _slot) = drawing(&mut diagrams);
+        assert!(!stop.is_stopped());
+        drop(diagrams);
+        assert!(stop.is_stopped());
+
+        let (ctx, mut diagrams) = (Context::default(), Diagrams::default());
+        let (stop, slot) = drawing(&mut diagrams);
+        diagrams.draw(&ctx, &[(SOURCE, Far::Beside)], LOOK);
+        assert!(!stop.is_stopped());
+        diagrams.draw(&ctx, &[(SOURCE, Far::Near)], LOOK);
+        assert!(stop.is_stopped());
+        // It was only stopped, so it is drawn when it comes back.
+        *slot.lock().unwrap() = Some(None);
+        assert_eq!(diagrams.take(&ctx), None);
+        assert!(!diagrams.is_drawing());
+        assert_eq!(diagrams.state(SOURCE), State::Waits);
+        assert!(diagrams.look(SOURCE, LOOK).is_some());
+    }
+
+    #[test]
+    fn one_that_failed_is_not_drawn_again() {
+        let (ctx, mut diagrams) = (Context::default(), Diagrams::default());
+        let (_, slot) = drawing(&mut diagrams);
+        assert_eq!(diagrams.take(&ctx), None);
+        *slot.lock().unwrap() = Some(None);
+        assert_eq!(diagrams.take(&ctx).as_deref(), Some(SOURCE));
+        assert_eq!(diagrams.state(SOURCE), State::Fails);
+        let dark = Look {
+            palette: &DARK,
+            ..LOOK
+        };
+        assert_eq!(diagrams.look(SOURCE, dark), None);
+    }
+
+    #[test]
+    fn what_the_text_does_not_have_any_more_is_gone() {
+        let mut diagrams = Diagrams::default();
+        diagrams.add(SOURCE, 456.0);
+        diagrams.add("graph TD\nold", 456.0);
+        diagrams.begin();
+        diagrams.add(SOURCE, 456.0);
+        diagrams.end();
+        assert_eq!(diagrams.known.len(), 1);
+    }
+
+    /// A side that is dragged does not give a picture for each point.
+    #[test]
+    fn the_width_goes_in_steps() {
+        let width = |rooms: &[f32]| {
+            let mut diagrams = Diagrams::default();
+            for room in rooms {
+                diagrams.add(SOURCE, *room);
+            }
+            diagrams.look(SOURCE, LOOK).unwrap().width
+        };
+        assert_eq!(width(&[456.0]), 456.0);
+        assert_eq!(width(&[455.0]), 418.0);
+        assert_eq!(width(&[419.0]), 418.0);
+        // The narrower place of two counts, and there is always some room.
+        assert_eq!(width(&[456.0, 300.0, 440.0]), 266.0);
+        assert_eq!(width(&[9.0]), 38.0);
+    }
+}

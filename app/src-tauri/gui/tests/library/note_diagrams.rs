@@ -398,6 +398,17 @@ fn only_pictures_near_the_view_are_kept() {
     }
 }
 
+/// So that it is there when the text is scrolled.
+#[test]
+fn one_right_below_the_view_is_drawn_and_one_far_below_is_not() {
+    let near = format!("{}{}", lines(25, "Row"), with(SEEDS));
+    let app = app(&near);
+    assert!(app.pictures().is_empty());
+    assert_eq!(app.on_the_card().len(), 1);
+    let far = format!("{}{}", lines(80, "Row"), with(SEEDS));
+    assert!(self::app(&far).on_the_card().is_empty());
+}
+
 // Marking and what was found
 
 #[test]

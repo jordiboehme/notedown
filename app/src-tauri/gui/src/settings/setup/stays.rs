@@ -56,11 +56,10 @@ impl Stays {
         Some(to)
     }
 
-    /// Somebody scrolled.
+    /// Somebody scrolled. The name of the page is above the first step.
     fn hold(&mut self, edges: &[f32], scrolled: f32) {
         let tops = || edges.iter().step_by(2);
         let at = tops().rposition(|top| *top <= scrolled + NEAR);
-        let at = at.filter(|_| scrolled > NEAR);
         self.held = at.map(|at| (at, scrolled - edges[at * 2]));
     }
 }

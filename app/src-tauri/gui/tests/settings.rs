@@ -560,7 +560,7 @@ fn about() {
 /// Types into the field with this name.
 fn type_into(shown: &mut Shown, name: &str, text: &str) {
     let role = match name {
-        "Password" => Role::PasswordInput,
+        "Password" | "Repeat the password" => Role::PasswordInput,
         _ => Role::TextInput,
     };
     let field = shown.window.get_by_role_and_label(role, name);

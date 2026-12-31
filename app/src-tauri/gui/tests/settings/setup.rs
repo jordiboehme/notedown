@@ -804,11 +804,7 @@ fn another_machine_gets_its_own_folder() {
     // Its error stands where it was pressed, and only there.
     let why = "The browser did not open.";
     shown.answer(Answer::NotOpened(Link::OtherMachine, why.to_owned()));
-    let nodes = shown.window.query_all_by_value(why);
-    let seen: Vec<_> = nodes
-        .filter(|node| node.accesskit_node().live() != Live::Polite)
-        .map(|node| node.rect().center())
-        .collect();
+    let seen = places_of(&shown, why);
     assert_eq!(seen.len(), 1);
     let near = shown.place("Instructions").distance_to_pos(seen[0]);
     assert!(near < metrics::SETTING_ROW, "{near}");
@@ -964,6 +960,71 @@ fn passwords_do_not_wait() {
     is_empty(&mut shown);
 }
 
+/// Another server gets no password that was meant for the one before.
+#[test]
+fn another_place_empties_all_fields_with_a_password() {
+    let mac = Mac::new(config(), works());
+    let there_and_back = |shown: &mut Shown, there: AppConfig, back: AppConfig, status: &Status| {
+        for config in [there, back] {
+            shown.change(|settings| {
+                let asks = settings.know(config);
+                mac.answers(settings, asks);
+                told(settings, status);
+            });
+        }
+    };
+    let create = |shown: &mut Shown| shown.choose("Create an account");
+    let mut shown = Mac::new(nobody(config()), works()).shown(all());
+    create(&mut shown);
+    type_into(&mut shown, "Repeat the password", "korrekt-pferd");
+    there_and_back(&mut shown, nobody(remote()), nobody(config()), &works());
+    create(&mut shown);
+    type_into(&mut shown, "E-mail", "mia@example.com");
+    type_into(&mut shown, "Password", "korrekt-pferd");
+    press(&mut shown.window, Key::Enter);
+    assert!(heard(&shown).contains("The two passwords are not the same."));
+
+    let mut status = works();
+    status.existing.pipeline = false;
+    let mut shown = Mac::new(remote(), status.clone()).shown(all());
+    type_into(&mut shown, "Password", "korrekt-pferd");
+    assert!(shown.has("Connect"));
+    there_and_back(&mut shown, config(), remote(), &status);
+    assert!(
+        shown.says(CONNECTION).starts_with("To do. "),
+        "{}",
+        shown.says(CONNECTION)
+    );
+    assert!(heard(&shown).contains("Connect the OCR"));
+    assert!(!shown.has("Connect"));
+}
+
+#[test]
+fn a_link_that_fails_says_so_only_in_its_step() {
+    let mut shown = Mac::new(nobody(remote()), works()).shown(all());
+    shown.click(SERVER);
+    let buttons = shown
+        .window
+        .get_all_by_role_and_label(Role::Button, "The server on another machine");
+    let buttons: Vec<_> = buttons.collect();
+    assert_eq!(buttons.len(), 2);
+    buttons[1].click();
+    drop(buttons);
+    shown.window.run();
+    let why = "The browser did not open.";
+    shown.answer(Answer::NotOpened(Link::OtherMachine, why.to_owned()));
+    let seen = places_of(&shown, why);
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].y > shown.top(ACCOUNT));
+}
+
+/// Where somebody sees `text`. What only VoiceOver reads does not count.
+fn places_of(shown: &Shown, text: &str) -> Vec<egui::Pos2> {
+    let nodes = shown.window.query_all_by_value(text);
+    let seen = nodes.filter(|node| node.accesskit_node().live() != Live::Polite);
+    seen.map(|node| node.rect().center()).collect()
+}
+
 #[test]
 fn another_machine_shows_the_command_for_an_account() {
     let mut shown = Mac::new(nobody(remote()), works()).shown(all());
@@ -1049,6 +1110,18 @@ fn a_backup_begins_with_the_typed_address_and_pauses() {
     assert_eq!(shown.focused().as_deref(), Some("Pause"));
     press(&mut shown.window, Key::Enter);
     assert_eq!(shown.asked(), ["PauseBackup"]);
+}
+
+#[test]
+fn return_in_the_address_begins_the_backup() {
+    let mut shown = Mac::before_the_import().shown(all());
+    type_into(&mut shown, "Supernote address", SUPERNOTE);
+    press(&mut shown.window, Key::Enter);
+    let asked = shown.asked.borrow();
+    let [Action::Ask(Ask::Import(Command::Run(_, job)))] = &asked[..] else {
+        panic!();
+    };
+    assert!(matches!(job, Job::Backup { address, .. } if address == SUPERNOTE));
 }
 
 #[test]

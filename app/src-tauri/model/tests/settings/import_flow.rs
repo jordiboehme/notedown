@@ -298,12 +298,15 @@ impl Flow {
     /// The rows in words: "!" for a problem, then the buttons with "*" for the main one and why one is
     /// off.
     fn rows(&self) -> Vec<String> {
-        let rows = self.view().rows.into_iter().map(|row| {
-            let mark = match row.tone {
-                Tone::Bad => "!",
-                Tone::Fine => "+",
-                Tone::Plain => "",
-            };
+        let mark = |tone| match tone {
+            Tone::Bad => "!",
+            Tone::Fine => "+",
+            Tone::Plain => "",
+        };
+        let rows = self.view().rows.into_iter().flat_map(|row| {
+            let list = row.list.into_iter();
+            let list = list.map(|(text, tone)| format!("{}: {text}", mark(tone)));
+            let mark = mark(row.tone);
             let mut text = format!("{mark}{}: {}", row.title, row.note);
             for control in row.controls {
                 text += &match control {
@@ -319,7 +322,10 @@ impl Flow {
                     Control::Link(text, _) => format!(" [{text}]"),
                 };
             }
-            text.replace('\u{a0}', " ")
+            let lines = std::iter::once(text).chain(list);
+            lines
+                .map(|text| text.replace('\u{a0}', " "))
+                .collect::<Vec<_>>()
         });
         rows.collect()
     }
@@ -434,7 +440,7 @@ fn a_backup_with_errors_shows_its_report() {
         flow.rows(),
         [
             "!Backup: 1 file failed",
-            "!Note/a.note: no answer",
+            "!: Note/a.note: no answer",
             "Try again: Make a new backup into a new folder. [*Make a new backup]",
         ]
     );
@@ -1977,6 +1983,6 @@ fn names_and_errors_stay_in_one_line_and_out_of_logs() {
 fn a_count_does_not_break() {
     let flow = Flow::checked(plan(|_| {}));
     let view = flow.view();
-    let line = &view.rows[1].note;
+    let (line, _) = &view.rows[0].list[0];
     assert_eq!(line, "Note: 120\u{a0}files, 340.2\u{a0}MB");
 }

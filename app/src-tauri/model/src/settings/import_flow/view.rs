@@ -38,6 +38,8 @@ pub struct Line {
     pub title: String,
     pub note: String,
     pub tone: Tone,
+    /// Lines below the note, such as one for each file with a problem. There can be thousands.
+    pub list: Vec<(String, Tone)>,
     pub controls: Vec<Control>,
 }
 
@@ -47,6 +49,7 @@ impl Line {
             title: title.to_owned(),
             note: note.into(),
             tone: Tone::Plain,
+            list: Vec::new(),
             controls: Vec::new(),
         }
     }
@@ -130,7 +133,12 @@ impl View {
     /// Every text of the rows.
     pub fn texts(&self) -> impl Iterator<Item = &str> {
         let rows = self.rows.iter();
-        rows.flat_map(|row| [row.title.as_str(), row.note.as_str()])
+        rows.flat_map(|row| {
+            let list = row.list.iter().map(|(text, _)| text.as_str());
+            [row.title.as_str(), row.note.as_str()]
+                .into_iter()
+                .chain(list)
+        })
     }
 }
 
@@ -288,12 +296,15 @@ impl ImportState {
     fn backup_failed(&self) -> Vec<Line> {
         let error = self.last_error();
         let error = error.unwrap_or_else(|| "The backup ended with errors.".to_owned());
-        let mut rows = vec![Line::bad("Backup", error)];
         let problems = self.last.iter().flat_map(|last| &last.problems);
-        rows.extend(problems.map(|one| {
-            let message = one_line(&one.message, ERROR);
-            Line::bad(&one_line(&one.path, NAME), message)
-        }));
+        let problems = problems.map(|one| {
+            let (path, message) = (one_line(&one.path, NAME), one_line(&one.message, ERROR));
+            (format!("{path}: {message}"), Tone::Bad)
+        });
+        let mut rows = vec![Line {
+            list: problems.collect(),
+            ..Line::bad("Backup", error)
+        }];
         let holds = self.backup.as_ref().map(|backup| &backup.holds);
         let again = match holds {
             Some(BackupFolder::Resumable { .. }) => {
@@ -355,7 +366,7 @@ impl ImportState {
 
     fn plan_rows(&self, plan: &ImportPlan, local: &dyn LocalTime) -> Vec<Line> {
         let made = self.backup.as_ref().and_then(Backup::time).flatten();
-        let mut lines = vec![(made_line(made, self.now_ms, local), Tone::Plain)];
+        let mut lines = Vec::new();
         let mut say = |line: String| lines.push((line, Tone::Plain));
         for folder in &plan.folders {
             let name = one_line(&folder.source, NAME);
@@ -371,7 +382,12 @@ impl ImportState {
             let error = format!("Error: {}", one_line(error, ERROR));
             lines.push((error, Tone::Bad));
         }
-        let mut say = |line: String| lines.push((line, Tone::Plain));
+        let mut rows = vec![Line {
+            list: lines,
+            ..Line::new("Review", made_line(made, self.now_ms, local))
+        }];
+        // Below the list, where nobody has to look for it.
+        let mut say = |line: String| rows.push(Line::new("", line));
         // The check is one without Replace, but "Import again" replaces what is there in any case.
         if plan.needs_replace || (self.again && plan.files_present > 0) {
             let there = files(plan.files_present);
@@ -382,7 +398,7 @@ impl ImportState {
         if plan.files == 0 {
             say("The Supernote is empty.".to_owned());
         }
-        titled("Review", lines)
+        rows
     }
 
     fn importing(&self, note: &str) -> Line {
@@ -449,14 +465,15 @@ impl ImportState {
         let Some(checked) = checked else {
             return vec![Line::new("Digests", "Checking the .snbak file.")];
         };
-        let lines = digest_lines(&checked.result).into_iter();
-        let mut rows = titled("Digests", lines.map(|line| (line, Tone::Plain)).collect());
-        rows.push(
-            Line::new("Import", NO_SYNC_AFTER)
-                .main("Import the digests", Press::ImportDigests)
-                .button("Choose another file", Press::AnotherSnbak),
-        );
-        rows
+        let (first, rest) = digest_lines(&checked.result);
+        let found = Line {
+            list: rest.into_iter().map(|line| (line, Tone::Plain)).collect(),
+            ..Line::new("Digests", first)
+        };
+        let import = Line::new("Import", NO_SYNC_AFTER)
+            .main("Import the digests", Press::ImportDigests)
+            .button("Choose another file", Press::AnotherSnbak);
+        vec![found, import]
     }
 
     fn done(&self) -> Vec<Line> {
@@ -475,16 +492,6 @@ impl ImportState {
         }
         rows
     }
-}
-
-/// Rows that belong together: only the first has the title.
-fn titled(title: &str, lines: Vec<(String, Tone)>) -> Vec<Line> {
-    let rows = lines.into_iter().enumerate();
-    rows.map(|(i, (note, tone))| Line {
-        tone,
-        ..Line::new(if i == 0 { title } else { "" }, note)
-    })
-    .collect()
 }
 
 fn files(n: u64) -> String {
@@ -527,9 +534,10 @@ fn phase_line(progress: &JobProgress) -> Option<String> {
     })
 }
 
-fn digest_lines(result: &AppDataResult) -> Vec<String> {
+/// How many there are, and what else somebody should know.
+fn digest_lines(result: &AppDataResult) -> (String, Vec<String>) {
     let (digests, groups, marks) = (result.digests, result.groups, result.marks);
-    let mut lines = vec![match (digests, groups, marks) {
+    let first = match (digests, groups, marks) {
         (0, 0, 0) => "No digests.".to_owned(),
         _ => format!(
             "{}, {} and {}.",
@@ -537,7 +545,8 @@ fn digest_lines(result: &AppDataResult) -> Vec<String> {
             count(groups, "group", "groups"),
             count(marks, "handwritten comment", "handwritten comments"),
         ),
-    }];
+    };
+    let mut lines = Vec::new();
     let mut say = |n: u64, one: &str, many: &str, rest: &str| {
         if n > 0 {
             lines.push(format!("{}{rest}", count(n, one, many)));
@@ -555,5 +564,5 @@ fn digest_lines(result: &AppDataResult) -> Vec<String> {
         let cleared = count(result.replaced, "digest record", "digest records");
         lines.push(format!("Replace clears {cleared} on the server first."));
     }
-    lines
+    (first, lines)
 }

@@ -831,6 +831,7 @@ impl Settings {
                 title: "Server".to_owned(),
                 note: "Press Start in step 1.".to_owned(),
                 tone: Tone::Bad,
+                list: Vec::new(),
                 controls: Vec::new(),
             });
         }

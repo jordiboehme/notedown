@@ -1044,6 +1044,12 @@ fn a_question_does_not_stop_the_search_for_updates() {
     rests(&mut rig);
     assert_eq!(steps(&rig), ["check update"]);
     assert_eq!(rig.pages().about.question(), question);
+    // While a search runs already, the question stays on the page, and one answer is enough.
+    rig.state.search(false);
+    rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
+    assert_eq!(rig.pages().about.question(), question);
+    rests(&mut rig);
+    assert_eq!(steps(&rig), ["check update"]);
     // A newer one: the question would install the old one.
     rig.core.has_update(Ok(Some("9.0.1")));
     rig.after(CHECK_EVERY_MS);

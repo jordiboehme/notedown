@@ -947,6 +947,8 @@ fn an_answer_without_a_question_does_nothing() {
     let mut rig = with_update();
     for yes in [true, false] {
         rig.press(|pages| pages.answer_update(yes));
+        // The page asks for nothing then, and the state looks too.
+        rig.state.answer_update(yes);
         rests(&mut rig);
         assert!(steps(&rig).is_empty());
         assert!(rig.pages().about.can_install() && !rig.state.is_quitting);

@@ -3573,6 +3573,7 @@ dependencies = [
 name = "notedown-app-model"
 version = "0.3.1"
 dependencies = [
+ "libc",
  "notedown-app-core",
  "pulldown-cmark",
  "unicode-normalization",

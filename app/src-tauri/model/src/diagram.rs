@@ -142,9 +142,14 @@ impl Diagram {
         // line, what stands behind them would become a part of it.
         let mut settings = settings(source);
         let is_cut = |two: &[Settings]| !two[0].has_end && two[0].range.end == two[1].range.start;
+        let (mut quotes, mut counted) = (0, 0);
         for at in 1..settings.len() {
             if is_cut(&settings[at - 1..=at]) {
-                if !begins_line(&source[..settings[at - 1].range.start]) {
+                let before = &source[..settings[at - 1].range.start];
+                quotes += before[counted..].matches('"').count();
+                counted = before.len();
+                // In a label in quotes no line begins.
+                if quotes % 2 == 1 || !begins_line(before) {
                     return None;
                 }
                 settings[at - 1].has_end = true;
@@ -240,9 +245,13 @@ fn plain_flowchart(source: &str) -> String {
 /// How long the statement about a look or a link is that a text begins with, or 0.
 fn look(text: &str) -> usize {
     let word = name_of(text);
+    // First, because it is asked at each of many spaces.
+    if !LOOKS.contains(&word) {
+        return 0;
+    }
     let after = &text[word.len()..];
     let names_something = after.starts_with([' ', '\t']) && after.trim_start().starts_with(is_name);
-    if !LOOKS.contains(&word) || !names_something {
+    if !names_something {
         return 0;
     }
     let line = text.find('\n').unwrap_or(text.len());
@@ -353,7 +362,8 @@ fn lines_with_labels(source: &str) -> Vec<&str> {
     let mut rest = source;
     while !rest.is_empty() {
         let mut end = rest.find('\n').unwrap_or(rest.len());
-        let is_comment = rest.trim_start().starts_with("%%");
+        // Only in this line: many empty ones can follow.
+        let is_comment = rest[..end].trim_start().starts_with("%%");
         while !is_comment && open_quote(&rest[..end]) {
             let Some(closes) = rest[end..].find('"') else {
                 break;
@@ -484,10 +494,10 @@ fn settings(source: &str) -> Vec<Settings> {
     all
 }
 
-/// Whether a line begins behind this text, and not in a label in quotes.
+/// Whether a line begins behind this text.
 fn begins_line(before: &str) -> bool {
     let line = before.trim_end_matches([' ', '\t']);
-    (line.is_empty() || line.ends_with('\n')) && before.matches('"').count().is_multiple_of(2)
+    line.is_empty() || line.ends_with('\n')
 }
 
 /// A source without some of its settings.

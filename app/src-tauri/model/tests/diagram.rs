@@ -1,13 +1,16 @@
 //! The source of a diagram: which ones are drawn, what is put right in them, what is dropped, and what
 //! VoiceOver says of them.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use notedown_app_model::diagram::{Diagram, LONGEST, can_be_drawn};
 use notedown_app_model::markdown::{parse, raw};
 
 const USUAL: &str = include_str!("../../gui/tests/data/diagrams-usual.md");
 const FORMS: &str = include_str!("../../gui/tests/data/diagrams-forms.md");
+
+/// Too short to say how it grows.
+const SHORT: Duration = Duration::from_millis(1);
 
 /// The source as it goes to the renderer, without the line of the kind.
 fn put_right(lines: &str) -> String {
@@ -276,11 +279,23 @@ fn a_source_stays_out_of_debug() {
     assert!(!format!("{one:?}").contains("secret"));
 }
 
+/// The time of the processor for this thread alone, so that other work on the Mac does not count.
+fn time_of_this_thread() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the clock is one that each system has, and `time` lives until the call ends.
+    let done = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(done, 0);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// A source four times as long takes about four times as long, and not sixteen times.
 #[test]
 fn hostile_sources_end() {
-    let long = |part: &str| {
-        let count = (LONGEST - 20) / part.len();
-        format!("graph TD\n{}", part.repeat(count))
+    let long = |part: &str, length: usize| {
+        format!("graph TD\n{}", part.repeat((length - 20) / part.len()))
     };
     let parts = [
         "[",
@@ -334,21 +349,46 @@ fn hostile_sources_end() {
         "\naccDescr {}",
         "a-",
         "a-b",
+        " ",
+        "\t",
+        "\n",
+        "\n ",
+        "A \n",
+        "style ",
+        "style A;",
+        "click ",
+        "click A \"",
+        "click A;",
+        "%% a\n",
+        "%% \"\n",
+        " %%",
+        "A %%{y\n",
+        "\n%%{x\"%%{y}%%",
+        "subgraph ",
+        "accDescr ",
+        "accTitle: a\n",
+        "A@{",
+        "rect ",
+        "link A: ",
     ];
     for part in parts {
-        for source in [
-            long(part),
-            long(part).replace("graph TD", "sequenceDiagram"),
-        ] {
+        for kind in ["graph TD", "sequenceDiagram"] {
+            let [short, whole] =
+                [LONGEST / 4, LONGEST].map(|length| long(part, length).replace("graph TD", kind));
             let ways = [Diagram::written, Diagram::read, Diagram::put_right];
             for (way, read) in ways.into_iter().enumerate() {
-                let start = Instant::now();
-                let one = read(&source);
-                let took = start.elapsed();
-                // Not each of them can be put right.
-                assert!(one.is_some() || way == 2, "{part:?}");
-                // A slow machine and a build without optimization.
-                assert!(took < Duration::from_secs(1), "{part:?} {way}: {took:?}");
+                let time = |source: &str| {
+                    let start = time_of_this_thread();
+                    let one = read(source);
+                    let took = time_of_this_thread() - start;
+                    // Not each of them can be put right.
+                    assert!(one.is_some() || way == 2, "{part:?}");
+                    took
+                };
+                // A busy Mac can disturb one try, and what grows too fast fails in each.
+                let mut times = (0..5).map(|_| (time(&short), time(&whole)));
+                let is_right = times.any(|(short, whole)| whole < short * 8 + SHORT);
+                assert!(is_right, "{part:?} {way} {kind}");
             }
         }
     }

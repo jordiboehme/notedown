@@ -18,3 +18,7 @@ unicode-normalization = "=0.1.26"
 unicode-segmentation = "=1.14.0"
 # Reads the Markdown of a page, with the place of each element in it. Without its HTML writer.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
+
+[dev-dependencies]
+# The time of the processor for one thread.
+libc = "=0.2.192"

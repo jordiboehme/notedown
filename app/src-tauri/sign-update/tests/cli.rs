@@ -328,6 +328,7 @@ fn verify_wants_the_version_of_the_release() {
         "version",
         &VERSION[1..],
         &format!("{VERSION}-rc.1"),
+        &format!("v{VERSION}"),
     ] {
         let (code, output) = verify_for(&file, &sig_of(&file), &ours.public, version);
         assert_eq!(code, 1, "{version}: {output}");

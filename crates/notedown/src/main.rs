@@ -2131,29 +2131,44 @@ fn rfc3339_ms(ms: u64) -> String {
         .unwrap_or_else(|| ms.to_string())
 }
 
-/// The URLs a device can use: `http://<ip>:<port>` for each listen address. A wildcard address
-/// expands to every non-loopback IPv4 address of this host (`host_ips`).
-fn device_urls(listen: &[std::net::SocketAddr], host_ips: &[std::net::Ipv4Addr]) -> Vec<String> {
-    let mut urls = Vec::new();
-    for addr in listen {
-        match addr.ip() {
-            std::net::IpAddr::V4(ip) if ip.is_unspecified() => {
-                urls.extend(
-                    host_ips
-                        .iter()
-                        .map(|h| format!("http://{h}:{}", addr.port())),
-                );
-            }
-            std::net::IpAddr::V4(ip) if !ip.is_loopback() => {
-                urls.push(format!("http://{ip}:{}", addr.port()));
-            }
-            _ => {}
-        }
-    }
-    urls
+/// How long the start waits for the names of this machine: a DNS server in the home network
+/// answers in a few milliseconds.
+const NAME_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The URLs that a device can use: `names` first, as they stay when the address changes, then
+/// the addresses.
+fn device_urls(reached: &[notedown_address::Reached], names: &[String]) -> Vec<String> {
+    // The names lead to the local addresses, and the first of them is the best one.
+    let port = reached.iter().find(|r| r.is_local()).map(|r| r.port);
+    let named = |port| {
+        names
+            .iter()
+            .map(move |n| notedown_address::name_url(n, port))
+    };
+    port.into_iter()
+        .flat_map(named)
+        .chain(reached.iter().map(notedown_address::Reached::url))
+        .collect()
 }
 
-/// The base URLs of the REST API: the device URLs, else (loopback only) the bound addresses
+/// The addresses of the server and the names that the home network has for them. `find` asks for
+/// the names; it is not called when no other device reaches the server.
+fn find_addresses(
+    bound: &[std::net::SocketAddr],
+    network: &notedown_address::Network,
+    find: impl FnOnce(&[std::net::IpAddr]) -> Vec<String>,
+) -> (Vec<notedown_address::Reached>, Vec<String>) {
+    let reached = notedown_address::reached(bound, network);
+    let mine = notedown_address::local_ips(&reached);
+    let names = if mine.is_empty() {
+        Vec::new()
+    } else {
+        find(&mine)
+    };
+    (reached, names)
+}
+
+/// The base URLs of the REST API: the addresses for a device, else (loopback only) the bound addresses
 /// that a client can use. An unspecified address (`0.0.0.0`, `[::]`) is never one.
 fn rest_bases(bound: &[std::net::SocketAddr], device_urls: &[String]) -> Vec<String> {
     if !device_urls.is_empty() {
@@ -2163,17 +2178,6 @@ fn rest_bases(bound: &[std::net::SocketAddr], device_urls: &[String]) -> Vec<Str
         .iter()
         .filter(|a| !a.ip().is_unspecified())
         .map(|a| format!("http://{a}"))
-        .collect()
-}
-
-fn host_ipv4s() -> Vec<std::net::Ipv4Addr> {
-    if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|i| match i.ip() {
-            std::net::IpAddr::V4(ip) if !ip.is_loopback() => Some(ip),
-            _ => None,
-        })
         .collect()
 }
 
@@ -2191,23 +2195,36 @@ fn serve_command(args: ServeArgs) -> Result<ExitCode> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         let listeners = bind(&config).await?;
+        let bound: Vec<_> = listeners
+            .iter()
+            .filter_map(|l| l.local_addr().ok())
+            .collect();
+        // Meanwhile the data folder opens, which takes longer than the question for a name.
+        let addresses = {
+            let bound = bound.clone();
+            tokio::task::spawn_blocking(move || {
+                let network = notedown_address::Network::now();
+                find_addresses(&bound, &network, |mine| {
+                    let servers = network.resolvers();
+                    notedown_address::find_names(&servers, mine, &network.guesses(), NAME_WAIT)
+                })
+            })
+        };
         let state = AppState::open(config.clone(), &data)?;
         println!("notedown cloud server");
         for l in &listeners {
             println!("listening on: {}", l.local_addr()?);
         }
-        let bound: Vec<_> = listeners
-            .iter()
-            .filter_map(|l| l.local_addr().ok())
-            .collect();
-        let urls = device_urls(&bound, &host_ipv4s());
+        let (reached, names) = addresses.await.unwrap_or_default();
+        let urls = device_urls(&reached, &names);
         if urls.is_empty() {
             println!("device URL: none found, use the IP address of this host");
         }
         for url in &urls {
             println!("device URL: {url}");
         }
-        let bases = rest_bases(&bound, &urls);
+        // Only the addresses: a program elsewhere may ask another DNS server.
+        let bases = rest_bases(&bound, &device_urls(&reached, &[]));
         if bases.is_empty() {
             println!("REST API: none found, use the IP address of this host");
         }
@@ -2815,7 +2832,6 @@ mod tests {
     }
 
     use super::*;
-    use std::net::Ipv4Addr;
 
     #[test]
     fn resolve_data_prefers_the_argument() {
@@ -2994,13 +3010,65 @@ mod tests {
         assert!(v["report"].get("skipped_existing").is_none());
     }
 
+    /// A machine at 192.168.1.20 and 192.168.2.5 with a VPN.
+    fn network() -> notedown_address::Network {
+        use notedown_address::{HostIp, Kind, Network};
+        let host = |ip: &str, interface: &str, kind, route| HostIp {
+            ip: ip.parse().unwrap(),
+            prefix: 24,
+            interface: interface.into(),
+            index: None,
+            kind,
+            mac: None,
+            route,
+        };
+        Network {
+            ips: vec![
+                host("192.168.1.20", "en0", Kind::WiFi, Some(1)),
+                host("192.168.2.5", "en5", Kind::Cable, Some(2)),
+                host("10.8.0.2", "utun4", Kind::Vpn, Some(0)),
+            ],
+            ..Network::default()
+        }
+    }
+
     #[test]
-    fn wildcard_listen_expands_to_host_addresses() {
-        let listen = ["0.0.0.0:19072".parse().unwrap()];
-        let ips = [Ipv4Addr::new(192, 168, 1, 20), Ipv4Addr::new(10, 0, 0, 5)];
+    fn a_checked_name_comes_before_the_addresses() {
+        let bound = ["0.0.0.0:19072".parse().unwrap()];
+        let mut asked = Vec::new();
+        let (reached, names) = find_addresses(&bound, &network(), |ips| {
+            asked = ips.to_vec();
+            vec!["mac.home.example".into(), "mac.lan".into()]
+        });
+        let home: Vec<std::net::IpAddr> = vec![
+            "192.168.1.20".parse().unwrap(),
+            "192.168.2.5".parse().unwrap(),
+        ];
+        assert_eq!(asked, home, "nobody is asked about the VPN");
         assert_eq!(
-            device_urls(&listen, &ips),
-            ["http://192.168.1.20:19072", "http://10.0.0.5:19072"]
+            device_urls(&reached, &names),
+            [
+                "http://mac.home.example:19072",
+                "http://mac.lan:19072",
+                "http://192.168.1.20:19072",
+                "http://192.168.2.5:19072",
+                "http://10.8.0.2:19072",
+            ]
+        );
+        assert_eq!(device_urls(&reached, &[]).len(), 3);
+    }
+
+    #[test]
+    fn a_name_has_the_port_of_the_address_that_it_leads_to() {
+        let bound = [
+            "127.0.0.1:8080".parse().unwrap(),
+            "192.168.1.20:80".parse().unwrap(),
+        ];
+        let (reached, names) =
+            find_addresses(&bound, &network(), |_| vec!["mac.home.example".into()]);
+        assert_eq!(
+            device_urls(&reached, &names),
+            ["http://mac.home.example:80", "http://192.168.1.20:80"]
         );
     }
 
@@ -3018,12 +3086,18 @@ mod tests {
     }
 
     #[test]
-    fn loopback_gives_no_device_url_and_a_lan_address_stays() {
-        let ips = [Ipv4Addr::new(192, 168, 1, 20)];
-        assert!(device_urls(&["127.0.0.1:19072".parse().unwrap()], &ips).is_empty());
-        assert_eq!(
-            device_urls(&["192.168.1.7:80".parse().unwrap()], &ips),
-            ["http://192.168.1.7:80"]
-        );
+    fn loopback_gives_no_device_url_and_asks_nobody() {
+        let bound = ["127.0.0.1:19072".parse().unwrap()];
+        let found = find_addresses(&bound, &network(), |_| panic!("asked for a name"));
+        assert_eq!(found, (Vec::new(), Vec::new()));
+        assert!(device_urls(&found.0, &found.1).is_empty());
+    }
+
+    #[test]
+    fn without_a_network_nobody_is_asked() {
+        let bound = ["0.0.0.0:19072".parse().unwrap()];
+        let nothing = notedown_address::Network::default();
+        let found = find_addresses(&bound, &nothing, |_| panic!("asked for a name"));
+        assert_eq!(found, (Vec::new(), Vec::new()));
     }
 }

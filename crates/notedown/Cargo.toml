@@ -67,6 +67,7 @@ anyhow.workspace = true
 serde_json.workspace = true
 zip.workspace = true
 time.workspace = true
+notedown-address.workspace = true
 notedown-note.workspace = true
 notedown-ocr = { workspace = true, optional = true }
 notedown-cloud.workspace = true
@@ -75,7 +76,6 @@ notedown-pipeline = { workspace = true, optional = true }
 notedown-hand = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 rpassword.workspace = true
-if-addrs.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

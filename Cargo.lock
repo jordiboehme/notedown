@@ -2097,7 +2097,7 @@ dependencies = [
  "anyhow",
  "clap",
  "const-hex",
- "if-addrs",
+ "notedown-address",
  "notedown-cloud",
  "notedown-convert",
  "notedown-hand",

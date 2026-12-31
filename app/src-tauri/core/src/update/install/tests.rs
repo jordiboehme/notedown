@@ -713,7 +713,7 @@ fn only_our_own_leftovers_are_removed() {
         "x.notedown-update-aB3dE6gH9jK2",
         ".notedown-update-aB3dE6gH9jK2.app",
         "Notedown (old).app",
-        "tauri_current_appAbCdEf",
+        "other_current_appAbCdEf",
     ];
     for name in keep {
         fs::create_dir(rig.temp.join(name)).unwrap();

@@ -160,7 +160,7 @@ Some routers know a name for each machine. If your router has one for this machi
 
 The device keeps the address of its Private Cloud. If the address changes, you have to log out of the cloud on the device and set it up again. So give the machine a fixed address before you log in. On a Mac, do it in this order, because the first step changes the address too:
 
-1. With Wi-Fi: open Apple menu > System Settings, click Wi-Fi in the sidebar and then Details next to the name of your home network. Set "Private Wi-Fi address" to Off. With a private address the router may not recognize the Mac later. This is only for your home network, the other networks keep their setting. With a cable you don't need this step.
+1. With Wi-Fi: open Apple menu > System Settings, click Wi-Fi in the sidebar and then Details next to the name of your home network. Set "Private Wi-Fi Address" to Off. With a private address the router may not recognize the Mac later. This is only for your home network, the other networks keep their setting. With a cable you don't need this step.
 2. Open the settings of your router. In the DHCP settings, always give this machine the same IP address. Routers call this fixed lease, DHCP reservation or static DHCP.
 3. Turn Wi-Fi off and on again. With a cable, unplug it and plug it in again. Only then the Mac takes the new address from the router.
 4. Start the server again and use the address that it prints now.

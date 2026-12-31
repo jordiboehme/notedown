@@ -12,11 +12,11 @@ use objc2::MainThreadMarker;
 use super::autostart::AtLogin;
 use super::engine::Engine;
 use super::inbox::{Inbox, Message};
-use super::single::{First, Guard, Own, Place, WAITS, start_as_one};
+use super::single::{First, Own, Place, WAITS, start_as_one};
 use super::start::{Build, Places, Start, what_to_start};
 use super::state::{Parts, SMALL_TITLE, State};
 use super::{dialogs, mac};
-use crate::worker::Events;
+use crate::worker::{Events, quiet_all_panics};
 use crate::{metrics, motion, theme};
 
 /// Where the core tells what happens.
@@ -101,6 +101,7 @@ fn launch(start: Start) -> Result<Launch, String> {
 const NOT_STARTED: &str = "Notedown could not start.";
 
 pub fn run() -> ExitCode {
+    quiet_all_panics();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let program = std::env::current_exe().unwrap_or_default();
     let in_bundle = program
@@ -166,8 +167,6 @@ fn show(launch: Launch, own: Own) -> Result<(), String> {
 
 pub struct App {
     state: Arc<Mutex<State>>,
-    is_first: bool,
-    guard: Option<Guard>,
 }
 
 impl App {
@@ -195,7 +194,7 @@ impl App {
             config: launch.places.config,
         })?;
         let state = Arc::new(Mutex::new(state));
-        mac::start(before, ctx, root, state.clone(), inbox, launch.clock)?;
+        mac::start(before, ctx, root, state.clone(), inbox, launch.clock, guard)?;
         // It reads and can write a file.
         let at_login = launch.at_login;
         std::thread::spawn(move || {
@@ -207,11 +206,7 @@ impl App {
         if let Some(core) = launch.script {
             super::script::start(launch.places.socket, core);
         }
-        Ok(Self {
-            state,
-            is_first: true,
-            guard: Some(guard),
-        })
+        Ok(Self { state })
     }
 }
 
@@ -228,10 +223,6 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // eframe shows it after the first frame, whatever the options say.
-        if std::mem::take(&mut self.is_first) {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-        }
         if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
@@ -253,9 +244,10 @@ impl eframe::App for App {
 
     /// Each way out ends here, also the one of macOS when the Mac shuts down.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        mac::with(mac::Mac::quits);
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.end_now();
-        // Now the next start finds nobody.
-        self.guard = None;
+        // Now the next start may begin.
+        mac::with(mac::Mac::has_ended);
     }
 }

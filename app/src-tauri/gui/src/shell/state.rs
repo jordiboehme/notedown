@@ -214,6 +214,8 @@ struct SmallWindow {
     waits: Option<(u64, Instant)>,
     /// When it closed because somebody did something else.
     left: Option<Instant>,
+    /// It had its first frame.
+    had_frame: bool,
     /// It was open when the mouse button went down on the icon.
     open_at_down: Option<bool>,
 }
@@ -823,7 +825,7 @@ impl State {
     /// thread.
     fn quit(&mut self, out: &mut Vec<Effect>) {
         self.leave();
-        out.push(Effect::HideAll);
+        out.extend([Effect::HideAll, Effect::Dock(false)]);
         let (engine, inbox) = (self.engine.clone(), self.inbox.clone());
         let (file, number, memory) = (self.file.clone(), self.file.number(), self.memory.clone());
         self.flow.quit_with(

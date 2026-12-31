@@ -479,6 +479,29 @@ fn starting_the_app_again_shows_it_once() {
     assert_eq!(rig.did(), NOTHING);
 }
 
+/// eframe shows its window after the first frame, so that frame hides it. A start that came before it has
+/// to keep it open.
+#[test]
+fn the_first_frame_hides_only_a_window_that_nobody_opened() {
+    for is_open in [false, true] {
+        let mut rig = Rig::new();
+        if is_open {
+            rig.say(Message::SecondStart);
+        }
+        let mut hides = || {
+            let state = &mut rig.state;
+            let mut output = rig
+                .ctx
+                .run_ui(RawInput::default(), |ui| state.draw_small(ui));
+            output.textures_delta.clear();
+            let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+            commands.contains(&egui::ViewportCommand::Visible(false))
+        };
+        assert_eq!(hides(), !is_open);
+        assert!(!hides());
+    }
+}
+
 #[test]
 fn a_click_in_the_dock_brings_a_window_or_the_small_one() {
     let mut rig = Rig::new();
@@ -835,7 +858,8 @@ fn quit_hides_first_then_stops_once_and_asks_nothing() {
     let mut rig = Rig::new();
     rig.open_library();
     rig.say(Message::Menu(QUIT_ID.to_owned()));
-    assert_eq!(rig.did(), ["HideAll"]);
+    // The end can take 15 seconds, and a click in the Dock would do nothing.
+    assert_eq!(rig.did(), ["HideAll", "Dock off"]);
     // Whatever comes now.
     rig.say(Message::Menu(QUIT_ID.to_owned()));
     rig.say(Message::SecondStart);

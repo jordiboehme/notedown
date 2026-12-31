@@ -1,14 +1,20 @@
 //! The dialogs of macOS. They hang on the library, and nothing waits for them.
 
+use std::cell::{Cell, RefCell};
+
 use block2::RcBlock;
 use objc2::MainThreadMarker;
+use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow,
+    NSAlert, NSApplication, NSEvent, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSEventType,
+    NSMenu, NSModalPanelRunLoopMode, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSSavePanel,
+    NSWindow,
 };
-use objc2_foundation::{NSArray, NSRunLoop, NSString, NSURL};
+use objc2_foundation::{NSArray, NSDefaultRunLoopMode, NSPoint, NSRunLoop, NSString, NSURL};
 
 use super::inbox::{Inbox, Message};
 use super::state::{Dialog, DialogKind};
+use crate::worker::or_end;
 
 /// Shows the dialog. Its answer comes with its number, also when there is no window to hang it on.
 pub fn ask(dialog: Dialog, window: Option<&NSWindow>, inbox: &Inbox, mtm: MainThreadMarker) {
@@ -61,7 +67,7 @@ pub fn ask(dialog: Dialog, window: Option<&NSWindow>, inbox: &Inbox, mtm: MainTh
     }
 }
 
-fn path(url: Option<objc2::rc::Retained<NSURL>>) -> Option<std::path::PathBuf> {
+fn path(url: Option<Retained<NSURL>>) -> Option<std::path::PathBuf> {
     url?.to_file_path()
 }
 
@@ -73,17 +79,139 @@ pub fn tell(title: &str, text: &str, mtm: MainThreadMarker) {
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(text));
     alert.runModal();
+    // Not everybody who ends it is its button.
+    alert.window().orderOut(None);
 }
 
-/// Runs `work` on the main thread after what runs now. For what runs a loop of its own, as a menu does:
-/// inside a block of the main queue all other blocks would wait for its end.
-pub fn soon(work: impl FnOnce(MainThreadMarker) + 'static) {
-    let work = std::cell::Cell::new(Some(work));
-    let block = RcBlock::new(move || {
-        if let (Some(work), Some(mtm)) = (work.take(), MainThreadMarker::new()) {
-            work(mtm);
+thread_local! {
+    static OPEN_MENU: RefCell<Option<Retained<NSMenu>>> = const { RefCell::new(None) };
+    static HAS_CLOSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The menu that is open now, of all that the app has.
+pub fn menu_is(open: Option<Retained<NSMenu>>) {
+    OPEN_MENU.set(open);
+}
+
+/// The app quits: closes the message or the menu that is open, and no other one opens any more. True when
+/// there was one. Its loop is over as soon as macOS goes on, so what waits for that is [`When::Free`].
+pub fn close_all(mtm: MainThreadMarker) -> bool {
+    HAS_CLOSED.set(true);
+    let app = NSApplication::sharedApplication(mtm);
+    let menu = OPEN_MENU.take();
+    if let Some(menu) = &menu {
+        menu.cancelTrackingWithoutAnimation();
+    }
+    let has_message = app.modalWindow().is_some();
+    if has_message {
+        app.stopModal();
+        // The loop of the message looks only after an event.
+        let nothing = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+            NSEventType::ApplicationDefined,
+            NSPoint::ZERO,
+            NSEventModifierFlags::empty(),
+            0.0,
+            0,
+            None,
+            0,
+            0,
+            0,
+        );
+        if let Some(nothing) = nothing {
+            app.postEvent_atStart(&nothing, true);
+        }
+    }
+    menu.is_some() || has_message
+}
+
+/// Opens a message or a menu as soon as no other one is open, unless the app quits.
+pub fn open_soon(open: impl FnOnce(MainThreadMarker) + 'static) {
+    soon(When::Free, move |mtm| {
+        if !HAS_CLOSED.get() {
+            open(mtm);
         }
     });
-    // SAFETY: the block stays on this thread, which is the main one: its loop runs it.
-    unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
+}
+
+/// When the main thread does something. An open menu and an open message have a loop of their own.
+#[derive(Clone, Copy)]
+pub enum When {
+    /// Not before such a loop is over.
+    Free,
+    /// Also inside of one.
+    Always,
+}
+
+/// Runs `work` on the main thread after what runs now. Not in a block of the main queue: when `work` runs a
+/// loop of its own, all other blocks would wait for its end.
+pub fn soon(when: When, work: impl FnOnce(MainThreadMarker) + 'static) {
+    let work = move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            work(mtm);
+        }
+    };
+    order(&NSRunLoop::mainRunLoop(), when, work);
+}
+
+fn order(on: &NSRunLoop, when: When, work: impl FnOnce() + 'static) {
+    let work = Cell::new(Some(work));
+    let block = RcBlock::new(move || {
+        if let Some(work) = work.take() {
+            or_end(work);
+        }
+    });
+    // SAFETY: the names are of AppKit and Foundation and never change.
+    let (free, message, menu) = unsafe {
+        (
+            NSDefaultRunLoopMode,
+            NSModalPanelRunLoopMode,
+            NSEventTrackingRunLoopMode,
+        )
+    };
+    let modes = match when {
+        When::Free => NSArray::from_slice(&[free]),
+        When::Always => NSArray::from_slice(&[free, message, menu]),
+    };
+    // SAFETY: the callers give the loop of their own thread, so the block stays on it.
+    unsafe { on.performInModes_block(&modes, &block) };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use objc2_foundation::NSDate;
+
+    use super::*;
+
+    /// With the loop of the test, in the modes that AppKit uses for a message and for a menu.
+    #[test]
+    fn the_end_comes_through_an_open_message_and_an_open_menu() {
+        // SAFETY: the names are of AppKit and Foundation and never change.
+        let (free, message, menu) = unsafe {
+            (
+                NSDefaultRunLoopMode,
+                NSModalPanelRunLoopMode,
+                NSEventTrackingRunLoopMode,
+            )
+        };
+        let own = NSRunLoop::currentRunLoop();
+        for (when, mode, comes) in [
+            (When::Always, message, true),
+            (When::Always, menu, true),
+            (When::Always, free, true),
+            (When::Free, message, false),
+            (When::Free, menu, false),
+            (When::Free, free, true),
+        ] {
+            let count = Rc::new(Cell::new(0));
+            let to = count.clone();
+            order(&own, when, move || to.set(to.get() + 1));
+            own.runMode_beforeDate(mode, &NSDate::now());
+            assert_eq!(count.get() == 1, comes, "{mode}");
+            own.runMode_beforeDate(free, &NSDate::now());
+            own.runMode_beforeDate(mode, &NSDate::now());
+            assert_eq!(count.get(), 1, "{mode}");
+        }
+    }
 }

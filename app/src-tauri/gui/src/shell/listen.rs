@@ -8,12 +8,14 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification,
+    NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification, NSWindow,
+    NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification,
     NSWindowDidResignKeyNotification, NSWindowOcclusionState, NSWorkspace,
     NSWorkspaceDidWakeNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName};
 
+use super::dialogs;
 use super::inbox::{Inbox, Message, Window};
 use super::state::{LIBRARY_TITLE, SETTINGS_TITLE, SMALL_TITLE};
 
@@ -52,6 +54,17 @@ pub fn listen(inbox: &Inbox) {
             to.send(Message::Seen(one, is_seen));
         }
     });
+    // SAFETY: as above.
+    let (opens, closes) = unsafe {
+        (
+            NSMenuDidBeginTrackingNotification,
+            NSMenuDidEndTrackingNotification,
+        )
+    };
+    observe(&windows, opens, |note| {
+        dialogs::menu_is(note.object().and_then(|menu| menu.downcast().ok()));
+    });
+    observe(&windows, closes, |_| dialogs::menu_is(None));
     let to = inbox.clone();
     // Only the center of the workspace has it.
     let workspace = NSWorkspace::sharedWorkspace().notificationCenter();

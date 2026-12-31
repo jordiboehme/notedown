@@ -273,7 +273,12 @@ impl State {
 
     /// The small window.
     pub fn draw_small(&mut self, ui: &mut Ui) {
+        let is_first = !std::mem::replace(&mut self.small.had_frame, true);
         if !self.small.is_open {
+            // eframe shows it after the first frame, whatever the options say.
+            if is_first {
+                ui.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
             return;
         }
         let shown = self.small.ui.show(ui, &self.view);

@@ -3,7 +3,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -26,7 +26,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent, dpi};
 use winit::window::Window as WinitWindow;
 
 use super::app_menu::{AppMenu, entries_of};
-use super::dialogs;
+use super::dialogs::{self, When};
 use super::inbox::{Edit, Inbox, Message, Window};
 use super::listen::{AppleEvents, listen};
 use super::panel_place::{Area, Screen};
@@ -34,12 +34,16 @@ use super::panel_place::{Area, Screen};
 use super::real::{copy_image, share};
 #[cfg(feature = "fake")]
 use super::script::{copy_image, share};
+use super::single::Guard;
 use super::state::{
     Effect, LIBRARY_TITLE, SETTINGS_TITLE, SMALL_TITLE, State, World, library_id, lock, settings_id,
 };
 use super::tray::{Tray, area};
 use super::turns::{Macos, Turns};
+use crate::worker::or_end;
 
+/// How long an open message or menu may take to close at the end of the app.
+const CLOSES: Duration = Duration::from_secs(1);
 /// After a window closed, its last frame and its threads need a moment.
 const BEFORE_CLEANING: Duration = Duration::from_millis(500);
 
@@ -64,6 +68,8 @@ pub struct Mac {
     keys: RefCell<Vec<(ViewportId, Event)>>,
     /// The next frame of the small window needs one more after it.
     again: Cell<bool>,
+    /// Keeps other starts away.
+    guard: RefCell<Option<Guard>>,
     _events: Retained<AppleEvents>,
 }
 
@@ -111,6 +117,7 @@ pub fn start(
     state: Arc<Mutex<State>>,
     inbox: Inbox,
     clock: Clock,
+    guard: Guard,
 ) -> Result<(), String> {
     let Before { mtm, tray, menu } = before;
     let small = window(SMALL_TITLE, mtm).ok_or("macOS made no window.")?;
@@ -122,7 +129,7 @@ pub fn start(
     // eframe shows it after its first frame, whatever it is told. Nobody sees that.
     small.setAlphaValue(0.0);
     let mac = Mac {
-        _events: AppleEvents::take(mtm, inbox.clone(), || dialogs::soon(end)),
+        _events: AppleEvents::take(mtm, inbox.clone(), || dialogs::soon(When::Always, end)),
         ctx,
         state: state.clone(),
         turns: Turns::new(state.clone(), inbox.clone()),
@@ -137,6 +144,7 @@ pub fn start(
         clicks: RefCell::default(),
         keys: RefCell::default(),
         again: Cell::default(),
+        guard: RefCell::new(Some(guard)),
     };
     let first = lock(&state).map(|mut state| state.start(clock()));
     for effect in first.into_iter().flatten() {
@@ -176,7 +184,7 @@ pub fn on_icon(event: &TrayIconEvent, inbox: &Inbox) {
 
 /// Reads what came, and does what follows from it.
 pub fn pump() {
-    with(|mac| mac.turns.turn(mac));
+    or_end(|| with(|mac| mac.turns.turn(mac)));
 }
 
 impl Macos for Mac {
@@ -251,7 +259,7 @@ impl Macos for Mac {
             Effect::SaveItem(can_save) => self.menu.can_save(can_save),
             Effect::PauseMenu(at) => {
                 if let Some(view) = self.small.contentView() {
-                    dialogs::soon(move |_| pause_menu(&view, at));
+                    dialogs::open_soon(move |_| pause_menu(&view, at));
                 }
             }
             Effect::Ask(dialog) => {
@@ -266,7 +274,7 @@ impl Macos for Mac {
             Effect::Share(file, at) => {
                 let view = window(LIBRARY_TITLE, self.mtm).and_then(|one| one.contentView());
                 let inbox = self.inbox.clone();
-                dialogs::soon(move |_| {
+                dialogs::open_soon(move |_| {
                     let at = (f64::from(at.x), f64::from(at.y));
                     if !view.is_some_and(|view| share(&view, &file, at)) {
                         inbox.send(Message::Failed(NOT_SHARED.to_owned()));
@@ -274,18 +282,18 @@ impl Macos for Mac {
                 });
             }
             Effect::Alert { title, text } => {
-                dialogs::soon(move |mtm| dialogs::tell(title, &text, mtm));
+                dialogs::open_soon(move |mtm| dialogs::tell(title, &text, mtm));
             }
             Effect::Edit(edit) => self.edit(edit, &app),
             Effect::HideAll => {
+                self.quits();
+                dialogs::close_all(self.mtm);
                 self.hide_small(false);
                 for window in [LIBRARY_TITLE, SETTINGS_TITLE]
                     .iter()
                     .filter_map(|title| window(title, self.mtm))
                 {
-                    if let Some(dialog) = window.attachedSheet() {
-                        window.endSheet(&dialog);
-                    }
+                    end_dialog(&window);
                     window.orderOut(None);
                 }
             }
@@ -294,7 +302,7 @@ impl Macos for Mac {
                     std::thread::spawn(give_back_memory);
                 });
             }
-            Effect::End => dialogs::soon(end),
+            Effect::End => dialogs::soon(When::Always, end),
         }
     }
 
@@ -304,12 +312,24 @@ impl Macos for Mac {
 
     fn ring_at(&self, at: Instant) {
         after(at.saturating_duration_since(Instant::now()), move || {
-            with(|mac| mac.turns.rings(at, mac));
+            or_end(|| with(|mac| mac.turns.rings(at, mac)));
         });
     }
 }
 
 impl Mac {
+    /// A start that comes now waits for the end of this app, and does not hand over to it.
+    pub fn quits(&self) {
+        if let Some(guard) = &mut *self.guard.borrow_mut() {
+            guard.quits();
+        }
+    }
+
+    /// All has stopped, so another one may start.
+    pub fn has_ended(&self) {
+        drop(self.guard.take());
+    }
+
     // The small window.
 
     fn show_small(&self, at: Area, app: &NSApplication) {
@@ -495,13 +515,40 @@ fn pause_menu(view: &NSView, at: Pos2) {
     }
 }
 
-/// The end of the app: eframe hears of it and stops what still runs.
+fn end_dialog(window: &NSWindow) {
+    if let Some(dialog) = window.attachedSheet() {
+        window.endSheet(&dialog);
+    }
+}
+
+/// The end of the app. An open message or menu goes first: AppKit does not end inside of its loop.
 fn end(mtm: MainThreadMarker) {
+    with(Mac::quits);
+    for title in [LIBRARY_TITLE, SETTINGS_TITLE] {
+        window(title, mtm).iter().for_each(|one| end_dialog(one));
+    }
+    if dialogs::close_all(mtm) {
+        dialogs::soon(When::Free, terminate);
+        // When its loop does not end after all.
+        after(CLOSES, end_without_appkit);
+    } else {
+        terminate(mtm);
+    }
+}
+
+/// eframe hears of it and stops what still runs.
+fn terminate(mtm: MainThreadMarker) {
     NSApplication::sharedApplication(mtm).terminate(None);
     // Something in macOS said no.
+    end_without_appkit();
+}
+
+fn end_without_appkit() {
     with(|mac| {
-        let mut state = mac.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.end_now();
+        if let Some(mut state) = lock(&mac.state) {
+            state.end_now();
+        }
+        mac.has_ended();
     });
     std::process::exit(0);
 }

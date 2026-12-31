@@ -152,6 +152,15 @@ fn colours_links_and_settings_are_dropped() {
         ("%% note\nA\n  %% note", "A"),
         ("%%{init: {\n\"theme\": \"dark\"\n}}%%\nA", "A"),
         ("A\n%%{init: {\"theme\": \"dark\"", "A"),
+        ("A %%{x --> B[y]}%% C", "A   C"),
+        // One without an end is a comment.
+        ("A\n%%{ TODO: more\nB", "A\nB"),
+        ("A[a (b)] --> B %%{ later\nC", "A[\"a (b)\"] --> B\nC"),
+        (
+            "A[a]\n%%{ later\nB[b]\nC\n%%{x}%%\nD",
+            "A[\"a\"]\nB[\"b\"]\nC\nD",
+        ),
+        ("%%{ a %%{b}%% B[c]", "B[\"c\"]"),
         // Taking one out makes no other one.
         ("A %%%{x}%%%{init: 1}%% B", "A"),
         // The same words as names.
@@ -217,8 +226,12 @@ fn a_comment_that_can_be_something_else_is_refused() {
         "A --> B %% a --> b",
         "A --> B %% a \" b",
         // These are no settings.
-        "A %%{x --> B}%% C",
         "A[50 %%{x]\nB",
+        "A[50%%{x]\nB",
+        "A --> B %%{ see [x]",
+        // What stands behind the second one is no part of the first.
+        "A %%{ a %%{b}%% B",
+        "A[\"a\n%%{ b\"] %%{c}%%\nB[d]\nC[\"e\"]",
         "A\naccDescr {\nB",
     ] {
         assert!(right(doubtful).is_none(), "{doubtful}");
@@ -269,6 +282,7 @@ fn hostile_sources_end() {
         "; ",
         "%%{",
         "%%{x}%%",
+        "\n%%{x%%{y}%%",
         "%",
         ":::",
         "A[a]",

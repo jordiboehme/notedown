@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::ops::Range;
 
 use crate::text::silent;
 
@@ -106,7 +107,7 @@ impl Kind {
 
 /// Whether it is worth a try: the source is short enough and of a kind that the app draws.
 pub fn can_be_drawn(source: &str) -> bool {
-    source.len() <= LONGEST && without_settings(source).is_some_and(|it| Kind::of(&it).is_some())
+    source.len() <= LONGEST && Kind::of(&without(source, &settings(source))).is_some()
 }
 
 impl Diagram {
@@ -115,7 +116,7 @@ impl Diagram {
         if source.len() > LONGEST {
             return None;
         }
-        let source = without_settings(source)?;
+        let source = without(source, &settings(source));
         Some(Self {
             kind: Kind::of(&source)?,
             source: source.into_owned(),
@@ -137,6 +138,20 @@ impl Diagram {
     /// needed for that is taken.
     pub fn put_right(source: &str) -> Option<Self> {
         let mut one = Self::written(source)?;
+        // One without an end stays here, because it can also be a part of a label. When others follow in its
+        // line, what stands behind them would become a part of it.
+        let mut settings = settings(source);
+        let is_cut = |two: &[Settings]| !two[0].has_end && two[0].range.end == two[1].range.start;
+        for at in 1..settings.len() {
+            if is_cut(&settings[at - 1..=at]) {
+                if !begins_line(&source[..settings[at - 1].range.start]) {
+                    return None;
+                }
+                settings[at - 1].has_end = true;
+            }
+        }
+        settings.retain(|one| one.has_end);
+        one.source = without(source, &settings).into_owned();
         let mut writer = Writer {
             names_end: has_box_named_end(&one.source),
             ..Writer::default()
@@ -156,7 +171,9 @@ impl Diagram {
                 }
             }
         }
-        if writer.new_names.iter().any(|name| writer.has(name)) {
+        // The renderer would cut a label there.
+        let is_cut = writer.out.contains("%%{");
+        if is_cut || writer.new_names.iter().any(|name| writer.has(name)) {
             return None;
         }
         one.source = writer.out;
@@ -412,31 +429,58 @@ fn is_finished(statement: &str) -> bool {
     brackets == 0 && pipes % 2 == 0 && !in_words && !ends_open
 }
 
-/// Without `%%{init: ...}%%`, which can stand anywhere. One without an end goes on to the end. `None` when
-/// something of the diagram would go with it.
-fn without_settings(source: &str) -> Option<Cow<'_, str>> {
-    if !source.contains("%%{") {
-        return Some(Cow::Borrowed(source));
+/// `%%{init: ...}%%`, which can stand anywhere, or a comment that only begins like that.
+struct Settings {
+    range: Range<usize>,
+    has_end: bool,
+}
+
+/// All settings of a source, as the renderer finds them. Those without an end before the next ones go up to
+/// these or to the end of the line.
+fn settings(source: &str) -> Vec<Settings> {
+    let mut all = Vec::new();
+    let mut from = 0;
+    while let Some(at) = source[from..].find("%%{") {
+        let start = from + at;
+        let inside = start + 3;
+        let next = source[inside..].find("%%{").map(|at| inside + at);
+        // The end can have its `%%` in common with the next ones.
+        let until = next.map_or(source.len(), |next| next + 2);
+        let end = source[inside..until].find("}%%").map(|at| inside + at + 3);
+        from = end.unwrap_or_else(|| {
+            let until = next.unwrap_or(source.len());
+            let line = source[inside..until].find(['\n', '\r']);
+            line.map_or(until, |at| inside + at)
+        });
+        all.push(Settings {
+            range: start..from,
+            has_end: end.is_some(),
+        });
     }
-    let mut out = String::new();
-    let mut rest = source;
-    while let Some(start) = rest.find("%%{") {
-        out.push_str(&rest[..start]);
+    all
+}
+
+/// Whether a line begins behind this text, and not in a label in quotes.
+fn begins_line(before: &str) -> bool {
+    let line = before.trim_end_matches([' ', '\t']);
+    (line.is_empty() || line.ends_with('\n')) && before.matches('"').count().is_multiple_of(2)
+}
+
+/// A source without some of its settings.
+fn without<'a>(source: &'a str, settings: &[Settings]) -> Cow<'a, str> {
+    if settings.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut from = 0;
+    for one in settings {
+        out.push_str(&source[from..one.range.start]);
         // So that what stands around it does not become another one.
         out.push(' ');
-        let end = rest[start..].find("}%%").map(|end| start + end + 3);
-        let (one, after) = rest.split_at(end.unwrap_or(rest.len()));
-        let arrows = ["-->", "---", "==>", "===", ".->", "->>"];
-        let has_arrow = arrows.iter().any(|arrow| one[start..].contains(arrow));
-        // Settings without an end have no closed label.
-        let has_lines = end.is_none() && one[start..].contains([']', ')']);
-        if has_arrow || has_lines {
-            return None;
-        }
-        rest = after;
+        from = one.range.end;
     }
-    out.push_str(rest);
-    Some(Cow::Owned(out))
+    out.push_str(&source[from..]);
+    Cow::Owned(out)
 }
 
 /// Whether a box with the name `end` has a label somewhere.

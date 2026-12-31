@@ -296,9 +296,13 @@ fn with_comments(next: &mut impl FnMut(usize) -> usize) -> [String; 2] {
         "a %%",
         "one {b} %% c",
         "%% [a]",
+        "50 %%{ off",
     ];
     let words = ["yes", "5 %% off", "%%", "a %% b", "no (b)"];
     let comments = [
+        "",
+        "",
+        "",
         "",
         "",
         "",
@@ -307,6 +311,11 @@ fn with_comments(next: &mut impl FnMut(usize) -> usize) -> [String; 2] {
         " %% see [x]",
         " %% a --> b",
         "\n%% A[x] --> [\"y",
+        " %%{ later",
+        "\n%%{ later: x",
+        " %%{x --> [y]}%%",
+        "\n%%{init: {\n\"a\": 1}}%%",
+        "\n%%{ a %%{b}%%",
     ];
     let boxes = [("[", "]"), ("(", ")"), ("{", "}"), ("([", "])"), (">", "]")];
     let around = [("--", "-->"), ("-.", ".->"), ("==", "==>"), ("--", "---")];
@@ -315,8 +324,8 @@ fn with_comments(next: &mut impl FnMut(usize) -> usize) -> [String; 2] {
         both[0].push_str(bare);
         both[1].push_str(quoted);
     };
-    for line in 0..1 + next(4) {
-        for at in 0..1 + next(3) {
+    for line in 0..1 + next(3) {
+        for at in 0..1 + next(2) {
             if at > 0 {
                 let (from, to) = around[next(around.len())];
                 let said = words[next(words.len())];
@@ -336,7 +345,8 @@ fn with_comments(next: &mut impl FnMut(usize) -> usize) -> [String; 2] {
                 let label = labels[next(labels.len())];
                 add(
                     &format!("{open}{label}{close}"),
-                    &format!("{open}\"{label}\"{close}"),
+                    // In quotes the renderer would cut it.
+                    &format!("{open}\"{}\"{close}", label.replace("%%{", "%#37;{")),
                 );
             }
         }
@@ -351,32 +361,37 @@ fn with_comments(next: &mut impl FnMut(usize) -> usize) -> [String; 2] {
 fn a_comment_takes_nothing_with_it() {
     let mut next = numbers(23);
     let control = OperationControl::default();
-    let (mut same, mut refused, mut with_one) = (0, 0, 0);
+    let say = |of: &Meaning| -> Vec<_> {
+        let arrows = of.arrows.iter();
+        let arrows = arrows.map(|[from, to, words, _]| format!("{from} {to} {}", spoken(words)));
+        let boxes = of.boxes.iter();
+        let boxes = boxes.map(|[name, label, _]| format!("{name} {}", spoken(label)));
+        boxes.chain(arrows).collect()
+    };
+    let (mut same, mut refused, mut with_one, mut taken) = (0, 0, 0, 0);
     for _ in 0..SOURCES * 2 {
         let [bare, quoted] = with_comments(&mut next);
-        if Meaning::of(&bare, &control).is_some() {
+        let ours = accepted(&bare, &control);
+        let ours = ours.map(|(ours, _)| Meaning::of(ours.source(), &control).unwrap());
+        if let Some(right) = Meaning::of(&bare, &control) {
+            assert_eq!(ours.as_ref().map(say), Some(say(&right)), "{bare}");
+            taken += 1;
             continue;
         }
-        let Some((ours, _)) = accepted(&bare, &control) else {
+        let Some(ours) = ours else {
             refused += 1;
             continue;
         };
         let right = Meaning::of(&quoted, &control).expect("quotes are right");
-        let ours = Meaning::of(ours.source(), &control).unwrap();
-        let say = |of: &Meaning| -> Vec<_> {
-            let arrows = of.arrows.iter();
-            let arrows =
-                arrows.map(|[from, to, words, _]| format!("{from} {to} {}", spoken(words)));
-            let boxes = of.boxes.iter();
-            let boxes = boxes.map(|[name, label, _]| format!("{name} {}", spoken(label)));
-            boxes.chain(arrows).collect()
-        };
         assert_eq!(say(&ours), say(&right), "{bare}");
         same += 1;
         with_one += usize::from(bare.contains("%% note\n") || bare.contains("(not\n"));
     }
-    println!("{same} the same, {refused} refused, {with_one} with a comment");
-    assert!(same > SOURCES / 12 && with_one > 40, "{same} {with_one}");
+    println!("{same} the same, {refused} refused, {with_one} with a comment, {taken} taken");
+    assert!(
+        same > SOURCES / 12 && with_one > 40 && taken > 200,
+        "{same} {with_one} {taken}"
+    );
 }
 
 /// The circle of a number has the same size in both ways of the renderer: 10 points.

@@ -655,6 +655,50 @@ fn a_comment_ends_no_label_and_no_arrow() {
     ]);
 }
 
+/// Settings go with everything in them, and nothing else goes. Without an end they are a comment.
+#[test]
+fn settings_take_nothing_with_them() {
+    let sequence = "sequenceDiagram\nparticipant A\n%%{ later\nparticipant B\nA->B: x";
+    is_said(&[
+        ("graph TD\nA[Start]\n%%{ TODO: more\nB", "Start, B"),
+        ("graph TD\n%%{ A --> B }%%\nC --> D", "C, D"),
+    ]);
+    let ctx = context();
+    let same = |one: &str, other: &str| {
+        let [one, other] = [one, other].map(|source| {
+            let drawn = draw(&ctx, source, &usual());
+            drawn.unwrap_or_else(|| panic!("{source}")).image
+        });
+        assert!(one == other);
+    };
+    same(
+        sequence,
+        "sequenceDiagram\nparticipant A\nparticipant B\nA->B: x",
+    );
+    same("graph TD\nA\n%%{ a %%{b}%% B\nC", "graph TD\nA\nB\nC");
+    let stray = "graph TD\nA\n%%{ a\nB\n%%{b}%%\nC[\"}%%\"]";
+    same(stray, "graph TD\nA\nB\nC[\"}%%\"]");
+    for settings in [
+        "%%{init: {\"themeCSS\": \".x::after{content:'-->'}\"}}%%",
+        "%%{init: {\"theme\": \"forest\"}}",
+        "%%{init: {\"theme\": \"forest\"} %%{x}%%",
+    ] {
+        same(
+            &format!("{settings}\ngraph TD\nA --> B"),
+            "graph TD\nA --> B",
+        );
+        // Also when it has to be put right.
+        same(
+            &format!("graph TD\n{settings}\nA[a (b)] --> B"),
+            "graph TD\nA[\"a (b)\"] --> B",
+        );
+    }
+    same(
+        "graph TD\nA(Text (a))\n%%{ x\nB[x]\nC\n%%{y}%%\nD",
+        "graph TD\nA(\"Text (a)\")\nB[x]\nC\nD",
+    );
+}
+
 /// A repair that gives something else is none.
 #[test]
 fn a_repair_that_changes_the_diagram_is_refused() {

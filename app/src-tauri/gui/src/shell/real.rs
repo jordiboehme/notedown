@@ -119,8 +119,9 @@ fn opens(what: &OsStr) -> bool {
     status.is_ok_and(|status| status.success())
 }
 
+/// The state at the end of a command. The page asks for more ink when it needs some.
 fn info(state: Result<HandState, String>) -> Result<HandInfo, String> {
-    state.and_then(|state| state.info())
+    state.and_then(|state| state.info(None))
 }
 
 /// What `read` gives, when `account` is the one of `config`.
@@ -153,7 +154,7 @@ impl Engine for AppCore {
     }
 
     fn is_working(&self) -> bool {
-        self.jobs.busy() || self.model.is_pulling() || self.hand.is_running()
+        self.is_working()
     }
 
     fn pause(&self) -> Option<OcrPause> {
@@ -240,10 +241,8 @@ impl Engine for AppCore {
     }
 
     fn open_own_link(&self, url: &str) -> Result<(), String> {
-        match self.may_open(url) {
-            true => Engine::open_link(self, url),
-            false => Err(NOT_OPENED.to_owned()),
-        }
+        self.open_own(url, |url| Engine::open_link(self, url))
+            .unwrap_or_else(|| Err(NOT_OPENED.to_owned()))
     }
 
     fn open_link(&self, url: &str) -> Result<(), String> {
@@ -346,8 +345,8 @@ impl Engine for AppCore {
         self.model.clean_old()
     }
 
-    fn hand(&self) -> Result<HandInfo, String> {
-        info(self.hand.status())
+    fn hand(&self, from: Option<&str>) -> Result<HandInfo, String> {
+        self.hand.status()?.info(from)
     }
 
     fn start_hand(&self, job: HandJob) -> Result<(), String> {

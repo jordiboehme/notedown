@@ -118,7 +118,8 @@ pub trait Engine: Core + FileCore {
     fn clean_old_model(&self) -> Result<ModelState, String>;
 
     // The handwriting. How far a step is and how it ends comes as an event.
-    fn hand(&self) -> Result<HandInfo, String>;
+    /// The state, with the ink of the line `from` and the next ones.
+    fn hand(&self, from: Option<&str>) -> Result<HandInfo, String>;
     fn start_hand(&self, job: HandJob) -> Result<(), String>;
     fn stop_hand(&self) -> Result<HandInfo, String>;
     /// Keeps the answer for a line. Without a text and without `leave_out` it is taken back.

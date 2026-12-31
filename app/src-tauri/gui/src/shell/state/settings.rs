@@ -371,7 +371,7 @@ fn model_answer(ask: &ModelAsk, engine: &dyn Engine) -> ModelAnswer {
 
 fn hand_answer(ask: HandAsk, engine: &dyn Engine, inbox: &Inbox) -> HandAnswer {
     match ask {
-        HandAsk::Read(number) => HandAnswer::Read(number, engine.hand()),
+        HandAsk::Read { number, from } => HandAnswer::Read(number, engine.hand(from.as_deref())),
         HandAsk::Start(job) => HandAnswer::Started(job, engine.start_hand(job)),
         HandAsk::Stop => HandAnswer::Stopped(engine.stop_hand()),
         HandAsk::Save {

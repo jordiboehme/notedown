@@ -77,9 +77,7 @@ pub(crate) fn place(ui: &mut Ui, name: &str, size: Vec2, sense: Sense) -> (Rect,
 fn press_area(ui: &Ui, rect: Rect, id: Id, sense: Sense) -> Response {
     let mut response = ui.interact(rect, id, sense);
     let pressed = ui.input(|input| {
-        key_goes_down(input, Key::Enter)
-            || key_goes_down(input, Key::Space)
-            || input.has_accesskit_action_request(id, Action::Click)
+        a_button_key_goes_down(input) || input.has_accesskit_action_request(id, Action::Click)
     });
     if !pressed {
         response.flags.remove(Flags::FAKE_PRIMARY_CLICKED);
@@ -97,6 +95,19 @@ pub(crate) fn key_goes_down(input: &InputState, key: Key) -> bool {
                 if *other == key && !(modifiers.command || modifiers.ctrl || modifiers.alt)
         )
     })
+}
+
+fn a_button_key_goes_down(input: &InputState) -> bool {
+    key_goes_down(input, Key::Enter) || key_goes_down(input, Key::Space)
+}
+
+/// Whether somebody begins to press something in this frame: with the mouse, with Return or the space
+/// bar, or with VoiceOver.
+pub(crate) fn press_begins(input: &InputState) -> bool {
+    let by_voice = input.events.iter().any(
+        |event| matches!(event, Event::AccessKitActionRequest(ask) if ask.action == Action::Click),
+    );
+    input.pointer.any_pressed() || a_button_key_goes_down(input) || by_voice
 }
 
 /// The width of `text` in one line.

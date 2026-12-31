@@ -7,7 +7,7 @@
 //! Texts and strokes are private. They go to the program over stdin and come back on stdout,
 //! never into an argument, a log, an error or a `Debug` output.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::process::CommandExt;
@@ -16,7 +16,9 @@ use std::process::{Child, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::ser::{Error as _, SerializeMap};
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::value::RawValue;
 use serde_json::{Value, json, to_value};
 
 use crate::config::AppConfig;
@@ -27,7 +29,7 @@ use crate::setup::{BAD_SLUG, LOG_IN_FIRST, valid_slug};
 
 mod answer;
 
-pub use answer::{HandInfo, HandLine, HandLook, Practice, Stroke, Written};
+pub use answer::{HandInfo, HandLine, HandLook, INK_AHEAD, Practice, Stroke, Written};
 
 pub const HAND_PROGRESS_EVENT: &str = "hand-progress";
 pub const HAND_DONE_EVENT: &str = "hand-done";
@@ -91,12 +93,45 @@ pub struct RunningJob {
     pub value: f64,
 }
 
-/// The answer of `hand status` as it is, and the running job as `running`.
-#[derive(Clone, PartialEq, Serialize)]
+/// The answer of `hand status` as it is, and the running job as `running`. As JSON it is both in
+/// one object, for a web page. [`HandState::info`] reads it as a type.
+///
+/// It stays the text of the program: with the ink of thousands of lines a [`Value`] of it needs
+/// more than ten times the memory. A clone shares it.
+#[derive(Clone, PartialEq)]
 pub struct HandState {
-    #[serde(flatten)]
-    hand: Value,
+    answer: Arc<Vec<u8>>,
     running: Option<RunningJob>,
+}
+
+impl HandState {
+    /// `answer` has to be a JSON object. The message of serde is dropped: it can quote it.
+    fn new(answer: Vec<u8>, running: Option<RunningJob>) -> Result<Self, String> {
+        match fields(&answer) {
+            Ok(_) => Ok(Self {
+                answer: Arc::new(answer),
+                running,
+            }),
+            Err(_) => Err(process::UNKNOWN_ANSWER.to_owned()),
+        }
+    }
+}
+
+/// The fields of a JSON object, each as its text.
+fn fields(answer: &[u8]) -> serde_json::Result<BTreeMap<String, &RawValue>> {
+    serde_json::from_slice(answer)
+}
+
+impl Serialize for HandState {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let fields = fields(&self.answer).map_err(|_| S::Error::custom(process::UNKNOWN_ANSWER))?;
+        let mut map = serializer.serialize_map(Some(fields.len() + 1))?;
+        for (name, value) in &fields {
+            map.serialize_entry(name, value)?;
+        }
+        map.serialize_entry("running", &self.running)?;
+        map.end()
+    }
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -104,7 +139,7 @@ impl HandState {
     /// A state with `hand` as the answer of `hand status`, and no running job.
     pub fn for_test(hand: Value) -> Self {
         Self {
-            hand,
+            answer: Arc::new(hand.to_string().into_bytes()),
             running: None,
         }
     }
@@ -359,19 +394,17 @@ impl HandJobs {
         loop {
             let ended = lock(&self.inner.run).ended;
             let place = self.inner.place()?;
-            let hand = self.inner.ask_status(&place)?;
+            let state = self.inner.ask_status(&place)?;
             let run = lock(&self.inner.run);
             // A job that ended or a new account meanwhile makes the answer old, and the page
             // does not ask again by itself.
             if run.ended == ended && self.inner.is_place(&place) {
                 let running = run.running.as_ref().filter(|r| r.place == place);
-                return Ok(HandState {
-                    hand,
-                    running: running.map(|r| RunningJob {
-                        job: r.job,
-                        value: r.value,
-                    }),
+                let running = running.map(|r| RunningJob {
+                    job: r.job,
+                    value: r.value,
                 });
+                return Ok(HandState { running, ..state });
             }
         }
     }
@@ -496,8 +529,7 @@ impl Inner {
         self.place().is_ok_and(|now| now == *place)
     }
 
-    /// Runs a short command to its end and answers its JSON object. Its stderr is made for a
-    /// person and is the error.
+    /// Runs a short command to its end and answers its JSON object.
     fn ask(
         &self,
         place: &Place,
@@ -505,6 +537,23 @@ impl Inner {
         input: Option<&Value>,
         limit: Duration,
     ) -> Result<Value, String> {
+        let answer = self.output(place, action, input, limit)?;
+        // The message of serde is dropped: it can quote the answer.
+        serde_json::from_slice(&answer)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| process::UNKNOWN_ANSWER.to_owned())
+    }
+
+    /// What a short command prints until its end. Its stderr is made for a person and is the
+    /// error.
+    fn output(
+        &self,
+        place: &Place,
+        action: &[&str],
+        input: Option<&Value>,
+        limit: Duration,
+    ) -> Result<Vec<u8>, String> {
         if lock(&self.run).quitting {
             return Err(QUITTING.to_owned());
         }
@@ -517,15 +566,12 @@ impl Inner {
         if !output.status.success() {
             return Err(job_error_text(&output.stderr, output.status));
         }
-        // The message of serde is dropped: it can quote the answer.
-        serde_json::from_slice(&output.stdout)
-            .ok()
-            .filter(Value::is_object)
-            .ok_or_else(|| process::UNKNOWN_ANSWER.to_owned())
+        Ok(output.stdout)
     }
 
-    fn ask_status(&self, place: &Place) -> Result<Value, String> {
-        self.ask(place, &["status"], None, SHORT)
+    /// The state without a running job.
+    fn ask_status(&self, place: &Place) -> Result<HandState, String> {
+        HandState::new(self.output(place, &["status"], None, SHORT)?, None)
     }
 
     /// Reads the lines of a job until it ends, then reports how it ended.
@@ -581,12 +627,9 @@ impl Inner {
                 let learned = learned_rx.recv_timeout(DRAIN).ok().flatten();
                 // Asked twice: a step that is done must not look failed.
                 match self.ask_status(place).or_else(|_| self.ask_status(place)) {
-                    Ok(hand) => HandEvent::Done {
+                    Ok(status) => HandEvent::Done {
                         job,
-                        status: HandState {
-                            hand,
-                            running: None,
-                        },
+                        status,
                         learned,
                     },
                     Err(why) => HandEvent::Failed {

@@ -16,7 +16,8 @@ testing = []
 # Compares a found version with the one About opened for last. Already in the tree through Tauri.
 semver = "=1.0.28"
 serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = "=1.0.157"
+# raw_value: the ink of thousands of lines stays text until somebody looks at it.
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
 # The token lives in the macOS Keychain; without apple-native keyring can fall back to a mock.
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"] }
 # Signals to process groups (killpg) for the supervised children.

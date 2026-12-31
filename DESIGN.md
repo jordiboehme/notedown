@@ -369,7 +369,9 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   with the arrows.
 - The ink of a line, its text and its answers stand close together, so that all of it is on the screen at
   once, also in the smallest window. "Right" is the main button at the right end, "Undo" stands alone at the
-  left.
+  left. While a line waits, what stands above it is short.
+- An answer counts only for what was on the screen when the press began. The second click of a double click
+  does nothing on a line that has just come.
 - The licence of a model stands above its download, and there is no download before the licence is there.
 
 ## Motion

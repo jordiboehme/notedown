@@ -904,6 +904,50 @@ fn the_handwriting_is_read_and_answered() {
     assert!(!rig.pages().hand_view().remove);
 }
 
+/// Each answer for a line gets to the core as it is meant, and the ink is read for the line that shows.
+#[test]
+fn a_line_is_left_out_and_taken_back() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Handwriting);
+    rig.press(|pages| pages.hand.skip());
+    rig.press(|pages| pages.hand.leave_out());
+    rig.settles();
+    rig.press(|pages| pages.hand.undo());
+    rig.settles();
+    rig.press(|pages| pages.hand.open());
+    rig.settles();
+    let calls = rig.core.calls();
+    let right = [
+        "answer hand line 2 None true",
+        "answer hand line 2 None false",
+        "hand line 2",
+    ];
+    assert!(calls.iter().map(String::as_str).eq(right));
+}
+
+/// The same text again looks a little different.
+#[test]
+fn a_text_is_written_with_the_seed_of_its_number() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Handwriting);
+    for _ in 0..2 {
+        rig.press(|pages| pages.hand.write("Hello"));
+        rig.settles();
+    }
+    let right = ["write by hand Hello 2", "write by hand Hello 3"];
+    assert!(rig.core.calls().iter().map(String::as_str).eq(right));
+}
+
+/// The window can close before the core asks where the file goes.
+#[test]
+fn an_export_without_its_window_opens_no_dialog() {
+    let mut rig = Rig::new();
+    let (to, picked) = std::sync::mpsc::channel();
+    rig.say(Message::Export("/picked".into(), to));
+    assert!(rig.state.ask.is_none());
+    assert!(picked.recv().is_err(), "the core does not wait for it");
+}
+
 #[test]
 fn an_export_waits_for_its_dialog() {
     let mut rig = Rig::new();

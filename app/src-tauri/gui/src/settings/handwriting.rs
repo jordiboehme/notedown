@@ -25,18 +25,64 @@ pub(super) struct Seen {
     was_at_line: bool,
     /// The sentences take the focus when they come, because somebody pressed the button for them.
     to_sentences: bool,
-    /// The line that the field shows.
-    line: Option<String>,
+    /// The line that the page shows, once it was there.
+    line: Option<Shown>,
+    /// When the last press of a button began.
+    pressed: f64,
     /// The fields. What was typed is in the memory of egui too.
     fields: Vec<Id>,
+    /// Whose handwriting it is, see [`Hand::place`](notedown_app_model::settings::hand::Hand::place).
+    place: u64,
+}
+
+/// The line to look at, or that there is none.
+struct Shown {
+    id: Option<String>,
+    /// When it came in place of another one.
+    since: f64,
 }
 
 impl Seen {
     /// The page is gone: egui forgets what its fields had, also for an undo.
     pub fn forget(&mut self, ctx: &egui::Context) {
-        for field in std::mem::take(self).fields {
-            widgets::forget_typing(ctx, field);
+        std::mem::take(self).forget_typing(ctx);
+    }
+
+    fn forget_typing(&self, ctx: &egui::Context) {
+        for field in &self.fields {
+            widgets::forget_typing(ctx, *field);
         }
+    }
+
+    /// The page shows the line `id` in this frame.
+    fn shows(&mut self, ui: &Ui, id: Option<&str>) {
+        let now = ui.input(|input| input.time);
+        if ui.input(widgets::press_begins) {
+            self.pressed = now;
+        }
+        if self
+            .line
+            .as_ref()
+            .is_some_and(|line| line.id.as_deref() == id)
+        {
+            return;
+        }
+        // An undo must not bring back the text of the line before.
+        self.forget_typing(ui.ctx());
+        let since = match self.line {
+            Some(_) => now,
+            None => f64::NEG_INFINITY,
+        };
+        let id = id.map(str::to_owned);
+        self.line = Some(Shown { id, since });
+    }
+
+    /// Whether the press was meant for the line that shows. It was not when the line came after it, or
+    /// so shortly before it that this is the second click of a double click.
+    fn is_meant(&self, ui: &Ui) -> bool {
+        let delay = ui.options(|all| all.input_options.max_double_click_delay);
+        let line = self.line.as_ref();
+        line.is_some_and(|line| self.pressed >= line.since + delay)
     }
 
     #[cfg(test)]
@@ -62,6 +108,12 @@ struct Next {
 
 pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     let view = page.settings.hand_view();
+    let place = page.settings.hand.place();
+    if page.window.hand.place != place {
+        // What was typed for the handwriting before is not for this one.
+        page.window.hand.forget_typing(ui.ctx());
+        page.window.hand.place = place;
+    }
     live_text_unseen(ui, "Handwriting, result", &page.settings.hand_said());
     let mut next = Next::default();
     notice(ui, page, &view, &mut next);
@@ -192,8 +244,11 @@ impl Step<'_> {
                 self.kind
             };
             let button = Button::new(text, kind).id(self.start).busy(stops);
-            ui.add_enabled_ui(share.is_some() || self.can_start, |ui| button.show(ui))
-                .inner
+            let is_on = match share {
+                Some(_) => stops || page.settings.hand.can_stop(),
+                None => self.can_start,
+            };
+            ui.add_enabled_ui(is_on, |ui| button.show(ui)).inner
         });
         if button.clicked() {
             let asks = match share {
@@ -249,8 +304,8 @@ fn lines(ui: &mut Ui, page: &mut Page<'_>, view: &HandView, next: &mut Next) {
         rule(ui);
         settings_row(ui, "More lines", missing.as_str(), |_| {});
     }
-    if let Some(not_used) = &view.not_used {
-        footer(ui, not_used);
+    if let Some(below) = &view.below_lines {
+        footer(ui, below);
     }
 }
 
@@ -262,16 +317,12 @@ fn look_at_line(ui: &mut Ui, page: &mut Page<'_>, next: &mut Next) {
     head(ui, page);
     let hand = &mut page.settings.hand;
     let mut field = None;
-    if let Some(line) = hand.line() {
+    let line = hand.line();
+    page.window
+        .hand
+        .shows(ui, line.map(|line| line.id.as_str()));
+    if let Some(line) = line {
         ink(ui, "Line", &ink_name(&line.text), &line.strokes, 0.0);
-        let id = line.id.clone();
-        if page.window.hand.line.as_ref() != Some(&id) {
-            // An undo must not bring back the text of the line before.
-            for field in &page.window.hand.fields {
-                widgets::forget_typing(ui.ctx(), *field);
-            }
-            page.window.hand.line = Some(id);
-        }
         let is_saving = hand.is_saving();
         let text = TextField::new("Text of the line", &mut hand.draft)
             .width(ui.available_width())
@@ -332,13 +383,14 @@ fn answers(
 ) {
     let hand = &mut page.settings.hand;
     let is_saving = hand.is_saving();
+    let is_meant = page.window.hand.is_meant(ui);
     let mut asks = Vec::new();
     ui.horizontal(|ui| {
         let mut answer = |ui: &mut Ui, button: Button<'_>, can: bool| {
             let button = button.busy(is_saving);
             let button = ui.add_enabled_ui(can, |ui| button.show(ui)).inner;
             controls.push(button.clone());
-            button.clicked()
+            button.clicked() && is_meant
         };
         if answer(ui, Button::new("Undo", Kind::Plain), hand.can_undo()) {
             asks = hand.undo();
@@ -354,9 +406,9 @@ fn answers(
         ui.add_space((ui.available_width() - width - gaps).max(0.0));
         let [skip, leave_out, right] = others;
         if answer(ui, skip, hand.can_skip()) {
-            hand.skip();
+            asks = hand.skip();
         }
-        if answer(ui, leave_out, true) {
+        if answer(ui, leave_out, hand.can_leave_out()) {
             asks = hand.leave_out();
         }
         if answer(ui, right, hand.can_say_right()) {

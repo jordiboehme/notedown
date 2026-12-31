@@ -2,13 +2,15 @@
 //!
 //! [`view`] says what shows. [`Hand`] is what the page knows. All of it belongs to one place, which is a
 //! data folder and an account: an answer for another place is thrown away. The state is read when the page
-//! opens, after something failed, and when a step ends while an answer is saved, never on a timer. The
-//! answers for the lines are counted here.
+//! opens, after something failed, when a step ends while an answer is saved, and when the next lines need
+//! their ink, never on a timer. The answers for the lines are counted here.
 //!
 //! The lines and the samples are private. They are only here, without `Debug`, and the ink goes with the
-//! page.
+//! page. Of thousands of lines only the one that shows and the next ones have their ink. More of it is read
+//! before somebody gets there.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use notedown_app_core::hand::{
@@ -20,6 +22,12 @@ use crate::text::{ERROR, NAME, count, one_line, silent};
 
 /// The good lines that a learning needs (gargot-learn, `ENOUGH`).
 const ENOUGH: u64 = 50;
+/// With less than so many next lines with ink, more is read. Much less than [`INK_AHEAD`].
+///
+/// [`INK_AHEAD`]: notedown_app_core::hand::INK_AHEAD
+const EARLY: usize = 10;
+/// The ink of the answers that can be taken back, less than 1 MB. The core has it again only after that.
+const UNDO_POINTS: usize = 100_000;
 /// The sentences that show at a time.
 const SENTENCES: usize = 10;
 
@@ -78,8 +86,12 @@ pub fn sample_name(text: &str) -> String {
 
 /// What the page asks of the core.
 pub enum HandAsk {
-    /// The state. The answer has the same number, as with all others that have one.
-    Read(u64),
+    /// The state, with the ink of the line `from` and the next ones. The answer has the same number,
+    /// as with all others that have one.
+    Read {
+        number: u64,
+        from: Option<String>,
+    },
     Start(HandJob),
     Stop,
     /// An answer for a line: its right text, or that it is left out, or none of both, which takes the
@@ -191,10 +203,11 @@ pub struct HandView {
     pub result: bool,
     pub remove: bool,
     pub counts: Option<String>,
-    /// How many good lines are missing for a learning.
+    /// How many good lines are missing for a learning, and what helps.
     pub missing: Option<String>,
-    /// Why lines of some notes are not there.
-    pub not_used: Option<String>,
+    /// Why lines of some notes are not there. While lines wait it also says how many are missing: they
+    /// come next, and stay in view then.
+    pub below_lines: Option<String>,
     pub running: Option<(HandJob, f64)>,
     /// Why Learn is off, how the last learning ended, or how long one takes.
     pub learn_note: String,
@@ -215,7 +228,7 @@ pub struct HandView {
 impl HandAsk {
     pub(super) fn name(&self) -> &'static str {
         match self {
-            Self::Read(_) => "ReadHand",
+            Self::Read { .. } => "ReadHand",
             Self::Start(_) => "StartStep",
             Self::Stop => "StopStep",
             Self::Save { .. } => "SaveLine",
@@ -230,7 +243,7 @@ impl HandAsk {
     pub(super) fn lost(&self) -> HandAnswer {
         let why = DID_NOT_WORK.to_owned();
         match self {
-            Self::Read(number) => HandAnswer::Read(*number, Err(why)),
+            Self::Read { number, .. } => HandAnswer::Read(*number, Err(why)),
             Self::Start(job) => HandAnswer::Started(*job, Err(why)),
             Self::Stop => HandAnswer::Stopped(Err(why)),
             Self::Save { .. } => HandAnswer::Saved(Err(why)),
@@ -286,7 +299,7 @@ impl From<HandEvent> for HandNews {
                 job,
                 status,
                 learned,
-            } => match status.info() {
+            } => match status.info(None) {
                 Ok(info) => Self::Done { job, info, learned },
                 Err(text) => Self::Failed {
                     job,
@@ -328,18 +341,20 @@ fn counts(look: &HandLook) -> String {
     format!("{good}, {ask} to look at, {} left out", look.left_out)
 }
 
-fn missing(look: &HandLook) -> Option<String> {
+fn needed(look: &HandLook) -> Option<String> {
     let lines = ENOUGH.saturating_sub(look.good);
-    let how = match look.ask.is_empty() {
-        true => "Copy some practice sentences.",
-        false => "Go through the lines to look at, or copy some practice sentences.",
-    };
     let lines_in_words = count(lines, "more good line", "more good lines");
-    (lines > 0).then(|| format!("You need {lines_in_words}. {how}"))
+    (lines > 0).then(|| format!("You need {lines_in_words}."))
 }
 
-fn not_used(look: &HandLook) -> Option<String> {
-    let mut parts = Vec::new();
+fn missing(look: &HandLook) -> Option<String> {
+    let needed = needed(look).filter(|_| look.ask.is_empty())?;
+    Some(format!("{needed} Copy some practice sentences."))
+}
+
+fn below_lines(look: &HandLook) -> Option<String> {
+    let needed = needed(look).filter(|_| !look.ask.is_empty());
+    let mut parts: Vec<_> = needed.into_iter().collect();
     if look.unreadable > 0 {
         let notes = count(look.unreadable, "note", "notes");
         parts.push(format!("{notes} could not be read."));
@@ -417,7 +432,7 @@ pub fn view(info: Option<&HandInfo>, ui: &HandUi<'_>) -> HandView {
         remove: info.stored,
         counts: look.map(counts),
         missing: look.and_then(missing),
-        not_used: look.and_then(not_used),
+        below_lines: look.and_then(below_lines),
         running: running.map(|running| (running.job, running.value)),
         learn_note,
         is_first_time: !info.model,
@@ -428,6 +443,10 @@ pub fn view(info: Option<&HandInfo>, ui: &HandUi<'_>) -> HandView {
         can_learn: can_start && has_enough && !info.learning,
         can_swap: !ui.is_deleting && !info.learning && !runs(HandJob::Learn),
     }
+}
+
+fn count_points(strokes: &[Stroke]) -> usize {
+    strokes.iter().map(|stroke| stroke.0.len()).sum()
 }
 
 /// The left, the top, the width and the height of the ink, with some room for the pen.
@@ -525,6 +544,8 @@ pub struct Hand {
     saving: Option<Saving>,
     /// The answers since the last look.
     undo: Vec<Undo>,
+    /// Somebody went to another line, and nothing else happened since then.
+    has_moved: bool,
     /// The step that did not say yet how it ended.
     job: Option<HandJob>,
     /// The sentences to copy, once somebody asked for them.
@@ -547,6 +568,8 @@ pub struct Hand {
     /// Counts the reads. An older one is thrown away.
     reads: u64,
     is_reading: bool,
+    /// The line whose ink the read asked for.
+    read_from: Option<String>,
     /// Counts the answers for lines, also the failed ones: they can be saved all the same.
     answers: u64,
     /// `answers` at the start of the step that runs.
@@ -591,6 +614,9 @@ impl Hand {
         if self.is_deleting {
             return DELETING.to_owned();
         }
+        if self.has_moved {
+            return self.head().map_or(ALL_SEEN.to_owned(), |(_, place)| place);
+        }
         if let Some((_, why)) = self.problems.last() {
             return why.clone();
         }
@@ -600,19 +626,19 @@ impl Hand {
         if let Some(notice) = view.notice.as_ref().filter(|_| self.has_notice()) {
             return notice.text.clone();
         }
-        // After an answer the place of the next line is said.
-        let counts = view.counts.as_ref().filter(|_| self.undo.is_empty());
-        view.readable
-            .as_ref()
-            .or(counts)
-            .cloned()
-            .unwrap_or_default()
+        let last = view.readable.as_ref().or(view.counts.as_ref());
+        last.cloned().unwrap_or_default()
     }
 
     /// Something is wrong, and it is more than that the state comes soon.
     fn has_notice(&self) -> bool {
         let problem = self.info.as_ref().and_then(|info| info.problem.as_ref());
         self.unread.is_some() || problem.is_some()
+    }
+
+    /// Counts the accounts and data folders, and the deletes: whose handwriting this is.
+    pub fn place(&self) -> u64 {
+        self.place
     }
 
     pub fn info(&self) -> Option<&HandInfo> {
@@ -693,6 +719,7 @@ impl Hand {
 
     fn fail(&mut self, place: HandPlace, why: &str) {
         self.clear(place);
+        self.has_moved = false;
         self.problems.push((place, one_line(why, ERROR)));
     }
 
@@ -702,6 +729,7 @@ impl Hand {
     pub fn open(&mut self) -> Vec<Ask> {
         self.is_open = true;
         self.asks = false;
+        self.has_moved = false;
         self.needs_sample = true;
         self.read()
     }
@@ -744,8 +772,8 @@ impl Hand {
             });
         let lines = self.lines().iter().chain(undo).chain(saving);
         let sample = self.sample.iter().map(|written| &written.strokes);
-        let strokes = lines.map(|line| &line.strokes).chain(sample).flatten();
-        strokes.map(|stroke| stroke.0.len()).sum()
+        let ink = lines.map(|line| &line.strokes).chain(sample);
+        ink.map(|strokes| count_points(strokes)).sum()
     }
 
     /// Another account or data folder: nothing of the one before is left.
@@ -775,7 +803,41 @@ impl Hand {
         }
         self.reads += 1;
         self.is_reading = true;
-        self.ask(HandAsk::Read(self.reads))
+        self.read_from = self.line().map(|line| line.id.clone());
+        self.ask(HandAsk::Read {
+            number: self.reads,
+            from: self.read_from.clone(),
+        })
+    }
+
+    /// Reads the ink of the next lines while there is still some, so nobody waits for it.
+    fn more_ink(&mut self) -> Vec<Ask> {
+        let next = self.lines().iter().cycle().skip(self.at);
+        let next = next.take(self.lines().len().min(EARLY + 1));
+        let needs = next.into_iter().any(|line| line.strokes.is_empty());
+        match needs && !self.is_reading && !self.is_saving() {
+            true => self.read(),
+            false => Vec::new(),
+        }
+    }
+
+    /// Takes the ink that is missing, and drops the one of lines that are not near.
+    fn take_ink(&mut self, from: HandInfo) {
+        let lines = from.look.into_iter().flat_map(|look| look.ask);
+        let lines = lines.filter(|line| !line.strokes.is_empty());
+        let mut ink: HashMap<_, _> = lines.map(|line| (line.id, line.strokes)).collect();
+        let at = self.at;
+        let Some(look) = self.look() else { return };
+        for line in look.ask.iter_mut().filter(|line| line.strokes.is_empty()) {
+            line.strokes = ink.remove(&line.id).unwrap_or_default();
+        }
+        look.keep_ink(at);
+    }
+
+    /// Somebody goes to another line.
+    fn go_to(&mut self, at: usize) {
+        self.show(at);
+        self.has_moved = true;
     }
 
     /// Shows the line at `at`, or the first one after the last.
@@ -799,7 +861,7 @@ impl Hand {
         if !info.model || (info.learning && running != Some(HandJob::Learn)) {
             self.learned = None;
         }
-        self.info = Some(info);
+        let before = self.info.replace(info);
         match self
             .lines()
             .iter()
@@ -807,6 +869,9 @@ impl Hand {
         {
             Some(at) => self.at = at,
             None => self.show(0),
+        }
+        if let Some(before) = before {
+            self.take_ink(before);
         }
         if !self.is_open {
             self.drop_ink();
@@ -822,7 +887,7 @@ impl Hand {
             return Vec::new();
         }
         match self.answers == before {
-            true => Vec::new(),
+            true => self.more_ink(),
             false => self.read(),
         }
     }
@@ -858,15 +923,33 @@ impl Hand {
     }
 
     fn was_read(&mut self, number: u64, answer: Result<HandInfo, String>) -> Vec<Ask> {
-        if number != self.reads || !self.is_open {
+        if !self.is_open {
+            return Vec::new();
+        }
+        if number != self.reads {
+            // The state is too old, but the ink of a line stays the same.
+            if let Ok(info) = answer {
+                self.take_ink(info);
+            }
             return Vec::new();
         }
         self.is_reading = false;
+        let mut asks = Vec::new();
         match answer {
-            Ok(info) => self.take(info),
-            Err(why) => self.unread = Some(one_line(&why, ERROR)),
+            Ok(info) => {
+                self.take(info);
+                // Not for the same line again: the program has no more for it.
+                if self.line().map(|line| &line.id) != self.read_from.as_ref() {
+                    asks = self.more_ink();
+                }
+            }
+            Err(why) => {
+                self.has_moved = false;
+                self.unread = Some(one_line(&why, ERROR));
+            }
         }
-        self.after_read()
+        asks.extend(self.after_read());
+        asks
     }
 
     // The steps.
@@ -932,6 +1015,7 @@ impl Hand {
                 // Else the learning ended by itself meanwhile, and that was heard.
                 if job == HandJob::Learn && self.running().is_some() {
                     self.learn_end = Some(LearnEnd::Stopped);
+                    self.has_moved = false;
                 }
                 self.take_end(info, before)
             }
@@ -968,6 +1052,7 @@ impl Hand {
     }
 
     fn has_ended(&mut self, job: HandJob, info: HandInfo, learned: Option<Learned>) -> Vec<Ask> {
+        self.has_moved = false;
         match job {
             // With the base model the steps that missed it can start again.
             HandJob::Pull => self.problems.clear(),
@@ -1040,14 +1125,16 @@ impl Hand {
     }
 
     /// The next line without an answer.
-    pub fn skip(&mut self) {
+    pub fn skip(&mut self) -> Vec<Ask> {
         if self.can_skip() && !self.is_saving() {
-            self.show(self.at + 1);
+            self.go_to(self.at + 1);
+            return self.more_ink();
         }
+        Vec::new()
     }
 
     pub fn can_say_right(&self) -> bool {
-        self.line().is_some() && !self.draft.trim().is_empty() && !self.is_deleting
+        self.can_leave_out() && !self.draft.trim().is_empty()
     }
 
     /// The text in the field is right.
@@ -1058,8 +1145,16 @@ impl Hand {
         }
     }
 
+    /// Nobody can answer for a line whose ink is still being read.
+    pub fn can_leave_out(&self) -> bool {
+        self.line().is_some_and(|line| !line.strokes.is_empty()) && !self.is_deleting
+    }
+
     pub fn leave_out(&mut self) -> Vec<Ask> {
-        self.save_line(Counted::LeftOut, None)
+        match self.can_leave_out() {
+            true => self.save_line(Counted::LeftOut, None),
+            false => Vec::new(),
+        }
     }
 
     fn save_line(&mut self, counted: Counted, text: Option<String>) -> Vec<Ask> {
@@ -1122,7 +1217,7 @@ impl Hand {
         }
         match reads_again {
             true => self.read(),
-            false => Vec::new(),
+            false => self.more_ink(),
         }
     }
 
@@ -1137,8 +1232,9 @@ impl Hand {
                     look.ask.remove(at);
                     *undo.counted.of(look) += 1;
                 }
-                self.show(undo.at);
+                self.go_to(undo.at);
                 self.undo.push(undo);
+                self.drop_old_undo_ink();
                 false
             }
             Change::TakeBack => {
@@ -1156,8 +1252,19 @@ impl Hand {
                     look.ask.insert(undo.at.min(look.ask.len()), undo.line);
                 }
                 let at = self.lines().iter().position(|line| line.id == id);
-                self.show(at.unwrap_or(0));
+                self.go_to(at.unwrap_or(0));
                 has_no_ink
+            }
+        }
+    }
+
+    /// Only the newest answers keep their ink. Who takes back more waits for a read.
+    fn drop_old_undo_ink(&mut self) {
+        let mut points = 0;
+        for undo in self.undo.iter_mut().rev() {
+            points += count_points(&undo.line.strokes);
+            if points > UNDO_POINTS {
+                undo.line.strokes = Vec::new();
             }
         }
     }
@@ -1292,6 +1399,11 @@ impl Hand {
     pub fn write_note(&self) -> (Cow<'_, str>, Tone) {
         let text = if self.is_writing() { WRITING } else { TRY };
         self.or_problem(HandPlace::Write, text.into())
+    }
+
+    /// Whether a stop of the step that runs would be heard now.
+    pub fn can_stop(&self) -> bool {
+        self.running().is_some() && self.is_free()
     }
 
     /// Nothing of the result or a stop is waited for, and nothing is deleted.

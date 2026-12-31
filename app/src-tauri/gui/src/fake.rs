@@ -800,8 +800,8 @@ impl Engine for FakeCore {
         Ok(self.model())
     }
 
-    fn hand(&self) -> Result<HandInfo, String> {
-        self.call("hand", "")?;
+    fn hand(&self, from: Option<&str>) -> Result<HandInfo, String> {
+        self.call("hand", from.unwrap_or_default())?;
         Ok(self.said().hand.clone())
     }
 

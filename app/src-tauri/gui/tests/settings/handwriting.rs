@@ -286,6 +286,7 @@ fn pictures_of_the_lines() {
         &[
             ("hand-lines", 1000.0, &|| page(&few())),
             ("hand-enough", 900.0, &|| page(&enough())),
+            ("hand-loads", 500.0, &|| loads().1),
             ("hand-practice", 1120.0, &|| {
                 let mut settings = page(&few());
                 let asks = settings.hand.practise();
@@ -647,6 +648,64 @@ fn a_line_without_its_ink_cannot_be_answered() {
     rig.0.click("Skip");
     assert_eq!(rig.names(), ["ReadHand"]);
     assert!(!rig.0.has("Right") && !rig.0.has("Leave Out") && rig.0.has("Skip"));
+}
+
+/// The page on its second line, whose ink is still being read. The answer is in `asked`.
+fn loads() -> (HandInfo, Settings, Vec<Ask>) {
+    let mut info = few();
+    info.look.as_mut().unwrap().ask[1].strokes.clear();
+    let mut settings = page(&info);
+    let asks = settings.hand.skip();
+    (info, settings, asks)
+}
+
+#[test]
+fn a_line_whose_ink_still_comes_says_so() {
+    let (_, settings, asks) = loads();
+    let mut rig = Rig(Shown::new(
+        Theme::Light,
+        SETTINGS_SIZE,
+        settings,
+        None,
+        &config(),
+    ));
+    let text = "Loading the line...";
+    let paper = rig.0.place(text);
+    let field = rig.0.window.get_by_role_and_label(Role::TextInput, FIELD);
+    assert!(paper.bottom() < field.rect().top());
+    // VoiceOver hears it when it takes long, and then nothing moves any more.
+    let hears = |rig: &Rig| read_out(&rig.0).iter().any(|said| said == text);
+    assert!(!hears(&rig));
+    let rest = next_frame(&rig.0);
+    assert!(rest > std::time::Duration::ZERO && rest <= std::time::Duration::from_secs(1));
+    rig.0.window.run_steps(5);
+    assert!(hears(&rig));
+    assert_eq!(next_frame(&rig.0), std::time::Duration::MAX);
+    answer_all(&mut rig.0.settings.borrow_mut(), asks, &few());
+    rig.0.window.run();
+    assert!(!hears(&rig) && !rig.shows(text));
+    assert!(rig.0.has("Right"));
+}
+
+/// Nobody knows a line before its ink is there.
+#[test]
+fn a_press_counts_a_while_after_the_ink_has_come() {
+    let (_, settings, asks) = loads();
+    let mut rig = Rig(Shown::new(
+        Theme::Light,
+        whole(1500.0),
+        settings,
+        None,
+        &config(),
+    ));
+    waits(&rig, 1000.0);
+    answer_all(&mut rig.0.settings.borrow_mut(), asks, &few());
+    rig.0.window.run();
+    click(&mut rig, "Leave Out");
+    assert_eq!(rig.names(), [""; 0]);
+    waits(&rig, 0.1);
+    click(&mut rig, "Leave Out");
+    assert_eq!(rig.names(), ["SaveLine"]);
 }
 
 /// They would hear nothing: one thing after the other.

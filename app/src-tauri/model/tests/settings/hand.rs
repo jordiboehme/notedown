@@ -1571,6 +1571,65 @@ fn a_state_after_a_step_keeps_the_ink_that_shows() {
     assert!(is_seen(&rig));
 }
 
+/// The ink of the read is for the line of its start. Somebody who went on needs more.
+#[test]
+fn who_goes_on_during_a_read_gets_the_ink_for_the_new_place() {
+    let mut rig = Rig::open(many(100));
+    rig.slow = vec!["read"];
+    for _ in 0..30 {
+        rig.hand(hand::Hand::skip);
+    }
+    assert_eq!((rig.count("read"), is_seen(&rig)), (1, false));
+    rig.go();
+    assert_eq!((rig.count("read"), inked(&rig)), (2, 21));
+    assert!(is_seen(&rig));
+}
+
+/// The state of the step makes the read that runs too old, and that one can fail.
+#[test]
+fn the_end_of_a_step_reads_the_ink_that_is_missing() {
+    let mut rig = Rig::open(many(100));
+    rig.start(HandJob::Pull);
+    rig.slow = vec!["read"];
+    for _ in 0..30 {
+        rig.hand(hand::Hand::skip);
+    }
+    rig.waits.clear();
+    let mut info = many(100);
+    if let Some(look) = &mut info.look {
+        look.keep_ink(0);
+    }
+    rig.done(HandJob::Pull, info, None);
+    assert_eq!(rig.count("read"), 2);
+    rig.go();
+    assert!(is_seen(&rig));
+}
+
+#[test]
+fn a_line_loads_as_long_as_its_ink_is_read() {
+    let mut rig = Rig::open(many(100));
+    rig.slow = vec!["read", "start"];
+    for _ in 0..21 {
+        assert!(!rig.page.hand.is_loading());
+        rig.hand(hand::Hand::skip);
+    }
+    assert!(rig.page.hand.is_loading());
+    // The step begins, and the read is made again after that.
+    rig.start(HandJob::Pull);
+    assert!(rig.page.hand.is_loading());
+    rig.go();
+    assert!(!rig.page.hand.is_loading());
+    // Nothing comes after an error, only its "Retry".
+    rig.slow = vec!["read"];
+    for _ in 0..21 {
+        rig.hand(hand::Hand::skip);
+    }
+    assert!(rig.page.hand.is_loading());
+    rig.status = no("The state could not be read.");
+    rig.go();
+    assert!(!is_seen(&rig) && !rig.page.hand.is_loading());
+}
+
 /// The program gives no such line. If it does, the page does not ask for it without an end.
 #[test]
 fn lines_without_ink_are_not_read_again_and_again() {

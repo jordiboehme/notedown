@@ -121,6 +121,11 @@ impl Palette {
         LIGHT.ink
     }
 
+    /// Quiet words on `sheet`.
+    pub fn muted_on_sheet(&self) -> Color32 {
+        LIGHT.muted
+    }
+
     /// What lies over a folder that takes what is dragged onto it.
     pub fn drop_mark(&self) -> Color32 {
         self.ink.gamma_multiply(HOVER)

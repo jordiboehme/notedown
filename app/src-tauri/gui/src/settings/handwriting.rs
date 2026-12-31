@@ -1,13 +1,15 @@
+use std::time::Duration;
+
 use egui::{Id, Rect, Response, Ui};
 use notedown_app_core::hand::HandJob;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::settings::hand::{
-    ALL_SEEN, COPY, FLATCRAFT_NOTE, HARD_TO_READ, HandPlace, HandView, KEPT, OWN_TEXT, QUESTION,
-    SIZE, TERMS, WARNING, ink_name, sample_name,
+    ALL_SEEN, COPY, FLATCRAFT_NOTE, HARD_TO_READ, HandPlace, HandView, KEPT, LOADING, OWN_TEXT,
+    QUESTION, SIZE, TERMS, WARNING, ink_name, sample_name,
 };
 use notedown_app_model::settings::{Ask, Link, Tone};
 
-use super::ink::ink;
+use super::ink::{ink, no_ink};
 use super::{Page, line, not_opened, part, state_beside, value};
 use crate::widgets::{
     self, Answer, Button, Kind, Line, State, TextField, banner, button, footer, live_text_unseen,
@@ -17,6 +19,8 @@ use crate::{bidi, metrics, theme};
 
 /// The longest text that somebody can type to see it in their handwriting.
 const LONGEST: usize = 200;
+/// After this time VoiceOver says that the ink still comes. Mostly it is there before.
+const LONG: Duration = Duration::from_secs(1);
 
 /// What the page knows of the last frame.
 #[derive(Default)]
@@ -27,6 +31,8 @@ pub(super) struct Seen {
     to_sentences: bool,
     /// The line that the page shows, once it was there.
     line: Option<Shown>,
+    /// Since when a line waits for its ink.
+    loads: Option<f64>,
     /// When the last press of a button began.
     pressed: f64,
     /// The fields. What was typed is in the memory of egui too.
@@ -38,7 +44,9 @@ pub(super) struct Seen {
 /// The line to look at, or that there is none.
 struct Shown {
     id: Option<String>,
-    /// When it came in place of another one.
+    /// Its ink is there.
+    is_whole: bool,
+    /// When it came in place of another one, or its ink came.
     since: f64,
 }
 
@@ -54,17 +62,17 @@ impl Seen {
         }
     }
 
-    /// The page shows the line `id` in this frame.
-    fn shows(&mut self, ui: &Ui, id: Option<&str>) {
+    /// The page shows the line `id` in this frame. `is_whole`: with its ink.
+    fn shows(&mut self, ui: &Ui, id: Option<&str>, is_whole: bool) {
         let now = ui.input(|input| input.time);
         if ui.input(widgets::press_begins) {
             self.pressed = now;
         }
-        if self
-            .line
-            .as_ref()
-            .is_some_and(|line| line.id.as_deref() == id)
-        {
+        if let Some(line) = self.line.as_mut().filter(|line| line.id.as_deref() == id) {
+            if is_whole && !line.is_whole {
+                line.since = now;
+            }
+            line.is_whole = is_whole;
             return;
         }
         // An undo must not bring back the text of the line before.
@@ -74,7 +82,26 @@ impl Seen {
             None => f64::NEG_INFINITY,
         };
         let id = id.map(str::to_owned);
-        self.line = Some(Shown { id, since });
+        self.line = Some(Shown {
+            id,
+            is_whole,
+            since,
+        });
+    }
+
+    /// What VoiceOver says of a line that waits for its ink.
+    fn waits(&mut self, ui: &Ui, is_loading: bool) -> &'static str {
+        if !is_loading {
+            self.loads = None;
+            return "";
+        }
+        let now = ui.input(|input| input.time);
+        let rest = *self.loads.get_or_insert(now) + LONG.as_secs_f64() - now;
+        if rest <= 0.0 {
+            return LOADING;
+        }
+        ui.request_repaint_after(Duration::from_secs_f64(rest));
+        ""
     }
 
     /// Whether the press was meant for the line that shows. It was not when the line came after it, or
@@ -318,11 +345,16 @@ fn look_at_line(ui: &mut Ui, page: &mut Page<'_>, next: &mut Next) {
     let hand = &mut page.settings.hand;
     let mut field = None;
     let line = hand.line();
-    page.window
-        .hand
-        .shows(ui, line.map(|line| line.id.as_str()));
+    let is_loading = hand.is_loading();
+    let is_whole = line.is_none_or(|line| !line.strokes.is_empty());
+    let seen = &mut page.window.hand;
+    seen.shows(ui, line.map(|line| line.id.as_str()), is_whole);
+    live_text_unseen(ui, "Line, state", seen.waits(ui, is_loading));
     if let Some(line) = line {
-        ink(ui, "Line", &ink_name(&line.text), &line.strokes, 0.0);
+        match is_loading {
+            true => no_ink(ui, "Line", LOADING),
+            false => ink(ui, "Line", &ink_name(&line.text), &line.strokes, 0.0),
+        }
         let is_saving = hand.is_saving();
         let text = TextField::new("Text of the line", &mut hand.draft)
             .width(ui.available_width())

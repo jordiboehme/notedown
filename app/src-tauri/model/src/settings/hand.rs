@@ -58,6 +58,8 @@ pub const SIZE: &str = "15 MB";
 pub const TERMS: &str = "The base model comes from Ductus and learned from the IAM handwriting database, \
                          which is free for non-commercial research. The same terms apply to the base \
                          model and to the model that learns your hand.";
+/// On the paper of a line whose ink is still being read.
+pub const LOADING: &str = "Loading the line...";
 pub const ALL_SEEN: &str = "You looked at all lines.";
 pub const COPY: &str = "Copy these into any note, one sentence per line. After the next sync and OCR, \
                         press Look for Lines again.";
@@ -658,6 +660,12 @@ impl Hand {
     /// The line that shows.
     pub fn line(&self) -> Option<&HandLine> {
         self.lines().get(self.at)
+    }
+
+    /// Whether the ink of the line that shows is still being read.
+    pub fn is_loading(&self) -> bool {
+        let has_no_ink = self.line().is_some_and(|line| line.strokes.is_empty());
+        has_no_ink && (self.is_reading || self.read_after_start)
     }
 
     /// Its place in [`lines`](Self::lines).

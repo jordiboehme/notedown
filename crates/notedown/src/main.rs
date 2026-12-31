@@ -3020,6 +3020,7 @@ mod tests {
             kind,
             mac: None,
             route,
+            router: None,
         };
         Network {
             ips: vec![

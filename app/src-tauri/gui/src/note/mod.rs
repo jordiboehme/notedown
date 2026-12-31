@@ -2,7 +2,10 @@
 //! together. Both sides are drawn from the places that [`NoteUi`] keeps, and what the user scrolled in
 //! one frame moves the other side in the next one, before anything of it is drawn.
 
+mod diagrams;
+mod drawing;
 mod head;
+mod large_diagram;
 mod large_view;
 mod layout;
 mod page_menu;
@@ -14,7 +17,7 @@ use egui::{Align2, Context, EventFilter, Id, Key, Modifiers, Popup, Rect, Sense,
 use egui::{ScrollArea, Vec2, vec2};
 use notedown_app_model::library::Library;
 use notedown_app_model::note::{Note, NoteRead, Target, page_name};
-use notedown_app_model::note_scroll::{self, Goes, HALF, Sheets, TwoSides, Zoom};
+use notedown_app_model::note_scroll::{self, Goes, HALF, MOST, Sheets, TwoSides, Zoom};
 use notedown_app_model::page_images::{Sight, Size};
 use notedown_app_model::place::Opening;
 
@@ -35,6 +38,8 @@ const WHOLE: f32 = 1.0;
 
 /// How often in a frame the text is laid out again, because something else came into view by it.
 const MOST_LAYOUTS: usize = 20;
+/// How many views away the picture of a diagram is kept.
+const KEPT: f32 = 3.0;
 /// The switch for the text as it was written, and what VoiceOver and the tooltip say.
 const MARKDOWN: &str = "Markdown";
 const SHOW_MARKDOWN: &str = "Show Markdown";
@@ -94,21 +99,25 @@ impl Scroll {
     }
 
     fn keys(&mut self, keys: &[Key]) {
-        let page = (self.view.y - metrics::SPACE_24).max(metrics::SCROLL_STEP);
         for key in keys {
-            let step = match key {
-                Key::ArrowUp => vec2(0.0, -metrics::SCROLL_STEP),
-                Key::ArrowDown => vec2(0.0, metrics::SCROLL_STEP),
-                Key::ArrowLeft => vec2(-metrics::SCROLL_STEP, 0.0),
-                Key::ArrowRight => vec2(metrics::SCROLL_STEP, 0.0),
-                Key::PageUp => vec2(0.0, -page),
-                Key::PageDown => vec2(0.0, page),
-                Key::Home => vec2(0.0, -self.content.y),
-                _ => vec2(0.0, self.content.y),
-            };
             self.to_end = *key == Key::End;
-            self.go_to(self.at + step);
+            self.go_to(self.at + scroll_step(*key, self.view));
         }
+    }
+}
+
+/// How far one of [`SCROLL_KEYS`] scrolls. The caller stops at the ends.
+fn scroll_step(key: Key, view: Vec2) -> Vec2 {
+    let page = (view.y - metrics::SPACE_24).max(metrics::SCROLL_STEP);
+    match key {
+        Key::ArrowUp => vec2(0.0, -metrics::SCROLL_STEP),
+        Key::ArrowDown => vec2(0.0, metrics::SCROLL_STEP),
+        Key::ArrowLeft => vec2(-metrics::SCROLL_STEP, 0.0),
+        Key::ArrowRight => vec2(metrics::SCROLL_STEP, 0.0),
+        Key::PageUp => vec2(0.0, -page),
+        Key::PageDown => vec2(0.0, page),
+        Key::Home => vec2(0.0, f32::NEG_INFINITY),
+        _ => vec2(0.0, f32::INFINITY),
     }
 }
 
@@ -122,6 +131,7 @@ pub(crate) struct NoteUi {
     text: Scroll,
     sides: TwoSides,
     heights: layout::Heights,
+    diagrams: diagrams::Diagrams,
     /// What is at the top of the text, and the number of the text.
     anchor: Option<layout::Anchor>,
     revision: u64,
@@ -132,6 +142,10 @@ pub(crate) struct NoteUi {
     shows: Side,
     chosen: Side,
     alone: Option<large_view::Alone>,
+    /// The diagram that covers the window.
+    large: Option<large_diagram::Large>,
+    /// What gets the focus instead of a side when the note gets it next.
+    pub(crate) back: Option<Id>,
     menu: Option<page_menu::Open>,
     more: Option<head::More>,
     is_split: bool,
@@ -172,6 +186,13 @@ impl NoteUi {
     /// Whether the pages stand beside the text.
     pub(crate) fn is_split(&self) -> bool {
         self.is_split
+    }
+
+    /// Whether a diagram is being drawn.
+    pub(crate) fn is_drawing(&self) -> bool {
+        // Nothing of the text is drawn below the large view.
+        let large = self.large.as_ref();
+        large.map_or_else(|| self.diagrams.is_drawing(), |large| large.is_drawing())
     }
 
     pub(crate) fn in_body(&self) -> bool {
@@ -262,11 +283,17 @@ impl NoteUi {
         }
         // The place comes from the frame before when the text of that one is not there any more.
         let mut top = self.anchor;
-        if !self.heights.are_of(ui, of, read) {
+        let now = ui.input(|input| input.time);
+        let drawn = self.diagrams.take(ui.ctx(), now);
+        let are_new = self.heights.are_of(ui, of, read, &mut self.diagrams);
+        if !are_new {
             top = self.top(read);
         }
         let is_other_view = std::mem::replace(&mut self.text.view, text_view) != text_view;
         self.lay_out_text(read, top);
+        if let Some(source) = drawn.filter(|_| !are_new) {
+            self.change_diagram(read, &source);
+        }
         if shows.text {
             self.measure_view(ui, read);
             let top = self.top(read);
@@ -278,6 +305,8 @@ impl NoteUi {
             }
         }
         self.text.to_end = false;
+        // The Markdown has none.
+        self.draw_diagrams(ui, read, shows.text);
         if is_other_view {
             // A higher view can end behind the text. Else the scroll area moves it, and that looks as if
             // the user had scrolled.
@@ -286,6 +315,50 @@ impl NoteUi {
         if is_other || is_other_view {
             self.sides.are_at([self.pages.at.y, self.text.at.y]);
         }
+    }
+
+    /// A picture came, or it is known that there is none.
+    fn change_diagram(&mut self, read: &NoteRead, source: &str) {
+        let state = self.diagrams.state(source);
+        for place in self.heights.places_of(read, source) {
+            let (sheets, view) = (&self.text.sheets, (self.text.at.y, self.text.view.y));
+            let stays = self
+                .heights
+                .change_diagram(sheets, read, place, state, view);
+            self.lay_out_text(read, stays);
+        }
+    }
+
+    /// Has the pictures made for what is in view and beside it.
+    fn draw_diagrams(&mut self, ui: &Ui, read: &NoteRead, shows: bool) {
+        let mut near = Vec::new();
+        let (at, view) = (self.text.at.y, self.text.view.y);
+        let sheets = &self.text.sheets;
+        let kept = KEPT * view;
+        let pages = sheets.in_view((at - kept).max(0.0), view + kept + kept);
+        for page in pages.into_iter().flatten().filter(|_| shows) {
+            let doc = read.pages()[page].doc(false);
+            for (group, top, bottom) in self.heights.diagrams(doc, page) {
+                let (top, bottom) = (sheets.top(page) + top, sheets.top(page) + bottom);
+                let far = (top - at - view).max(at - bottom);
+                let far = match far {
+                    ..0.0 => diagrams::Far::InView,
+                    _ if far < view => diagrams::Far::Beside,
+                    _ if far < kept => diagrams::Far::Near,
+                    _ => continue,
+                };
+                near.extend(doc.diagram(group).map(|source| (source, far)));
+            }
+        }
+        let look = crate::diagram::Look {
+            palette: theme::palette(ui),
+            width: 0.0,
+            pixels: ui.pixels_per_point(),
+            limit: ui.input(|input| input.max_texture_side),
+            large: None,
+        };
+        let now = ui.input(|input| input.time);
+        self.diagrams.draw(ui.ctx(), &near, look, now);
     }
 
     /// What is at the top of the text now.
@@ -429,6 +502,7 @@ impl Frame<'_> {
         let fresh = self.library.take_picture();
         let images = self.library.note().map(Note::images);
         self.window.note.textures.take(ui.ctx(), fresh, images);
+        self.check_large();
     }
 
     /// The open note in `place`.
@@ -566,7 +640,7 @@ impl Frame<'_> {
         let mut anchor = vec2(left.width() * 0.5, 0.0);
         let it = &mut self.window.note;
         if let Some((factor, at)) = hand {
-            it.zoom = Some(note_scroll::by_hand(it.zoom(), factor));
+            it.zoom = Some(note_scroll::by_hand(it.zoom(), factor, MOST));
             anchor = at - left.min;
         }
         let views = [left.size(), right.size()];
@@ -649,8 +723,9 @@ impl Frame<'_> {
         for _ in 0..MOST_LAYOUTS {
             let mut inside = 0.0;
             if let Some(first) = first {
+                let first = it.heights.block(doc, page, first);
                 it.heights.measure(ui, read, page, first..first + 1);
-                inside = it.heights.place(page, first).0 + layout::room(doc, first).gap;
+                inside = it.heights.place(page, first).0 + it.heights.room(doc, page, first).gap;
                 let word = word.and_then(|word| it.show_word(ui, doc, page, word, width));
                 // In a long paragraph the word itself can be far below.
                 let end = inside + it.text.view.y - metrics::NOTE_FOOT;
@@ -720,7 +795,7 @@ impl Frame<'_> {
 
     fn zoom_note(&mut self, by: Zoom) {
         let it = &mut self.window.note;
-        it.zoom = Some(note_scroll::zoomed(it.zoom(), by));
+        it.zoom = Some(note_scroll::zoomed(it.zoom(), by, MOST));
         self.acted = true;
     }
 
@@ -784,6 +859,9 @@ impl Frame<'_> {
 
     /// Closes the large view. The page that it showed last is the one that the note goes to.
     pub(crate) fn end_alone(&mut self) {
+        if self.end_large_diagram() {
+            return;
+        }
         self.library.end_alone();
         self.acted = true;
         if self.window.wants != Some(Part::Search) {

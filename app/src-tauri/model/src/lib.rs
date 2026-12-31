@@ -6,6 +6,7 @@
 pub mod actions;
 pub mod bin;
 pub mod command;
+pub mod diagram;
 pub mod drag;
 pub mod escape;
 pub mod file_command;

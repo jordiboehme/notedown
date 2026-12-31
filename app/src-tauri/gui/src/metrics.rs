@@ -142,6 +142,31 @@ pub const DISPLAY_LINE: f32 = 26.0;
 pub const CODE_LINE: f32 = 18.0;
 /// How far the words of a list stand to the right. Its marks are in this room.
 pub const LIST_INDENT: f32 = SPACE_24;
+/// The words in a diagram, and as small as they get so that all of it is in view. With less room it
+/// scrolls, and then they are as small as [`DIAGRAM_TEXT_SCROLLS`].
+pub const DIAGRAM_TEXT: f32 = 13.5;
+pub const DIAGRAM_TEXT_WHOLE: f32 = 9.5;
+pub const DIAGRAM_TEXT_SCROLLS: f32 = 11.0;
+/// How far the renderer puts the words below the middle of their box in IBM Plex.
+pub const DIAGRAM_TEXT_LOW: f32 = SPACE_2;
+/// How high the renderer makes some of its lines, for each point of their words.
+pub const DIAGRAM_LINE: f32 = 1.1;
+/// The ground around the words of a message, over the lines that go through them.
+pub const DIAGRAM_GROUND: f32 = SPACE_6;
+/// The line of an arrow in a diagram.
+pub const DIAGRAM_ARROW: f32 = 1.25;
+/// A second try for a diagram that is too wide: many are drawn from top to bottom then.
+pub const DIAGRAM_NARROW: f32 = 340.0;
+/// A smaller picture has nothing in it.
+pub const DIAGRAM_MIN: f32 = 20.0;
+/// How many times as large a diagram is in the large view at most, before anybody zooms.
+pub const DIAGRAM_LARGEST: f32 = 2.0;
+/// How many times as large as in the text its zoom makes it there at least.
+pub const DIAGRAM_ZOOM: f32 = 2.0;
+/// The sign that a diagram gets large.
+pub const DIAGRAM_SIGN: f32 = SPACE_20;
+/// The room below a diagram for the bar that scrolls it.
+pub const DIAGRAM_BAR: f32 = SPACE_12;
 /// The dot before an item of a list.
 pub const LIST_DOT: f32 = SPACE_4;
 /// The room around the words of a cell.

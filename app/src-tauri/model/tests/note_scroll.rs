@@ -2,7 +2,8 @@
 //! other. The numbers are the ones of `review.test.ts` and `review-zoom.test.ts`.
 
 use notedown_app_model::note_scroll::{
-    Goes, Sheets, Step, TwoSides, ZOOMS, Zoom, by_hand, page_at, share, step, zoomed,
+    Goes, MOST, Sheets, Step, TwoSides, ZOOMS, Zoom, by_hand, most_for, page_at, share, step,
+    zoomed,
 };
 
 /// Pages that begin at `tops`, without room between them.
@@ -15,23 +16,57 @@ fn sheets(tops: &[f32], end: f32) -> Sheets {
 #[test]
 fn the_buttons_go_to_the_next_step() {
     assert_eq!(ZOOMS, [1.0, 1.25, 1.5, 2.0, 3.0]);
-    let all = |by: Zoom| ZOOMS.map(|zoom| zoomed(zoom, by));
+    let all = |by: Zoom| ZOOMS.map(|zoom| zoomed(zoom, by, MOST));
     assert_eq!(all(Zoom::In), [1.25, 1.5, 2.0, 3.0, 3.0]);
     assert_eq!(all(Zoom::Out), [1.0, 1.0, 1.25, 1.5, 2.0]);
     assert_eq!(all(Zoom::Actual), [1.0; 5]);
     // From between two steps, where a pinch ended.
-    assert_eq!(zoomed(1.7, Zoom::In), 2.0);
-    assert_eq!(zoomed(1.7, Zoom::Out), 1.5);
+    assert_eq!(zoomed(1.7, Zoom::In, MOST), 2.0);
+    assert_eq!(zoomed(1.7, Zoom::Out, MOST), 1.5);
 }
 
 #[test]
 fn a_pinch_has_no_steps_but_the_same_ends() {
-    assert_eq!(by_hand(1.0, 1.1), 1.1);
-    assert_eq!(by_hand(2.9, 1.5), 3.0);
-    assert_eq!(by_hand(1.1, 0.5), 1.0);
+    assert_eq!(by_hand(1.0, 1.1, MOST), 1.1);
+    assert_eq!(by_hand(2.9, 1.5, MOST), 3.0);
+    assert_eq!(by_hand(1.1, 0.5, MOST), 1.0);
     for odd in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
-        assert_eq!(by_hand(1.5, odd), 1.5, "{odd}");
+        assert_eq!(by_hand(1.5, odd, MOST), 1.5, "{odd}");
     }
+}
+
+/// What is very small when all of it is in view gets more steps.
+#[test]
+fn there_are_steps_behind_the_ones_of_the_pages() {
+    for (times, most) in [
+        (0.2, 3.0),
+        (3.0, 3.0),
+        (3.1, 4.0),
+        (4.0, 4.0),
+        (4.1, 6.0),
+        (31.0, 32.0),
+        (33.0, 48.0),
+        (f32::NAN, 3.0),
+        (f32::INFINITY, 3.0),
+    ] {
+        assert_eq!(most_for(times), most, "{times}");
+    }
+    let go = |by: Zoom, mut now: f32| -> Vec<f32> {
+        let mut all = Vec::new();
+        while zoomed(now, by, 12.0) != now {
+            now = zoomed(now, by, 12.0);
+            all.push(now);
+        }
+        all
+    };
+    let further = [1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0];
+    assert_eq!(go(Zoom::In, 1.0), further);
+    assert_eq!(
+        go(Zoom::Out, 12.0),
+        [8.0, 6.0, 4.0, 3.0, 2.0, 1.5, 1.25, 1.0]
+    );
+    assert_eq!(zoomed(12.0, Zoom::Actual, 12.0), 1.0);
+    assert_eq!(by_hand(8.0, 9.0, 12.0), 12.0);
 }
 
 #[test]
@@ -103,14 +138,14 @@ fn the_pages_in_view() {
     assert_eq!(pages.most_in_view(9000.0, 100.0), None);
 }
 
-const MOST: [f32; 2] = [2500.0, 600.0];
+const ENDS: [f32; 2] = [2500.0, 600.0];
 
 #[test]
 fn a_side_does_not_follow_its_own_echo() {
     let pages = sheets(&[0.0, 1000.0, 2000.0], 3000.0);
     let text = sheets(&[0.0, 200.0, 600.0], 700.0);
     let mut sides = TwoSides::default();
-    let mut moved = |at| sides.follow(at, MOST, [&pages, &text]);
+    let mut moved = |at| sides.follow(at, ENDS, [&pages, &text]);
     assert_eq!(moved([0.0, 0.0]), None);
     assert_eq!(moved([1500.0, 0.0]), Some(Goes::Text(400.0)));
     // egui rounds what it was given.
@@ -157,7 +192,7 @@ fn what_the_window_did_itself_is_not_followed() {
     let pages = sheets(&[0.0, 1000.0], 2000.0);
     let mut sides = TwoSides::default();
     sides.are_at([700.0, 300.0]);
-    assert_eq!(sides.follow([700.0, 300.0], MOST, [&pages, &pages]), None);
+    assert_eq!(sides.follow([700.0, 300.0], ENDS, [&pages, &pages]), None);
 }
 
 #[test]

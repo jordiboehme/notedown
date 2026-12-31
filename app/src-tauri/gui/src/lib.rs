@@ -3,6 +3,7 @@
 //! `notedown-app-model`.
 
 mod bidi;
+pub mod diagram;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod files;

@@ -9,7 +9,9 @@ use std::time::Instant;
 use tar::EntryType::{Directory, Regular};
 
 use super::*;
-use crate::update::made_up::{Gives, ID, Made, Server, TICKET, archive_of, everything, serve};
+use crate::update::made_up::{
+    Gives, ID, Made, Server, TICKET, archive_of, everything, odd_signatures, serve,
+};
 use crate::update::test_key::TestKey;
 
 const OLD: &str = "0.4.0";
@@ -176,6 +178,27 @@ fn what_is_not_ours_is_not_even_unpacked() {
         assert!(said.contains("signature"), "{what}: {said}");
         assert_eq!(rig.everything(), before, "{what}");
         assert_eq!(rig.beside(), ["Notedown.app"], "{what}");
+    }
+}
+
+#[test]
+fn an_odd_signature_is_refused_with_words_and_changes_nothing() {
+    let archive = Made::version(NEW).archive();
+    let good = TestKey::new(1).sign(&archive);
+    let mut rig = Rig::new();
+    let before = rig.everything();
+    rig.installer.hook = Box::new(|step| {
+        assert!(!matches!(step, Step::Look | Step::Unpack | Step::Swap));
+        Ok(())
+    });
+    let server = serve(archive, Gives::Whole);
+    for signature in odd_signatures(&good) {
+        let url = server.url.clone();
+        let name = format!("{signature:?}");
+        let said = failed(rig.update(&Download { url, signature }));
+        assert!(said.contains("signature"), "{name}: {said}");
+        assert_eq!(rig.everything(), before, "{name}");
+        assert_eq!(rig.beside(), ["Notedown.app"], "{name}");
     }
 }
 

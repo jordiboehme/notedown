@@ -272,3 +272,23 @@ pub fn serve(file: Vec<u8>, gives: Gives) -> Server {
     });
     Server { url, calls }
 }
+
+/// Signatures that are no single line of base64, made of a right one.
+pub fn odd_signatures(good: &str) -> Vec<String> {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    let (start, end) = good.split_at(76);
+    let text = String::from_utf8(STANDARD.decode(good).unwrap()).unwrap();
+    vec![
+        format!("{good}\n"),
+        format!("{good}\r\n"),
+        format!("{start}\r\n{end}"),
+        format!(" {good}"),
+        format!("{good} "),
+        format!("\t{good}"),
+        // The file of minisign as it is.
+        text,
+        "no base64!".to_owned(),
+        String::new(),
+    ]
+}

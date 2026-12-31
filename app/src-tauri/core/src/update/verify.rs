@@ -44,7 +44,7 @@ pub fn is_signed(file: &mut File, signature: &str, key: &str) -> Result<(), Stri
         NOT_SIGNED.to_owned()
     };
     let text = |coded: &str| {
-        let bytes = STANDARD.decode(coded.trim()).map_err(|why| refused(&why))?;
+        let bytes = STANDARD.decode(coded).map_err(|why| refused(&why))?;
         String::from_utf8(bytes).map_err(|why| refused(&why))
     };
     let key = PublicKey::decode(&text(key)?).map_err(|why| refused(&why))?;

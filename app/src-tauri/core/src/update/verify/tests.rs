@@ -45,6 +45,29 @@ fn only_the_whole_file_with_its_own_signature_is_ours() {
     assert!(says(&file, &signature, KEY).is_err());
 }
 
+/// Broken signatures of a release, each made of a right one: line ends, blanks at the edges, no base64.
+/// The updater of 0.3.1 refuses them too, so no release may have one.
+#[test]
+fn a_signature_is_exactly_one_line_of_base64() {
+    let key = TestKey::new(1);
+    let good = key.sign(b"file");
+    assert_eq!(says(b"file", &good, &key.public()), Ok(()));
+    for odd in crate::update::made_up::odd_signatures(&good) {
+        let said = says(b"file", &odd, &key.public()).unwrap_err();
+        assert!(said.contains("signature"), "{odd:?}: {said}");
+    }
+}
+
+/// A key file ends with a line end. The constant must not.
+#[test]
+fn the_key_has_no_line_end() {
+    assert_eq!(KEY, KEY.trim());
+    let key = TestKey::new(1);
+    let signature = key.sign(b"file");
+    let odd = format!("{}\n", key.public());
+    assert!(says(b"file", &signature, &odd).is_err());
+}
+
 /// The words after a signature are signed too.
 #[test]
 fn a_changed_comment_is_not_ours() {

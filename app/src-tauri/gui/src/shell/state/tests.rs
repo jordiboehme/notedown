@@ -169,15 +169,20 @@ impl Rig {
         self.time.store(self.world.now_ms, Ordering::SeqCst);
     }
 
+    /// Takes the messages that are there.
+    fn takes_all(&mut self) {
+        for message in self.inbox.take() {
+            self.say(message);
+        }
+    }
+
     /// Takes messages until `done`.
     fn until(&mut self, done: impl Fn(&Self) -> bool) {
         let end = Instant::now() + GUARD;
         while !done(self) {
             // One message can bring the next one, so the limit is for all of them.
             assert!(Instant::now() < end, "it does not come to rest");
-            for message in self.inbox.take() {
-                self.say(message);
-            }
+            self.takes_all();
             if done(self) {
                 return;
             }
@@ -246,9 +251,7 @@ impl Rig {
         self.settle();
         for _ in 0..5 {
             self.frame(Vec::new());
-            for message in self.inbox.take() {
-                self.say(message);
-            }
+            self.takes_all();
         }
         assert!(self.state.small.waits.is_none());
     }
@@ -284,6 +287,18 @@ impl Rig {
         let state = &mut self.state;
         let mut output = self.ctx.run_ui(input, |ui| draw(state, ui));
         output.textures_delta.clear();
+    }
+
+    /// What eframe does while nobody can see a window: it draws nothing, and only the logic of the app runs.
+    fn frame_without_drawing(&mut self, id: ViewportId, info: ViewportInfo) {
+        let input = RawInput {
+            viewports: [(ViewportId::ROOT, ViewportInfo::default()), (id, info)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let inbox = self.inbox.clone();
+        let _ = self.ctx.run_logic(&input, |ctx| hear_closed(ctx, &inbox));
     }
 
     /// Opens a note and draws until its text is there.
@@ -1474,6 +1489,31 @@ fn the_red_button_closes_the_settings() {
     assert!(rig.state.settings.is_some());
     rig.window_frame(settings_id(), State::draw_settings, info(true));
     rig.until(|rig| rig.state.settings.is_none());
+}
+
+/// eframe draws no frame of a window in the Dock, only the small window hears of it.
+#[test]
+fn a_window_in_the_dock_closes_without_a_frame_of_its_own() {
+    for (menu, id) in [
+        (OPEN_LIBRARY_ID, library_id()),
+        (SETTINGS_ID, settings_id()),
+    ] {
+        let mut rig = Rig::new();
+        rig.say(Message::Menu(menu.to_owned()));
+        rig.settle();
+        rig.did();
+        rig.frame_without_drawing(id, info(false));
+        rig.takes_all();
+        assert!(rig.state.last_window().is_some());
+        rig.frame_without_drawing(id, info(true));
+        rig.takes_all();
+        assert!(rig.state.last_window().is_none());
+        assert_eq!(rig.did(), ["Windows", "Dock off", "GiveBackMemory"]);
+        // It is said until macOS took the window away, and changes nothing more.
+        rig.frame_without_drawing(id, info(true));
+        rig.takes_all();
+        assert_eq!(rig.did(), NOTHING);
+    }
 }
 
 /// The next start opens the window as it was before.

@@ -519,6 +519,21 @@ fn it_is_drawn_once() {
     assert!(!app.draws());
 }
 
+#[test]
+fn it_is_drawn_again_in_the_colours_of_another_look() {
+    let mut app = app(&with(SEEDS));
+    app.click_diagram();
+    app.settle();
+    let before = app.large();
+    assert!(!app.draws());
+    app.window.ctx.set_theme(Theme::Dark);
+    app.window.run_steps(2);
+    assert!(app.draws());
+    app.settle();
+    assert!(!app.draws());
+    assert_eq!(app.large(), before);
+}
+
 /// It has the whole window, so it is laid out for that and not for the side with the text.
 #[test]
 fn it_is_laid_out_for_the_window() {

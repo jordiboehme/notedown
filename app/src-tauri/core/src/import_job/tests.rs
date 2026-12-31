@@ -375,9 +375,9 @@ exec "$S" 334"#;
     let busy = Err(ANOTHER_RUNS.to_owned());
     assert_eq!(jobs.backup("http://sn:8089", &other, false), busy);
     assert_eq!(jobs.import_dry_run(&other, false, false), busy);
-    assert_eq!(jobs.import(&other, false, false), busy);
+    assert_eq!(jobs.import(&other, false, false, None), busy);
     assert_eq!(jobs.app_data_dry_run(None, false), busy);
-    assert_eq!(jobs.app_data(None, false), busy);
+    assert_eq!(jobs.app_data(None, false, None), busy);
     // A clone is the same control.
     assert_eq!(jobs.clone().state(), Some(JobKind::Backup));
     jobs.quit();
@@ -488,7 +488,7 @@ esac"#;
     let host = FakeHost::new(dir.path());
     let (jobs, events) = jobs(sidecar(dir.path(), body), host);
     let backup = backup_dir(dir.path());
-    jobs.import(&backup, false, false).unwrap();
+    jobs.import(&backup, false, false, None).unwrap();
     let end = wait_for(&events, is_end);
     let JobEvent::Done(result) = end else {
         panic!("{end:?}")
@@ -524,7 +524,7 @@ esac"#;
     // Also after a failure, and the mark is only for app data that was imported.
     events.lock().unwrap().clear();
     fs::remove_file(dir.path().join("calls")).unwrap();
-    jobs.app_data(Some(&dir.path().join("a.snbak")), false)
+    jobs.app_data(Some(&dir.path().join("a.snbak")), false, None)
         .unwrap();
     let end = wait_for(&events, is_end);
     assert_eq!(
@@ -548,7 +548,7 @@ fn a_sidecar_that_cannot_start_restarts_the_server() {
     let host = FakeHost::new(dir.path());
     let (jobs, events) = jobs(spawn_program(dir.path().join("missing")), host);
     let refused = jobs
-        .import(&backup_dir(dir.path()), false, false)
+        .import(&backup_dir(dir.path()), false, false, None)
         .unwrap_err();
     assert!(
         refused.starts_with("The notedown program could not start"),
@@ -578,7 +578,7 @@ fn the_mark_is_taken_when_the_import_ends() {
     fs::remove_file(dir.path().join("calls")).unwrap();
     events.lock().unwrap().clear();
     // The app data import clears the backup choices; the mark came with the files.
-    jobs.app_data(None, false).unwrap();
+    jobs.app_data(None, false, None).unwrap();
     let end = wait_for(&events, is_end);
     assert!(matches!(&end, JobEvent::Done(r) if r.ok && r.kind == JobKind::AppData));
     let calls = calls(dir.path());
@@ -692,7 +692,7 @@ fn a_quit_during_the_import_does_not_restart() {
     let body = r#"echo '{"phase":"importing","done":1,"total":10}'
 exec "$S" 333"#;
     let (jobs, events) = jobs(sidecar(dir.path(), body), FakeHost::new(dir.path()));
-    jobs.import(&backup_dir(dir.path()), true, false).unwrap();
+    jobs.import(&backup_dir(dir.path()), true, false, None).unwrap();
     wait_for(&events, is_progress);
     jobs.quit();
     assert!(gone(dir.path()), "{}", left_in(dir.path()));
@@ -726,8 +726,8 @@ fn the_import_waits_until_it_is_known_what_is_on_the_port() {
     let (jobs, _) = jobs(sidecar(dir.path(), "exit 0"), host.clone());
     let backup = backup_dir(dir.path());
     let not_yet = Err(SERVER_IN_USE.to_owned());
-    assert_eq!(jobs.import(&backup, false, false), not_yet);
-    assert_eq!(jobs.app_data(None, false), not_yet);
+    assert_eq!(jobs.import(&backup, false, false, None), not_yet);
+    assert_eq!(jobs.app_data(None, false, None), not_yet);
     assert!(!jobs.busy());
     assert!(calls(dir.path()).is_empty());
 }
@@ -746,8 +746,8 @@ fn the_import_looks_at_the_port_when_it_holds_the_server() {
         (&host.outside, crate::status::OUTSIDE_LINE),
     ] {
         what.store(true, Ordering::SeqCst);
-        assert_eq!(jobs.import(&backup, false, false), Err(why.to_owned()));
-        assert_eq!(jobs.app_data(None, false), Err(why.to_owned()));
+        assert_eq!(jobs.import(&backup, false, false, None), Err(why.to_owned()));
+        assert_eq!(jobs.app_data(None, false, None), Err(why.to_owned()));
         what.store(false, Ordering::SeqCst);
         assert!(!jobs.busy());
         assert!(!host.is_held(), "the server is free again");
@@ -763,8 +763,8 @@ fn the_import_refuses_an_outside_server() {
     let (jobs, _) = jobs(sidecar(dir.path(), "exit 0"), host.clone());
     let backup = backup_dir(dir.path());
     let outside = Err(crate::status::OUTSIDE_LINE.to_owned());
-    assert_eq!(jobs.import(&backup, false, false), outside);
-    assert_eq!(jobs.app_data(None, false), outside);
+    assert_eq!(jobs.import(&backup, false, false, None), outside);
+    assert_eq!(jobs.app_data(None, false, None), outside);
     assert!(!jobs.busy());
     assert!(calls(dir.path()).is_empty());
     // The imports run only on the server's own Mac, for an account.
@@ -772,17 +772,17 @@ fn the_import_refuses_an_outside_server() {
     host.config.lock().unwrap().mode = Mode::Remote;
     let here = Err(IMPORT_HERE_ONLY.to_owned());
     assert_eq!(jobs.import_dry_run(&backup, false, false), here);
-    assert_eq!(jobs.import(&backup, false, false), here);
+    assert_eq!(jobs.import(&backup, false, false, None), here);
     assert_eq!(jobs.app_data_dry_run(None, false), here);
-    assert_eq!(jobs.app_data(None, false), here);
+    assert_eq!(jobs.app_data(None, false, None), here);
     {
         let mut config = host.config.lock().unwrap();
         config.mode = Mode::Local;
         config.account = None;
     }
     let first = Err(crate::setup::LOG_IN_FIRST.to_owned());
-    assert_eq!(jobs.import(&backup, false, false), first);
-    assert_eq!(jobs.app_data(None, false), first);
+    assert_eq!(jobs.import(&backup, false, false, None), first);
+    assert_eq!(jobs.app_data(None, false, None), first);
     assert!(calls(dir.path()).is_empty());
 }
 
@@ -794,7 +794,7 @@ exec "$S" 335"#;
     let (jobs, events) = jobs(sidecar(dir.path(), body), FakeHost::new(dir.path()));
     assert!(jobs.use_server().is_ok());
     assert!(!jobs.holds_server());
-    jobs.import(&backup_dir(dir.path()), false, false).unwrap();
+    jobs.import(&backup_dir(dir.path()), false, false, None).unwrap();
     wait_for(&events, is_progress);
     assert_eq!(jobs.use_server().err(), Some(WAIT_FOR_IMPORT.to_owned()));
     assert!(jobs.holds_server());
@@ -823,10 +823,10 @@ esac"#;
         // A command uses the server, for example a login that is still waiting for its answer.
         let _command = jobs.use_server().unwrap();
         assert_eq!(
-            jobs.import(&backup, false, false),
+            jobs.import(&backup, false, false, None),
             Err(SERVER_IN_USE.to_owned())
         );
-        assert_eq!(jobs.app_data(None, false), Err(SERVER_IN_USE.to_owned()));
+        assert_eq!(jobs.app_data(None, false, None), Err(SERVER_IN_USE.to_owned()));
         assert!(!jobs.busy());
         // The steps that leave the server alone may run meanwhile.
         jobs.import_dry_run(&backup, false, false).unwrap();
@@ -843,7 +843,7 @@ esac"#;
     // But one step at a time: the import waits for the backup.
     drop(command);
     assert_eq!(
-        jobs.import(&backup, false, false),
+        jobs.import(&backup, false, false, None),
         Err(ANOTHER_RUNS.to_owned())
     );
     jobs.quit();
@@ -880,9 +880,9 @@ fn every_run_has_json_and_exit_with_parent() {
     let runs: Vec<Box<dyn Fn() -> Result<(), String>>> = vec![
         Box::new(|| jobs.backup("http://sn:8089", &dir.path().join("b1"), false)),
         Box::new(|| jobs.import_dry_run(&backup, true, true)),
-        Box::new(|| jobs.import(&backup, false, false)),
+        Box::new(|| jobs.import(&backup, false, false, None)),
         Box::new(|| jobs.app_data_dry_run(Some(&snbak), true)),
-        Box::new(|| jobs.app_data(None, false)),
+        Box::new(|| jobs.app_data(None, false, None)),
     ];
     for run in runs {
         events.lock().unwrap().clear();
@@ -1007,6 +1007,7 @@ fn the_events_carry_the_names_the_page_reads() {
         kind: JobKind::AppDataDryRun,
         ok: true,
         json: serde_json::json!({}),
+        checked: Some(Arc::default()),
     };
     assert_eq!(
         serde_json::to_value(&done).unwrap(),
@@ -1143,7 +1144,7 @@ fn a_device_sync_that_ends_while_the_server_stops_refuses_the_import() {
     }));
     let (jobs, events) = jobs(sidecar(dir.path(), "exit 0"), host);
     assert_eq!(
-        jobs.import(&backup, false, false),
+        jobs.import(&backup, false, false, None),
         Err(BACKUP_TOO_OLD.to_owned())
     );
     // The program never ran, and the server started again.
@@ -1217,4 +1218,152 @@ fn who_is_in_the_way_of_an_import() {
     let import = server.try_hold();
     assert!(import.is_ok());
     assert_eq!(server.try_hold().err(), Some(ANOTHER_RUNS.to_owned()));
+}
+
+/// What the check of a job says that it looked at.
+fn checked(events: &Events, kind: JobKind) -> Arc<Checked> {
+    let is_it = |event: &JobEvent| matches!(event, JobEvent::Done(done) if done.kind == kind);
+    let JobEvent::Done(done) = wait_for(events, is_it) else {
+        unreachable!()
+    };
+    events.lock().unwrap().clear();
+    done.checked.expect("a check without what it checked")
+}
+
+fn never_imported(dir: &Path, command: &str) {
+    let calls = calls(dir);
+    let start = format!("cloud {command} ");
+    let runs = |call: &&String| call.starts_with(&start) && !call.contains("--dry-run");
+    assert_eq!(calls.iter().filter(runs).count(), 0, "{calls:?}");
+}
+
+#[test]
+fn only_the_backup_that_was_checked_is_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup = backup_dir(dir.path());
+    fs::create_dir_all(&backup).unwrap();
+    backup_made(&backup, "2026-11-17T14:05:00Z");
+    let host = FakeHost::new(dir.path());
+    let body = r#"echo '{"dryRun": {"files": 1}}'; echo '{"imported": {}}'"#;
+    let (jobs, events) = jobs(sidecar(dir.path(), body), host.clone());
+    let check = || {
+        jobs.import_dry_run(&backup, false, false).unwrap();
+        let checked = checked(&events, JobKind::ImportDryRun);
+        wait_idle(&jobs);
+        checked
+    };
+    let import = |checked: &Checked| jobs.import(&backup, false, false, Some(checked));
+    let refused = || Err(BACKUP_CHANGED.to_owned());
+
+    // Another backup is there now, made at the same time.
+    let first = check();
+    let other = dir.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    backup_made(&other, "2026-11-17T14:05:00Z");
+    fs::rename(&backup, dir.path().join("away")).unwrap();
+    fs::rename(&other, &backup).unwrap();
+    assert_eq!(import(&first), refused());
+    // The server did not even stop for it.
+    assert!(!calls(dir.path()).contains(&"stop".to_owned()));
+    // The same file, written again.
+    let second = check();
+    backup_made(&backup, "2026-11-17T15:05:00Z");
+    assert_eq!(import(&second), refused());
+    fs::remove_file(backup.join("backup.json")).unwrap();
+    assert_eq!(import(&second), refused());
+    backup_made(&backup, "2026-11-17T15:05:00Z");
+
+    // Somebody else is logged in, or the folder of the notes is another one.
+    let third = check();
+    let before = host.config.lock().unwrap().clone();
+    host.config.lock().unwrap().account = Some("else".into());
+    assert_eq!(import(&third), refused());
+    *host.config.lock().unwrap() = AppConfig {
+        data_dir: dir.path().join("elsewhere"),
+        ..before.clone()
+    };
+    assert_eq!(import(&third), refused());
+    *host.config.lock().unwrap() = before;
+    never_imported(dir.path(), "import");
+    assert!(!jobs.busy() && jobs.use_server().is_ok());
+
+    // It is exchanged while the server stops.
+    let own = backup.clone();
+    *host.on_stop.lock().unwrap() =
+        Some(Box::new(move || backup_made(&own, "2026-11-17T16:05:00Z")));
+    assert_eq!(import(&third), refused());
+    never_imported(dir.path(), "import");
+    let last = calls(dir.path()).split_off(calls(dir.path()).len() - 3);
+    assert_eq!(last, ["stop", "start held", "poll"]);
+
+    *host.on_stop.lock().unwrap() = None;
+    let last = check();
+    assert_eq!(import(&last), Ok(()));
+    wait_for(&events, is_end);
+    wait_idle(&jobs);
+}
+
+#[test]
+fn only_the_digests_that_were_checked_are_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mia.snbak");
+    fs::write(&file, "one").unwrap();
+    let host = FakeHost::new(dir.path());
+    let body = r#"echo '{"appData": {"digests": 1}}'"#;
+    let (jobs, events) = jobs(sidecar(dir.path(), body), host.clone());
+    let check = |file: Option<&Path>| {
+        jobs.app_data_dry_run(file, false).unwrap();
+        let checked = checked(&events, JobKind::AppDataDryRun);
+        wait_idle(&jobs);
+        checked
+    };
+    let refused = || Err(SNBAK_CHANGED.to_owned());
+    let first = check(Some(&file));
+    // Another file with the name of the first.
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, "two").unwrap();
+    assert_eq!(jobs.app_data(Some(&file), false, Some(&first)), refused());
+    // And a check of one file is none of another, or of no file.
+    let second = check(Some(&file));
+    assert_eq!(jobs.app_data(None, false, Some(&second)), refused());
+    let nothing = check(None);
+    assert_eq!(jobs.app_data(Some(&file), false, Some(&nothing)), refused());
+    host.config.lock().unwrap().account = Some("else".into());
+    assert_eq!(jobs.app_data(Some(&file), false, Some(&second)), refused());
+    assert_eq!(jobs.app_data(None, false, Some(&nothing)), refused());
+    never_imported(dir.path(), "import-app-data");
+    host.config.lock().unwrap().account = Some("me".into());
+    assert_eq!(jobs.app_data(None, false, Some(&nothing)), Ok(()));
+    wait_for(&events, is_end);
+    wait_idle(&jobs);
+}
+
+/// Somebody who hears "no job" can be sure that its end was told before.
+#[test]
+fn a_job_is_known_until_its_end_was_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let known: Arc<Mutex<Option<ImportJobs>>> = Arc::default();
+    let seen: Arc<Mutex<Vec<(Option<JobKind>, bool)>>> = Arc::default();
+    let (own, says) = (known.clone(), seen.clone());
+    let sink = move |event: &JobEvent| {
+        if is_end(event) {
+            let own = own.lock().unwrap();
+            let jobs = own.as_ref().unwrap();
+            says.lock().unwrap().push((jobs.state(), jobs.busy()));
+        }
+    };
+    let host = FakeHost::new(dir.path());
+    let spawn = sidecar(dir.path(), "exit 1");
+    let jobs = ImportJobs::new(spawn, GRACE, Arc::new(sink), host);
+    *known.lock().unwrap() = Some(jobs.clone());
+    jobs.app_data_dry_run(None, false).unwrap();
+    let start = Instant::now();
+    while jobs.state().is_some() {
+        assert!(start.elapsed() < WAIT, "the job is there for ever");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The next step may start all the same.
+    let kind = JobKind::AppDataDryRun;
+    assert_eq!(*seen.lock().unwrap(), [(Some(kind), false)]);
+    *known.lock().unwrap() = None;
 }

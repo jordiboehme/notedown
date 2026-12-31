@@ -565,10 +565,11 @@ fn is_web_address(url: &str) -> bool {
     named && reqwest::Url::parse(url).is_ok_and(|u| u.host_str().is_some_and(|h| !h.is_empty()))
 }
 
-/// `~` and `~/...` are under the home folder; the result must be absolute.
+/// `~` and `~/...` are under the home folder; the result must be absolute. A blank at the end belongs to
+/// the name: who asks for a typed path cuts it there.
 pub fn expand_home(dir: &Path) -> Result<PathBuf, String> {
     let text = dir.to_string_lossy();
-    let text = text.trim();
+    let text = text.trim_start();
     let expanded = if text == "~" || text.starts_with("~/") {
         let home = std::env::var_os("HOME").ok_or_else(|| NEEDS_FULL_PATH.to_owned())?;
         PathBuf::from(home).join(text.trim_start_matches('~').trim_start_matches('/'))

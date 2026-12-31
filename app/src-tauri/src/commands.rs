@@ -1017,7 +1017,7 @@ pub async fn import_run(
     replace: bool,
     allow_empty: bool,
 ) -> Result<(), String> {
-    act(core, move |core| core.import_run(replace, allow_empty)).await?
+    act(core, move |core| core.import_run(replace, allow_empty, None)).await?
 }
 
 /// Checks the import of the app data: the `.snbak` of the setup record, or none with `empty`.
@@ -1037,7 +1037,7 @@ pub async fn app_data_run(
     empty: bool,
     replace: bool,
 ) -> Result<(), String> {
-    act(core, move |core| core.app_data_run(empty, replace)).await?
+    act(core, move |core| core.app_data_run(empty, replace, None)).await?
 }
 
 /// The step that runs, if any.

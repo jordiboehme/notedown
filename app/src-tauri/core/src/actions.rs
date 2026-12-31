@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{AppCore, Event};
 use crate::config::{AppConfig, Mode, NotificationChoices, SetupChange};
-use crate::import_job::{self, ANOTHER_RUNS, BackupFolder, UseGuard};
+use crate::import_job::{self, ANOTHER_RUNS, BackupFolder, Checked, UseGuard};
 use crate::info::{self, Info, Wanted};
 use crate::library::{Entry, Found, Key, LibraryError, Which};
 use crate::links::allowed_link;
@@ -423,14 +423,19 @@ impl AppCore {
     /// Imports the backup folder of the setup record, with the app's server stopped (the stop
     /// can take the children's grace). A backup older than 24 hours, or not newer than the last
     /// device sync (the status or the device files on disk), is refused (design note 12; the
-    /// Setup page checks it too).
-    pub fn import_run(&self, replace: bool, allow_empty: bool) -> Result<(), String> {
+    /// Setup page checks it too). It is also refused when it is not what was `checked`.
+    pub fn import_run(
+        &self,
+        replace: bool,
+        allow_empty: bool,
+        checked: Option<&Checked>,
+    ) -> Result<(), String> {
         let dir = self.backup_dir()?;
         let from_status = self.poller.status().device.last_sync_ms;
         // The status knows no sync while the server is not running: the disk is read too.
         let last_sync_ms = import_job::last_device_sync(&self.config.current(), from_status);
         import_job::backup_fresh(&dir, import_job::now_ms(), last_sync_ms)?;
-        self.jobs.import(&dir, replace, allow_empty)
+        self.jobs.import(&dir, replace, allow_empty, checked)
     }
 
     /// Checks the import of the app data: the `.snbak` of the setup record, or none with `empty`.
@@ -439,14 +444,19 @@ impl AppCore {
             .app_data_dry_run(self.snbak(empty)?.as_deref(), replace)
     }
 
-    /// Imports the app data, with the app's server stopped.
-    pub fn app_data_run(&self, empty: bool, replace: bool) -> Result<(), String> {
+    /// Imports the app data, with the app's server stopped, when it is what was `checked`.
+    pub fn app_data_run(
+        &self,
+        empty: bool,
+        replace: bool,
+        checked: Option<&Checked>,
+    ) -> Result<(), String> {
         let snbak = self.snbak(empty)?;
         // A .snbak older than 24 hours is refused (design note 12; the Setup page checks it too).
         if let Some(path) = snbak.as_deref() {
             import_job::snbak_fresh(path, import_job::now_ms())?;
         }
-        self.jobs.app_data(snbak.as_deref(), replace)
+        self.jobs.app_data(snbak.as_deref(), replace, checked)
     }
 
     /// The backup folder of the setup record.

@@ -151,7 +151,7 @@ fn an_import_gets_the_last_sync_from_the_disk_while_the_server_is_off() {
     assert_eq!(core.poller.status().device.last_sync_ms, None);
     let server = core.processes.server().state();
     let calls = rig.children_called();
-    assert_eq!(core.import_run(false, false).unwrap_err(), BACKUP_TOO_OLD);
+    assert_eq!(core.import_run(false, false, None).unwrap_err(), BACKUP_TOO_OLD);
     // The check after the stop of the server says the same, but starts the children again.
     assert_eq!(core.processes.server().state(), server);
     assert_eq!(rig.children_called(), calls);
@@ -216,6 +216,29 @@ fn a_backup_that_cannot_start_does_not_move_the_folder_of_another_job() {
     core.jobs.quit();
 }
 
+/// macOS allows it, and the folder without the blank can be another one.
+#[test]
+fn a_blank_at_the_end_of_a_name_belongs_to_it() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    let core = &started.core;
+    let folder = rig.path("Backup ");
+    core.backup_new("http://192.168.1.50:8089", &folder).unwrap();
+    let saved = core.config.current().setup.backup_dir;
+    assert_eq!(saved, Some(folder.clone()));
+    let new = format!("cloud backup-device http://192.168.1.50:8089 {}", folder.display());
+    assert!(wait_until(|| rig.called(&new).len() == 1));
+    let file = rig.path("mia.snbak ");
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(core.use_snbak(&file).map(|(path, _)| path), Ok(file));
+    let notes = rig.path("notes ").display().to_string();
+    let same = crate::state::expand_home(Path::new(&notes));
+    assert_eq!(same, Ok(PathBuf::from(&notes)));
+    // Before it nothing can belong to it.
+    let same = crate::state::expand_home(Path::new(&format!(" {notes}")));
+    assert_eq!(same, Ok(PathBuf::from(notes)));
+}
+
 #[test]
 fn a_snbak_file_is_saved_with_its_time() {
     let rig = Rig::new();
@@ -265,9 +288,9 @@ fn the_imports_need_their_choices_and_fresh_files() {
     let started = rig.start(&config);
     let core = &started.core;
     assert_eq!(core.import_dry_run(false, false), Err(NO_BACKUP_DIR.into()));
-    assert_eq!(core.import_run(false, false), Err(NO_BACKUP_DIR.into()));
+    assert_eq!(core.import_run(false, false, None), Err(NO_BACKUP_DIR.into()));
     assert_eq!(core.app_data_dry_run(false, false), Err(NO_SNBAK.into()));
-    assert_eq!(core.app_data_run(false, false), Err(NO_SNBAK.into()));
+    assert_eq!(core.app_data_run(false, false, None), Err(NO_SNBAK.into()));
     let relative = crate::state::expand_home(Path::new("backup")).unwrap_err();
     assert_eq!(
         core.backup_start("http://sn:8089", Path::new("backup"), false),
@@ -282,7 +305,7 @@ fn the_imports_need_their_choices_and_fresh_files() {
     config.setup.snbak = Some(old);
     let started = rig.start(&config);
     assert_eq!(
-        started.core.app_data_run(false, false),
+        started.core.app_data_run(false, false, None),
         Err(SNBAK_TOO_OLD.into())
     );
 }

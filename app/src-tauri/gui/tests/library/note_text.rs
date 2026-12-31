@@ -434,6 +434,23 @@ fn a_little_too_wide_is_too_wide() {
     assert!(after.left() < before.left() && after.right() < side.right() - 30.0);
 }
 
+/// The widest line is guessed by its letters. One with wide letters is seen to its end all the same.
+#[test]
+fn the_end_of_each_line_of_code_can_be_reached() {
+    let wide = "\u{b94}".repeat(40);
+    let mut app = shown(&format!("```\n{}\n{wide}\n```", "x".repeat(41)));
+    app.window.run_steps(5);
+    let (line, side) = (app.painted(&wide)[0], app.side(TEXT));
+    assert!(line.width() > 420.0, "{line}");
+    app.wheel(
+        line.left_center() + vec2(9.0, 0.0),
+        vec2(-5_000.0, 0.0),
+        Modifiers::NONE,
+    );
+    let line = app.painted(&wide)[0];
+    assert!(line.right() < side.right(), "{line} {side}");
+}
+
 /// The words of a head are strong and wider than others.
 #[test]
 fn the_head_of_a_narrow_column_has_one_line() {

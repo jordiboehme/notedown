@@ -264,6 +264,15 @@ impl Doc {
         &self.levels[piece.levels.clone()]
     }
 
+    /// The source of a group that is a diagram, whether it can be drawn or not.
+    pub fn diagram(&self, group: usize) -> Option<&str> {
+        let group = self.groups.get(group)?;
+        let is_one = matches!(&group.of, Of::Code { language, .. } if language == "mermaid");
+        let pieces = &self.pieces[group.pieces.clone()];
+        let (first, last) = pieces.first().zip(pieces.last())?;
+        is_one.then(|| &self.text[first.text.start..last.text.end])
+    }
+
     /// The highest number of a list, for the room that its numbers need. 0 when it has none.
     pub fn highest(&self, list: usize) -> u64 {
         self.lists.get(list).copied().unwrap_or_default()

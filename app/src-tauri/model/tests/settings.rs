@@ -29,6 +29,8 @@ mod ocr;
 mod pages;
 #[path = "settings/server.rs"]
 mod server;
+#[path = "settings/setup.rs"]
+mod setup;
 #[path = "settings/supernote.rs"]
 mod supernote;
 
@@ -106,7 +108,10 @@ fn what_gets_lost_leaves_no_page_busy() {
     settings.open(SettingsPage::Server);
     let asks = vec![Ask::Logs];
     lost(&mut settings, asks);
-    assert!(settings.next_ms(NOW).is_some(), "it reads them again");
+    assert!(
+        settings.next_ms(NOW, &common::Utc).is_some(),
+        "it reads them again"
+    );
     let asks = settings.run(Run::Start);
     lost(&mut settings, asks);
     assert!(settings.server.can_run() && settings.server.run_note().is_some());

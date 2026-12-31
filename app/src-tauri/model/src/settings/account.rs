@@ -23,6 +23,8 @@ const OCR_STAYS: &str = "Log out leaves the OCR connection to the other machine.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Doing {
     LogIn,
+    /// Makes an account, then logs in with it.
+    Create,
     LogOut,
 }
 
@@ -66,8 +68,14 @@ impl Account {
         self.asks
     }
 
+    /// Also with an account that is made for it.
     pub fn logs_in(&self) -> bool {
-        self.doing == Some(Doing::LogIn)
+        matches!(self.doing, Some(Doing::LogIn | Doing::Create))
+    }
+
+    /// Nothing runs.
+    pub(super) fn is_free(&self) -> bool {
+        self.doing.is_none()
     }
 
     pub fn logs_out(&self) -> bool {
@@ -128,13 +136,20 @@ impl Account {
         self.asks = false;
         self.changes += 1;
         match doing {
-            Doing::LogIn => self.login = None,
+            Doing::LogIn | Doing::Create => self.login = None,
             Doing::LogOut => self.logout = None,
         }
     }
 
     /// The number of a read of the Keychain.
     pub(super) fn read(&self) -> u64 {
+        self.changes
+    }
+
+    /// The place or the account is another one, so an older read says nothing. Gives the number of the next.
+    pub(super) fn another_login(&mut self) -> u64 {
+        self.changes += 1;
+        self.has_login = false;
         self.changes
     }
 
@@ -155,12 +170,12 @@ impl Account {
         };
         self.has_login = true;
         self.logout = None;
-        let who = done.config.account.as_deref().unwrap_or_default();
-        let who = format!("Logged in as {who}.");
-        self.login = Some(match (done.keychain, done.not_connected) {
-            (Some(keychain), _) => (format!("{who} {keychain}"), Tone::Bad),
-            (None, Some(why)) => (format!("{who} The OCR did not connect: {why}"), Tone::Bad),
-            (None, None) => (who, Tone::Fine),
+        let (who, tone) = logged_in_line(&done);
+        self.login = Some(match done.not_connected {
+            Some(why) if tone == Tone::Fine => {
+                (format!("{who} The OCR did not connect: {why}"), Tone::Bad)
+            }
+            _ => (who, tone),
         });
     }
 
@@ -175,6 +190,16 @@ impl Account {
             }
             Err(why) => (why, Tone::Bad),
         });
+    }
+}
+
+/// That the login worked, with what the Keychain said.
+pub(super) fn logged_in_line(done: &LoggedIn) -> (String, Tone) {
+    let who = done.config.account.as_deref().unwrap_or_default();
+    let who = format!("Logged in as {who}.");
+    match &done.keychain {
+        Some(keychain) => (format!("{who} {keychain}"), Tone::Bad),
+        None => (who, Tone::Fine),
     }
 }
 

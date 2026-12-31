@@ -1233,7 +1233,7 @@ impl View {
 }
 
 /// For the rows where only the buttons count.
-struct NoWords;
+pub(super) struct NoWords;
 
 impl LocalTime for NoWords {
     fn clock(&self, _: u64) -> String {

@@ -288,20 +288,20 @@ fn logs(lines: &[&str]) -> Answer {
 fn the_output_is_read_every_five_seconds_while_the_page_is_there() {
     let mut settings = page(local());
     // It is on its way.
-    assert_eq!(settings.next_ms(NOW), None);
+    assert_eq!(settings.next_ms(NOW, &Utc), None);
     assert_eq!(said(&settings.tick(NOW + 60_000)), NOTHING);
     settings.answer(logs(&["one", "two"]), NOW);
     assert_eq!(settings.server.logs(), ["one\ntwo", ""]);
-    assert_eq!(settings.next_ms(NOW + 1_000), Some(4_000));
+    assert_eq!(settings.next_ms(NOW + 1_000, &Utc), Some(4_000));
     assert_eq!(said(&settings.tick(NOW + 4_999)), NOTHING);
     assert_eq!(said(&settings.tick(NOW + 5_000)), ["Logs"]);
-    assert_eq!(settings.next_ms(NOW + 5_000), None);
+    assert_eq!(settings.next_ms(NOW + 5_000, &Utc), None);
     settings.answer(logs(&["three"]), NOW + 5_100);
     // Somebody set the clock back.
     assert_eq!(said(&settings.tick(NOW - 9_000_000)), ["Logs"]);
     settings.answer(logs(&["four"]), NOW);
     settings.show(SettingsPage::About);
-    assert_eq!(settings.next_ms(NOW), None);
+    assert_eq!(settings.next_ms(NOW, &Utc), None);
     assert_eq!(said(&settings.tick(NOW + 60_000)), NOTHING);
 }
 
@@ -310,7 +310,7 @@ fn the_output_is_read_every_five_seconds_while_the_page_is_there() {
 fn an_output_that_is_lost_is_asked_for_again() {
     let mut settings = page(local());
     settings.answer(Ask::Logs.lost(), NOW);
-    assert_eq!(settings.next_ms(NOW), Some(5_000));
+    assert_eq!(settings.next_ms(NOW, &Utc), Some(5_000));
 }
 
 /// A line of a program can hold anything, and its page shows it.

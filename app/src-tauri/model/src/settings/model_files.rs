@@ -338,6 +338,11 @@ impl ModelFiles {
         })
     }
 
+    /// `None` until it was read.
+    pub(super) fn state(&self) -> Option<&ModelState> {
+        self.state.as_ref()
+    }
+
     /// The question that is open.
     pub fn asks(&self) -> Option<Question> {
         self.asks
@@ -462,7 +467,7 @@ fn share(progress: &Progress) -> f32 {
 impl Settings {
     /// Something happened to the download. It goes on without the page.
     pub fn hear_model(&mut self, event: ModelEvent) -> Vec<Ask> {
-        let is_there = self.page == SettingsPage::Ocr;
+        let is_there = matches!(self.page, SettingsPage::Ocr | SettingsPage::Setup);
         let reads = self.model.hear(event) && is_there;
         reads.then(|| self.model.read()).into_iter().collect()
     }

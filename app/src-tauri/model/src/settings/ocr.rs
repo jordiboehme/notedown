@@ -19,7 +19,7 @@ use crate::time::{Times, alone};
 const LOOKING: &str = "Looking at the status...";
 /// Instead of the text of the pipeline, which names a command of the terminal: the page can connect again.
 pub(super) const REFUSED: &str = "The server no longer accepts the OCR's login.";
-const RECONNECT: &str = "The server no longer accepts the OCR's login. This happens after a password \
+pub(super) const RECONNECT: &str = "The server no longer accepts the OCR's login. This happens after a password \
                          change. Enter the password to connect again.";
 const CONNECTED: &str = "The OCR on this Mac is connected to the server.";
 
@@ -233,6 +233,12 @@ impl Ocr {
 
     pub fn connects(&self) -> bool {
         self.connects
+    }
+
+    /// What the last try to connect did.
+    pub(super) fn connected(&self) -> Option<(&str, Tone)> {
+        let last = self.connected.as_ref();
+        last.map(|(text, tone)| (text.as_str(), *tone))
     }
 
     pub fn saves_folder(&self) -> bool {

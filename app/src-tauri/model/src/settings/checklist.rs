@@ -147,6 +147,17 @@ impl Seen {
     }
 }
 
+impl Seen {
+    /// Somebody else is logged in, or nobody. The programs are the same ones.
+    pub(super) fn another_login(&mut self) {
+        *self = Self {
+            server: self.server.take(),
+            pipeline: self.pipeline,
+            ..Self::default()
+        };
+    }
+}
+
 /// All that the steps depend on.
 pub struct Facts<'a> {
     pub seen: &'a Seen,

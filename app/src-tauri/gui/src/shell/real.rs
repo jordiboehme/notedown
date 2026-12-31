@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock, mpsc};
 
 use notedown_app_core::app::{AppCore, Outside, Paths};
+use notedown_app_core::config::AppConfig;
 use notedown_app_core::identifier;
 use notedown_app_core::library::CHANGED;
 use notedown_app_core::notes::{NOTE_GONE, NoteSummary, ReadNew};
@@ -102,6 +103,18 @@ fn places() -> Result<&'static Places, String> {
     PLACES.get().ok_or_else(|| "Notedown did not start.".into())
 }
 
+/// What `read` gives, when `account` is the one of `config`.
+fn text_for(
+    config: &AppConfig,
+    account: Option<&str>,
+    read: impl FnOnce(&AppConfig) -> Result<String, String>,
+) -> Result<String, String> {
+    if token_key(config).as_deref() != account {
+        return Err(CHANGED.to_owned());
+    }
+    read(config)
+}
+
 impl Engine for AppCore {
     fn account(&self) -> Option<String> {
         token_key(&self.config.current())
@@ -166,12 +179,9 @@ impl Engine for AppCore {
     }
 
     fn markdown(&self, key: &str, account: Option<&str>) -> Result<String, String> {
-        // The same config for both.
-        let config = self.config.current();
-        if token_key(&config).as_deref() != account {
-            return Err(CHANGED.to_owned());
-        }
-        markdown_of(&self.sidecar, &config, key)
+        text_for(&self.config.current(), account, |config| {
+            markdown_of(&self.sidecar, config, key)
+        })
     }
 
     fn save_folder(&self, what: Saves) -> PathBuf {
@@ -213,5 +223,39 @@ impl Engine for AppCore {
 
     fn stop_for_good(&self) {
         self.stop_for_good();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use notedown_app_core::config::Mode;
+
+    use super::*;
+
+    /// Only the check: nothing of the real app starts here.
+    #[test]
+    fn the_text_of_a_note_is_only_for_its_own_account() {
+        let config = AppConfig {
+            mode: Mode::Local,
+            data_dir: "/made/up".into(),
+            account: Some("mia".to_owned()),
+            ..AppConfig::default()
+        };
+        let own = token_key(&config).unwrap();
+        let read = |_: &AppConfig| Ok("the text".to_owned());
+        let text = text_for(&config, Some(&own), read);
+        assert_eq!(text, Ok("the text".to_owned()));
+        let nobody = AppConfig {
+            account: None,
+            ..config.clone()
+        };
+        for (config, account) in [
+            (&config, Some("else")),
+            (&config, None),
+            (&nobody, Some(own.as_str())),
+        ] {
+            let text = text_for(config, account, |_| panic!("it was read"));
+            assert_eq!(text, Err(CHANGED.to_owned()));
+        }
     }
 }

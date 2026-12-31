@@ -841,6 +841,28 @@ fn a_wrong_path_in_the_file_is_written_again() {
     assert_eq!(text, own);
 }
 
+/// The app can be on a disk that is not there or in a folder that nobody may read. Then it is not gone.
+#[test]
+fn a_program_that_macos_cannot_look_for_stays_in_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let agents = home.join("agents");
+    let locked = home.join("locked");
+    AtLogin::new(&agents, program(&locked, "Old.app"))
+        .set(true)
+        .unwrap();
+    let before = std::fs::read(agents.join("Notedown.plist")).unwrap();
+    let may = |mode| std::fs::set_permissions(&locked, PermissionsExt::from_mode(mode)).unwrap();
+    may(0o000);
+    let new = AtLogin::new(&agents, program(&home, "New.app"));
+    let repaired = new.repair();
+    may(0o700);
+    assert_eq!(repaired, Ok(false));
+    let after = std::fs::read(agents.join("Notedown.plist")).unwrap();
+    assert_eq!(after, before);
+}
+
 /// A program outside of an app, on a disk image, or in the place where macOS runs a new app from
 /// before it is moved: none of them is there at the next login.
 #[test]

@@ -534,3 +534,18 @@ fn messages_that_were_put_back_come_first() {
     assert!(is_menu(all.pop_front(), "1"));
     assert!(is_menu(all.pop_front(), "2"));
 }
+
+/// The library needs a turn in a minute, and then the small window one in a second.
+#[test]
+fn an_earlier_time_gets_a_timer_of_its_own() {
+    let rig = Rig::new(Says::AtOnce);
+    let now = rig.macos.now();
+    let [early, middle, late] = [1, 30, 60].map(|seconds| now + Duration::from_secs(seconds));
+    rig.turns.order(middle, &rig.macos);
+    // One that rings before is enough for it.
+    rig.turns.order(late, &rig.macos);
+    rig.turns.order(middle, &rig.macos);
+    assert_eq!(*rig.macos.timers.borrow(), [middle]);
+    rig.turns.order(early, &rig.macos);
+    assert_eq!(*rig.macos.timers.borrow(), [middle, early]);
+}

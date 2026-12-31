@@ -142,7 +142,8 @@ struct Found {
 pub struct Network {
     /// Every address a Supernote may reach, the best first.
     pub ips: Vec<HostIp>,
-    /// The DNS servers in the network of this machine that it uses itself, at most [`MAX_SERVERS`]. Only these are ever asked.
+    /// The DNS servers in the network of this machine that it uses itself, at most
+    /// [`MAX_SERVERS`]. Only these are ever asked.
     pub servers: Vec<SocketAddr>,
     /// The domains of the local networks.
     pub domains: Vec<String>,

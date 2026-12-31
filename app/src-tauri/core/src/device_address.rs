@@ -288,7 +288,7 @@ pub(crate) fn follow<L: Look>(
             let mut first = judge(&network, reached.clone(), old, used, said, &seen);
             // With different ports nobody could say which one belongs to a name.
             let can_have_name = notedown_address::name_port(&reached).is_some();
-            first.looking = can_have_name;
+            first.looking = !mine.is_empty();
             publish(first);
             known = Some(Answers {
                 names: if can_have_name {

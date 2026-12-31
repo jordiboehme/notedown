@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use egui::accesskit::Role;
 use egui::emath::GuiRounding as _;
-use egui::{Context, Id, Popup, Rect, Sense, TextureHandle, TextureOptions, Ui, WidgetInfo};
+use egui::{Context, Id, Popup, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo};
 
 use notedown_app_model::markdown::Doc;
 use notedown_app_model::note::NoteRead;
@@ -17,7 +17,7 @@ use super::drawing::Drawing;
 use super::large_view::{Zoomed, hold_focus, room, sheet};
 use super::text::PieceOf;
 use super::{SCROLL_KEYS, pinched, scroll_step, zoom_keys};
-use crate::diagram::{Fit, Look};
+use crate::diagram::{self, Fit, Look};
 use crate::library::{Frame, Part};
 use crate::{metrics, theme, widgets};
 
@@ -54,8 +54,11 @@ pub(super) struct Large {
     source: Arc<str>,
     words: String,
     fit: Fit,
-    /// The room that it was laid out for in the text.
+    /// The room that it has in the text, and its scale there.
     room: f32,
+    in_text: f32,
+    /// The room for all of it, and the width that it was laid out for then.
+    laid: Option<(Vec2, f32)>,
     /// The text that it is in.
     revision: u64,
     view: Zoomed,
@@ -78,17 +81,28 @@ impl Large {
         self.drawing.is_some() || self.drawn != needed
     }
 
-    /// Takes a picture that is ready, and has one made for `look`.
-    fn draw(&mut self, ctx: &Context, look: Look, now: f64) {
-        let ended = self.drawing.as_ref().and_then(Drawing::take);
-        if let Some(ended) = ended {
-            self.drawn = self.drawing.take().map(|drawing| drawing.look);
-            // Without one the old one stays: it is the same diagram.
-            if let Ok(drawn) = ended {
-                let options = TextureOptions::LINEAR;
-                self.texture = ctx.load_texture("diagram", drawn.image, options);
-            }
+    /// Takes a picture that is ready. It can be arranged in another way than the one before.
+    fn take(&mut self, ctx: &Context) {
+        let Some(ended) = self.drawing.as_ref().and_then(Drawing::take) else {
+            return;
+        };
+        self.drawn = self.drawing.take().map(|drawing| drawing.look);
+        // Without one the old one stays: it is the same diagram.
+        let Ok(drawn) = ended else {
+            return;
+        };
+        let options = TextureOptions::LINEAR;
+        self.texture = ctx.load_texture("diagram", drawn.image, options);
+        self.fit = drawn.fit;
+        if let Some(large) = self.drawn.as_mut().and_then(|look| look.large.as_mut()) {
+            // The next look has it too, and it is no reason for another picture.
+            large.laid = Some(drawn.laid);
+            self.laid = Some((large.view, drawn.laid));
         }
+    }
+
+    /// Has a picture made for `look`.
+    fn draw(&mut self, ctx: &Context, look: Look, now: f64) {
         let since = match self.needed {
             Some((needed, since)) if needed == look => since,
             _ => now,
@@ -151,6 +165,8 @@ impl Frame<'_> {
             words,
             fit,
             room,
+            in_text: fit.scale(room),
+            laid: None,
             revision,
             view: Zoomed::new(self.root),
             texture,
@@ -208,8 +224,10 @@ impl Frame<'_> {
         let Some(large) = &mut self.window.note.large else {
             return;
         };
+        large.take(&ctx);
         // It has never to be smaller than in the text.
-        let in_text = large.fit.scale(large.room) / large.fit.in_view(room(body.size()));
+        let view = room(body.size());
+        let in_text = large.in_text / large.fit.in_view(view);
         let most = note_scroll::most_for(in_text * metrics::DIAGRAM_ZOOM);
         large.view.goes_to(most);
         if !Popup::is_any_open(&ctx) {
@@ -234,7 +252,6 @@ impl Frame<'_> {
             let shape = whole.x / whole.y;
             let most = whole.x * metrics::DIAGRAM_LARGEST;
             let places = sheet(body.size(), shape, large.view.zoom, most);
-            let wide = places.0.width();
             let texture = large.texture.id();
             large
                 .view
@@ -253,7 +270,11 @@ impl Frame<'_> {
                 width: large.room,
                 pixels,
                 limit,
-                large: Some(large.fit.large(wide, pixels, limit)),
+                large: Some(diagram::Large {
+                    view,
+                    zoom: large.fit.sharp_zoom(view, large.view.zoom, pixels, limit),
+                    laid: large.laid.filter(|one| one.0 == view).map(|one| one.1),
+                }),
             };
             let now = ui.input(|input| input.time);
             large.draw(&ctx, look, now);

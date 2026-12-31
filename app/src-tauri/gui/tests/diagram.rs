@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use egui::{Color32, Context};
+use egui::{Color32, Context, vec2};
 use notedown_app_model::diagram::LONGEST as LONGEST_SOURCE;
 use notedown_app_model::markdown::parse;
-use notedown_gui::diagram::{self, Drawn, LONGEST, Look, MOST_PIXELS, Stop, Why};
+use notedown_gui::diagram::{self, Drawn, LONGEST, Large, Look, MOST_PIXELS, Stop, Why};
 use notedown_gui::metrics;
 use notedown_gui::theme::{self, DARK, LIGHT, Palette};
 
@@ -133,6 +133,38 @@ fn points(ctx: &Context, source: &str, width: f32) -> (f32, f32) {
     let drawn = draw(ctx, source, &look(&LIGHT, width)).unwrap();
     let scale = drawn.size.x / drawn.fit.whole.x;
     (drawn.size.x, scale * metrics::DIAGRAM_TEXT)
+}
+
+/// In the large view it gets the arrangement whose words are the largest there.
+#[test]
+fn a_large_one_is_laid_out_for_its_view() {
+    let ctx = context();
+    let (mut others, mut all) = (0, 0);
+    for view in [vec2(1_100.0, 640.0), vec2(500.0, 900.0)] {
+        for (name, source) in diagrams(FORMS) {
+            let look = look(&LIGHT, 456.0);
+            let Some(text) = draw(&ctx, &source, &look) else {
+                continue;
+            };
+            let in_large = |zoom: f32, laid: Option<f32>| Look {
+                large: Some(Large { view, zoom, laid }),
+                ..look
+            };
+            let large = draw(&ctx, &source, &in_large(1.0, None)).unwrap();
+            // All words have one size, so the scale is the size of them.
+            let [small, wide] = [text.fit, large.fit].map(|fit| fit.in_view(view));
+            assert!(wide >= small - 0.001, "{name}: {small} {wide}");
+            let size = large.size;
+            assert!(size.x <= view.x + 1.0 && size.y <= view.y + 1.0, "{name}");
+            all += 1;
+            others += usize::from(wide > small * 1.05);
+            // Another zoom keeps it.
+            let zoomed = draw(&ctx, &source, &in_large(1.25, Some(large.laid))).unwrap();
+            assert_eq!(zoomed.fit, large.fit, "{name}");
+        }
+    }
+    println!("{others} of {all} have larger words than in the arrangement of the text");
+    assert!(others > 0);
 }
 
 #[test]

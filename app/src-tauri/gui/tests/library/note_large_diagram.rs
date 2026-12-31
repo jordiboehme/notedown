@@ -465,6 +465,29 @@ fn it_gets_larger_than_in_the_text() {
     }
 }
 
+/// It has the whole window, so it is laid out for that and not for the side with the text.
+#[test]
+fn it_is_laid_out_for_the_window() {
+    let mut app = app(&with(LITTLE));
+    let small = app.pictures()[0].size();
+    app.click_diagram();
+    app.settle();
+    let large = app.large().size();
+    assert!(
+        large.x / large.y > small.x / small.y * 1.2,
+        "{small} {large}"
+    );
+    // Its zoom has the same arrangement.
+    cmd(&mut app.window, Key::Plus);
+    app.settle();
+    let zoomed = app.large().size();
+    assert!(close_to(zoomed.x, large.x * 1.25) && close_to(zoomed.y, large.y * 1.25));
+    // The one in the text stays as it is.
+    app.key(Key::Escape);
+    app.settle();
+    assert_eq!(app.pictures()[0].size(), small);
+}
+
 /// What the user saw is still there after it.
 #[test]
 fn the_text_keeps_its_place() {

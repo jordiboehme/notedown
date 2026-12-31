@@ -44,9 +44,20 @@ pub struct Look {
     /// The pixels of a point, and the most pixels of a side that the graphics card takes.
     pub pixels: f32,
     pub limit: usize,
-    /// The width of the picture in the large view. The words are laid out for `width` there too, so that
-    /// it is the same diagram.
-    pub large: Option<f32>,
+    /// Only in the large view.
+    pub large: Option<Large>,
+}
+
+/// What a picture in the large view needs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Large {
+    /// The room for all of it.
+    pub view: Vec2,
+    /// How many times as large it is than with all of it in view.
+    pub zoom: f32,
+    /// The width that it was laid out for before, so that another zoom does not arrange it anew. `None`
+    /// looks for the one that gives the largest words.
+    pub laid: Option<f32>,
 }
 
 /// A picture on the ground of a window.
@@ -55,6 +66,8 @@ pub struct Drawn {
     /// In points. It can be wider than the room.
     pub size: Vec2,
     pub fit: Fit,
+    /// The width that it was laid out for.
+    pub laid: f32,
     /// What VoiceOver says of it.
     pub words: String,
 }
@@ -111,11 +124,11 @@ impl Fit {
         Self { whole, words }
     }
 
-    /// The width that a picture in the large view is made for. When it cannot have all the pixels that it
+    /// The zoom that a picture in the large view is made for. When it cannot have all the pixels that it
     /// needs there, it is a smaller one that is stretched, so another zoom needs no other picture.
-    pub fn large(self, width: f32, pixels: f32, limit: usize) -> f32 {
-        let size = self.whole * (width / self.whole.x);
-        width * (sharpness(size, pixels, limit) / pixels)
+    pub fn sharp_zoom(self, view: Vec2, zoom: f32, pixels: f32, limit: usize) -> f32 {
+        let size = self.whole * self.in_view(view) * zoom;
+        zoom * (sharpness(size, pixels, limit) / pixels)
     }
 
     /// Its size in points when it has this room.
@@ -174,11 +187,11 @@ fn draw_within(
         if work.is_over() {
             return Err(Why::Late);
         }
-        let fit = laid.fit;
         Ok(Drawn {
             image,
             size,
-            fit,
+            fit: laid.fit,
+            laid: laid.width,
             words,
         })
     });
@@ -334,8 +347,11 @@ impl Work {
 fn best(diagram: &Diagram, look: &Look, work: &Work) -> Option<Laid> {
     let for_width = |width: f32| {
         let svg = svg(diagram, look.palette, width, work)?;
-        Laid::of(tree(&svg, work)?)
+        Laid::of(tree(&svg, work)?, width)
     };
+    if let Some(large) = look.large {
+        return best_in(large, look.width, diagram.can_be_narrower(), for_width);
+    }
     let first = for_width(look.width)?;
     let has_room = first.fit.is_whole(look.width) || look.width <= metrics::DIAGRAM_NARROW;
     if has_room || !diagram.can_be_narrower() {
@@ -346,6 +362,50 @@ fn best(diagram: &Diagram, look: &Look, work: &Work) -> Option<Laid> {
     let is_better = |second: &Laid| second.fit.whole.x < first.fit.whole.x * NARROWER;
     Some(second.filter(is_better).unwrap_or(first))
 }
+
+/// The layout with the largest words when all of it is in view. `room` is the one of the text.
+fn best_in(
+    large: Large,
+    room: f32,
+    has_others: bool,
+    for_width: impl Fn(f32) -> Option<Laid>,
+) -> Option<Laid> {
+    if let Some(width) = large.laid {
+        return for_width(width);
+    }
+    if !has_others {
+        return for_width(room);
+    }
+    let start = Instant::now();
+    let wide = large.view.x;
+    let words = |laid: &Laid| laid.fit.words * laid.fit.in_view(large.view);
+    let mut best: Option<Laid> = None;
+    // The first one has all the room when it is as large as it can get.
+    let widths = [
+        wide / metrics::DIAGRAM_LARGEST,
+        wide,
+        room,
+        metrics::DIAGRAM_NARROW,
+    ];
+    for width in widths {
+        let is_enough = |best: &Laid| {
+            best.fit.in_view(large.view) >= metrics::DIAGRAM_LARGEST || start.elapsed() > TRIES
+        };
+        if best.as_ref().is_some_and(is_enough) {
+            break;
+        }
+        let Some(laid) = for_width(width) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|best| words(&laid) > words(best)) {
+            best = Some(laid);
+        }
+    }
+    best
+}
+
+/// After this no other layout is tried, so that there is time left for the picture.
+const TRIES: Duration = Duration::from_millis(700);
 
 /// How much narrower the second layout has to be.
 const NARROWER: f32 = 0.8;
@@ -358,6 +418,8 @@ struct Laid {
     /// Where something is drawn. The renderer leaves an empty edge around it.
     place: Rect,
     fit: Fit,
+    /// The width that it is for.
+    width: f32,
 }
 
 /// An emoji is a picture that is read again each time, and that cannot be stopped.
@@ -365,7 +427,7 @@ const MOST_EMOJI: usize = 500;
 
 impl Laid {
     /// `None` when there is nothing in it, or too much.
-    fn of(tree: usvg::Tree) -> Option<Self> {
+    fn of(tree: usvg::Tree, width: f32) -> Option<Self> {
         let all = Rect::from_min_size(Pos2::ZERO, vec2(tree.size().width(), tree.size().height()));
         let (mut place, mut words) = (Rect::NOTHING, f32::INFINITY);
         let mut emoji = 0;
@@ -404,7 +466,12 @@ impl Laid {
         let whole = place.size();
         let has_size = place.is_finite() && whole.min_elem() >= metrics::DIAGRAM_MIN;
         let fit = Fit { whole, words };
-        (has_size && emoji <= MOST_EMOJI).then_some(Self { tree, place, fit })
+        (has_size && emoji <= MOST_EMOJI).then_some(Self {
+            tree,
+            place,
+            fit,
+            width,
+        })
     }
 }
 
@@ -632,7 +699,7 @@ fn picture(laid: &Laid, look: &Look) -> Result<(ColorImage, Vec2), Why> {
     let whole = laid.fit.whole;
     let size = look.large.map_or_else(
         || laid.fit.size(look.width),
-        |width| whole * (width / whole.x),
+        |large| whole * laid.fit.in_view(large.view) * large.zoom,
     );
     // A long one is less sharp, but not so much that it cannot be read.
     let pixels = sharpness(size, look.pixels, look.limit);

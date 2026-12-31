@@ -351,6 +351,7 @@ mod tests {
             image: ColorImage::filled([4, 1], DARK.ink),
             size: fit.whole,
             fit,
+            laid: ROOM,
             words: String::new(),
         }
     }

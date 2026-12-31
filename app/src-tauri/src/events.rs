@@ -83,7 +83,8 @@ fn emit(app: &AppHandle, event: &Event) {
 type Routed = (Vec<WindowKind>, &'static str, Value);
 
 /// The windows that get `event`, its name there and what it carries; `None` for
-/// [`Event::PauseChanged`], which only the tray menu follows. The handwriting goes to the
+/// [`Event::PauseChanged`], which only the tray menu follows, and for [`Event::Address`], which
+/// this app never asks for. The handwriting goes to the
 /// settings window alone: its events hold texts and strokes.
 fn route(event: &Event) -> serde_json::Result<Option<Routed>> {
     let all = || WindowKind::ALL.to_vec();
@@ -132,7 +133,7 @@ fn route(event: &Event) -> serde_json::Result<Option<Routed>> {
             (all(), name, payload)
         }
         Event::SetupRecord => (all(), SETUP_RECORD_EVENT, Value::Null),
-        Event::PauseChanged => return Ok(None),
+        Event::PauseChanged | Event::Address(_) => return Ok(None),
     }))
 }
 
@@ -380,6 +381,7 @@ mod tests {
         );
         // Only the tray menu follows it here; the windows see it in the status.
         assert!(route(&Event::PauseChanged).unwrap().is_none());
+        assert!(route(&Event::Address(Box::default())).unwrap().is_none());
     }
 
     /// The status of a poller that asked nobody yet.

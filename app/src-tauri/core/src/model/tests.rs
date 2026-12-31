@@ -165,7 +165,9 @@ fn a_second_pull_is_refused() {
     );
     assert_eq!(control.pull(), Err(PULL_RUNS.to_owned()));
     assert_eq!(control.remove().unwrap_err(), PULL_RUNS);
+    assert!(control.is_pulling());
     control.pause();
+    assert!(!control.is_pulling());
     assert!(gone(dir.path()));
 }
 

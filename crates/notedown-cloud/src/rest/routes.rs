@@ -323,6 +323,7 @@ async fn account(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
             bound: d.bound,
             last_login_ms: d.last_login_ms,
             last_sync_ms: d.last_sync_ms,
+            host: d.last_host,
         })
         .collect();
     // Newest sync first, never synced last; `sort_by` is stable, so ties stay by serial.

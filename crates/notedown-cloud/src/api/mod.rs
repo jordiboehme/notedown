@@ -23,6 +23,7 @@ pub mod catchall;
 pub mod digests;
 pub mod envelope;
 pub mod files;
+pub(crate) mod host;
 pub mod limit;
 pub mod login;
 pub mod oss;

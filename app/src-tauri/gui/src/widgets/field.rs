@@ -18,6 +18,7 @@ pub struct TextField<'a> {
     icon: Option<Icon>,
     longest: usize,
     width: f32,
+    locked: bool,
 }
 
 impl<'a> TextField<'a> {
@@ -29,6 +30,7 @@ impl<'a> TextField<'a> {
             icon: None,
             longest: usize::MAX,
             width: metrics::FIELD_W,
+            locked: false,
         }
     }
 
@@ -55,6 +57,13 @@ impl<'a> TextField<'a> {
         self
     }
 
+    /// While `locked` the text can be marked and copied but not changed, and the field keeps the focus. One
+    /// that is turned off would lose it.
+    pub fn locked(mut self, locked: bool) -> Self {
+        self.locked = locked;
+        self
+    }
+
     pub fn show(self, ui: &mut Ui) -> Response {
         let look = Look {
             name: self.name,
@@ -62,10 +71,18 @@ impl<'a> TextField<'a> {
             icon: self.icon,
             width: self.width,
             longest: self.longest,
-            secret: false,
+            access: if self.locked {
+                text_menu::Access::Read
+            } else {
+                text_menu::Access::Edit
+            },
         };
         let id = id_of(ui, self.name);
-        let (output, response) = look.show(ui, id, self.text);
+        let (output, response) = if self.locked {
+            look.show(ui, id, &mut self.text.as_str())
+        } else {
+            look.show(ui, id, self.text)
+        };
         let cut = output.galley.size().x > output.text_clip_rect.width();
         if cut && !response.has_focus() {
             tooltip(response, self.text.as_str(), Start::AsWritten)
@@ -125,7 +142,7 @@ pub(super) struct Look<'a> {
     pub icon: Option<Icon>,
     pub width: f32,
     pub longest: usize,
-    pub secret: bool,
+    pub access: text_menu::Access,
 }
 
 impl Look<'_> {
@@ -135,12 +152,7 @@ impl Look<'_> {
         id: Id,
         text: &mut dyn TextBuffer,
     ) -> (TextEditOutput, Response) {
-        let access = if self.secret {
-            text_menu::Access::Secret
-        } else {
-            text_menu::Access::Edit
-        };
-        let menu = text_menu::before(ui, id, text, access);
+        let menu = text_menu::before(ui, id, text, self.access);
 
         let p = theme::palette(ui);
         let enabled = ui.is_enabled();
@@ -170,7 +182,7 @@ impl Look<'_> {
         let size = vec2(self.width.min(room(ui)), metrics::CONTROL);
         let output = TextEdit::singleline(&mut *text)
             .id(id)
-            .password(self.secret)
+            .password(self.access == text_menu::Access::Secret)
             .hint_text(self.hint)
             .char_limit(self.longest)
             .font(metrics::secondary())

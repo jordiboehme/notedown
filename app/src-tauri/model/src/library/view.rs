@@ -181,17 +181,7 @@ impl Library {
         let page = view.page.as_deref().or(view.state.settings_page());
         Some(Instead {
             text: text.unwrap_or_else(|| view.state.text().unwrap_or_default().to_owned()),
-            settings: page.and_then(settings_page),
+            settings: page.and_then(SettingsPage::of_id),
         })
-    }
-}
-
-/// The page with the name that the core uses.
-fn settings_page(name: &str) -> Option<SettingsPage> {
-    match name {
-        "server" => Some(SettingsPage::Server),
-        "account" => Some(SettingsPage::Account),
-        "setup" => Some(SettingsPage::Setup),
-        _ => None,
     }
 }

@@ -17,6 +17,7 @@ mod button;
 mod code_box;
 mod field;
 mod focus;
+mod linked_text;
 mod note_rows;
 mod password;
 mod picker;
@@ -33,14 +34,15 @@ use egui::{
 };
 
 pub use button::{Button, Kind, button, icon_button, link};
-pub use code_box::{code_box, notes_box};
+pub use code_box::{address_box, code_box, copy_button, notes_box, text_box};
 pub use field::{TextField, entered, labelled, text_field};
 pub(crate) use field::{forget_typing, select, select_all};
 pub use focus::name_clashes;
 pub(crate) use focus::{
-    escape, focus_is_in, focus_is_lost, focus_place, forget_focus, install, keep_view, look_again,
-    paint_ring, scrolls_to,
+    escape, focus_is_gone, focus_is_in, focus_is_lost, focus_place, forget_focus, install,
+    keep_view, look_again, paint_ring, scrolls_to,
 };
+pub(crate) use linked_text::linked_text;
 pub use note_rows::{NoteLine, note_rows};
 pub use password::{Secret, password_field};
 pub(crate) use picker::{
@@ -52,8 +54,8 @@ pub use picker::{
 };
 pub use progress::progress;
 pub use row::{
-    Line, banner, footer, group_name, live_text, live_text_unseen, nav_row, page_title, rule,
-    settings_row,
+    Line, banner, footer, group_name, keyed_row, live_text, live_text_unseen, nav_row, page_title,
+    rule, settings_row,
 };
 pub(crate) use sheet::asks_in_page;
 pub use sheet::{Answer, SheetResponse, question, question_in, sheet};
@@ -75,9 +77,7 @@ pub(crate) fn place(ui: &mut Ui, name: &str, size: Vec2, sense: Sense) -> (Rect,
 fn press_area(ui: &Ui, rect: Rect, id: Id, sense: Sense) -> Response {
     let mut response = ui.interact(rect, id, sense);
     let pressed = ui.input(|input| {
-        key_goes_down(input, Key::Enter)
-            || key_goes_down(input, Key::Space)
-            || input.has_accesskit_action_request(id, Action::Click)
+        a_button_key_goes_down(input) || input.has_accesskit_action_request(id, Action::Click)
     });
     if !pressed {
         response.flags.remove(Flags::FAKE_PRIMARY_CLICKED);
@@ -95,6 +95,19 @@ pub(crate) fn key_goes_down(input: &InputState, key: Key) -> bool {
                 if *other == key && !(modifiers.command || modifiers.ctrl || modifiers.alt)
         )
     })
+}
+
+fn a_button_key_goes_down(input: &InputState) -> bool {
+    key_goes_down(input, Key::Enter) || key_goes_down(input, Key::Space)
+}
+
+/// Whether somebody begins to press something in this frame: with the mouse, with Return or the space
+/// bar, or with VoiceOver.
+pub(crate) fn press_begins(input: &InputState) -> bool {
+    let by_voice = input.events.iter().any(
+        |event| matches!(event, Event::AccessKitActionRequest(ask) if ask.action == Action::Click),
+    );
+    input.pointer.any_pressed() || a_button_key_goes_down(input) || by_voice
 }
 
 /// The width of `text` in one line.

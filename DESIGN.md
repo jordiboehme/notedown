@@ -72,6 +72,7 @@ IBM Plex Sans for everything, IBM Plex Mono for code, commands and paths to copy
 | `raised` | Regular | 10 | A letter above or below its line in a note |
 | `heading` | SemiBold | 16 | A heading in a note |
 | `mono` | Mono | 13 | Code and commands |
+| `mono_large` | Mono | 20 | An address to type off the screen |
 
 Letters that IBM Plex does not have, like Japanese or Hebrew, come from the fonts of the Mac. They are
 loaded when a text needs them. Emoji come from there too. You only see a box
@@ -131,7 +132,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   tooltip has all of it. In a narrow window the control of a setting goes below its text.
 - Each state has a shape of its own: a full dot is fine, a ring that is half full waits, a triangle
   is a problem, an empty ring is off.
-- A progress without a known share is three still dots.
+- A progress shows its share and does not move between two shares. Without a known share it is three
+  still dots.
 
 ## The small window
 
@@ -338,6 +340,48 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - A page over 1 MB shows its start and says so.
 - A note counts as seen when its text or the picture of a page was on the screen for one second, also in the
   large view.
+
+## The settings
+
+- The window opens with 780 x 500 points and is never smaller than 640 x 480. The sidebar has the pages in
+  three groups, and the row of the open page has the stronger ground. Both sides scroll by themselves. A
+  page that goes on below the edge has a thin bar at its right edge, also while nobody points at it.
+- A page is one column, 640 points wide at most, that starts with its name. Only About stands in the
+  middle and starts with the icon of the app.
+- One row for each setting: its name, a line that explains it, and the control at the right edge. A thin
+  line stands between two rows. A row with a line of explanation is 76 points high at least, one without
+  56. The next part of a page has its name in small letters and more room above it than below.
+- A change takes effect at once. The switch shows the new value while it is saved. When that fails, it goes
+  back and the line below its name says why, with the red mark. What went well has the green mark. Only a
+  new place for the server and a login have a button, because they need more than one field.
+- A button that works says so ("Saving...") and keeps its place and the focus. The controls that wait for
+  it are off.
+- What went wrong and belongs to no row, a check for an update for example, stands in a box with the red
+  mark.
+- What deletes the login asks first, right below its button. "Cancel" has the focus, and Escape is Cancel.
+- The field of a password is empty after each try and when another page opens. After a mistake it has the
+  focus again.
+- A page that waits for the status says "Looking at the status..." and nothing moves in it.
+- The address for the Supernote stands in large letters in a box and can be selected. The steps to keep it
+  are closed at first, and the line at their button says what is open. In the setup they are open. The
+  values for the router stand close together below their step, each with its copy button. An old
+  address of the Supernote has a card on top of the page with the mark of waiting, never the red one: the
+  network of somebody else can look like the own one, so its text begins with the condition. In a network
+  that is surely another one the card has the empty mark and no advice. A sync or a login after the change
+  proves the address, and then there is no card.
+- A button that opens something outside of Notedown and fails says so in its own row.
+- What runs for a long time has its progress and its Stop or Pause where the button was that started it.
+  Both are one control, so the focus stays when it starts or stops. When the control with the focus goes
+  away, the next step of the page gets the focus, but never a button that deletes.
+- Handwriting is ink on paper: dark on light, also in the dark look, because that is how it was written. A
+  line fits the width of the page. When its letters would get too small, the paper scrolls sideways, also
+  with the arrows.
+- The ink of a line, its text and its answers stand close together, so that all of it is on the screen at
+  once, also in the smallest window. "Right" is the main button at the right end, "Undo" stands alone at the
+  left. While a line waits, what stands above it is short.
+- An answer counts only for what was on the screen when the press began. The second click of a double click
+  does nothing on a line that has just come.
+- The licence of a model stands above its download, and there is no download before the licence is there.
 
 ## Motion
 

@@ -2553,6 +2553,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3524,6 +3534,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
+name = "notedown-address"
+version = "0.3.1"
+dependencies = [
+ "dispatch2",
+ "if-addrs",
+ "objc2-core-foundation",
+ "objc2-system-configuration",
+]
+
+[[package]]
 name = "notedown-app"
 version = "0.3.1"
 dependencies = [
@@ -3553,6 +3573,7 @@ dependencies = [
  "keyring",
  "libc",
  "md-5",
+ "notedown-address",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -3573,8 +3594,11 @@ dependencies = [
 name = "notedown-app-model"
 version = "0.3.1"
 dependencies = [
+ "libc",
  "notedown-app-core",
  "pulldown-cmark",
+ "serde_json",
+ "tempfile",
  "unicode-normalization",
  "unicode-segmentation",
 ]
@@ -3583,12 +3607,15 @@ dependencies = [
 name = "notedown-gui"
 version = "0.3.1"
 dependencies = [
+ "auto-launch",
  "block2 0.6.2",
+ "dispatch2",
  "eframe",
  "egui",
  "egui_kittest",
  "epaint",
  "image",
+ "libc",
  "memmap2",
  "merman",
  "notedown-app-core",
@@ -3602,9 +3629,11 @@ dependencies = [
  "resvg",
  "skrifa 0.49.0",
  "tempfile",
+ "tray-icon",
  "unicode-bidi",
  "unicode-general-category",
  "unicode-segmentation",
+ "winit",
  "zeroize",
 ]
 
@@ -3985,6 +4014,16 @@ checksum = "0a684efe3dec1b305badae1a28f6555f6ddd3bb2c2267896782858d5a78404dc"
 dependencies = [
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-system-configuration"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396"
+dependencies = [
+ "dispatch2",
+ "objc2-core-foundation",
 ]
 
 [[package]]

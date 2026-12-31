@@ -90,6 +90,8 @@ pub struct LoginOk {
 pub struct Authenticated {
     pub account: Account,
     pub claims: Claims,
+    /// [`Device::last_host`] as it is now.
+    pub last_host: Option<String>,
 }
 
 /// Login and token checks of one data folder.
@@ -267,8 +269,12 @@ impl Auth {
             .accounts
             .find_by_user_id(claims.user_id)?
             .ok_or(AuthError::NotLoggedIn)?;
-        match self.devices.generation(&account.slug, &claims.equipment_no) {
-            Ok(Some(g)) if g == claims.generation => Ok(Authenticated { account, claims }),
+        match self.devices.get(&account.slug, &claims.equipment_no) {
+            Ok(Some(d)) if d.token_generation == claims.generation => Ok(Authenticated {
+                account,
+                claims,
+                last_host: d.last_host,
+            }),
             Ok(_) | Err(Error::Invalid { .. }) => Err(AuthError::NotLoggedIn),
             Err(e) => Err(e.into()),
         }

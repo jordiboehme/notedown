@@ -1,0 +1,17 @@
+[package]
+name = "notedown-address"
+description = "Finds the address under which a Supernote reaches the notedown server on this machine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# The app (app/src-tauri/core) uses this crate too, so it stays small: no async runtime, no HTTP.
+[dependencies]
+if-addrs.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2.workspace = true
+objc2-core-foundation.workspace = true
+objc2-system-configuration.workspace = true

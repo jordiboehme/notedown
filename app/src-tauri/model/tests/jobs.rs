@@ -1041,3 +1041,44 @@ fn no_log_has_a_name() {
         assert!(!said.contains(word), "{word} in {said}");
     }
 }
+
+/// Whether Quit has to ask.
+#[test]
+fn it_is_busy_until_all_is_over() {
+    let mut o = Office::new();
+    assert!(!o.work.is_busy());
+    for state in [
+        JobState::Queued,
+        JobState::Running,
+        JobState::Waiting,
+        JobState::Asking,
+    ] {
+        o.hear(Job {
+            state,
+            ..change(1, state)
+        });
+        assert!(o.work.is_busy(), "{state:?}");
+    }
+    o.hear(change(1, JobState::Failed));
+    assert!(!o.work.is_busy());
+
+    // A change that the core has, and one that waits for it.
+    o.act(|w| w.delete(&item("INBOX/a.pdf")));
+    assert!(o.work.is_busy());
+    o.ends(change(2, JobState::Done), None);
+    assert!(!o.work.is_busy());
+
+    // Files that go to the core. A question about them is not begun.
+    send(&mut o, Some("INBOX"));
+    assert!(o.work.is_busy());
+    sent(&mut o, asks(5, Ask::Many));
+    assert!(!o.work.is_busy());
+    send(&mut o, Some("INBOX"));
+    sent(&mut o, Err("no".to_owned()));
+    assert!(!o.work.is_busy());
+
+    // A download before its job is there.
+    let commands = o.act(|w| w.download(&item("INBOX/b.pdf")));
+    assert_eq!(commands.len(), 1);
+    assert!(o.work.is_busy());
+}

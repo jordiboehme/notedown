@@ -10,7 +10,7 @@ use std::path::Path;
 
 use egui::{Color32, Context, MissingGlyphPolicy, Theme, vec2};
 use notedown_gui::theme::{DARK, LIGHT, Palette};
-use notedown_gui::{App, fonts, icons, metrics, theme};
+use notedown_gui::{fonts, icons, metrics, theme};
 
 const THEMES: [(Theme, &Palette); 2] = [(Theme::Light, &LIGHT), (Theme::Dark, &DARK)];
 
@@ -86,6 +86,7 @@ fn the_text_sizes_are_the_ones_of_design_md() {
         ("raised", metrics::raised()),
         ("heading", metrics::heading()),
         ("mono", metrics::mono()),
+        ("mono_large", metrics::mono_large()),
     ]
     .into_iter()
     .map(|(name, font)| {
@@ -352,7 +353,7 @@ fn every_file_of_an_icon_is_in_use() {
 
 #[test]
 fn the_look() {
-    common::compare("look", metrics::START_SIZE, |ui| App.draw(ui));
+    common::compare("look", egui::vec2(940.0, 150.0), look);
 }
 
 /// The letters come from the fonts of the Mac, which change with macOS, so nothing compares this
@@ -409,4 +410,26 @@ fn what_the_fonts_of_the_mac_cost() {
         );
     }
     println!("{:#?}", fonts::loaded(&ctx));
+}
+
+/// The name of the app and all icons.
+fn look(ui: &mut egui::Ui) {
+    let p = theme::palette(ui);
+    egui::Frame::new()
+        .fill(p.background)
+        .inner_margin(metrics::SPACE_24)
+        .show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            ui.label(egui::RichText::new("Notedown").font(metrics::display()));
+            ui.label("Written by hand. Read by machine.");
+            ui.add_space(metrics::SPACE_16);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for icon in icons::Icon::ALL {
+                    let size = egui::Vec2::splat(metrics::CONTROL);
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::empty());
+                    icons::paint(ui, icon, rect.center(), metrics::ICON, p.ink);
+                }
+            });
+        });
 }

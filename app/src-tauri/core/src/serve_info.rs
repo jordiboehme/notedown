@@ -86,15 +86,30 @@ struct ServerToml {
     listen: Vec<SocketAddr>,
 }
 
+/// Every address in `<data>/server.toml` `listen`, else the one that `serve` takes without it:
+/// [`DEFAULT_PORT`] on every IPv4 address.
+pub fn server_toml_listen(data_dir: &Path) -> Vec<SocketAddr> {
+    server_toml(data_dir).unwrap_or(vec![SocketAddr::from((
+        Ipv4Addr::UNSPECIFIED,
+        DEFAULT_PORT,
+    ))])
+}
+
 /// The address in `<data>/server.toml` `listen` the app talks to ([`reachable_addr`]), else
 /// `127.0.0.1` with [`DEFAULT_PORT`]. A missing or broken file is the default, as `serve`
 /// would write it.
 pub fn server_toml_addr(data_dir: &Path) -> SocketAddr {
-    std::fs::read_to_string(data_dir.join("server.toml"))
-        .ok()
-        .and_then(|text| toml::from_str::<ServerToml>(&text).ok())
-        .and_then(|t| reachable_addr(&t.listen))
+    server_toml(data_dir)
+        .and_then(|listen| reachable_addr(&listen))
         .unwrap_or(SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)))
+}
+
+/// The `listen` of `<data>/server.toml`; `None` when the file is missing or broken, or names no
+/// address.
+fn server_toml(data_dir: &Path) -> Option<Vec<SocketAddr>> {
+    let text = std::fs::read_to_string(data_dir.join("server.toml")).ok()?;
+    let toml: ServerToml = toml::from_str(&text).ok()?;
+    Some(toml.listen).filter(|listen| !listen.is_empty())
 }
 
 #[cfg(test)]
@@ -107,6 +122,40 @@ mod tests {
             parse_line(&mut info, line);
         }
         info
+    }
+
+    /// `serve` puts a name that the home network knows before the addresses.
+    #[test]
+    fn a_name_is_a_device_url_too() {
+        let info = parse(&[
+            "notedown cloud server",
+            "device URL: http://mac.home.example:19072",
+            "device URL: http://192.168.1.20:19072",
+        ]);
+        assert_eq!(
+            info.device_urls,
+            ["http://mac.home.example:19072", "http://192.168.1.20:19072"]
+        );
+    }
+
+    #[test]
+    fn every_address_of_server_toml_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let default: Vec<SocketAddr> = vec!["0.0.0.0:19072".parse().unwrap()];
+        assert_eq!(server_toml_listen(dir.path()), default);
+        let file = dir.path().join("server.toml");
+        for (text, want) in [
+            (
+                r#"listen = ["192.168.1.20:80", "127.0.0.1:81"]"#,
+                vec!["192.168.1.20:80", "127.0.0.1:81"],
+            ),
+            ("listen = 7", vec!["0.0.0.0:19072"]),
+            ("capture = true", vec!["0.0.0.0:19072"]),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            let want: Vec<SocketAddr> = want.iter().map(|a| a.parse().unwrap()).collect();
+            assert_eq!(server_toml_listen(dir.path()), want, "{text}");
+        }
     }
 
     #[test]

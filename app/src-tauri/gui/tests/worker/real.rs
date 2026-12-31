@@ -622,7 +622,9 @@ fn the_jobs_of_the_real_core_go_with_its_account() {
     let mut real = Real::start();
     real.until(|library| library.sidebar().tree.is_some());
     let ctx = real.frames.0.clone();
-    let files = FileWorker::start(real.core.clone(), &real.events, ctx, ViewportId::ROOT).unwrap();
+    let own = ctx.clone();
+    let wake = move || own.request_repaint_of(ViewportId::ROOT);
+    let files = FileWorker::start(real.core.clone(), &real.events, ctx, wake).unwrap();
     let mut work = Work::new(real.library.memory().account.as_deref());
     files.run(work.new_folder(&real.library.folder("INBOX"), "Manuals"));
     let mut until_rows = |real: &Real, wanted: usize| loop {

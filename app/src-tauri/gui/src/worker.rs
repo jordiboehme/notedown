@@ -25,7 +25,7 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 
@@ -1093,21 +1093,37 @@ pub(crate) fn attempt<T>(call: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(call)).ok()
 }
 
+/// For what macOS calls: with a panic the app ends. AppKit could go on, and the app would stand there half
+/// done.
+pub(crate) fn or_end<T>(call: impl FnOnce() -> T) -> T {
+    attempt(call).unwrap_or_else(|| std::process::abort())
+}
+
+static QUIETS_ALL: AtomicBool = AtomicBool::new(false);
+
+/// From now on no panic of any thread writes its text to the log. For the app itself: the thread that draws
+/// has the text of the notes too.
+pub(crate) fn quiet_all_panics() {
+    QUIETS_ALL.store(true, Ordering::SeqCst);
+    quiet_panics();
+}
+
 /// Rust writes the text of each panic to the log. For the threads of a worker only the place in our
-/// code is written; all other threads keep what was there before.
+/// code is written. All other threads keep what was there before, until [`quiet_all_panics`].
 pub(crate) fn quiet_panics() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic| {
-            if !IS_WORKER.get() {
+            if !IS_WORKER.get() && !QUIETS_ALL.load(Ordering::SeqCst) {
                 before(panic);
             } else if let Some(at) = panic.location() {
-                eprintln!(
-                    "notedown: an error in the library at {}:{}",
-                    at.file(),
-                    at.line()
-                );
+                let part = if IS_WORKER.get() {
+                    " in the library"
+                } else {
+                    ""
+                };
+                eprintln!("notedown: an error{part} at {}:{}", at.file(), at.line());
             }
         }));
     });
@@ -1122,6 +1138,36 @@ mod tests {
     use notedown_app_model::library::Memory;
 
     use super::*;
+
+    /// Both change the whole process, so the test below runs this in one of its own.
+    #[test]
+    #[ignore = "the test below runs it"]
+    fn panics_as_in_the_app() {
+        quiet_all_panics();
+        let words = "the words of a note";
+        let on_thread = std::thread::spawn(move || panic!("{words}"));
+        assert!(on_thread.join().is_err());
+        // As AppKit could do it.
+        let _ = attempt(|| or_end(|| panic!("{words}")));
+        println!("it went on");
+    }
+
+    #[test]
+    fn a_panic_ends_the_app_and_tells_only_its_place() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker::tests::panics_as_in_the_app",
+                "--ignored",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let said = String::from_utf8([run.stdout, run.stderr].concat()).unwrap();
+        assert!(!said.contains("words of a note"), "{said}");
+        assert_eq!(said.matches("worker.rs:").count(), 2, "{said}");
+        assert!(!said.contains("it went on") && !run.status.success());
+    }
 
     /// A core that nobody asks for anything but a note.
     struct Silent;

@@ -40,6 +40,9 @@ struct FakeHost {
     calls: PathBuf,
     config: Mutex<AppConfig>,
     outside: AtomicBool,
+    undecided: AtomicBool,
+    /// Both are only true once the import holds the server: a start found it out in the last moment.
+    late: AtomicBool,
     /// The lock of the jobs, to note whether the import still holds the server at its start.
     server: Mutex<Option<ServerUse>>,
     /// Runs in `stop_all`, after the note: what happens while the server stops.
@@ -57,6 +60,8 @@ impl FakeHost {
                 ..AppConfig::default()
             }),
             outside: AtomicBool::new(false),
+            undecided: AtomicBool::new(false),
+            late: AtomicBool::new(false),
             server: Mutex::new(None),
             on_stop: Mutex::new(None),
         })
@@ -68,6 +73,16 @@ impl FakeHost {
         text.push('\n');
         fs::write(&self.calls, text).unwrap();
     }
+
+    fn is_held(&self) -> bool {
+        let server = self.server.lock().unwrap();
+        server.as_ref().is_some_and(|s| s.try_use().is_err())
+    }
+
+    /// What it says of the port now.
+    fn says(&self, what: &AtomicBool) -> bool {
+        what.load(Ordering::SeqCst) && (!self.late.load(Ordering::SeqCst) || self.is_held())
+    }
 }
 
 impl Host for FakeHost {
@@ -75,7 +90,10 @@ impl Host for FakeHost {
         self.config.lock().unwrap().clone()
     }
     fn outside(&self) -> bool {
-        self.outside.load(Ordering::SeqCst)
+        self.says(&self.outside)
+    }
+    fn undecided(&self) -> bool {
+        self.says(&self.undecided)
     }
     fn stop_all(&self) {
         self.note("stop");
@@ -84,13 +102,11 @@ impl Host for FakeHost {
         }
     }
     fn start(&self) {
-        let held = self
-            .server
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|s| s.try_use().is_err());
-        self.note(if held { "start held" } else { "start" });
+        self.note(if self.is_held() {
+            "start held"
+        } else {
+            "start"
+        });
     }
     fn poll_now(&self) {
         self.note("poll");
@@ -699,6 +715,44 @@ exec "$S" 333"#;
             .iter()
             .any(|e| matches!(e, JobEvent::Progress(p) if p.phase.as_deref() == Some(RESTARTING)))
     );
+}
+
+/// It can be a Notedown that works in the folder.
+#[test]
+fn the_import_waits_until_it_is_known_what_is_on_the_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = FakeHost::new(dir.path());
+    host.undecided.store(true, Ordering::SeqCst);
+    let (jobs, _) = jobs(sidecar(dir.path(), "exit 0"), host.clone());
+    let backup = backup_dir(dir.path());
+    let not_yet = Err(SERVER_IN_USE.to_owned());
+    assert_eq!(jobs.import(&backup, false, false), not_yet);
+    assert_eq!(jobs.app_data(None, false), not_yet);
+    assert!(!jobs.busy());
+    assert!(calls(dir.path()).is_empty());
+}
+
+/// A start of the server can end between a look at the port and the hold: only what is true while the
+/// import holds the server counts.
+#[test]
+fn the_import_looks_at_the_port_when_it_holds_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = FakeHost::new(dir.path());
+    host.late.store(true, Ordering::SeqCst);
+    let (jobs, _) = jobs(sidecar(dir.path(), "exit 0"), host.clone());
+    let backup = backup_dir(dir.path());
+    for (what, why) in [
+        (&host.undecided, SERVER_IN_USE),
+        (&host.outside, crate::status::OUTSIDE_LINE),
+    ] {
+        what.store(true, Ordering::SeqCst);
+        assert_eq!(jobs.import(&backup, false, false), Err(why.to_owned()));
+        assert_eq!(jobs.app_data(None, false), Err(why.to_owned()));
+        what.store(false, Ordering::SeqCst);
+        assert!(!jobs.busy());
+        assert!(!host.is_held(), "the server is free again");
+    }
+    assert!(calls(dir.path()).is_empty());
 }
 
 #[test]

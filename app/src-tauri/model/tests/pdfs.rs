@@ -421,3 +421,14 @@ fn a_save_is_silent_in_debug() {
     assert!(!format!("{save:?}").contains("Plan"));
     assert_eq!(ends(&mut both, save, Ok(())), None);
 }
+
+#[test]
+fn quit_waits_for_a_pdf_and_not_for_its_dialog() {
+    let mut both = in_all();
+    let place = opens(&mut both);
+    assert!(!both.o.work.is_busy());
+    let ask = picks(&mut both, place).expect("it begins");
+    assert!(both.o.work.is_busy());
+    ends(&mut both, ask, Ok(()));
+    assert!(!both.o.work.is_busy());
+}

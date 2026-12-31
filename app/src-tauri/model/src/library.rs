@@ -26,7 +26,7 @@ use crate::rows::{Form, Heights, Move, RowId, RowKind, RowView, Rows, Source};
 use crate::search::{NamesRead, Scope, Search, SearchView, Shown, TextRead, Where};
 use crate::seen::SeenTimer;
 use crate::sort::{Column, ListKind, Sort, Sorts};
-use crate::text::Handwriting;
+use crate::text::{Handwriting, silent};
 use crate::time::LocalTime;
 use crate::tree::Tree;
 
@@ -46,7 +46,7 @@ pub use news::News;
 pub use view::{Instead, ListView, Sidebar, SidebarRow};
 
 /// What the window knows from before, and what to save when it closes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Memory {
     /// Whose library it was. For another one only the sorts count: paths are names of the user.
     pub account: Option<String>,
@@ -57,6 +57,8 @@ pub struct Memory {
     pub note: Option<String>,
     pub sorts: Sorts,
 }
+
+silent!(Memory);
 
 /// Where the focus must go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

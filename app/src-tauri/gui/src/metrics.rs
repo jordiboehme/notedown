@@ -3,7 +3,7 @@
 //! No other module writes such a number, `tests/design_rules.rs` sees to it. The sizes come from
 //! the approved pictures; `DESIGN.md` says what each text style is for.
 
-use egui::{FontId, Vec2, vec2};
+use egui::{FontId, Pos2, Vec2, pos2, vec2};
 
 use crate::fonts;
 
@@ -50,6 +50,8 @@ pub const JOBS_MAX_H: f32 = 220.0;
 pub const CARD: f32 = 96.0;
 /// The row of a setting.
 pub const SETTING_ROW: f32 = 76.0;
+/// The same for one without a line below its title.
+pub const SETTING_LINE: f32 = 56.0;
 /// A button, a field, a drop-down.
 pub const CONTROL: f32 = 28.0;
 /// The room left and right of the text on a button.
@@ -81,10 +83,13 @@ pub const INDENT: f32 = SPACE_16;
 
 // Windows and columns
 
-/// The size of the window that shows the look.
-pub const START_SIZE: Vec2 = vec2(940.0, 150.0);
 /// The width of the small window under the menu bar icon.
 pub const PANEL_W: f32 = 340.0;
+/// Between the menu bar and the small window, and at least this much below it. Beside it is
+/// [`SPACE_8`].
+pub const PANEL_GAP: f32 = 6.0;
+/// How far the mouse can be beside the menu bar icon that it clicked.
+pub const ICON_NEAR: f32 = 2.0;
 /// The least height of the small window.
 pub const PANEL_MIN_H: f32 = 60.0;
 /// From the left edge of the small window to its words. The mark of a state stands before them.
@@ -130,7 +135,7 @@ pub const READING_W: f32 = 456.0;
 /// About the size of a letter and of a line of it, for a text that was not laid out yet.
 pub const READING_LETTER: Vec2 = vec2(6.5, READING_LINE);
 /// How strong the bar below a wide table or a long line of code is while nobody points at it.
-pub const SIDEWAYS_BAR: f32 = 0.6;
+pub const BAR_AT_REST: f32 = 0.6;
 /// From one line of the text of a note to the next one, of its biggest heading and of code.
 pub const READING_LINE: f32 = 21.0;
 pub const DISPLAY_LINE: f32 = 26.0;
@@ -205,9 +210,31 @@ pub const CARD_FOLDER_Y: f32 = 68.0;
 pub const NEW_DOT: f32 = SPACE_6;
 /// The width of a text that stands alone in an empty list.
 pub const EMPTY_W: f32 = 320.0;
-/// The settings window and its sidebar.
+/// The red dot of the menu bar icon, in its 18 points: its middle, and a radius in the empty ring around it.
+pub const TRAY_DOT: Pos2 = pos2(14.2, 3.8);
+pub const TRAY_DOT_RADIUS: f32 = 3.5;
+/// The pixels of its pictures for each point.
+pub const TRAY_SCALE: f64 = 2.0;
+/// The settings when they open for the first time, their smallest size and their sidebar.
 pub const SETTINGS_SIZE: Vec2 = vec2(780.0, 500.0);
+pub const SETTINGS_MIN: Vec2 = vec2(640.0, 480.0);
 pub const SETTINGS_SIDEBAR_W: f32 = 200.0;
+/// The room around a page of the settings. In a wide window its rows are not wider than the second.
+pub const SETTINGS_PAD: Vec2 = vec2(32.0, SPACE_24);
+pub const SETTINGS_ROW_W: f32 = 640.0;
+/// The paper below the ink of a line, and the higher one with a bar to scroll it. The room around the ink
+/// is inside of it.
+pub const INK_H: f32 = 70.0;
+pub const INK_SCROLLS_H: f32 = 86.0;
+pub const INK_PAD: Vec2 = vec2(10.0, SPACE_8);
+/// The pen, however large the ink is drawn.
+pub const PEN: f32 = 1.75;
+/// How high a capital letter is at least that the model wrote. A long line of them scrolls.
+pub const INK_LETTER: f32 = 20.0;
+/// The field for an own line. It leaves the room for "Write" beside the words of its row.
+pub const OWN_LINE_W: f32 = 200.0;
+/// The icon of the app on the page About.
+pub const APP_ICON: f32 = 96.0;
 /// The bar on top of a column: the path, the search field.
 pub const TOP_BAR: f32 = 50.0;
 /// The bar at the foot of a column.
@@ -325,8 +352,13 @@ pub fn mono() -> FontId {
     fonts::mono(13.0)
 }
 
+/// An address that somebody types off the screen.
+pub fn mono_large() -> FontId {
+    fonts::mono(20.0)
+}
+
 /// Every text style, for the tests and for [`crate::fonts`].
-pub fn text_styles() -> [FontId; 14] {
+pub fn text_styles() -> [FontId; 15] {
     [
         body(),
         body_medium(),
@@ -342,5 +374,6 @@ pub fn text_styles() -> [FontId; 14] {
         raised(),
         heading(),
         mono(),
+        mono_large(),
     ]
 }

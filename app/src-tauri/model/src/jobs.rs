@@ -553,6 +553,12 @@ impl Jobs {
         self.settle_open(asks);
     }
 
+    /// Whether one of them is not over.
+    pub(crate) fn is_busy(&self) -> bool {
+        let mut tones = self.jobs.values().map(Kept::tone);
+        tones.any(|tone| matches!(tone, Tone::Question | Tone::Running))
+    }
+
     // What the user does.
 
     /// Opens or closes the list.

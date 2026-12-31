@@ -1,9 +1,11 @@
-//! The self-updater. Rust checks GitHub's `latest.json` at start and then once a day; a found
-//! update opens the settings window on the About page, which shows its version and notes and
-//! asks. The install downloads and installs the update (the plugin checks its signature), then
-//! the restart stops the server and the pipeline before the new version starts
-//! ([`crate::quit::QuitFlow::restart_with`]). The tray item "Check for Updates..." and the About
-//! page check at once.
+//! The self-updater. Rust checks GitHub's `latest.json` at start and then once a day. The About page
+//! shows the version and the notes of a found update and asks. The Tauri app opens its settings there
+//! once per version, the new app only says it in the small window. The install downloads and installs
+//! the update (the plugin checks its signature), then the restart stops the server and the pipeline
+//! before the new version starts ([`crate::quit::QuitFlow::restart_with`]). The tray item "Check for
+//! Updates..." and the About page check at once.
+
+pub mod latest;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;

@@ -10,6 +10,7 @@ mod digests;
 mod fake_device;
 mod files;
 mod fsutil;
+mod host;
 mod import;
 mod journal;
 mod mutate;

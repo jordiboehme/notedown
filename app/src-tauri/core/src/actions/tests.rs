@@ -418,7 +418,10 @@ fn a_log_out_forgets_the_token_ends_the_hand_job_and_starts_the_pipeline_again()
     let started = rig.start(&config);
     let core = &started.core;
     running_pid(core.processes.pipeline());
+    assert!(!core.is_working());
     core.hand.start(crate::hand::HandJob::Look).unwrap();
+    // A quit asks first.
+    assert!(core.is_working());
     let looks = || crate::test_procs::runs_in(rig.path("").as_path(), "sleep 333");
     assert!(wait_until(looks), "the look does not run");
 
@@ -428,6 +431,7 @@ fn a_log_out_forgets_the_token_ends_the_hand_job_and_starts_the_pipeline_again()
     assert_eq!(rig.tokens.get(&key).unwrap(), None);
     assert!(!core.has_login().unwrap());
     assert!(wait_until(|| !looks()), "the look runs on");
+    assert!(!core.is_working());
     pipeline_called(&rig, |call| !call.contains("--markdown-dir"));
     drop(hold_the_server(core));
 }
@@ -481,6 +485,109 @@ fn a_connected_pipeline_starts() {
     let read = std::fs::read_to_string(rig.path("password")).unwrap();
     assert_eq!(read, format!("{PASSWORD}\n"));
     running_pid(core.processes.pipeline());
+}
+
+fn remote(server: &Routed, rig: &Rig) -> AppConfig {
+    AppConfig {
+        server_url: Some(format!("http://127.0.0.1:{}", server.port)),
+        account: None,
+        ..rig.config(Mode::Remote)
+    }
+}
+
+#[test]
+fn a_login_on_another_machine_connects_the_ocr_with_the_same_password() {
+    let rig = Rig::new();
+    rig.also(TAKES_PASSWORD);
+    let server = Routed::start_with(login_routes("jordi"), |_| {});
+    let started = rig.start(&remote(&server, &rig));
+    let core = &started.core;
+    wait_for(core.processes.pipeline(), |s| {
+        *s == ChildState::NotConnected
+    });
+    let done = core
+        .log_in_and_connect("me@example.org", password())
+        .unwrap();
+    assert_eq!(done.config.account.as_deref(), Some("jordi"));
+    assert_eq!((done.keychain, done.not_connected), (None, None));
+    let read = std::fs::read_to_string(rig.path("password")).unwrap();
+    assert_eq!(read, format!("{PASSWORD}\n"));
+    running_pid(core.processes.pipeline());
+}
+
+#[test]
+fn a_login_stays_when_the_ocr_does_not_connect() {
+    let rig = Rig::new();
+    rig.also(r#"case "$1" in connect) echo "the server refused the login" >&2; exit 1 ;; esac"#);
+    let server = Routed::start_with(login_routes("jordi"), |_| {});
+    let started = rig.start(&remote(&server, &rig));
+    started.first_start_is_over();
+    let core = &started.core;
+    let done = core
+        .log_in_and_connect("me@example.org", password())
+        .unwrap();
+    let why = done.not_connected.unwrap();
+    assert!(why.contains("the server refused the login"), "{why}");
+    assert!(!why.contains(PASSWORD), "{why}");
+    assert!(core.has_login().unwrap());
+}
+
+/// The status knows the data folder only after its next look, which has not come yet. A connection that
+/// is there stays.
+#[test]
+fn a_login_before_the_look_at_the_folder_does_not_connect_the_ocr_again() {
+    let rig = Rig::new();
+    rig.also(TAKES_PASSWORD);
+    let server = Routed::start_with(login_routes("jordi"), |_| {});
+    let started = rig.start(&remote(&server, &rig));
+    started.first_start_is_over();
+    std::fs::write(rig.data().join("pipeline.toml"), "").unwrap();
+    let core = &started.core;
+    assert!(!core.poller.status().existing.pipeline);
+    let done = core.log_in_and_connect("me@example.org", password());
+    assert_eq!(done.unwrap().not_connected, None);
+    assert!(!rig.path("password").exists());
+}
+
+#[test]
+fn a_login_that_fails_connects_nothing() {
+    let rig = Rig::new();
+    rig.also(TAKES_PASSWORD);
+    let started = rig.start(&rig.config(Mode::Remote));
+    started.first_start_is_over();
+    let core = &started.core;
+    assert!(
+        core.log_in_and_connect("me@example.org", password())
+            .is_err()
+    );
+    assert!(!rig.path("password").exists());
+}
+
+/// The rule of the released app: only another machine has a login of its own for the OCR, and that is
+/// made when there is none or when the server refused it.
+#[test]
+fn the_ocr_connects_only_where_its_login_is_missing_or_refused() {
+    for (mode, there, refused, connects) in [
+        (Mode::Remote, false, false, true),
+        (Mode::Remote, true, false, false),
+        (Mode::Remote, true, true, true),
+        (Mode::Remote, false, true, true),
+        (Mode::Local, false, false, false),
+        (Mode::Local, true, true, false),
+        (Mode::NotSet, false, false, false),
+    ] {
+        let said = needs_connection(mode, there, refused);
+        assert_eq!(said, connects, "{mode:?} {there} {refused}");
+    }
+}
+
+#[test]
+fn the_permission_is_read_without_asking_for_it() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::NotSet));
+    let allowed = started.core.notification_permission();
+    assert_eq!(allowed, Authorization::Allowed);
+    assert_eq!(rig.deliver.requests(), 0);
 }
 
 #[test]
@@ -684,6 +791,10 @@ fn the_small_answers_read_the_config_and_keep_what_they_save() {
     assert_eq!(info.sidecar, rig.path("notedown").display().to_string());
     assert!(core.may_open(crate::links::ABOUT_LINKS[0]));
     assert!(!core.may_open("https://example.org"));
+    let page = crate::links::ABOUT_LINKS[0];
+    assert_eq!(core.open_own(page, str::to_owned).as_deref(), Some(page));
+    let other = core.open_own("https://example.org", |_| panic!("it was opened"));
+    assert!(other.is_none());
     core.check_done(42);
     assert_eq!(core.config.current().last_update_check_ms, Some(42));
     assert!(core.take_first_start());

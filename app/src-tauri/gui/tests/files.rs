@@ -239,8 +239,9 @@ impl Rig {
             }
         });
         let events = Events::default();
-        let worker =
-            FileWorker::start(core.clone(), &events, ctx.clone(), ViewportId::ROOT).unwrap();
+        let own = ctx.clone();
+        let wake = move || own.request_repaint_of(ViewportId::ROOT);
+        let worker = FileWorker::start(core.clone(), &events, ctx.clone(), wake).unwrap();
         Self {
             work: Work::new(None),
             worker,

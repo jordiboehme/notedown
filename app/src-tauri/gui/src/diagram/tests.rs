@@ -282,3 +282,99 @@ fn a_sign_stands_beside_its_letter() {
         }
     }
 }
+
+/// A source with bare labels and many `%%`, and the same one with its labels in quotes and without its
+/// comments.
+fn with_comments(next: &mut impl FnMut(usize) -> usize) -> [String; 2] {
+    let labels = [
+        "a",
+        "Text [a] %% note",
+        "Text [a]",
+        "50 %% off",
+        "Next (x)",
+        "x %% (y)",
+        "a %%",
+        "one {b} %% c",
+        "%% [a]",
+    ];
+    let words = ["yes", "5 %% off", "%%", "a %% b", "no (b)"];
+    let comments = [
+        "",
+        "",
+        "",
+        " %% note",
+        " %% why (not",
+        " %% see [x]",
+        " %% a --> b",
+        "\n%% A[x] --> [\"y",
+    ];
+    let boxes = [("[", "]"), ("(", ")"), ("{", "}"), ("([", "])"), (">", "]")];
+    let around = [("--", "-->"), ("-.", ".->"), ("==", "==>"), ("--", "---")];
+    let mut both = ["graph TD\n"; 2].map(str::to_owned);
+    let mut add = |bare: &str, quoted: &str| {
+        both[0].push_str(bare);
+        both[1].push_str(quoted);
+    };
+    for line in 0..1 + next(4) {
+        for at in 0..1 + next(3) {
+            if at > 0 {
+                let (from, to) = around[next(around.len())];
+                let said = words[next(words.len())];
+                match next(3) {
+                    0 => add(
+                        &format!(" {from} {said} {to} "),
+                        &format!(" {from} \"{said}\" {to} "),
+                    ),
+                    1 => add(&format!(" -->|{said}| "), &format!(" -->|\"{said}\"| ")),
+                    _ => add(" --> ", " --> "),
+                }
+            }
+            let name = format!("n{line}{at}");
+            add(&name, &name);
+            if next(3) > 0 {
+                let (open, close) = boxes[next(boxes.len())];
+                let label = labels[next(labels.len())];
+                add(
+                    &format!("{open}{label}{close}"),
+                    &format!("{open}\"{label}\"{close}"),
+                );
+            }
+        }
+        add(comments[next(comments.len())], "");
+        add("\n", "\n");
+    }
+    both
+}
+
+/// What a `%%` takes away is never a box, an arrow or a word of them.
+#[test]
+fn a_comment_takes_nothing_with_it() {
+    let mut next = numbers(23);
+    let control = OperationControl::default();
+    let (mut same, mut refused, mut with_one) = (0, 0, 0);
+    for _ in 0..SOURCES * 2 {
+        let [bare, quoted] = with_comments(&mut next);
+        if Meaning::of(&bare, &control).is_some() {
+            continue;
+        }
+        let Some((ours, _)) = accepted(&bare, &control) else {
+            refused += 1;
+            continue;
+        };
+        let right = Meaning::of(&quoted, &control).expect("quotes are right");
+        let ours = Meaning::of(ours.source(), &control).unwrap();
+        let say = |of: &Meaning| -> Vec<_> {
+            let arrows = of.arrows.iter();
+            let arrows =
+                arrows.map(|[from, to, words, _]| format!("{from} {to} {}", spoken(words)));
+            let boxes = of.boxes.iter();
+            let boxes = boxes.map(|[name, label, _]| format!("{name} {}", spoken(label)));
+            boxes.chain(arrows).collect()
+        };
+        assert_eq!(say(&ours), say(&right), "{bare}");
+        same += 1;
+        with_one += usize::from(bare.contains("%% note\n") || bare.contains("(not\n"));
+    }
+    println!("{same} the same, {refused} refused, {with_one} with a comment");
+    assert!(same > SOURCES / 12 && with_one > 40, "{same} {with_one}");
+}

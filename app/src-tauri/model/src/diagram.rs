@@ -106,7 +106,7 @@ impl Kind {
 
 /// Whether it is worth a try: the source is short enough and of a kind that the app draws.
 pub fn can_be_drawn(source: &str) -> bool {
-    source.len() <= LONGEST && Kind::of(&without_settings(source)).is_some()
+    source.len() <= LONGEST && without_settings(source).is_some_and(|it| Kind::of(&it).is_some())
 }
 
 impl Diagram {
@@ -115,7 +115,7 @@ impl Diagram {
         if source.len() > LONGEST {
             return None;
         }
-        let source = without_settings(source);
+        let source = without_settings(source)?;
         Some(Self {
             kind: Kind::of(&source)?,
             source: source.into_owned(),
@@ -143,13 +143,13 @@ impl Diagram {
         };
         match one.kind {
             Kind::Flowchart => {
-                for line in lines_with_labels(&without_description(&one.source)) {
-                    writer.flowchart(without_comment(line.trim()));
+                for line in lines_with_labels(&without_description(&one.source)?) {
+                    writer.flowchart(without_comment(line.trim())?);
                 }
             }
             Kind::Sequence => {
                 let plain = plain_sequence(&one.source);
-                let plain = without_description(&plain);
+                let plain = without_description(&plain)?;
                 let lines = plain.lines().map(str::trim);
                 for line in lines.filter(|line| !line.starts_with("%%")) {
                     writer.sequence(line);
@@ -285,19 +285,25 @@ fn plain_part(part: &str) -> Cow<'_, str> {
     }
 }
 
-/// Without `accDescr { ... }`, which is only for VoiceOver on a web page.
-fn without_description(source: &str) -> Cow<'_, str> {
+/// Without `accDescr { ... }`, which is only for VoiceOver on a web page. `None` when it has no end.
+fn without_description(source: &str) -> Option<Cow<'_, str>> {
     let is_one = |at: &usize| {
         let rest = source[*at + "accDescr".len()..].trim_start();
-        source[..*at].trim_end_matches([' ', '\t']).ends_with('\n') && rest.starts_with('{')
+        let is_line = source[..*at].trim_end_matches([' ', '\t']).ends_with('\n');
+        // A label can have several lines.
+        let in_quotes = || source[..*at].matches('"').count() % 2 == 1;
+        is_line && rest.starts_with('{') && !in_quotes()
     };
     let mut all = source.match_indices("accDescr").map(|(at, _)| at);
     let Some(start) = all.find(is_one) else {
-        return Cow::Borrowed(source);
+        return Some(Cow::Borrowed(source));
     };
-    let end = source[start..].find('}');
-    let end = end.map_or(source.len(), |end| start + end + 1);
-    Cow::Owned(format!("{}{}", &source[..start], &source[end..]))
+    let end = start + source[start..].find('}')? + 1;
+    Some(Cow::Owned(format!(
+        "{}{}",
+        &source[..start],
+        &source[end..]
+    )))
 }
 
 /// The lines of a flowchart. One in which a label in quotes begins and does not end goes on until it ends.
@@ -306,7 +312,8 @@ fn lines_with_labels(source: &str) -> Vec<&str> {
     let mut rest = source;
     while !rest.is_empty() {
         let mut end = rest.find('\n').unwrap_or(rest.len());
-        while open_quote(&rest[..end]) {
+        let is_comment = rest.trim_start().starts_with("%%");
+        while !is_comment && open_quote(&rest[..end]) {
             let Some(closes) = rest[end..].find('"') else {
                 break;
             };
@@ -333,23 +340,83 @@ fn open_quote(text: &str) -> bool {
     false
 }
 
-/// Without a comment at the end of a line or a whole line of it.
-fn without_comment(line: &str) -> &str {
+/// Without a comment, which is a whole line or stands behind a finished statement. `None` when `%%` can
+/// also be a part of a label or of an arrow, because then something else would go with it.
+fn without_comment(line: &str) -> Option<&str> {
+    if line.starts_with("%%") {
+        return Some("");
+    }
     let mut quotes = 0;
     for (at, sign) in line.char_indices() {
         quotes += usize::from(sign == '"');
-        let is_own = at == 0 || line[..at].ends_with(char::is_whitespace);
+        let is_own = line[..at].ends_with(char::is_whitespace);
         if is_own && quotes % 2 == 0 && line[at..].starts_with("%%") {
-            return line[..at].trim_end();
+            let (before, comment) = line.split_at(at);
+            let before = before.trim_end();
+            let ends_nothing =
+                !comment.contains([']', ')', '}', '"', '|', '\n']) && !has_arrow(comment);
+            return (ends_nothing && is_finished(before)).then_some(before);
         }
     }
-    line
+    Some(line)
 }
 
-/// Without `%%{init: ...}%%`, which can stand anywhere. One without an end goes on to the end.
-fn without_settings(source: &str) -> Cow<'_, str> {
+/// Whether an arrow or its end can be in a text.
+fn has_arrow(text: &str) -> bool {
+    ["--", "==", ".-", "-.", "~~~", "->"]
+        .iter()
+        .any(|arrow| text.contains(arrow))
+}
+
+/// Whether nothing is open at the end of a statement: no bracket, no words on an arrow, and no arrow
+/// without the box behind it.
+fn is_finished(statement: &str) -> bool {
+    let (mut brackets, mut pipes) = (0_usize, 0);
+    let mut in_words = false;
+    let mut before = ' ';
+    let mut rest = statement;
+    while let Some(sign) = rest.chars().next() {
+        let mut len = sign.len_utf8();
+        match sign {
+            '"' => len = rest[1..].find('"').map_or(rest.len(), |end| end + 2),
+            '[' | '(' | '{' => brackets += 1,
+            // `A>text]`
+            '>' if is_name(before) => brackets += 1,
+            ']' | ')' | '}' => {
+                let Some(less) = brackets.checked_sub(1) else {
+                    return false;
+                };
+                brackets = less;
+            }
+            '|' if brackets == 0 => pipes += 1,
+            '-' | '=' | '.' if brackets == 0 && pipes % 2 == 0 => {
+                let end = rest.find(|sign| !"-=.".contains(sign));
+                len = end.unwrap_or(rest.len());
+                let has_head = rest[len..].starts_with(['>', 'x', 'o']);
+                let is_open = matches!(&rest[..len], "--" | "==" | "-.") && !has_head;
+                // One line alone is a letter: `back-end`.
+                if len > 1 {
+                    in_words = is_open;
+                }
+                len += usize::from(has_head && len > 1);
+            }
+            _ => {}
+        }
+        before = rest[..len].chars().next_back().unwrap_or(sign);
+        rest = &rest[len..];
+    }
+    let is_arrow = [
+        "-", "=", ".", "~", ">", "&", "|", "--x", "--o", "==x", "==o",
+    ];
+    let ends_open = is_arrow.iter().any(|end| statement.ends_with(end));
+    brackets == 0 && pipes % 2 == 0 && !in_words && !ends_open
+}
+
+/// Without `%%{init: ...}%%`, which can stand anywhere. One without an end goes on to the end. `None` when
+/// something of the diagram would go with it.
+fn without_settings(source: &str) -> Option<Cow<'_, str>> {
     if !source.contains("%%{") {
-        return Cow::Borrowed(source);
+        return Some(Cow::Borrowed(source));
     }
     let mut out = String::new();
     let mut rest = source;
@@ -358,10 +425,18 @@ fn without_settings(source: &str) -> Cow<'_, str> {
         // So that what stands around it does not become another one.
         out.push(' ');
         let end = rest[start..].find("}%%").map(|end| start + end + 3);
-        rest = &rest[end.unwrap_or(rest.len())..];
+        let (one, after) = rest.split_at(end.unwrap_or(rest.len()));
+        let arrows = ["-->", "---", "==>", "===", ".->", "->>"];
+        let has_arrow = arrows.iter().any(|arrow| one[start..].contains(arrow));
+        // Settings without an end have no closed label.
+        let has_lines = end.is_none() && one[start..].contains([']', ')']);
+        if has_arrow || has_lines {
+            return None;
+        }
+        rest = after;
     }
     out.push_str(rest);
-    Cow::Owned(out)
+    Some(Cow::Owned(out))
 }
 
 /// Whether a box with the name `end` has a label somewhere.

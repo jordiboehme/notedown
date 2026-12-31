@@ -596,6 +596,33 @@ fn a_tag_in_a_label_is_said_as_it_is_drawn() {
     are_same(&[("A[`d`]", "A[\"#96;d#96;\"]")]);
 }
 
+/// A `%%` in something open is no comment, and what it would take away is a part of the diagram.
+#[test]
+fn a_comment_ends_no_label_and_no_arrow() {
+    let ctx = context();
+    for source in [
+        "graph TD\nA[Text [a] %% note] --> B[Next (x)]\nB --> C[End]",
+        "graph TD\nA -. %% .-> B[b (c)]",
+        "graph TD\nA[a (b)] -- 5 %% off --> B",
+        "graph TD\nA[a (b)] -->|5 %% off| B",
+        "graph TD\nA[a (b)] --> %% note\nB",
+        "graph TD\nA[Rabatt 50 %%{x (neu)] --> B\nB --> C",
+        "graph TD\nA[a (b)]\naccDescr {\nA --> B",
+    ] {
+        let drawn = draw(&ctx, source, &usual());
+        let words = drawn.map(|drawn| drawn.words);
+        assert_eq!(words, None, "{source}");
+    }
+    is_said(&[
+        ("graph TD\nA[a (b)] --> B %% note\nB --> C", "a (b), B, C"),
+        // A quote in a line of its own begins no label.
+        (
+            "graph TD\nA[a (b)] --> B\n%% it says [\"x\nB --> C\nC --> D[\"y\"]",
+            "a (b), B, C, y",
+        ),
+    ]);
+}
+
 /// A repair that gives something else is none.
 #[test]
 fn a_repair_that_changes_the_diagram_is_refused() {
@@ -604,6 +631,8 @@ fn a_repair_that_changes_the_diagram_is_refused() {
         // The name that is needed for `end` is taken, and the one for the group.
         "graph TD\nend_[a] --> end[b (c)]",
         "graph TD\nsubgraph My home (old)\nA\nend\ngroup_1 --> A",
+        // The renderer finds a box that is none.
+        "graph TD\n&\nZ[p (q)]",
     ] {
         assert!(draw(&ctx, source, &usual()).is_none(), "{source}");
     }

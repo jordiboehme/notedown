@@ -159,7 +159,8 @@ pub fn write_atomically(path: &Path, text: impl AsRef<[u8]>) -> Result<(), Strin
     write_with_mode(&behind_link(path), text.as_ref(), 0o666)
 }
 
-/// [`write_atomically`] for a file that only its owner may read (mode 0600).
+/// [`write_atomically`] for a file that only its owner may read (mode 0600). Nobody picked its place, so
+/// a link there is not followed: it is replaced, and what it leads to stays as it is.
 pub fn write_private_atomically(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
     write_with_mode(path, bytes.as_ref(), 0o600)
 }
@@ -458,6 +459,19 @@ mod tests {
         write_atomically(&link, "again").unwrap();
         assert!(!link.is_symlink());
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "again");
+    }
+
+    #[test]
+    fn a_private_file_does_not_go_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        std::fs::write(&other, "old").unwrap();
+        let link = dir.path().join("private");
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        write_private_atomically(&link, "new").unwrap();
+        assert!(!link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "old");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use notedown_app_core::status::{AgentStatus, Status};
 
-use super::Row;
+use super::{Row, Tone};
 use crate::text::{NAME, one_line};
 use crate::time::Times;
 
@@ -18,12 +18,12 @@ pub struct Agents {
 
 impl Agents {
     /// What the row of the config says.
-    pub fn note(&self) -> &'static str {
+    pub fn note(&self) -> (&'static str, Tone) {
+        let copy = "Gives an agent the notes over MCP. Copy it into the MCP settings of the agent.";
+        let paste = "Copied. Paste it into the MCP settings of the agent.";
         match self.copied {
-            true => "Copied. Paste it into the MCP settings of the agent.",
-            false => {
-                "Gives an agent the notes over MCP. Copy it into the MCP settings of the agent."
-            }
+            true => (paste, Tone::Fine),
+            false => (copy, Tone::Plain),
         }
     }
 }

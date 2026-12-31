@@ -1,7 +1,7 @@
 use notedown_app_core::status::AgentStatus;
 use notedown_app_model::SettingsPage;
-use notedown_app_model::settings::Words;
 use notedown_app_model::settings::agents::{mcp_config, path_warning};
+use notedown_app_model::settings::{Tone, Words};
 
 use super::common::{HOUR, MINUTE, Utc, status};
 use super::*;
@@ -121,12 +121,12 @@ fn a_path_that_will_not_last_warns() {
 fn the_row_says_that_it_was_copied_until_the_page_goes() {
     let mut settings = open(local(), SettingsPage::Agents);
     let before = "Gives an agent the notes over MCP. Copy it into the MCP settings of the agent.";
-    assert_eq!(settings.agents.note(), before);
+    assert_eq!(settings.agents.note(), (before, Tone::Plain));
     let text = settings.copy_mcp();
     assert!(text.contains("/Users/mia/notedown-data") && text.contains(PROGRAM));
     let after = "Copied. Paste it into the MCP settings of the agent.";
-    assert_eq!(settings.agents.note(), after);
+    assert_eq!(settings.agents.note(), (after, Tone::Fine));
     settings.open(SettingsPage::About);
     settings.open(SettingsPage::Agents);
-    assert_eq!(settings.agents.note(), before);
+    assert_eq!(settings.agents.note(), (before, Tone::Plain));
 }

@@ -54,6 +54,8 @@ pub trait Engine: Core + FileCore {
     fn is_working(&self) -> bool;
     /// Refuses new jobs from now on, or no more. Those that run go on.
     fn refuse_jobs(&self, refuses: bool);
+    /// How many jobs were let in since the start of the app.
+    fn jobs_let_in(&self) -> u64;
     fn pause(&self) -> Option<OcrPause>;
     fn config(&self) -> AppConfig;
     /// The path of the program that an agent starts.

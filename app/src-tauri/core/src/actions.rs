@@ -540,6 +540,11 @@ impl AppCore {
         self.starts.refuse(refuses);
     }
 
+    /// How many jobs were let in, see [`Starts::let_in`](crate::starts::Starts::let_in).
+    pub fn jobs_let_in(&self) -> u64 {
+        self.starts.let_in()
+    }
+
     /// Whoever starts a job by another way than the calls of this app asks first, and holds the answer until
     /// the job runs. The error is for the user.
     pub fn may_start(&self) -> Result<Starting, String> {

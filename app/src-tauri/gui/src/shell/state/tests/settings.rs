@@ -912,9 +912,10 @@ fn a_new_app_that_does_not_start_is_told_before_the_end() {
     let Some(Effect::EndAfter { title, text }) = rig.out.last() else {
         panic!("{:?}", rig.out);
     };
-    assert_eq!(*title, "Notedown did not start again");
-    let words = "The update is installed, but the new Notedown did not start: macOS did not start it. \
-                 Open Notedown again in the Finder.";
+    // It can also be slow and come up a moment later.
+    assert_eq!(*title, "Notedown has not started yet");
+    let words = "Notedown 9.0.0 is installed but has not started yet. If it does not come up, open \
+                 Notedown in the Finder.";
     assert_eq!(text, words);
     assert!(!rig.did().contains(&"End".to_owned()));
 }
@@ -993,6 +994,7 @@ fn after_a_failure_new_jobs_start_again() {
         rests(&mut rig);
         assert!(is_open(&rig), "{call}: also while it asks");
         if asks {
+            rig.core.has_file.store(true, Ordering::SeqCst);
             rig.press(|pages| pages.answer_update(true));
             assert!(!is_open(&rig), "from the yes on");
             rests(&mut rig);
@@ -1011,6 +1013,37 @@ fn after_a_failure_new_jobs_start_again() {
         rig.say(lost);
         assert!(is_open(&rig));
     }
+}
+
+/// A download can take a while, also after a yes, when macOS removed the file.
+#[test]
+fn a_job_that_begins_in_the_download_after_a_yes_is_asked_about() {
+    let mut rig = with_update();
+    rig.core.works.store(true, Ordering::SeqCst);
+    install(&mut rig);
+    rests(&mut rig);
+    steps(&rig);
+    *rig.core.begins_at.lock().unwrap() = "download";
+    rig.press(|pages| pages.answer_update(true));
+    rests(&mut rig);
+    assert_eq!(steps(&rig), ["prepare update 9.0.0"]);
+    assert!(rig.pages().about.question().is_some() && is_open(&rig));
+    // Nothing new begins, so the second yes is enough.
+    *rig.core.begins_at.lock().unwrap() = "";
+    rig.press(|pages| pages.answer_update(true));
+    rig.until(|rig| rig.state.has_ended);
+    assert_eq!(steps(&rig), WHOLE);
+}
+
+/// First the door closes, then comes the look: what began between the two would be cut off without a question.
+#[test]
+fn no_job_slips_in_after_the_look() {
+    let mut rig = with_update();
+    *rig.core.begins_at.lock().unwrap() = "look";
+    install(&mut rig);
+    rig.until(|rig| rig.state.has_ended);
+    assert_eq!(steps(&rig), WHOLE);
+    assert!(!rig.core.works.load(Ordering::SeqCst));
 }
 
 /// It was let in just before the door closed, and the core does not know it yet.

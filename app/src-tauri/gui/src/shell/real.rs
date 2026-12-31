@@ -181,6 +181,10 @@ impl Engine for AppCore {
         self.refuse_jobs(refuses);
     }
 
+    fn jobs_let_in(&self) -> u64 {
+        self.jobs_let_in()
+    }
+
     fn pause(&self) -> Option<OcrPause> {
         self.config.current().ocr_pause
     }

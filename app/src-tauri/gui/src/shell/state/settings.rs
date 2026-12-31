@@ -30,8 +30,9 @@ pub(super) struct Search {
     pub is_running: bool,
     /// What it finds is installed right after it.
     pub then_installs: bool,
-    /// Somebody said yes to the end of what runs, for the install that is on its way.
-    pub is_agreed: bool,
+    /// Somebody said yes to the end of what runs, for the install that is on its way. The number of jobs that
+    /// were let in then: a job that begins later is not in the yes.
+    pub agreed: Option<u64>,
     /// The new app starts when all of this one has stopped.
     pub restarts: bool,
     /// Somebody waits for the one that runs.
@@ -54,7 +55,7 @@ impl Search {
             ready: None,
             is_running: false,
             then_installs: false,
-            is_agreed: false,
+            agreed: None,
             restarts: false,
             is_asked: false,
             asked_again: false,

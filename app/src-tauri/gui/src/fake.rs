@@ -74,6 +74,10 @@ pub struct FakeCore {
     pub works: AtomicBool,
     /// Whether a job may start.
     pub starts: Starts,
+    /// Somebody starts a job at the "look" whether one runs, right after it, or at the "download" of an update.
+    pub begins_at: Mutex<&'static str>,
+    /// The file of an update is there from an earlier try.
+    pub has_file: AtomicBool,
     /// Nobody can change the app where it is.
     pub is_fixed: AtomicBool,
     /// This is the first start of the app.
@@ -191,6 +195,8 @@ impl FakeCore {
             }),
             works: AtomicBool::new(false),
             starts: Starts::default(),
+            begins_at: Mutex::default(),
+            has_file: AtomicBool::new(false),
             is_fixed: AtomicBool::new(false),
             is_new: AtomicBool::new(false),
         }
@@ -327,6 +333,16 @@ impl FakeCore {
 
     fn at(&self, path: &str) -> Option<&NoteSummary> {
         self.notes.iter().find(|note| note.path == path)
+    }
+
+    fn begins(&self, now: &str) {
+        let wanted = *self
+            .begins_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if wanted == now && self.starts.may().is_ok() {
+            self.works.store(true, Ordering::SeqCst);
+        }
     }
 
     fn job(&self) -> Job {
@@ -596,6 +612,10 @@ impl Engine for FakeCore {
         self.starts.refuse(refuses);
     }
 
+    fn jobs_let_in(&self) -> u64 {
+        self.starts.let_in()
+    }
+
     fn account(&self) -> Option<String> {
         self.said().account.clone()
     }
@@ -624,7 +644,9 @@ impl Engine for FakeCore {
     }
 
     fn is_working(&self) -> bool {
-        self.works.load(Ordering::SeqCst) || self.starts.is_starting()
+        let works = self.works.load(Ordering::SeqCst) || self.starts.is_starting();
+        self.begins("look");
+        works
     }
 
     fn pause(&self) -> Option<OcrPause> {
@@ -940,7 +962,11 @@ impl Engine for FakeCore {
         if self.is_fixed.load(Ordering::SeqCst) {
             return Err(InstallError::NotWritable(NotWritable::NoRight));
         }
+        if self.has_file.load(Ordering::SeqCst) {
+            return done.map_err(InstallError::Failed);
+        }
         progress(12_000_000, Some(34_000_000));
+        self.begins("download");
         done.map_err(InstallError::Failed)?;
         progress(34_000_000, Some(34_000_000));
         Ok(())

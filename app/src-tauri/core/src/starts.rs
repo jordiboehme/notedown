@@ -15,6 +15,8 @@ struct Door {
     is_closed: bool,
     /// Jobs that are let in and not known anywhere else yet.
     starting: usize,
+    /// All that were ever let in.
+    let_in: u64,
 }
 
 /// Held while a job starts, until it is known elsewhere that it runs.
@@ -39,8 +41,14 @@ impl Starts {
             return Err(INSTALLING.to_owned());
         }
         door.starting += 1;
+        door.let_in += 1;
         drop(door);
         Ok(Starting(self.clone()))
+    }
+
+    /// How many jobs were let in until now. The same number as before means that none began meanwhile.
+    pub fn let_in(&self) -> u64 {
+        self.door().let_in
     }
 
     pub fn is_starting(&self) -> bool {
@@ -63,13 +71,16 @@ mod tests {
         let starts = Starts::default();
         let first = starts.may().unwrap();
         assert!(starts.is_starting());
+        assert_eq!(starts.let_in(), 1);
         starts.clone().refuse(true);
         assert_eq!(starts.may().err().as_deref(), Some(INSTALLING));
         // The one that was let in before still counts.
         assert!(starts.is_starting());
+        assert_eq!(starts.let_in(), 1);
         drop(first);
         assert!(!starts.is_starting());
         starts.refuse(false);
         assert!(starts.may().is_ok());
+        assert_eq!(starts.let_in(), 2);
     }
 }

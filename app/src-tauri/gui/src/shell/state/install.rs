@@ -3,15 +3,15 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use notedown_app_core::update::UpdateInfo;
 use notedown_app_core::update::install::InstallError;
 use notedown_app_core::update::latest::Download;
+use notedown_app_core::update::{UpdateInfo, UpdateState};
 
 use super::super::inbox::Message;
 use super::{Effect, State};
 
 const LOST: &str = "the update ended early";
-const NOT_STARTED: &str = "Notedown did not start again";
+const NOT_STARTED: &str = "Notedown has not started yet";
 /// How often a download says how far it is.
 const TELLS: Duration = Duration::from_millis(100);
 
@@ -38,7 +38,12 @@ impl State {
         self.worker.run(
             || Message::Prepared(None),
             move |engine| {
-                let tell = some_times(|done, total| updates.downloading(done, total));
+                let tell = some_times(|done, total| {
+                    // A download can take a while, so jobs may start, also after a yes. A file that is there
+                    // already tells nothing.
+                    engine.refuse_jobs(false);
+                    updates.downloading(done, total);
+                });
                 Message::Prepared(Some(engine.prepare_update(&info.version, &download, &tell)))
             },
         );
@@ -52,7 +57,8 @@ impl State {
                 // First the door and then the look: what started between the two would be cut off, and nobody
                 // was asked.
                 self.engine.refuse_jobs(true);
-                if self.search.is_agreed || !self.is_busy() {
+                let agreed = self.search.agreed.take();
+                if agreed == Some(self.engine.jobs_let_in()) || !self.is_busy() {
                     return self.swap();
                 }
                 self.engine.refuse_jobs(false);
@@ -69,7 +75,7 @@ impl State {
         }
         if let Some((info, download)) = self.search.updates.go_on() {
             self.engine.refuse_jobs(true);
-            self.search.is_agreed = true;
+            self.search.agreed = Some(self.engine.jobs_let_in());
             // The question can have waited for days, and macOS removes old files.
             self.prepare(info, download);
         }
@@ -98,7 +104,7 @@ impl State {
     }
 
     fn not_installed(&mut self, why: InstallError) {
-        self.search.is_agreed = false;
+        self.search.agreed = None;
         self.engine.refuse_jobs(false);
         let updates = &self.search.updates;
         match why {
@@ -141,13 +147,21 @@ impl State {
         self.has_ended = true;
         out.push(match answer {
             Ok(()) => Effect::End,
-            Err(why) => Effect::EndAfter {
-                title: NOT_STARTED,
-                text: format!(
-                    "The update is installed, but the new Notedown did not start: {why}. Open \
-                     Notedown again in the Finder."
-                ),
-            },
+            // It can also only be slow, so the words fit to both.
+            Err(why) => {
+                eprintln!("notedown: the new version is not up: {why}");
+                let name = match self.search.updates.state() {
+                    UpdateState::Installing { version } => format!("Notedown {version}"),
+                    _ => "The new Notedown".to_owned(),
+                };
+                Effect::EndAfter {
+                    title: NOT_STARTED,
+                    text: format!(
+                        "{name} is installed but has not started yet. If it does not come up, open \
+                         Notedown in the Finder."
+                    ),
+                }
+            }
         });
     }
 }

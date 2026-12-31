@@ -44,7 +44,9 @@ impl Selection {
         let mut texts = texts.enumerate().filter(|(_, text)| !text.is_empty());
         let (page, text) = texts.next()?;
         let first = spots(page, 0..text.len());
-        let last = texts.last().map(|(page, text)| spots(page, 0..text.len()));
+        let last = texts
+            .next_back()
+            .map(|(page, text)| spots(page, 0..text.len()));
         Some(Self {
             last: last.unwrap_or_else(|| first.clone()),
             first,

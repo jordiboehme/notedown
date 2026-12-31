@@ -63,7 +63,9 @@ fn found(a: &Addresses) -> Found {
 fn a_name_is_the_best_address_and_the_others_follow() {
     let mut network = wifi("192.168.1.20");
     network.ips.push(host("10.8.0.2", "utun4", Kind::Vpn));
+    network.host_name = Some("garden-mac".into());
     let a = judged(&network, &["mac.home.example"], None, None);
+    assert_eq!(a.host_name.as_deref(), Some("garden-mac"));
     assert_eq!(a.best().as_deref(), Some("http://mac.home.example:19072"));
     assert_eq!(
         a.urls(),

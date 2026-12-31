@@ -659,9 +659,16 @@ fn a_lost_address_is_in_the_small_window_and_has_the_dot() {
     rig.settle();
     assert!(has_line(&rig));
     assert!(rig.did().contains(&"Icon with a dot".to_owned()));
-    // Another status does not take it away.
-    rig.say(Message::Status(Box::new(status)));
+    // Another status does not take it away. Without a server nobody has to know it.
+    let said = |status: &Status| Message::Status(Box::new(status.clone()));
+    rig.say(said(&status));
     assert!(!rig.did().contains(&"Icon".to_owned()));
+    let runs = status.server.state.replace(ChildState::Stopped);
+    rig.say(said(&status));
+    assert!(rig.did().contains(&"Icon".to_owned()));
+    status.server.state = runs;
+    rig.say(said(&status));
+    assert!(rig.did().contains(&"Icon with a dot".to_owned()));
     rig.say(Message::Address(Box::new(rig.core.address())));
     rig.settle();
     assert!(!has_line(&rig));

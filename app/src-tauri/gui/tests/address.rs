@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::{THEMES, focused, press, window};
-use egui::accesskit::Role;
+use egui::accesskit::{Live, Role};
 use egui::{Key, OutputCommand, Theme, Vec2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use egui_kittest::{Harness, SnapshotResults};
@@ -273,7 +273,13 @@ fn the_part_alone_has_its_steps_open() {
 fn the_steps_open_and_close_and_keep_the_focus() {
     let mut shown = Shown::at(private(), false);
     assert!(!shown.heard().contains("Open the settings of your router"));
+    let is_expanded = |shown: &Shown, name: &str| {
+        let button = shown.window.get_by_label(name);
+        button.accesskit_node().data().is_expanded()
+    };
+    assert_eq!(is_expanded(&shown, "Show Steps"), Some(false));
     shown.click("Show Steps");
+    assert_eq!(is_expanded(&shown, "Hide Steps"), Some(true));
     assert!(
         shown
             .heard()
@@ -347,7 +353,15 @@ fn news_are_read_out_and_nothing_moves() {
     let gone = lost("192.168.1.10", true);
     shown.settings.borrow_mut().know_address(gone);
     shown.window.run();
-    assert!(shown.heard().contains("looks for this Mac at 192.168.1.10"));
+    let nodes = shown.window.query_all(by());
+    let live = nodes.filter(|node| node.accesskit_node().live() == Live::Polite);
+    let words = live.filter_map(|node| {
+        let node = node.accesskit_node();
+        node.label().or(node.value())
+    });
+    let words: Vec<_> = words.collect();
+    let news = "looks for this Mac at 192.168.1.10";
+    assert!(words.iter().any(|text| text.contains(news)), "{words:?}");
     let wait = shown.window.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     assert_eq!(wait, std::time::Duration::MAX);
 }

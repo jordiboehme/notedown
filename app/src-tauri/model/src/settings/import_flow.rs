@@ -811,7 +811,8 @@ impl ImportState {
                     last.is_ok &= !last.is_stale;
                 }
                 commands.push(self.read_folder());
-                self.checks_next = last.is_ok;
+                // Only a good one gets to the review, where the check begins.
+                self.checks_next = true;
             }
             // A check with errors has its plan too.
             (JobKind::ImportDryRun, data) => {

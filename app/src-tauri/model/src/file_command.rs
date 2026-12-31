@@ -5,14 +5,14 @@
 //! panic, and then it is `ask.failed()`. What an answer returns are commands again.
 //!
 //! - [`FileCommand::Change`], [`FileCommand::Download`], [`FileCommand::Upload`],
-//!   [`FileCommand::Reveal`] and [`FileCommand::ListBin`] block, a change as long as the Supernote
-//!   syncs. Each needs a thread at once: a change that waits for one has no row that says so.
+//!   [`FileCommand::SavePdf`], [`FileCommand::Reveal`] and [`FileCommand::ListBin`] block, a change as
+//!   long as the Supernote syncs and a PDF for minutes. Each needs a thread at once: a change that waits for one has no row that says so.
 //! - The others take a short lock. Run them in the order they come.
 //!
 //! What names a file, a folder or the bin has a `generation`: the binding of the library in which the
 //! window showed it. Call `Library::within` of the core with it. The core does nothing in another one.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use notedown_app_core::library::CHANGED;
@@ -33,6 +33,8 @@ pub enum FileCommand {
     /// `download` with [`Item::which`]. The answer is the number of the job and goes to
     /// `Work::downloaded`.
     Download(DownloadAsk),
+    /// `AppCore::save_pdf`. The answer goes to `Work::pdf_saved`.
+    SavePdf(PdfAsk),
     /// `look_up`. The answer goes to `Work::looked_up`.
     LookUp(EntryAsk),
     /// `add_files` for paths, then `upload`. When it fails, `Library::cancel_drop`.
@@ -142,6 +144,7 @@ impl std::fmt::Debug for FileCommand {
         f.write_str(match self {
             Self::Change(ask) => return ask.fmt(f),
             Self::Download(_) => "Download(..)",
+            Self::SavePdf(_) => "SavePdf(..)",
             Self::LookUp(_) => "LookUp(..)",
             Self::Upload(_) => "Upload(..)",
             Self::Answer(..) => "Answer(..)",
@@ -196,6 +199,7 @@ silent!(
     Ended,
     LookAsk,
     DownloadAsk,
+    PdfAsk,
     EntryAsk,
     SendAsk,
     Files,
@@ -284,6 +288,34 @@ impl DownloadAsk {
 
     pub fn generation(&self) -> u64 {
         self.item.generation
+    }
+
+    pub fn failed(&self) -> String {
+        words()
+    }
+}
+
+/// Asks to save a note as a PDF.
+#[derive(PartialEq, Eq)]
+#[must_use = "the note counts as busy until this is answered"]
+pub struct PdfAsk {
+    pub(crate) run: Run,
+    pub(crate) item: Item,
+    pub(crate) target: PathBuf,
+}
+
+impl PdfAsk {
+    pub fn item(&self) -> &Item {
+        &self.item
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.item.generation
+    }
+
+    /// The file that the user picked.
+    pub fn target(&self) -> &Path {
+        &self.target
     }
 
     pub fn failed(&self) -> String {

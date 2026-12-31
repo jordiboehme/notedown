@@ -182,6 +182,14 @@ impl Frame<'_> {
     }
 
     /// Does `action` with what a menu was opened for. The next entry of a menu gets its line here.
+    /// "Save as PDF..." of a row and of the open note.
+    pub(crate) fn ask_pdf(&mut self, item: Item) {
+        let place = self.work.ask_pdf(item, &mut self.commands.files);
+        self.commands.app.extend(place.map(Action::SavePdf));
+        // The entries say that the dialog is open.
+        self.acted = true;
+    }
+
     fn act_on(&mut self, ctx: &Context, action: Do, of: &Of, item: Option<&Item>) {
         match (action, item) {
             (Do::Restore, _) => {
@@ -207,7 +215,7 @@ impl Frame<'_> {
             (Do::SaveMarkdown, Some(item)) => {
                 self.commands.app.push(Action::SaveMarkdown(item.clone()));
             }
-            (Do::SavePdf, Some(item)) => self.commands.app.push(Action::SavePdf(item.clone())),
+            (Do::SavePdf, Some(item)) => self.ask_pdf(item.clone()),
             (Do::Rename, Some(item)) if *of == Of::Tree => {
                 self.act(|library| library.begin_rename_in_tree(item));
             }

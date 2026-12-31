@@ -229,6 +229,7 @@ pub fn said(command: &FileCommand) -> String {
             Doing::EmptyBin => "empty".to_owned(),
         },
         FileCommand::Download(ask) => format!("download {}", ask.item().path),
+        FileCommand::SavePdf(ask) => format!("save {} as a PDF", ask.item().path),
         FileCommand::LookUp(ask) => format!("look up {}", ask.path()),
         FileCommand::Upload(ask) => {
             let files = match ask.files() {

@@ -6,8 +6,9 @@ use std::sync::Arc;
 use egui::{ColorImage, MouseWheelUnit};
 use facts::window::{note_view, pending};
 use notedown_app_core::notes::NotesChanged;
-use notedown_app_core::page_image::PageAction;
+use notedown_app_core::page_image::{PageAction, SAVE_OPEN};
 use notedown_app_core::review::{BlockView, NoteView, PageState};
+use notedown_app_model::file_command::FileCommand;
 use notedown_app_model::page_images::Pixels;
 use notedown_app_model::pdfs::SAVES;
 use notedown_app_model::place::{Block, Change};
@@ -600,29 +601,34 @@ fn more_saves_a_note_as_a_pdf() {
     app.files();
     app.press("More");
     app.choose_entry("Save as PDF...");
-    let asked = app.asked();
-    assert!(
-        matches!(&asked[..], [Action::SavePdf(item)] if item.path == PLAN),
-        "{asked:?}"
-    );
+    let mut asked = app.asked();
+    let Some(Action::SavePdf(place)) = asked.pop() else {
+        panic!("{asked:?}");
+    };
+    assert!(asked.is_empty());
+    assert_eq!(place.file_name(), "Garden plan.pdf");
     // The dialog can take long, and another note can come to this path.
     assert_eq!(app.files(), [format!("look up {PLAN}")]);
+    app.press("More");
+    let node = app.node(Role::MenuItem, "Save as PDF...");
+    assert!(node.is_disabled() && node.description() == Some(SAVE_OPEN));
+    app.key(Key::Escape);
     // As long as it runs the entry says so, and the other one is as it was.
-    let Some(Action::SavePdf(item)) = asked.first() else {
-        unreachable!()
-    };
     let mut save = None;
-    app.change(|state| save = state.office.work.save_pdf(item));
+    app.change(|state| {
+        let work = &mut state.office.work;
+        save = work.save_pdf(place, "/x/Garden plan.pdf".into()).pop();
+    });
+    let Some(FileCommand::SavePdf(save)) = save else {
+        panic!("{save:?}");
+    };
     app.press("More");
     let node = app.node(Role::MenuItem, "Save as PDF...");
     assert!(node.is_disabled() && node.description() == Some(SAVES));
     app.key(Key::Escape);
     app.change(|state| {
         let work = &mut state.office.work;
-        work.pdf_saved(
-            save.unwrap(),
-            Err("There is not enough free space.".to_owned()),
-        );
+        let _ = work.pdf_saved(save, Err("There is not enough free space.".to_owned()));
     });
     let said = "\"Garden plan\" was not saved as a PDF. There is not enough free space.";
     assert!(app.has(said));

@@ -11,6 +11,9 @@ use crate::rows::RowKind;
 use crate::text::silent;
 
 const NO_FILE: &str = "This file is not there anymore.";
+/// Why a row of a list with two notes at its path saves nothing: it goes by the path, and that could be the
+/// other one.
+pub const TWO_NOTES: &str = "Notedown does not know yet which note this is.";
 pub(crate) const NO_FOLDER: &str = "This folder is not there anymore.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

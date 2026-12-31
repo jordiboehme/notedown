@@ -211,7 +211,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   one by then.
 - Save as PDF... stands below Save Markdown... in the menu of a note. It works for a note without text too.
   While the note goes into its PDF the entry is off and says so. When it is done nothing is said. What went
-  wrong stands in the line at the foot, with the name of the note.
+  wrong stands in the line at the foot, with the name of the note. When two notes were not saved, the second
+  is said after the first was closed.
 - The two entries to save say in their tooltip why they are off.
 - A menu shows the keys that do the same where it was opened, muted at its right edge. A line stands before
   Delete. Opened with the pointer it marks nothing until the pointer moves onto an entry or an arrow goes to

@@ -309,8 +309,8 @@ fn the_menu_of_a_note_opens_it_and_saves_its_text() {
     app.right_click("Garden plan.note");
     app.choose_entry("Save as PDF...");
     let asked = std::mem::take(&mut app.state.borrow_mut().asked);
-    assert!(matches!(&asked[..], [Action::SavePdf(item)]
-            if item.path == "NOTE/Note/Home/Garden plan.note" && item.kind == RowKind::Note));
+    assert!(matches!(&asked[..], [Action::SavePdf(place)]
+            if place.file_name() == "Garden plan.pdf"));
     let said = format!("{asked:?}");
     assert!(!said.contains("Garden"), "{said}");
     app.right_click("Garden plan.note");
@@ -329,8 +329,9 @@ fn an_entry_of_a_row_that_is_off_says_why() {
     app.key(Key::Escape);
     app.change(|state| {
         let item = state.model.library.row_menu().unwrap().item.unwrap();
-        let save = state.office.work.save_pdf(&item);
-        assert!(save.is_some());
+        let work = &mut state.office.work;
+        let place = work.ask_pdf(item, &mut Vec::new()).unwrap();
+        assert_eq!(work.save_pdf(place, "/x/a.pdf".into()).len(), 1);
     });
     app.right_click("Garden plan.note");
     let node = app.node(Role::MenuItem, "Save as PDF...");

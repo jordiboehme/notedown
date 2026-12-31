@@ -5,7 +5,6 @@
 use egui::{Align, Layout, Pos2, Rect, Ui, UiBuilder};
 use notedown_app_core::review::pdf;
 use notedown_app_core::save_markdown;
-use notedown_app_model::actions::Item;
 use notedown_app_model::note_scroll::{ZOOMS, Zoom};
 
 use super::PERCENT;
@@ -164,18 +163,16 @@ impl Frame<'_> {
     }
 
     fn save_markdown(&mut self) {
-        self.save(self.library.note_to_save(), Action::SaveMarkdown);
+        if let Some(mut item) = self.library.note_to_save() {
+            self.commands.files.extend(self.work.look_up(&mut item));
+            self.commands.app.push(Action::SaveMarkdown(item));
+            self.acted = true;
+        }
     }
 
     fn save_pdf(&mut self) {
-        self.save(self.library.note_for_pdf(), Action::SavePdf);
-    }
-
-    fn save(&mut self, note: Option<Item>, action: fn(Item) -> Action) {
-        if let Some(mut item) = note {
-            self.commands.files.extend(self.work.look_up(&mut item));
-            self.commands.app.push(action(item));
-            self.acted = true;
+        if let Some(item) = self.library.note_for_pdf() {
+            self.ask_pdf(item);
         }
     }
 

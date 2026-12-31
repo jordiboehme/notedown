@@ -113,6 +113,8 @@ pub struct Setup {
 
     /// Why the OCR did not connect with the login of step 2.
     not_connected: Option<String>,
+    /// Somebody waits for "Check again".
+    checks: bool,
     checked: Option<Result<(), String>>,
 
     sync_problem: Option<String>,
@@ -156,6 +158,7 @@ impl Setup {
             looks: self.looks,
             own_folder: form.folder.clone(),
             secrets: self.secrets + 1,
+            checks: self.checks,
             waits: waits.chain(status).collect(),
             ..Self::default()
         };
@@ -375,6 +378,11 @@ impl Settings {
             self.setup.first = opens_first(&self.steps());
             self.setup.has_decided = true;
         }
+    }
+
+    /// Whether all is known that the steps depend on. Until then the page only says that it looks.
+    pub fn knows_steps(&self) -> bool {
+        self.setup.has_decided
     }
 
     /// The step that is at the top of the view when the page opened. `None` while the first answers are
@@ -704,18 +712,28 @@ impl Settings {
 
     pub fn check_note(&self) -> (&str, Tone) {
         match &self.setup.checked {
+            _ if self.setup.checks => ("Checking...", Tone::Plain),
             None => ("Notedown checks the server and the OCR now.", Tone::Plain),
             Some(Ok(())) => ("Checked. The answers above are new.", Tone::Plain),
             Some(Err(why)) => (why, Tone::Bad),
         }
     }
 
+    pub fn is_checking(&self) -> bool {
+        self.setup.checks
+    }
+
     pub fn check_again(&mut self) -> Vec<Ask> {
+        if self.is_checking() {
+            return Vec::new();
+        }
+        self.setup.checks = true;
         self.setup.checked = None;
         vec![Ask::CheckAgain]
     }
 
     pub(super) fn was_checked(&mut self, answer: Result<(), String>) {
+        self.setup.checks = false;
         self.setup.checked = Some(answer);
     }
 

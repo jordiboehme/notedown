@@ -10,7 +10,12 @@ use crate::format::size;
 use crate::text::silent;
 
 pub const NOTE: &str = "Qwen3.5-4B reads your notes on your Mac.";
-pub const SIZE: &str = "About 3.6 GB";
+/// How much is loaded, about.
+pub const SIZE: &str = "3.6 GB";
+
+pub fn size_line() -> String {
+    format!("About {SIZE}")
+}
 
 const READING: &str = "Reading the licences...";
 /// An answer without a file. Nobody can say what is downloaded then.

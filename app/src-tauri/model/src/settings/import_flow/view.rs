@@ -71,6 +71,11 @@ impl Line {
         self
     }
 
+    fn has_main(&self) -> bool {
+        let is_main = |one: &Control| matches!(one, Control::Button { is_main: true, .. });
+        self.controls.iter().any(is_main)
+    }
+
     fn main(self, text: &'static str, press: Press) -> Self {
         self.main_unless(None, text, press)
     }
@@ -218,6 +223,15 @@ impl ImportState {
             }
             Stage::Done => self.done(),
         };
+        let next = rows.iter_mut().find(|row| row.has_main());
+        if let Some(next) = next.filter(|_| self.can_leave()) {
+            next.controls.push(Control::Button {
+                text: "Not now",
+                press: Press::Leave,
+                is_main: false,
+                off: None,
+            });
+        }
         if let Some(problem) = &self.problem {
             rows.push(Line::bad("Problem", one_line(problem, ERROR)));
         }

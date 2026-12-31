@@ -91,6 +91,8 @@ pub enum Press {
     /// Forgets the .snbak file.
     AnotherSnbak,
     Again,
+    /// Leaves "Import again" before its import began.
+    Leave,
     Tick(Tick, bool),
 }
 
@@ -411,6 +413,8 @@ pub struct ImportState {
 
     /// "Import again": only what was made since then counts, and both imports replace.
     again: bool,
+    /// The import of the files began since then, so the server can have fewer of them now.
+    is_touched: bool,
     files_done: bool,
     digests_done: bool,
 
@@ -431,13 +435,20 @@ pub fn next(state: &ImportState, input: Input) -> (ImportState, Vec<Command>) {
 
 impl ImportState {
     fn take(&mut self, input: Input) -> Vec<Command> {
+        let commands = self.takes(input);
+        let job = self.job.as_ref();
+        self.is_touched |=
+            job.is_some_and(|job| job.kind == JobKind::Import && job.stands == Stands::Runs);
+        commands
+    }
+
+    fn takes(&mut self, input: Input) -> Vec<Command> {
         match input {
             Input::Opened => self.opened(),
             Input::Closed => {
                 // Nothing was made yet, so nobody has to finish it.
                 let has_backup = self.backup.as_ref().is_some_and(|backup| backup.is_new);
-                let has_begun = self.job.is_some() || has_backup || self.files_done;
-                if self.again && !has_begun {
+                if self.can_leave() && !has_backup {
                     self.forget_run();
                 }
                 Vec::new()
@@ -514,6 +525,7 @@ impl ImportState {
         self.forget_results();
         self.has_ended = false;
         self.again = false;
+        self.is_touched = false;
         self.files_done = false;
         self.digests_done = false;
         self.replace_digests = false;
@@ -605,6 +617,10 @@ impl ImportState {
                 self.again = true;
                 self.snbak = None;
                 self.new_backup()
+            }
+            Press::Leave => {
+                self.forget_run();
+                Vec::new()
             }
             Press::Tick(Tick::Files, on) => {
                 self.replace = on;
@@ -821,6 +837,7 @@ impl ImportState {
                 }
             }
             (JobKind::Import, _) => {
+                self.is_touched = true;
                 self.files_done = is_ok;
                 if !is_ok {
                     commands.push(self.read_folder());
@@ -987,6 +1004,11 @@ impl ImportState {
     /// "Import again" was pressed, and not both imports are done since then.
     pub fn again_runs(&self) -> bool {
         self.again && !(self.files_done && self.digests_done)
+    }
+
+    /// "Import again" can still be left: nothing changed on the server.
+    fn can_leave(&self) -> bool {
+        self.again && !self.is_touched && self.job.is_none()
     }
 
     /// The last check found files on the server.

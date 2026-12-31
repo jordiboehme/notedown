@@ -9,6 +9,7 @@ use notedown_app_model::panel::Mark;
 use notedown_app_model::settings::checklist::{
     self, Facts, Seen, State, Step, StepId, opens_first, start_offered,
 };
+use notedown_app_model::settings::model_files::SIZE;
 
 use super::*;
 use crate::common::{MINUTE, agent, backoff, not_set_up, outside, running, status};
@@ -420,7 +421,9 @@ fn the_model_says_how_far_it_is() {
     says(model(|_| {}), State::Done, "The OCR model is on this Mac.");
     let part = "The OCR model is partly downloaded. Download the rest.";
     says(model(|m| m.installed = false), State::Todo, part);
-    let all = "Download the OCR model. It is about 3.6 GB.";
+    let all = format!("Download the OCR model. It is about {SIZE}.");
+    let all = all.as_str();
+    assert!(all.contains("3.6 GB"));
     says(not_installed(), State::Todo, all);
 }
 

@@ -89,6 +89,7 @@ pub fn outside() -> ChildState {
 /// All is well, and the last sync was four minutes ago.
 pub fn status() -> Status {
     Status {
+        subject: Default::default(),
         setup: Setup {
             mode: Mode::Local,
             ready: true,

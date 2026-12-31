@@ -871,7 +871,7 @@ fn import_again_waits_until_a_sync_is_known() {
     flow.end(JobKind::ImportDryRun, on_server(7));
     flow.status.device.last_sync_ms = None;
     flow.know();
-    let off = format!("!Import: {NOT_SEEN} [*Import off: {NOT_SEEN}]");
+    let off = format!("!Import: {NOT_SEEN} [*Import off: {NOT_SEEN}]{NOT_NOW}");
     assert_eq!(flow.row("Import"), off);
     assert_eq!(names(&flow.put(Input::Press(Press::Import))), NOTHING);
     flow.sync(MADE - HOUR);
@@ -911,6 +911,119 @@ fn import_again_ends_with_the_window_while_nothing_was_made() {
     let before = flow.rows();
     flow.put(Input::Closed);
     assert_eq!(flow.rows(), before);
+}
+
+const NOT_NOW: &str = " [Not now]";
+
+/// Whether the step can be left, which its page offers beside its next step.
+fn can_be_left(flow: &Flow) -> bool {
+    let rows = flow.rows();
+    let offers: Vec<_> = rows.iter().filter(|row| row.contains(NOT_NOW)).collect();
+    assert!(offers.iter().all(|row| row.contains("[*")), "{offers:?}");
+    assert_eq!(offers.len() == 1, flow.view().offers(Press::Leave));
+    !offers.is_empty()
+}
+
+/// Until the import itself begins, the server is as it was.
+#[test]
+fn import_again_can_be_left_until_the_import_begins() {
+    let all = "+Import: The files and the digests of the Supernote are on the server.";
+    let leaves = |mut flow: Flow, stage: Stage| {
+        assert_eq!(flow.stage(), stage);
+        assert!(can_be_left(&flow), "{stage:?}");
+        assert_eq!(names(&flow.press(Press::Leave)), NOTHING);
+        assert_eq!(flow.stage(), Stage::Done);
+        assert_eq!(flow.rows()[0], all);
+        assert!(!flow.state.again_runs());
+        // The backup is still there, but "Import again" does not take it.
+        let asks = flow.press(Press::Again);
+        flow.answer(&asks);
+        assert_eq!(flow.stage(), Stage::Address);
+    };
+    leaves(Flow::again(), Stage::Address);
+    let made = |ms: u64| {
+        let mut flow = Flow::again();
+        flow.now_ms = NOW + MINUTE;
+        flow.make_backup(ms);
+        flow
+    };
+    let mut flow = made(NOW);
+    assert!(!can_be_left(&flow), "the check runs");
+    flow.end(JobKind::ImportDryRun, on_server(7));
+    leaves(flow, Stage::Review);
+    let mut flow = made(NOW);
+    flow.fail(JobKind::ImportDryRun, "x");
+    leaves(flow, Stage::Review);
+    let mut flow = made(NOW);
+    flow.end(JobKind::ImportDryRun, on_server(7));
+    flow.sync(NOW + MINUTE);
+    leaves(flow, Stage::TooOld);
+    let ended = |event: JobEvent, holds: BackupFolder| {
+        let mut flow = Flow::again();
+        let folder = flow.begin_backup();
+        assert!(!can_be_left(&flow), "the backup runs");
+        let asks = flow.put(Input::Job(event));
+        flow.folder(&asks, &folder, holds);
+        flow
+    };
+    let kind = JobKind::Backup;
+    leaves(
+        ended(JobEvent::Paused { kind }, resumable(NOW)),
+        Stage::Paused,
+    );
+    leaves(
+        ended(failed(kind, "x"), resumable(NOW)),
+        Stage::BackupFailed,
+    );
+    // The first import has nothing to go back to.
+    assert!(!can_be_left(&Flow::new()));
+    assert!(!can_be_left(&Flow::checked(plan(|_| {}))));
+}
+
+/// From then on files can be missing on the server.
+#[test]
+fn import_again_cannot_be_left_after_the_import_began() {
+    let begins = || {
+        let mut flow = Flow::again();
+        flow.now_ms = NOW + MINUTE;
+        flow.make_backup(NOW);
+        flow.end(JobKind::ImportDryRun, on_server(7));
+        let asks = flow.press(Press::Import);
+        (flow, asks)
+    };
+    // The import that failed can say so before the answer to its start comes, or after it.
+    for answers in [false, true] {
+        let (mut flow, asks) = begins();
+        if answers {
+            flow.answer(&asks);
+        }
+        let asks = flow.fail(JobKind::Import, "x");
+        flow.folder(&asks, SECOND, complete(NOW));
+        assert_eq!(flow.stage(), Stage::ImportFailed);
+        assert!(!can_be_left(&flow));
+        // Nor with the next backup.
+        let asks = flow.press(Press::NewBackup);
+        flow.answer(&asks);
+        assert_eq!(flow.stage(), Stage::Address);
+        assert!(!can_be_left(&flow));
+        flow.put(Input::Closed);
+        assert!(flow.state.again_runs(), "nor with the window");
+    }
+    // Nor before the digests are there too.
+    let (mut flow, asks) = begins();
+    flow.answer(&asks);
+    flow.end(JobKind::Import, json!({}));
+    assert_eq!(flow.stage(), Stage::Digests);
+    assert!(!can_be_left(&flow));
+    // One that did not even start changed nothing.
+    let (mut flow, asks) = begins();
+    let no = Reply::Began(turn(&asks), Err("The disk is full.".to_owned()));
+    let asks = flow.put(Input::Reply(no));
+    assert!(!can_be_left(&flow), "it is not known yet what runs");
+    flow.answer(&asks);
+    flow.folder(&asks, SECOND, complete(NOW));
+    assert_eq!(flow.stage(), Stage::Review);
+    assert!(can_be_left(&flow));
 }
 
 // The review.

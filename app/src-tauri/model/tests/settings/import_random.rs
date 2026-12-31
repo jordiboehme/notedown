@@ -86,6 +86,8 @@ struct World {
     is_calm: bool,
     /// Nothing fails any more.
     is_lucky: bool,
+    /// An import began since "Import again" was pressed.
+    is_touched: bool,
     counts: BTreeMap<&'static str, u32>,
 }
 
@@ -115,6 +117,7 @@ impl World {
             snbak_ms: None,
             is_calm: seed % 8 < 4,
             is_lucky: false,
+            is_touched: false,
             counts: BTreeMap::new(),
         };
         // Some begin with files on the server, and some with everything imported and one sync.
@@ -261,7 +264,9 @@ impl World {
     fn has_a_way_on(&self) {
         let view = self.state.view(&Utc, None);
         let is_on = |control: &Control| match control {
-            Control::Button { press, off, .. } => *press != Press::ChooseFolder && off.is_none(),
+            Control::Button { press, off, .. } => {
+                !matches!(press, Press::ChooseFolder | Press::Leave) && off.is_none()
+            }
             Control::Tick(..) => true,
             _ => false,
         };
@@ -323,6 +328,7 @@ impl World {
         if matches!(run.kind(), JobKind::Import | JobKind::AppData) {
             self.server_is_on = false;
         }
+        self.is_touched |= run.kind() == JobKind::Import;
         let who = self.who();
         let saw = found.map(|found| Saw {
             account: who,
@@ -590,6 +596,7 @@ impl World {
             Press::RetryDigests,
             Press::AnotherSnbak,
             Press::Again,
+            Press::Leave,
             Press::Tick(Tick::Files, true),
             Press::Tick(Tick::Files, false),
             Press::Tick(Tick::Digests, true),
@@ -597,8 +604,10 @@ impl World {
         ];
         // Mostly what the page offers, but now and then something that it does not.
         let view = self.state.view(&Utc, None);
+        let leaves = self.one_in(12);
         let offered: Vec<_> = presses
             .iter()
+            .filter(|press| leaves || **press != Press::Leave)
             .filter(|press| view.offers(**press))
             .collect();
         let press = match offered.is_empty() || self.one_in(4) {
@@ -613,7 +622,16 @@ impl World {
         if press == Press::NoDigests && state.view(&Utc, None).offers(press) {
             self.snbak_ms = Some(self.now_ms);
         }
+        let was_again = self.state.again_runs();
         self.put(Input::Press(press));
+        match (press, was_again, self.state.again_runs()) {
+            (Press::Again, false, true) => self.is_touched = false,
+            (Press::Leave, true, false) => {
+                assert!(!self.is_touched, "the server can be half empty");
+                self.count("left");
+            }
+            _ => {}
+        }
     }
 
     /// Everything that is on its way comes, and no job runs any more.
@@ -712,7 +730,7 @@ fn nothing_that_costs_notes_happens_in_any_order() {
     }
     // It got far enough to say something.
     for what in [
-        "import", "replace", "retry", "again", "digests", "sync", "quit", "account",
+        "import", "replace", "retry", "again", "digests", "sync", "quit", "account", "left",
     ] {
         assert!(all.get(what).is_some_and(|n| *n >= 20), "{all:?}");
     }

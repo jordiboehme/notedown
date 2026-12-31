@@ -8,6 +8,7 @@ use notedown_app_core::setup::has_own_mark;
 use notedown_app_core::status::{Connection, ImportState, OUTSIDE_LINE, Status};
 use notedown_app_core::supervisor::ChildState;
 
+use super::model_files::SIZE;
 use super::ocr::REFUSED;
 use crate::panel::Mark;
 use crate::text::{ERROR, NAME, count, one_line, silent};
@@ -332,7 +333,7 @@ fn model(facts: &Facts<'_>) -> Own {
         Some(model) if model.size_bytes > 0 => {
             todo("The OCR model is partly downloaded. Download the rest.")
         }
-        Some(_) => todo("Download the OCR model. It is about 3.6 GB."),
+        Some(_) => todo(format!("Download the OCR model. It is about {SIZE}.")),
     }
 }
 

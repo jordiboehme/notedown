@@ -3,7 +3,7 @@
 
 use egui::{Response, Ui};
 use notedown_app_model::settings::Tone;
-use notedown_app_model::settings::model_files::{Licences, NOTE, Question, SIZE, Step};
+use notedown_app_model::settings::model_files::{Licences, NOTE, Question, Step, size_line};
 
 use super::{Page, line, not_opened, says, state_beside, value};
 use crate::metrics;
@@ -15,7 +15,7 @@ use crate::widgets::{
 /// Gives the controls that can take the focus when another one is gone. None of them deletes something.
 pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) -> Vec<Response> {
     let mut stops = Vec::new();
-    settings_row(ui, "Model", NOTE, |ui| value(ui, SIZE));
+    settings_row(ui, "Model", NOTE, |ui| value(ui, &size_line()));
     stops.extend(licences(ui, page));
     rule(ui);
     stops.extend(status(ui, page));

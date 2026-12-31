@@ -196,6 +196,23 @@ fn it_opens_at_the_first_step_that_is_not_done() {
     assert_eq!(settings.first_step(), Some(StepId::Server));
 }
 
+/// Until then the page says that it looks, and shows no step.
+#[test]
+fn the_steps_are_there_once_they_are_known() {
+    let mut settings = Settings::new(nobody(local()), PROGRAM.to_owned());
+    assert!(!settings.knows_steps());
+    let asks = settings.open(SettingsPage::Setup);
+    read(&mut settings, asks, &[]);
+    assert!(!settings.knows_steps(), "there is no status yet");
+    settings.know_status(&works(), NOW);
+    assert!(settings.knows_steps());
+    settings.closed();
+    let asks = settings.open(SettingsPage::Setup);
+    assert!(!settings.knows_steps());
+    read(&mut settings, asks, &[]);
+    assert!(settings.knows_steps());
+}
+
 #[test]
 fn each_of_the_first_reads_is_waited_for() {
     let names = ["HasLogin", "ReadModel", "ReadFolder", "ReadJob"];
@@ -842,12 +859,26 @@ fn check_again_says_that_it_did() {
     assert_eq!(settings.check_note(), (note, Tone::Plain));
     let asks = settings.check_again();
     assert_eq!(said(&asks), ["CheckAgain"]);
+    // The status that comes first can be from before it.
+    assert_eq!(settings.check_note(), ("Checking...", Tone::Plain));
+    settings.know_status(&works(), NOW);
+    assert_eq!(settings.check_note(), ("Checking...", Tone::Plain));
+    assert!(settings.is_checking());
+    assert_eq!(said(&settings.check_again()), NOTHING, "one at a time");
     settings.answer(Answer::CheckedAgain(Ok(())), NOW);
+    assert!(!settings.is_checking());
     let new = "Checked. The answers above are new.";
     assert_eq!(settings.check_note(), (new, Tone::Plain));
     settings.answer(asks[0].lost(), NOW);
     assert_eq!(settings.check_note(), (DID_NOT, Tone::Bad));
     settings.check_again();
+    assert_eq!(settings.check_note(), ("Checking...", Tone::Plain));
+    // The page can close while it runs. The next one does not hear of it.
+    settings.open(SettingsPage::Setup);
+    assert!(settings.is_checking());
+    settings.open(SettingsPage::General);
+    settings.answer(Answer::CheckedAgain(Ok(())), NOW);
+    settings.open(SettingsPage::Setup);
     assert_eq!(settings.check_note(), (note, Tone::Plain));
 }
 

@@ -8,7 +8,7 @@ use notedown_app_core::import_job::{BackupFolder, JobEvent, JobKind};
 use notedown_app_core::login::Password;
 use notedown_app_core::model::ModelState;
 use notedown_app_core::setup::{ExistingAccount, ExistingFolder, PipelineFolder, ServerFolder};
-use notedown_app_core::status::{Connection, ImportState as Imported, Status};
+use notedown_app_core::status::{Connection, ImportState as Imported, Status, Subject};
 use notedown_app_core::supervisor::ChildState;
 use notedown_app_model::panel::Mark;
 use notedown_app_model::settings::checklist::{State, StepId};
@@ -16,7 +16,9 @@ use notedown_app_model::settings::import_flow::{Command, Press, Reply, Stage};
 use notedown_app_model::settings::model_files::{ModelAnswer, ModelAsk};
 use notedown_app_model::settings::ocr::{OcrAnswer, OcrAsk};
 use notedown_app_model::settings::server::Where;
-use notedown_app_model::settings::setup::{AccountForm, Found, account_command, account_name};
+use notedown_app_model::settings::setup::{
+    AccountForm, Found, Typed, account_command, account_name,
+};
 use notedown_app_model::settings::{Answer, Ask, Tone};
 
 use super::import_flow::{complete, done};
@@ -85,6 +87,13 @@ fn model() -> ModelState {
     }
 }
 
+/// The status about the place and the account of now.
+fn told(settings: &mut Settings, status: &Status) -> Vec<Ask> {
+    let mut status = status.clone();
+    status.subject = settings.subject();
+    settings.know_status(&status, NOW)
+}
+
 /// Answers the first reads: a login, the model, `folders`, no backup and no job.
 fn read(settings: &mut Settings, asks: Vec<Ask>, folders: &[ExistingFolder]) {
     for ask in asks {
@@ -116,7 +125,7 @@ fn read(settings: &mut Settings, asks: Vec<Ask>, folders: &[ExistingFolder]) {
 
 fn page_with(config: AppConfig, folders: &[ExistingFolder]) -> Settings {
     let mut settings = Settings::new(config, PROGRAM.to_owned());
-    settings.know_status(&works(), NOW);
+    told(&mut settings, &works());
     let asks = settings.open(SettingsPage::Setup);
     read(&mut settings, asks, folders);
     settings
@@ -125,6 +134,21 @@ fn page_with(config: AppConfig, folders: &[ExistingFolder]) -> Settings {
 fn page(config: AppConfig) -> Settings {
     page_with(config, &[])
 }
+
+/// The same password in both fields.
+const BOTH: Typed = Typed {
+    has_password: true,
+    is_one_line: true,
+    is_same: true,
+};
+const ONE: Typed = Typed {
+    is_same: false,
+    ..BOTH
+};
+const NONE: Typed = Typed {
+    has_password: false,
+    ..BOTH
+};
 
 fn password() -> Password {
     Password::new("korrekt-pferd")
@@ -181,12 +205,12 @@ fn it_opens_at_the_first_step_that_is_not_done() {
     let asks = settings.open(SettingsPage::Setup);
     read(&mut settings, asks, &[]);
     assert_eq!(settings.first_step(), None, "the status is not there yet");
-    settings.know_status(&works(), NOW);
+    told(&mut settings, &works());
     assert_eq!(settings.first_step(), Some(StepId::Import));
     // Nothing jumps while somebody works in it.
     let mut off = works();
     off.server.state = Some(ChildState::Stopped);
-    settings.know_status(&off, NOW);
+    told(&mut settings, &off);
     assert_eq!(settings.steps()[0].state, State::Todo);
     assert_eq!(settings.first_step(), Some(StepId::Import));
     // The next time it is another one.
@@ -204,7 +228,7 @@ fn the_steps_are_there_once_they_are_known() {
     let asks = settings.open(SettingsPage::Setup);
     read(&mut settings, asks, &[]);
     assert!(!settings.knows_steps(), "there is no status yet");
-    settings.know_status(&works(), NOW);
+    told(&mut settings, &works());
     assert!(settings.knows_steps());
     settings.closed();
     let asks = settings.open(SettingsPage::Setup);
@@ -218,7 +242,7 @@ fn each_of_the_first_reads_is_waited_for() {
     let names = ["HasLogin", "ReadModel", "ReadFolder", "ReadJob"];
     for last in names {
         let mut settings = Settings::new(local(), PROGRAM.to_owned());
-        settings.know_status(&works(), NOW);
+        told(&mut settings, &works());
         let asks = settings.open(SettingsPage::Setup);
         let (late, first): (Vec<_>, Vec<_>) =
             asks.into_iter().partition(|ask| format!("{ask:?}") == last);
@@ -244,7 +268,7 @@ fn only_a_done_step_without_a_problem_is_folded() {
     settings.answer(Answer::Ran(Err("no".to_owned())), NOW);
     settings.choose_account_form(AccountForm::Create);
     settings.account.email.clear();
-    assert!(!settings.check_account(true, true));
+    assert!(!settings.check_account(BOTH));
     settings.answer(Answer::Model(ModelAnswer::Is(Err("no".to_owned()))), NOW);
     let only_the_connection = [false, false, true, false, false, false, false];
     assert_eq!(fold(&settings), only_the_connection);
@@ -270,7 +294,7 @@ fn only_a_done_step_without_a_problem_is_folded() {
     assert!(fold(&settings)[2]);
     let mut status = works();
     status.ocr.token_refused = true;
-    settings.know_status(&status, NOW);
+    told(&mut settings, &status);
     assert!(!fold(&settings)[2]);
 }
 
@@ -430,7 +454,7 @@ fn start_is_there_only_for_a_server_that_does_not_run() {
     assert_eq!(said(&settings.start_server()), NOTHING);
     let mut off = works();
     off.server.state = Some(ChildState::Stopped);
-    settings.know_status(&off, NOW);
+    told(&mut settings, &off);
     let note = "Start runs the server and the OCR on this Mac.";
     assert_eq!(settings.start_note(), Some((note, Tone::Plain)));
     assert_eq!(said(&settings.start_server()), ["Run(Start)"]);
@@ -472,7 +496,7 @@ fn another_place_reads_the_login_again_and_forgets_the_status() {
     assert_eq!(line, "Checking the server.");
     // Nobody knows yet whether there is a login for it.
     assert_eq!(settings.steps()[1].state, State::Blocked);
-    settings.know_status(&works(), NOW);
+    told(&mut settings, &works());
     assert_eq!(settings.steps()[1].state, State::Todo);
     // An answer about the last one says nothing.
     settings.answer(Answer::HasLogin(0, true), NOW);
@@ -548,18 +572,28 @@ fn a_new_account_needs_each_field_in_order() {
     assert_eq!(settings.account_note(), plain(make));
     settings.name_account(" ".to_owned());
     // Each case fits the later lines too.
-    assert!(!settings.check_account(false, false));
+    assert!(!settings.check_account(Typed::default()));
     assert_eq!(settings.account_note(), bad("Enter the e-mail."));
     settings.account.email = " mia@example.com ".to_owned();
-    assert!(!settings.check_account(false, false));
+    assert!(!settings.check_account(Typed::default()));
     assert_eq!(settings.account_note(), bad("Enter the account name."));
     settings.name_account(" berg ".to_owned());
-    assert!(!settings.check_account(false, false));
+    assert!(!settings.check_account(Typed::default()));
     assert_eq!(settings.account_note(), bad("Enter a password."));
-    assert!(!settings.check_account(true, false));
+    // Before it is compared with the second field.
+    let two_lines = Typed {
+        is_one_line: false,
+        ..ONE
+    };
+    assert!(!settings.check_account(two_lines));
+    assert_eq!(
+        settings.account_note(),
+        bad("The password must be one line.")
+    );
+    assert!(!settings.check_account(ONE));
     let not_same = "The two passwords are not the same.";
     assert_eq!(settings.account_note(), bad(not_same));
-    assert!(settings.check_account(true, true));
+    assert!(settings.check_account(BOTH));
     assert_eq!(settings.account_note(), plain(make));
     let one_line = "The password must be one line.";
     assert_eq!(said(&settings.send_account(Password::new("a\nb"))), NOTHING);
@@ -581,13 +615,13 @@ fn a_new_account_needs_each_field_in_order() {
 fn a_login_needs_both_fields() {
     let mut settings = page(nobody(local()));
     let missing = bad("Enter the e-mail and the password.");
-    assert!(!settings.check_account(true, true));
+    assert!(!settings.check_account(BOTH));
     assert_eq!(settings.account_note(), missing);
     settings.account.email = "mia@example.com".to_owned();
-    assert!(!settings.check_account(false, true));
+    assert!(!settings.check_account(NONE));
     assert_eq!(settings.account_note(), missing);
     // The second field is not there.
-    assert!(settings.check_account(true, false));
+    assert!(settings.check_account(ONE));
     let asks = settings.send_account(password());
     assert_eq!(said(&asks), ["LogIn"]);
     assert_eq!(settings.account_note(), plain("Logging in."));
@@ -595,7 +629,7 @@ fn a_login_needs_both_fields() {
     assert_eq!(settings.account_note(), bad(DID_NOT));
 
     let mut settings = page(AppConfig::default());
-    assert!(!settings.check_account(false, false));
+    assert!(!settings.check_account(Typed::default()));
     let first = "Choose where the server runs first.";
     assert_eq!(settings.account_note(), bad(first));
 }
@@ -651,7 +685,7 @@ fn a_login_says_who_and_leaves_the_ocr_to_step_3() {
     let mut settings = page(nobody(remote()));
     let mut status = works();
     status.existing.pipeline = false;
-    settings.know_status(&status, NOW);
+    told(&mut settings, &status);
     settings.account.email = "mia@example.com".to_owned();
     settings.send_account(password());
     settings.know(remote());
@@ -662,7 +696,7 @@ fn a_login_says_who_and_leaves_the_ocr_to_step_3() {
     settings.answer(Answer::LoggedIn(Ok(Box::new(done))), NOW);
     assert_eq!(settings.account_note(), fine("Logged in as mia."));
     assert_eq!(settings.steps()[1].state, State::Blocked, "no status yet");
-    settings.know_status(&status, NOW);
+    told(&mut settings, &status);
     assert_eq!(settings.steps()[1].state, State::Done);
     let row = settings.connect_row().unwrap();
     let why = "the server refused the password";
@@ -690,7 +724,7 @@ fn another_mode_and_the_end_of_the_page_empty_the_form() {
     let mut settings = page(nobody(local()));
     settings.choose_account_form(AccountForm::Create);
     settings.name_account("berg".to_owned());
-    settings.check_account(false, false);
+    settings.check_account(Typed::default());
     let before = settings.password_round();
     settings.know(nobody(local()));
     assert_eq!(settings.password_round(), before);
@@ -742,7 +776,7 @@ fn each_check_has_its_answer() {
         let mut settings = page(local());
         let mut status = works();
         status.connection = connection;
-        settings.know_status(&status, NOW);
+        told(&mut settings, &status);
         assert_eq!(checks(&settings), owned(&rows));
     }
     let settings = page(local());
@@ -811,7 +845,7 @@ fn the_ocr_has_an_answer_and_a_way_to_connect() {
         status.connection = connection;
         status.existing.pipeline = pipeline;
         status.ocr.token_refused = refused;
-        settings.know_status(&status, NOW);
+        told(&mut settings, &status);
         assert_eq!(checks(&settings)[3..], owned(&[answer]));
         let row = settings.connect_row();
         let shown = row
@@ -820,7 +854,7 @@ fn the_ocr_has_an_answer_and_a_way_to_connect() {
         assert_eq!(shown, button);
         // The server on this Mac needs none of it.
         let mut settings = page(local());
-        settings.know_status(&status, NOW);
+        told(&mut settings, &status);
         assert!(settings.connect_row().is_none());
         assert_eq!(checks(&settings).len(), 3);
     }
@@ -831,7 +865,7 @@ fn the_row_says_what_came_of_the_last_try() {
     let mut settings = page(remote());
     let mut status = works();
     status.existing.pipeline = false;
-    settings.know_status(&status, NOW);
+    told(&mut settings, &status);
     assert_eq!(said(&settings.connect_ocr(password())), ["Connect"]);
     let no = OcrAnswer::Connected(Err("no".to_owned()));
     settings.answer(Answer::Ocr(no), NOW);
@@ -839,7 +873,7 @@ fn the_row_says_what_came_of_the_last_try() {
     assert_eq!((row.note.as_str(), row.tone), ("no", Tone::Bad));
     settings.connect_ocr(password());
     settings.answer(Answer::Ocr(OcrAnswer::Connected(Ok(()))), NOW);
-    settings.know_status(&works(), NOW);
+    told(&mut settings, &works());
     let row = settings.connect_row().unwrap();
     let connected = "The OCR on this Mac is connected to the server.";
     assert_eq!((row.note.as_str(), row.tone), (connected, Tone::Fine));
@@ -861,7 +895,7 @@ fn check_again_says_that_it_did() {
     assert_eq!(said(&asks), ["CheckAgain"]);
     // The status that comes first can be from before it.
     assert_eq!(settings.check_note(), ("Checking...", Tone::Plain));
-    settings.know_status(&works(), NOW);
+    told(&mut settings, &works());
     assert_eq!(settings.check_note(), ("Checking...", Tone::Plain));
     assert!(settings.is_checking());
     assert_eq!(said(&settings.check_again()), NOTHING, "one at a time");
@@ -917,7 +951,7 @@ fn the_import_shows_when_the_earlier_steps_are_done() {
     assert!(rows(&settings).is_some());
     let mut off = works();
     off.server.state = Some(ChildState::Stopped);
-    settings.know_status(&off, NOW);
+    told(&mut settings, &off);
     assert_eq!(rows(&settings), None);
     // What is not there cannot be pressed.
     settings.type_backup_address("http://192.168.1.50:8089".to_owned());
@@ -925,12 +959,12 @@ fn the_import_shows_when_the_earlier_steps_are_done() {
         said(&settings.press_import(Press::MakeBackup, NOW)),
         NOTHING
     );
-    settings.know_status(&works(), NOW);
+    told(&mut settings, &works());
     let asks = settings.press_import(Press::MakeBackup, NOW);
     assert_eq!(said(&asks), ["Backup"]);
     import_job(&mut settings, &asks);
     // A job that runs shows also without the server.
-    settings.know_status(&off, NOW);
+    told(&mut settings, &off);
     assert_eq!(rows(&settings).unwrap(), ["Backing up"]);
     // Its result stays, with the way to the server.
     let failed = JobEvent::Failed {
@@ -950,7 +984,7 @@ fn the_import_shows_when_the_earlier_steps_are_done() {
     starts.connection = Connection::Unreachable;
     for state in [ChildState::Starting, running()] {
         starts.server.state = Some(state);
-        settings.know_status(&starts, NOW);
+        told(&mut settings, &starts);
         let last = rows(&settings).unwrap().pop();
         assert_ne!(last.as_deref(), Some("Server"));
     }
@@ -963,7 +997,7 @@ fn another_machine_has_only_its_instructions() {
     assert_eq!(view.rows.len(), 1);
     let mut status = works();
     status.connection = Connection::Unreachable;
-    settings.know_status(&status, NOW);
+    told(&mut settings, &status);
     assert!(settings.import_view(&Utc).is_none());
 }
 
@@ -986,7 +1020,7 @@ fn the_two_dialogs_answer_the_import_and_not_the_form() {
         imported: Some(true),
         app_data_imported: Some(false),
     });
-    settings.know_status(&status, NOW);
+    told(&mut settings, &status);
     let asks = settings.press_import(Press::ChooseSnbak, NOW);
     assert_eq!(said(&asks), ["ChooseSnbak"]);
     let file = PathBuf::from("/Users/mia/a.snbak");
@@ -1000,7 +1034,7 @@ fn the_clock_of_the_import_runs_only_on_its_page() {
     let mut config = local();
     config.setup.backup_dir = Some("/Users/mia/backup".into());
     let mut settings = Settings::new(config, PROGRAM.to_owned());
-    settings.know_status(&works(), NOW);
+    told(&mut settings, &works());
     let asks = settings.open(SettingsPage::Setup);
     let Some(Ask::Import(Command::ReadFolder(number))) = asks
         .iter()
@@ -1189,7 +1223,7 @@ fn step_6_says_what_to_do_on_the_supernote() {
         imported: Some(true),
         app_data_imported: Some(true),
     });
-    settings.know_status(&status, NOW);
+    told(&mut settings, &status);
     assert_eq!(settings.steps()[5].state, State::Done);
     let rows = notes(&settings);
     assert_eq!(
@@ -1224,4 +1258,172 @@ fn a_download_that_ends_is_read_again_here_too() {
         settings.connect_ocr(password())[..],
         [Ask::Ocr(OcrAsk::Connect(_))]
     ));
+}
+
+// What the review of the first version found.
+
+/// Also the field with the password for the second time.
+#[test]
+fn both_passwords_go_after_each_answer() {
+    let mut settings = page(nobody(local()));
+    settings.account.email = "mia@example.com".to_owned();
+    for form in AccountForm::ALL {
+        settings.choose_account_form(form);
+        for ends_well in [false, true] {
+            let before = settings.password_round();
+            let asks = settings.send_account(password());
+            assert_eq!(settings.password_round(), before);
+            let answer = match (ends_well, form) {
+                (false, _) => asks[0].lost(),
+                (_, AccountForm::LogIn) => Answer::LoggedIn(Ok(Box::new(logged_in(&local())))),
+                _ => Answer::AccountCreated(Ok(Box::new(logged_in(&local())))),
+            };
+            settings.answer(answer, NOW);
+            assert_ne!(settings.password_round(), before);
+        }
+    }
+}
+
+/// It began before the login, and ends after it.
+#[test]
+fn a_status_of_the_last_account_is_not_taken() {
+    let mut settings = page(local());
+    let mut late = works();
+    late.subject = Subject::of(&local());
+    let mut ben = local();
+    ben.account = Some("ben".to_owned());
+    settings.know(ben.clone());
+    late.device.last_sync_ms = Some(NOW);
+    assert_eq!(said(&settings.know_status(&late, NOW)), NOTHING);
+    assert_ne!(settings.steps()[2].state, State::Done);
+    let mut right = works();
+    right.subject = Subject::of(&ben);
+    settings.know_status(&right, NOW);
+    let read = settings.open(SettingsPage::Setup);
+    let folder = read.iter().find_map(|ask| match ask {
+        Ask::Import(Command::ReadFolder(number)) => Some(*number),
+        _ => None,
+    });
+    let made = Reply::Folder(
+        folder.unwrap(),
+        Ok(Some(("/b".into(), complete(NOW - HOUR)))),
+    );
+    settings.answer(Answer::Import(made), NOW);
+    assert_eq!(
+        settings.import().stage(),
+        Stage::Review,
+        "that sync was of somebody else"
+    );
+}
+
+#[test]
+fn a_found_address_says_no_password() {
+    let url = "http://mia:geheim@192.168.1.20:19072";
+    let mut settings = page_with(AppConfig::default(), &[ocr_in(DATA, Some(url))]);
+    let note = settings.found_folders()[0].note.clone();
+    assert!(note.contains("http://192.168.1.20:19072"), "{note}");
+    let asks = settings.use_folder(0);
+    let [Ask::SetPlace(place)] = &asks[..] else {
+        panic!("{asks:?}");
+    };
+    assert_eq!(place.address.as_deref(), Some(URL));
+    let form = &settings.server.form;
+    assert!(!note.contains("geheim") && !form.address.contains("geheim"));
+    // The same for an address that an old version saved, which is still the same place.
+    let mut config = remote();
+    config.server_url = Some(url.to_owned());
+    let settings = page_with(config, &[ocr_in(DATA, Some(url))]);
+    assert_eq!(settings.server.form.address, URL);
+    assert!(!settings.can_save() && settings.found_folders()[0].is_used);
+    let rows = settings.account_rows();
+    assert!(rows.iter().any(|(_, text)| text == URL));
+    let part = settings.address.part();
+    assert_eq!(part.url.as_deref(), Some(URL));
+}
+
+/// A folder from the dialog is taken as it is. Blanks that somebody typed are none of its name.
+#[test]
+fn a_picked_folder_keeps_the_blank_at_its_end() {
+    let mut settings = page(AppConfig::default());
+    settings.answer(Answer::Folder("/Users/mia/notes ".into()), NOW);
+    let asks = settings.save_place();
+    let [Ask::SetPlace(place)] = &asks[..] else {
+        panic!("{asks:?}");
+    };
+    assert_eq!(place.folder, "/Users/mia/notes ");
+    let mut saved = local();
+    saved.data_dir = "/Users/mia/notes ".into();
+    let mut settings = page(saved);
+    assert!(!settings.can_save(), "it is what is saved");
+    settings.server.form.folder = "/Users/mia/other ".to_owned();
+    let asks = settings.save_place();
+    match &asks[..] {
+        [Ask::SetPlace(place)] => assert_eq!(place.folder, "/Users/mia/other"),
+        _ => assert!(settings.server.asks()),
+    }
+}
+
+/// The folder was saved, so a later save that fails does not bring the old form back.
+#[test]
+fn a_used_folder_stays_after_it_was_saved() {
+    let mut settings = page_with(AppConfig::default(), &[server_in(DATA, &["mia"])]);
+    settings.use_folder(0);
+    settings.know(nobody(local()));
+    settings.answer(Answer::Place(Ok(None)), NOW);
+    settings.server.form.folder = "/Users/mia/typed".to_owned();
+    let asks = settings.save_place();
+    settings.answer(asks[0].lost(), NOW);
+    assert_eq!(settings.server.form.folder, "/Users/mia/typed");
+}
+
+#[test]
+fn a_new_place_forgets_why_the_ocr_did_not_connect() {
+    let mut settings = page(nobody(remote()));
+    let mut done = logged_in(&remote());
+    done.not_connected = Some("The OCR did not answer.".to_owned());
+    settings.know(remote());
+    let mut status = works();
+    status.existing.pipeline = false;
+    told(&mut settings, &status);
+    settings.answer(Answer::LoggedIn(Ok(Box::new(done))), NOW);
+    let note = |settings: &Settings| settings.connect_row().map(|row| row.note);
+    assert_eq!(note(&settings).as_deref(), Some("The OCR did not answer."));
+    settings.answer(Answer::Place(Ok(None)), NOW);
+    assert_ne!(note(&settings).as_deref(), Some("The OCR did not answer."));
+}
+
+#[test]
+fn an_old_look_for_folders_does_not_count() {
+    let mut settings = page(AppConfig::default());
+    let find = |asks: Vec<Ask>| {
+        asks.iter().find_map(|ask| match ask {
+            Ask::Find(number) => Some(*number),
+            _ => None,
+        })
+    };
+    let old = find(settings.open(SettingsPage::Setup)).unwrap();
+    let new = find(settings.open(SettingsPage::Setup)).unwrap();
+    let found = |names: &[&str]| Found {
+        home: None,
+        folders: vec![server_in(DATA, names)],
+    };
+    settings.answer(Answer::Found(new, found(&["mia"])), NOW);
+    settings.answer(Answer::Found(old, found(&["ben"])), NOW);
+    assert!(settings.found_folders()[0].note.contains("the account mia"));
+}
+
+/// The server elsewhere counts them, but the app does not check them there.
+#[test]
+fn digests_of_another_machine_are_never_said_to_be_checked() {
+    for (files, digests) in [(0, Some(0)), (2, Some(1))] {
+        let checked = check(files, 0, digests, false);
+        let settings = page(synced(remote(), THERE, Some(checked), false));
+        let said = settings.first_sync();
+        let mut lines = said
+            .banner
+            .into_iter()
+            .chain(said.note.map(|(note, _)| note));
+        let not_counted = "Deleted digests are not checked for a server on another machine.";
+        assert!(lines.any(|line| line.ends_with(not_counted)));
+    }
 }

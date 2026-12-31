@@ -637,7 +637,7 @@ impl Settings {
             Answer::LoggedOut(answer) => self.account.logged_out(answer),
             Answer::NotOpened(link, why) => self.not_opened = Some((Some(link), why)),
             Answer::PageNotOpened(why) => self.not_opened = Some((None, why)),
-            Answer::Folder(folder) => self.server.form.folder = folder.display().to_string(),
+            Answer::Folder(folder) => self.server.form.pick(folder.display().to_string()),
             Answer::MarkdownFolder(folder) => return self.save_markdown(folder),
             Answer::Ocr(answer) => self.ocr.answer(answer),
             Answer::Model(answer) => self.model.answer(answer),
@@ -656,7 +656,7 @@ impl Settings {
     /// What is due at `now_ms`. Only while somebody can see the window.
     pub fn tick(&mut self, now_ms: u64) -> Vec<Ask> {
         if self.page == SettingsPage::Setup {
-            self.tick_import(now_ms);
+            return self.tick_import(now_ms);
         }
         match self.logs_in(now_ms) {
             Some(0) => self.logs(),
@@ -782,7 +782,7 @@ impl Settings {
     }
 
     pub fn choose_folder(&self) -> Vec<Ask> {
-        vec![Ask::ChooseFolder(self.server.form.folder.trim().to_owned())]
+        vec![Ask::ChooseFolder(self.server.form.place().folder)]
     }
 
     pub fn run(&mut self, run: Run) -> Vec<Ask> {
@@ -796,7 +796,7 @@ impl Settings {
     // The account.
 
     /// The names of the first rows and what they say.
-    pub fn account_rows(&self) -> [(&'static str, &str); 3] {
+    pub fn account_rows(&self) -> [(&'static str, Cow<'_, str>); 3] {
         account::rows(&self.config)
     }
 

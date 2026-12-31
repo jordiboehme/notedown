@@ -1,7 +1,7 @@
 //! Steps 2 and 3 of the setup: the account, and whether the server and the OCR work with it.
 
 use notedown_app_core::config::Mode;
-use notedown_app_core::login::{NO_MODE, Password};
+use notedown_app_core::login::{NO_MODE, NOT_ONE_LINE, Password};
 use notedown_app_core::setup::ACCOUNT_MADE;
 use notedown_app_core::status::Connection;
 
@@ -32,6 +32,16 @@ impl AccountForm {
             Self::Create => "Create an account",
         }
     }
+}
+
+/// What the fields of the passwords have. The passwords stay in them until all is right.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Typed {
+    pub has_password: bool,
+    /// The program takes only the first line.
+    pub is_one_line: bool,
+    /// Both fields have the same.
+    pub is_same: bool,
 }
 
 /// The row "Connect the OCR".
@@ -163,9 +173,13 @@ impl Settings {
         self.account.is_free()
     }
 
-    /// Whether the form is right. Else its note says why. The passwords stay in their fields for this:
-    /// `is_same` says that both of them are the same.
-    pub fn check_account(&mut self, has_password: bool, is_same: bool) -> bool {
+    /// Whether the form is right. Else its note says why.
+    pub fn check_account(&mut self, typed: Typed) -> bool {
+        let Typed {
+            has_password,
+            is_one_line,
+            is_same,
+        } = typed;
         let is_empty = |text: &str| text.trim().is_empty();
         let no_email = is_empty(&self.account.email);
         let problem = match self.account_form() {
@@ -173,12 +187,13 @@ impl Settings {
             AccountForm::LogIn if no_email || !has_password => {
                 Some("Enter the e-mail and the password.")
             }
-            AccountForm::LogIn => None,
+            AccountForm::LogIn => (!is_one_line).then_some(NOT_ONE_LINE),
             AccountForm::Create if no_email => Some("Enter the e-mail."),
             AccountForm::Create if is_empty(&self.account_name()) => {
                 Some("Enter the account name.")
             }
             AccountForm::Create if !has_password => Some("Enter a password."),
+            AccountForm::Create if !is_one_line => Some(NOT_ONE_LINE),
             AccountForm::Create if !is_same => Some("The two passwords are not the same."),
             AccountForm::Create => None,
         };
@@ -188,11 +203,12 @@ impl Settings {
 
     /// Logs in or makes the account, after [`check_account`](Self::check_account).
     pub fn send_account(&mut self, password: Password) -> Vec<Ask> {
-        if !self.can_send_account() || !self.check_account(true, true) {
-            return Vec::new();
-        }
-        if let Err(why) = password.one_line() {
-            self.setup.account_note = Some((why.to_owned(), Tone::Bad));
+        let typed = Typed {
+            has_password: true,
+            is_one_line: password.one_line().is_ok(),
+            is_same: true,
+        };
+        if !self.can_send_account() || !self.check_account(typed) {
             return Vec::new();
         }
         self.setup.not_connected = None;
@@ -219,6 +235,7 @@ impl Settings {
         let (Answer::LoggedIn(answer) | Answer::AccountCreated(answer)) = answer else {
             return;
         };
+        self.setup.secrets += 1;
         self.setup.account_note = Some(match answer {
             Ok(done) => {
                 self.setup.not_connected.clone_from(&done.not_connected);

@@ -20,8 +20,8 @@ use std::sync::Arc;
 use notedown_app_core::actions::NO_BACKUP_URL;
 use notedown_app_core::config::{AppConfig, Mode};
 use notedown_app_core::import_job::{
-    AppDataResult, BackupFolder, BackupProblem, ImportPlan, JobEvent, JobKind, JobProgress,
-    JobResult, RESTARTING, ResultData, rfc3339_ms,
+    AppDataResult, BACKUP_CHANGED, BackupFolder, Checked, ImportPlan, JobEvent, JobKind,
+    JobProgress, JobResult, RESTARTING, ResultData, SNBAK_CHANGED, rfc3339_ms,
 };
 use notedown_app_core::status;
 use notedown_app_core::token::token_key;
@@ -32,11 +32,14 @@ use crate::text::{ERROR, NAME, count, grouped, one_line, silent};
 use crate::time::{Clock, DAY, LocalTime};
 
 pub(super) use view::NoWords;
-pub use view::{Control, Line, View};
+pub use view::{Control, Line, Lines, View};
 
 /// The clock moves this often at least while something can become too old: somebody can set the clock of
-/// the Mac.
+/// the Mac. And a job that says nothing for so long is asked for.
 const CLOCK_MS: u64 = 30_000;
+
+/// A job is over, and what came of it is not known.
+const UNHEARD: &str = "Notedown did not hear how it ended.";
 
 pub const ADDRESS_HINT: &str = "http://192.168.1.20:8089";
 
@@ -104,6 +107,8 @@ pub enum Input {
     /// The config or the status is another one.
     Know(Known),
     Clock(u64),
+    /// The same while somebody can see the page: now it can ask for a job that says nothing.
+    Tick(u64),
     /// The address was typed.
     Address(String),
     /// The two dialogs. Nothing comes after Cancel.
@@ -118,26 +123,23 @@ pub enum Input {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Run {
     /// Saves the address and the folder, then makes the backup.
-    Backup {
-        address: String,
-        folder: PathBuf,
-    },
+    Backup { address: String, folder: PathBuf },
     /// Goes on with the backup in the saved folder.
     Resume,
     /// Checks the backup in the saved folder. It never replaces, so that it says what is on the server.
     Check,
+    /// The core refuses it when the backup or the account is not the one of the check any more.
     Import {
         replace: bool,
         allow_empty: bool,
+        checked: Arc<Checked>,
     },
     /// With the saved .snbak file, or `empty` without one.
-    CheckDigests {
-        empty: bool,
-        replace: bool,
-    },
+    CheckDigests { empty: bool, replace: bool },
     ImportDigests {
         empty: bool,
         replace: bool,
+        checked: Arc<Checked>,
     },
 }
 
@@ -187,6 +189,8 @@ pub enum Reply {
     Snbak(u64, Option<(PathBuf, u64)>),
     SnbakUsed(u64, Result<(PathBuf, u64), String>),
     Job(u64, Option<JobKind>),
+    /// The look for the job did not work.
+    JobNotRead,
     /// Of a dialog that did not open.
     NotChosen,
 }
@@ -220,7 +224,7 @@ impl Command {
             Self::FindFolder(number) => Reply::Found(*number, None),
             Self::ReadSnbak(number) => Reply::Snbak(*number, None),
             Self::UseSnbak(number, _) => Reply::SnbakUsed(*number, Err(why())),
-            Self::ReadJob(number) => Reply::Job(*number, None),
+            Self::ReadJob(_) => Reply::JobNotRead,
             Self::ChooseFolder(_) | Self::ChooseSnbak => Reply::NotChosen,
         }
     }
@@ -243,6 +247,7 @@ impl Reply {
             | Self::Found(_, None)
             | Self::Snbak(_, None)
             | Self::Job(..)
+            | Self::JobNotRead
             | Self::NotChosen => Vec::new(),
         }
     }
@@ -289,6 +294,8 @@ struct Job {
     /// The number of its [`Command::Run`].
     turn: u64,
     stands: Stands,
+    /// When it said something last, or when it was asked for.
+    heard_ms: u64,
     progress: Option<JobProgress>,
     /// It began for another place or account, so its result says nothing about this one.
     is_old: bool,
@@ -297,15 +304,21 @@ struct Job {
 }
 
 impl Job {
-    fn new(kind: JobKind, turn: u64, stands: Stands) -> Self {
+    fn new(kind: JobKind, turn: u64, stands: Stands, now_ms: u64) -> Self {
         Self {
             kind,
             turn,
             stands,
+            heard_ms: now_ms,
             progress: None,
             is_old: false,
             pauses: false,
         }
+    }
+
+    /// It said nothing for so long that somebody should look whether it still runs.
+    fn is_quiet(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.heard_ms) >= CLOCK_MS
     }
 }
 
@@ -315,8 +328,8 @@ struct Ended {
     kind: JobKind,
     is_ok: bool,
     error: Option<String>,
-    /// The files that the backup could not copy.
-    problems: Vec<BackupProblem>,
+    /// The files that the backup could not copy, a line for each.
+    problems: Lines,
     /// The backup has files that the Supernote no longer has. The import refuses it.
     is_stale: bool,
 }
@@ -350,10 +363,20 @@ struct Snbak {
     is_new: bool,
 }
 
+/// The files as they were checked.
+#[derive(Clone, PartialEq, Eq)]
+struct Plan {
+    found: Arc<ImportPlan>,
+    /// A line for each folder and each file with a problem.
+    lines: Lines,
+    checked: Arc<Checked>,
+}
+
 /// The digests as they were checked.
 #[derive(Clone, PartialEq, Eq)]
-struct Checked {
+struct Digests {
     result: AppDataResult,
+    checked: Arc<Checked>,
     /// The check was one with Replace, and so is its import.
     replace: bool,
 }
@@ -376,6 +399,16 @@ pub enum Stage {
     Done,
 }
 
+/// What a press changes before its job begins. A start that is refused brings it back.
+#[derive(Clone, PartialEq, Eq)]
+struct Before {
+    last: Option<Ended>,
+    backup: Option<Backup>,
+    plan: Option<Plan>,
+    replace: bool,
+    snbak: Option<Snbak>,
+}
+
 /// All that step 5 remembers. It lives as long as the app.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ImportState {
@@ -391,8 +424,13 @@ pub struct ImportState {
     folder: Option<PathBuf>,
 
     job: Option<Job>,
+    /// It is over, but its end was not heard. It can still come.
+    unheard: Option<Job>,
     /// Goes on with each start and end of a job. An answer with an older number says nothing any more.
     turn: u64,
+    /// The look for the job that runs is on its way.
+    looks: bool,
+    before: Option<Before>,
     last: Option<Ended>,
     /// A job ended here.
     has_ended: bool,
@@ -400,13 +438,15 @@ pub struct ImportState {
     problem: Option<String>,
 
     backup: Option<Backup>,
-    plan: Option<Arc<ImportPlan>>,
+    plan: Option<Plan>,
     replace: bool,
     /// The check begins as soon as the folder was read.
     checks_next: bool,
+    /// The last look at the folder got lost, and this is the second one.
+    reads_again: bool,
 
     snbak: Option<Snbak>,
-    digests: Option<Checked>,
+    digests: Option<Digests>,
     replace_digests: bool,
     /// The .snbak file is being saved.
     saves_snbak: bool,
@@ -424,7 +464,19 @@ pub struct ImportState {
     snbak_read: u64,
 }
 
-silent!(ImportState, Known, Run, Command, Snbak, Backup, View, Line);
+silent!(
+    ImportState,
+    Known,
+    Run,
+    Command,
+    Snbak,
+    Backup,
+    View,
+    Line,
+    Plan,
+    Digests,
+    Before
+);
 
 /// What happens after `input`.
 pub fn next(state: &ImportState, input: Input) -> (ImportState, Vec<Command>) {
@@ -435,7 +487,20 @@ pub fn next(state: &ImportState, input: Input) -> (ImportState, Vec<Command>) {
 
 impl ImportState {
     fn take(&mut self, input: Input) -> Vec<Command> {
+        let before = matches!(input, Input::Press(_)).then(|| Before {
+            last: self.last.clone(),
+            backup: self.backup.clone(),
+            plan: self.plan.clone(),
+            replace: self.replace,
+            snbak: self.snbak.clone(),
+        });
         let commands = self.takes(input);
+        if commands
+            .iter()
+            .any(|command| matches!(command, Command::Run(..)))
+        {
+            self.before = before;
+        }
         let job = self.job.as_ref();
         self.is_touched |=
             job.is_some_and(|job| job.kind == JobKind::Import && job.stands == Stands::Runs);
@@ -457,6 +522,16 @@ impl ImportState {
             Input::Clock(now_ms) => {
                 self.now_ms = now_ms;
                 Vec::new()
+            }
+            Input::Tick(now_ms) => {
+                self.now_ms = now_ms;
+                match &mut self.job {
+                    Some(job) if job.is_quiet(now_ms) => {
+                        job.heard_ms = now_ms;
+                        self.look_for_job()
+                    }
+                    _ => Vec::new(),
+                }
             }
             Input::Address(address) => {
                 self.address = address;
@@ -489,16 +564,18 @@ impl ImportState {
             _ => commands.push(self.find_folder()),
         }
         commands.extend(self.read_snbak());
-        // One that was only asked for has its own answer on the way.
-        if self.job.is_none() {
-            commands.push(Command::ReadJob(self.turn));
-        }
+        // Also when one is known: its end can have been lost.
+        self.looks = false;
+        commands.extend(self.look_for_job());
         commands
     }
 
     fn know(&mut self, known: Known) -> Vec<Command> {
         let is_other_place = known.place != self.known.place || known.mode != self.known.mode;
+        let account = self.known.account.filter(|_| !is_other_place);
         self.known = known;
+        // The status does not say it while the server is off. What was imported stays so.
+        self.known.account = self.known.account.or(account);
         if is_other_place {
             self.forget_run();
             self.newest_sync_ms = None;
@@ -535,12 +612,10 @@ impl ImportState {
         if let Some(backup) = &mut self.backup {
             backup.is_new = false;
         }
-        if let Some(snbak) = &mut self.snbak {
-            snbak.is_new = false;
-        }
-        if let Some(job) = &mut self.job {
+        for job in [&mut self.job, &mut self.unheard].into_iter().flatten() {
             job.is_old = true;
         }
+        self.before = None;
     }
 
     /// The results of the backup and of its check.
@@ -582,11 +657,14 @@ impl ImportState {
             }
             Press::Check => vec![self.check()],
             Press::Import => {
-                let needs = self.plan.as_ref().is_some_and(|plan| plan.needs_replace);
-                vec![self.import(self.again || (needs && self.replace))]
+                let needs = self
+                    .plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.found.needs_replace);
+                self.import(self.again || (needs && self.replace))
             }
             // The button says that it replaces.
-            Press::RetryImport => vec![self.import(true)],
+            Press::RetryImport => self.import(true),
             Press::ChooseSnbak => vec![Command::ChooseSnbak],
             Press::NoDigests => {
                 self.snbak_read += 1;
@@ -600,9 +678,9 @@ impl ImportState {
             }
             Press::ImportDigests => {
                 let replace = self.digests.as_ref().is_some_and(|checked| checked.replace);
-                vec![self.import_digests(replace)]
+                self.import_digests(replace)
             }
-            Press::RetryDigests => vec![self.import_digests(true)],
+            Press::RetryDigests => self.import_digests(true),
             Press::AnotherSnbak => {
                 self.snbak_read += 1;
                 self.snbak = None;
@@ -661,14 +739,17 @@ impl ImportState {
         self.begin(Run::Check)
     }
 
-    fn import(&mut self, replace: bool) -> Command {
-        self.last = None;
-        self.files_done = false;
-        let allow_empty = self.plan.as_ref().is_some_and(|plan| plan.files == 0);
-        self.begin(Run::Import {
+    // An import that failed stays one until the next one ends: a start can be refused.
+    fn import(&mut self, replace: bool) -> Vec<Command> {
+        let Some(plan) = &self.plan else {
+            return Vec::new();
+        };
+        let run = Run::Import {
             replace,
-            allow_empty,
-        })
+            allow_empty: plan.found.files == 0,
+            checked: plan.checked.clone(),
+        };
+        vec![self.begin(run)]
     }
 
     fn use_snbak(&mut self, file: PathBuf) -> Vec<Command> {
@@ -692,13 +773,16 @@ impl ImportState {
         })
     }
 
-    fn import_digests(&mut self, replace: bool) -> Command {
-        self.last = None;
-        self.digests_done = false;
-        self.begin(Run::ImportDigests {
+    fn import_digests(&mut self, replace: bool) -> Vec<Command> {
+        let Some(digests) = &self.digests else {
+            return Vec::new();
+        };
+        let run = Run::ImportDigests {
             empty: self.has_no_digests(),
             replace,
-        })
+            checked: digests.checked.clone(),
+        };
+        vec![self.begin(run)]
     }
 
     fn has_no_digests(&self) -> bool {
@@ -713,7 +797,8 @@ impl ImportState {
 
     fn begin(&mut self, run: Run) -> Command {
         self.turn += 1;
-        self.job = Some(Job::new(run.kind(), self.turn, Stands::Asked));
+        self.unheard = None;
+        self.job = Some(Job::new(run.kind(), self.turn, Stands::Asked, self.now_ms));
         Command::Run(self.turn, run)
     }
 
@@ -735,10 +820,7 @@ impl ImportState {
             return Vec::new();
         }
         match event {
-            JobEvent::Progress(progress) => {
-                self.progress(progress);
-                Vec::new()
-            }
+            JobEvent::Progress(progress) => self.progress(progress),
             JobEvent::Done(result) => self.ended(result.kind, Some(&result), None),
             JobEvent::Failed { kind, text } => self.ended(kind, None, Some(text)),
             JobEvent::Paused { kind } => {
@@ -750,26 +832,67 @@ impl ImportState {
         }
     }
 
-    fn progress(&mut self, progress: JobProgress) {
+    fn progress(&mut self, progress: JobProgress) -> Vec<Command> {
         let restarts = progress.phase.as_deref() == Some(RESTARTING);
         match &mut self.job {
             Some(job) if job.kind == progress.kind => {
-                if !restarts {
-                    job.stands = Stands::Runs;
-                }
+                // Its start has its own answer: this can be a word of the one before.
+                job.heard_ms = self.now_ms;
                 job.progress = Some(progress);
+                Vec::new()
             }
             // After a start that was refused the server only starts again.
-            _ if restarts => {}
-            // Somebody else began it.
-            _ => {
-                self.turn += 1;
-                self.job = Some(Job {
-                    progress: Some(progress.clone()),
-                    ..Job::new(progress.kind, self.turn, Stands::Runs)
-                });
+            _ if restarts => Vec::new(),
+            // It can be the last word of a job that is over, or one that somebody else began.
+            _ => self.look_for_job(),
+        }
+    }
+
+    fn look_for_job(&mut self) -> Vec<Command> {
+        match std::mem::replace(&mut self.looks, true) {
+            true => Vec::new(),
+            false => vec![Command::ReadJob(self.turn)],
+        }
+    }
+
+    /// Which job runs, seen when `turn` was the newest number.
+    fn found_job(&mut self, turn: u64, runs: Option<JobKind>) -> Vec<Command> {
+        self.looks = false;
+        let found = |turn, now_ms| runs.map(|kind| Job::new(kind, turn, Stands::Runs, now_ms));
+        match self.job.as_ref().map(|job| job.stands) {
+            // A job began or ended since that look.
+            Some(Stands::Refused) if turn != self.turn => self.look_for_job(),
+            _ if turn != self.turn => Vec::new(),
+            // Its own answer is on the way.
+            Some(Stands::Asked) => Vec::new(),
+            Some(Stands::Runs) if self.job() == runs => Vec::new(),
+            Some(Stands::Runs) => {
+                let commands = self.not_heard();
+                self.job = found(self.turn, self.now_ms);
+                commands
+            }
+            None | Some(Stands::Refused) => {
+                self.job = found(self.turn, self.now_ms);
+                Vec::new()
             }
         }
+    }
+
+    /// The job is over, and nobody said how. So nothing that it did counts as done.
+    fn not_heard(&mut self) -> Vec<Command> {
+        self.turn += 1;
+        self.unheard = self.job.take();
+        if let Some(job) = self.unheard.as_ref().filter(|job| !job.is_old) {
+            self.has_ended = true;
+            self.last = Some(Ended {
+                kind: job.kind,
+                is_ok: false,
+                error: Some(UNHEARD.to_owned()),
+                problems: Lines::default(),
+                is_stale: false,
+            });
+        }
+        vec![self.read_folder()]
     }
 
     /// The job that ended, `None` when another one was asked for meanwhile.
@@ -777,11 +900,11 @@ impl ImportState {
         self.turn += 1;
         match &self.job {
             Some(job) if job.kind != kind => None,
-            _ => Some(
-                self.job
-                    .take()
-                    .unwrap_or(Job::new(kind, self.turn, Stands::Runs)),
-            ),
+            Some(_) => self.job.take(),
+            None => {
+                let unheard = self.unheard.take().filter(|job| job.kind == kind);
+                unheard.or(Some(Job::new(kind, self.turn, Stands::Runs, self.now_ms)))
+            }
         }
     }
 
@@ -797,11 +920,12 @@ impl ImportState {
         }
         self.has_ended = true;
         let is_ok = result.is_some_and(|result| result.ok);
+        let checked = result.and_then(|result| result.checked.clone());
         let mut last = Ended {
             kind,
             is_ok,
             error: error.or_else(|| Some(result?.error()?.to_owned())),
-            problems: Vec::new(),
+            problems: Lines::default(),
             is_stale: false,
         };
         let data = result.map(JobResult::data);
@@ -818,7 +942,7 @@ impl ImportState {
         match (kind, data) {
             (JobKind::Backup, data) => {
                 if let Some(ResultData::Backup(backup)) = data {
-                    last.problems = backup.errors;
+                    last.problems = view::problem_lines(&backup.errors);
                     last.is_stale = !backup.stale.is_empty();
                     last.is_ok &= !last.is_stale;
                 }
@@ -828,8 +952,12 @@ impl ImportState {
             }
             // A check with errors has its plan too.
             (JobKind::ImportDryRun, data) => {
-                self.plan = match data {
-                    Some(ResultData::ImportDryRun(plan)) => Some(Arc::new(plan)),
+                self.plan = match (data, checked) {
+                    (Some(ResultData::ImportDryRun(plan)), Some(checked)) => Some(Plan {
+                        lines: view::plan_lines(&plan),
+                        found: Arc::new(plan),
+                        checked,
+                    }),
                     _ => None,
                 };
                 if self.plan.is_none() {
@@ -844,11 +972,14 @@ impl ImportState {
                 }
             }
             (JobKind::AppDataDryRun, data) => {
-                self.digests = match data {
-                    Some(ResultData::AppDataDryRun(result)) if is_ok => Some(Checked {
-                        result,
-                        replace: self.replaces_digests(),
-                    }),
+                self.digests = match (data, checked) {
+                    (Some(ResultData::AppDataDryRun(result)), Some(checked)) if is_ok => {
+                        Some(Digests {
+                            result,
+                            checked,
+                            replace: self.replaces_digests(),
+                        })
+                    }
                     _ => None,
                 };
             }
@@ -902,15 +1033,13 @@ impl ImportState {
                     }
                 }
             }
-            Reply::Job(turn, runs) => match self.job.as_ref().map(|job| job.stands) {
-                None | Some(Stands::Refused) if turn == self.turn => {
-                    self.job = runs.map(|kind| Job::new(kind, turn, Stands::Runs));
-                    Vec::new()
-                }
-                // A job ended since that look.
-                Some(Stands::Refused) => vec![Command::ReadJob(self.turn)],
-                _ => Vec::new(),
-            },
+            Reply::Job(turn, runs) => self.found_job(turn, runs),
+            Reply::JobNotRead => {
+                self.looks = false;
+                // It did not begin, and the core refuses the next one if another one runs.
+                self.job.take_if(|job| job.stands == Stands::Refused);
+                Vec::new()
+            }
             Reply::Folder(..)
             | Reply::Found(..)
             | Reply::Snbak(..)
@@ -920,27 +1049,35 @@ impl ImportState {
     }
 
     fn began(&mut self, turn: u64, answer: Result<(), String>) -> Vec<Command> {
-        let job = self.job.as_mut().filter(|job| job.turn == turn);
-        let Some(job) = job.filter(|job| job.stands == Stands::Asked) else {
+        let Some(job) = self.job.as_mut().filter(|job| job.turn == turn) else {
             return Vec::new();
         };
+        let before = self.before.take();
         let Err(why) = answer else {
             job.stands = Stands::Runs;
+            // A look from before this says nothing of it.
+            self.turn += 1;
             return Vec::new();
         };
         job.stands = Stands::Refused;
         let kind = job.kind;
+        if let Some(before) = before {
+            self.last = before.last;
+            self.backup = before.backup;
+            self.plan = before.plan;
+            self.replace = before.replace;
+            self.snbak = before.snbak;
+        }
+        match why.as_str() {
+            BACKUP_CHANGED => self.plan = None,
+            SNBAK_CHANGED => self.digests = None,
+            _ => {}
+        }
         self.problem = Some(why);
-        let mut commands = vec![Command::ReadJob(self.turn)];
+        self.looks = false;
+        let mut commands = self.look_for_job();
         if matches!(kind, JobKind::AppDataDryRun | JobKind::AppData) {
             return commands;
-        }
-        if kind == JobKind::Backup {
-            // What the folder holds is not from here, but a backup that was to go on still is.
-            let began_new = |backup: &Backup| backup.is_new && backup.holds == BackupFolder::Empty;
-            if self.backup.as_ref().is_some_and(began_new) {
-                self.backup = None;
-            }
         }
         // Somebody can have moved the folder away.
         commands.push(self.read_folder());
@@ -955,10 +1092,16 @@ impl ImportState {
         let found = match answer {
             Ok(found) => found,
             Err(why) => {
+                self.checks_next = checks_next;
+                if !std::mem::replace(&mut self.reads_again, true) {
+                    return vec![self.read_folder()];
+                }
+                self.reads_again = false;
                 self.problem = Some(why);
                 return Vec::new();
             }
         };
+        self.reads_again = false;
         let backup = found.map(|(folder, holds)| Backup {
             is_new: self
                 .backup
@@ -970,7 +1113,6 @@ impl ImportState {
         if backup != self.backup {
             // It is not what was checked.
             self.plan = None;
-            self.replace = false;
             if let Some(job) = &mut self.job
                 && job.kind == JobKind::ImportDryRun
             {
@@ -1015,7 +1157,7 @@ impl ImportState {
     pub fn files_on_server(&self) -> bool {
         self.plan
             .as_ref()
-            .is_some_and(|plan| plan.files_present > 0)
+            .is_some_and(|plan| plan.found.files_present > 0)
     }
 
     /// The address in the field.
@@ -1062,12 +1204,10 @@ impl ImportState {
         if is_too_old(snbak.time_ms, self.now_ms) {
             return Stage::Digests;
         }
-        if self.failed(JobKind::AppData).is_some() {
-            return Stage::DigestsFailed;
-        }
-        match self.digests.is_some() {
-            true => Stage::DigestReview,
-            false => Stage::Digests,
+        match (&self.digests, self.failed(JobKind::AppData)) {
+            (None, _) => Stage::Digests,
+            (Some(_), Some(_)) => Stage::DigestsFailed,
+            (Some(_), None) => Stage::DigestReview,
         }
     }
 
@@ -1112,6 +1252,10 @@ impl ImportState {
 
     /// In how many ms the words change because time goes by. `None` when nothing can become too old.
     pub fn next_ms(&self, local: &dyn LocalTime) -> Option<u64> {
+        if let Some(job) = &self.job {
+            let quiet_ms = self.now_ms.saturating_sub(job.heard_ms);
+            return Some(CLOCK_MS.saturating_sub(quiet_ms).max(1));
+        }
         let backup = || self.backup.as_ref()?.time()?;
         let ends = |at: u64| at.saturating_add(DAY + 1);
         let at = match self.stage() {

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use notedown_app_core::actions::LoggedIn;
-use notedown_app_core::config::{AppConfig, Mode};
+use notedown_app_core::config::{AppConfig, Mode, without_userinfo};
 use notedown_app_core::login::NO_MODE;
 
 use super::Tone;
@@ -204,15 +204,24 @@ pub(super) fn logged_in_line(done: &LoggedIn) -> (String, Tone) {
 }
 
 /// Who is logged in where: the names of the rows and what they say.
-pub(super) fn rows(config: &AppConfig) -> [(&'static str, &str); 3] {
+pub(super) fn rows(config: &AppConfig) -> [(&'static str, Cow<'_, str>); 3] {
     let server = match config.mode {
-        Mode::Local => "This Mac",
-        Mode::Remote => config.server_url.as_deref().unwrap_or("Not set"),
-        Mode::NotSet => "Not set up yet",
+        Mode::Local => "This Mac".into(),
+        Mode::Remote => match &config.server_url {
+            Some(url) => without_userinfo(url).into(),
+            None => "Not set".into(),
+        },
+        Mode::NotSet => "Not set up yet".into(),
     };
     [
-        ("Account", config.account.as_deref().unwrap_or("None yet")),
-        ("E-mail", config.email.as_deref().unwrap_or("None yet")),
+        (
+            "Account",
+            config.account.as_deref().unwrap_or("None yet").into(),
+        ),
+        (
+            "E-mail",
+            config.email.as_deref().unwrap_or("None yet").into(),
+        ),
         ("Server", server),
     ]
 }

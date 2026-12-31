@@ -1,7 +1,7 @@
 //! The page Server: where the server runs, how it is and what it said last.
 
 use notedown_app_core::actions::ProcessLogs;
-use notedown_app_core::config::{AppConfig, Mode};
+use notedown_app_core::config::{AppConfig, Mode, without_userinfo};
 use notedown_app_core::state::is_new_server;
 use notedown_app_core::status::Status;
 use notedown_app_core::supervisor::ChildState;
@@ -58,6 +58,12 @@ impl Where {
     }
 }
 
+/// Set refuses a login in the address. One that an older version saved is not shown.
+fn saved_address(config: &AppConfig) -> String {
+    let url = config.server_url.as_deref();
+    url.map(without_userinfo).unwrap_or_default()
+}
+
 /// The fields for the place of the server, on this page and in the setup.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ServerForm {
@@ -65,20 +71,34 @@ pub struct ServerForm {
     /// Only for another machine.
     pub address: String,
     pub folder: String,
+    /// The folder of the config or of a dialog. A blank at its end belongs to its name.
+    exact: String,
 }
 
 silent!(ServerForm);
 
 impl ServerForm {
     pub fn of(config: &AppConfig) -> Self {
+        let runs = match config.mode {
+            Mode::Remote => Where::Elsewhere,
+            Mode::Local | Mode::NotSet => Where::Here,
+        };
+        Self::new(runs, saved_address(config), folder(config))
+    }
+
+    pub(super) fn new(runs: Where, address: String, folder: String) -> Self {
         Self {
-            runs: match config.mode {
-                Mode::Remote => Where::Elsewhere,
-                Mode::Local | Mode::NotSet => Where::Here,
-            },
-            address: config.server_url.clone().unwrap_or_default(),
-            folder: folder(config),
+            runs,
+            address,
+            exact: folder.clone(),
+            folder,
         }
+    }
+
+    /// The dialog gave this folder.
+    pub(super) fn pick(&mut self, folder: String) {
+        self.exact.clone_from(&folder);
+        self.folder = folder;
     }
 
     /// What is typed, as the core gets it.
@@ -86,7 +106,10 @@ impl ServerForm {
         let address = self.address.trim().to_owned();
         Place {
             mode: self.runs.mode(),
-            folder: self.folder.trim().to_owned(),
+            folder: match self.folder == self.exact {
+                true => self.folder.clone(),
+                false => self.folder.trim().to_owned(),
+            },
             address: (self.runs == Where::Elsewhere).then_some(address),
         }
     }
@@ -94,7 +117,7 @@ impl ServerForm {
     /// Whether it is another place than the one of `config`.
     pub fn is_changed(&self, config: &AppConfig) -> bool {
         let place = self.place();
-        let now = config.server_url.as_deref().unwrap_or_default();
+        let now = saved_address(config);
         place.mode != config.mode
             || place.folder != folder(config)
             || place.address.is_some_and(|address| address != now)
@@ -117,14 +140,12 @@ impl ServerForm {
     /// The fields for a place that is saved right now.
     fn while_saved(place: &Place, config: &AppConfig) -> Self {
         let own = Self::of(config);
-        Self {
-            runs: match place.mode {
-                Mode::Remote => Where::Elsewhere,
-                Mode::Local | Mode::NotSet => Where::Here,
-            },
-            address: place.address.clone().unwrap_or(own.address),
-            folder: place.folder.clone(),
-        }
+        let runs = match place.mode {
+            Mode::Remote => Where::Elsewhere,
+            Mode::Local | Mode::NotSet => Where::Here,
+        };
+        let address = place.address.clone().unwrap_or(own.address);
+        Self::new(runs, address, place.folder.clone())
     }
 }
 

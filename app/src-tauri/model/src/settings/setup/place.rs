@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use notedown_app_core::config::Mode;
+use notedown_app_core::config::{Mode, without_userinfo};
 use notedown_app_core::setup::ExistingFolder;
 
 use super::super::checklist::start_offered;
@@ -53,16 +53,18 @@ pub(in crate::settings) fn short_path(path: &Path, home: Option<&Path>) -> Strin
 
 /// The place that "Use it" saves. A folder with a server and an OCR counts as the one of a server.
 fn place_of(folder: &ExistingFolder) -> ServerForm {
-    let url = folder.pipeline.as_ref().and_then(|one| one.url.clone());
+    let url = found_url(folder);
     let (runs, address) = match &folder.server {
         Some(_) => (Where::Here, String::new()),
         None => (Where::Elsewhere, url.unwrap_or_default()),
     };
-    ServerForm {
-        runs,
-        address,
-        folder: folder.path.display().to_string(),
-    }
+    ServerForm::new(runs, address, folder.path.display().to_string())
+}
+
+/// The server of an OCR on this Mac. A login can stand in its file, and nobody may see that.
+fn found_url(folder: &ExistingFolder) -> Option<String> {
+    let url = folder.pipeline.as_ref()?.url.as_deref();
+    url.map(without_userinfo)
 }
 
 fn found_line(folder: &ExistingFolder, home: Option<&Path>) -> String {
@@ -77,8 +79,7 @@ fn found_line(folder: &ExistingFolder, home: Option<&Path>) -> String {
         };
         return format!("Notedown found a server folder in {place}{accounts}.");
     }
-    let url = folder.pipeline.as_ref().and_then(|one| one.url.as_deref());
-    let to = url.map(|url| format!(" to {}", one_line(url, NAME)));
+    let to = found_url(folder).map(|url| format!(" to {}", one_line(&url, NAME)));
     let to = to.unwrap_or_default();
     format!("Notedown found an OCR connection in {place}{to}.")
 }
@@ -143,10 +144,10 @@ impl Settings {
             let path = short_path(&folder.path, found.home.as_deref());
             folder.server.is_some() && path == "~/notedown-data"
         });
-        form.folder = match has_server && runs == Where::Elsewhere && !is_saved {
+        form.pick(match has_server && runs == Where::Elsewhere && !is_saved {
             true => "~/notedown-mac".to_owned(),
             false => now.folder,
-        };
+        });
         self.setup.own_folder.clone_from(&form.folder);
     }
 

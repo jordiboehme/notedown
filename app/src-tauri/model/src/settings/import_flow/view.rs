@@ -2,9 +2,12 @@
 
 use std::path::Path;
 
+use notedown_app_core::import_job::BackupProblem;
+
 use super::*;
 
-const KEEP_OFF: &str = "Do not write on the Supernote until the first sync in step 6 is done.";
+const OFF_UNTIL_SYNC: &str =
+    "Do not write on the Supernote until the first sync in step 6 is done.";
 const ONLY_IF_LOST: &str = "Import again only if the server lost files. Make a new backup first: a \
                             file that is missing on the server is deleted on the Supernote.";
 const NO_SYNC_AFTER: &str = "Until the import is done, the Supernote cannot sync with this server.";
@@ -13,6 +16,9 @@ const SYNC_NOT_SEEN: &str = "Notedown cannot see the last sync of the Supernote.
 const OLD_SNBAK: &str = "This .snbak file is older than 24 hours. Make a new one on the Supernote and \
                          copy it to this Mac.";
 const ELSEWHERE: &str = "Import the Supernote on the other machine.";
+
+/// Lines that are made once, however often the page is drawn. There can be thousands.
+pub type Lines = Arc<[(String, Tone)]>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -38,8 +44,8 @@ pub struct Line {
     pub title: String,
     pub note: String,
     pub tone: Tone,
-    /// Lines below the note, such as one for each file with a problem. There can be thousands.
-    pub list: Vec<(String, Tone)>,
+    /// Lines below the note, such as one for each file with a problem.
+    pub list: Lines,
     pub controls: Vec<Control>,
 }
 
@@ -49,7 +55,7 @@ impl Line {
             title: title.to_owned(),
             note: note.into(),
             tone: Tone::Plain,
-            list: Vec::new(),
+            list: Lines::default(),
             controls: Vec::new(),
         }
     }
@@ -188,7 +194,7 @@ impl ImportState {
         let stage = self.stage();
         let mut warnings = Vec::new();
         if stage != Stage::Done {
-            warnings.push(KEEP_OFF);
+            warnings.push(OFF_UNTIL_SYNC);
             if self.again {
                 warnings.push(ONLY_IF_LOST);
             }
@@ -296,13 +302,9 @@ impl ImportState {
     fn backup_failed(&self) -> Vec<Line> {
         let error = self.last_error();
         let error = error.unwrap_or_else(|| "The backup ended with errors.".to_owned());
-        let problems = self.last.iter().flat_map(|last| &last.problems);
-        let problems = problems.map(|one| {
-            let (path, message) = (one_line(&one.path, NAME), one_line(&one.message, ERROR));
-            (format!("{path}: {message}"), Tone::Bad)
-        });
+        let problems = self.last.as_ref().map(|last| last.problems.clone());
         let mut rows = vec![Line {
-            list: problems.collect(),
+            list: problems.unwrap_or_default(),
             ..Line::bad("Backup", error)
         }];
         let holds = self.backup.as_ref().map(|backup| &backup.holds);
@@ -332,6 +334,7 @@ impl ImportState {
             return vec![row.button(NEW_BACKUP, Press::NewBackup)];
         };
         let mut rows = self.plan_rows(plan, local);
+        let plan = &plan.found;
         if plan.needs_replace && !self.again {
             let note = "Move the files on the server to the recycle bin first.";
             let tick = Control::Tick("Replace", Tick::Files, self.replace);
@@ -364,32 +367,16 @@ impl ImportState {
         (self.again && self.known.last_sync_ms.is_none()).then_some(SYNC_NOT_SEEN)
     }
 
-    fn plan_rows(&self, plan: &ImportPlan, local: &dyn LocalTime) -> Vec<Line> {
+    fn plan_rows(&self, plan: &Plan, local: &dyn LocalTime) -> Vec<Line> {
         let made = self.backup.as_ref().and_then(Backup::time).flatten();
-        let mut lines = Vec::new();
-        let mut say = |line: String| lines.push((line, Tone::Plain));
-        for folder in &plan.folders {
-            let name = one_line(&folder.source, NAME);
-            let (n, size) = (files(folder.files), megabytes(folder.bytes));
-            say(format!("{name}: {n}, {size}"));
-        }
-        for skipped in &plan.skipped {
-            let path = one_line(&skipped.path, NAME);
-            let reason = one_line(&skipped.reason, ERROR);
-            say(format!("Skipped {path} ({reason})."));
-        }
-        for error in &plan.errors {
-            let error = format!("Error: {}", one_line(error, ERROR));
-            lines.push((error, Tone::Bad));
-        }
         let mut rows = vec![Line {
-            list: lines,
+            list: plan.lines.clone(),
             ..Line::new("Review", made_line(made, self.now_ms, local))
         }];
+        let plan = &plan.found;
         // Below the list, where nobody has to look for it.
         let mut say = |line: String| rows.push(Line::new("", line));
-        // The check is one without Replace, but "Import again" replaces what is there in any case.
-        if plan.needs_replace || (self.again && plan.files_present > 0) {
+        if plan.needs_replace {
             let there = files(plan.files_present);
             say(format!(
                 "The server already holds {there}. Replace moves them to the recycle bin first."
@@ -422,13 +409,11 @@ impl ImportState {
             None if is_there => row.main("Check the backup", Press::Check),
             _ => {
                 let gone = (!is_there).then_some("The backup is not in its folder any more.");
-                let has_errors = self
-                    .plan
-                    .as_ref()
-                    .is_some_and(|plan| !plan.errors.is_empty());
-                let refused = has_errors.then_some("The import refuses this backup.");
-                let off = unseen.or(gone).or(refused);
-                row.main_unless(off, "Try again with Replace", Press::RetryImport)
+                row.main_unless(
+                    unseen.or(gone),
+                    "Try again with Replace",
+                    Press::RetryImport,
+                )
             }
         };
         row.button(NEW_BACKUP, Press::NewBackup)
@@ -437,7 +422,9 @@ impl ImportState {
     fn digest_rows(&self) -> Vec<Line> {
         let file = self.snbak.as_ref().filter(|snbak| snbak.file.is_some());
         let is_old = file.is_some_and(|snbak| is_too_old(snbak.time_ms, self.now_ms));
-        let failed = self.failed(JobKind::AppDataDryRun).is_some();
+        // An import counts too: its file changed since.
+        let failed = [JobKind::AppDataDryRun, JobKind::AppData];
+        let failed = failed.into_iter().any(|kind| self.failed(kind).is_some());
         let why = match is_old && !(self.again && file.is_some_and(|snbak| !snbak.is_new)) {
             true => Some(OLD_SNBAK.to_owned()),
             false => self.last_error().filter(|_| failed),
@@ -492,6 +479,36 @@ impl ImportState {
         }
         rows
     }
+}
+
+/// What an import would do, a line for each folder and each file that it leaves out.
+pub(super) fn plan_lines(plan: &ImportPlan) -> Lines {
+    let mut lines = Vec::new();
+    let mut say = |line: String| lines.push((line, Tone::Plain));
+    for folder in &plan.folders {
+        let name = one_line(&folder.source, NAME);
+        let (n, size) = (files(folder.files), megabytes(folder.bytes));
+        say(format!("{name}: {n}, {size}"));
+    }
+    for skipped in &plan.skipped {
+        let path = one_line(&skipped.path, NAME);
+        let reason = one_line(&skipped.reason, ERROR);
+        say(format!("Skipped {path} ({reason})."));
+    }
+    for error in &plan.errors {
+        let error = format!("Error: {}", one_line(error, ERROR));
+        lines.push((error, Tone::Bad));
+    }
+    lines.into()
+}
+
+/// What a backup could not copy.
+pub(super) fn problem_lines(problems: &[BackupProblem]) -> Lines {
+    let lines = problems.iter().map(|one| {
+        let (path, message) = (one_line(&one.path, NAME), one_line(&one.message, ERROR));
+        (format!("{path}: {message}"), Tone::Bad)
+    });
+    lines.collect()
 }
 
 fn files(n: u64) -> String {

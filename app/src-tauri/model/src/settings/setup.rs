@@ -15,11 +15,13 @@ use std::path::PathBuf;
 
 use notedown_app_core::config::AppConfig;
 use notedown_app_core::import_job::JobEvent;
-use notedown_app_core::status::Status;
+use notedown_app_core::status::{Status, Subject};
 use notedown_app_core::supervisor::ChildState;
 
 use super::checklist::{Facts, Seen, State, Step, StepId, opens_first, steps};
-use super::import_flow::{Command, ImportState, Input, Known, Line, Press, Reply, View, next};
+use super::import_flow::{
+    Command, ImportState, Input, Known, Line, Lines, Press, Reply, View, next,
+};
 use super::model_files::{ModelAnswer, ModelAsk};
 use super::server::ServerForm;
 use super::supernote::{self, FirstSync};
@@ -28,7 +30,7 @@ use crate::SettingsPage;
 use crate::text::{ERROR, one_line, silent};
 use crate::time::LocalTime;
 
-pub use login::{AccountForm, Connect, account_command, account_name};
+pub use login::{AccountForm, Connect, Typed, account_command, account_name};
 pub(super) use place::short_path;
 pub use place::{Found, FoundRow};
 
@@ -175,8 +177,17 @@ impl Settings {
         asks
     }
 
-    /// The newest status. Give the newest config to [`Settings::know`] before it.
+    /// The place and the account of the config. Only a status about them counts.
+    pub fn subject(&self) -> Subject {
+        Subject::of(&self.config)
+    }
+
+    /// The newest status. Give the newest config to [`Settings::know`] before it. One about another place or
+    /// account is dropped: its answers began before the change, and the next status is on its way.
     pub fn know_status(&mut self, status: &Status, now_ms: u64) -> Vec<Ask> {
+        if status.subject != self.subject() {
+            return Vec::new();
+        }
         self.seen = Some(Seen::new(status));
         self.flow(Input::Clock(now_ms));
         let asks = self.flow_knows();
@@ -195,7 +206,7 @@ impl Settings {
             Answer::HasLogin(..) => Wait::Login,
             Answer::Model(ModelAnswer::Read(..)) => Wait::Model,
             Answer::Import(Reply::Folder(..)) => Wait::Folder,
-            Answer::Import(Reply::Job(..)) => Wait::Job,
+            Answer::Import(Reply::Job(..) | Reply::JobNotRead) => Wait::Job,
             _ => return,
         });
     }
@@ -306,8 +317,8 @@ impl Settings {
     }
 
     /// The clock moves while the page is there.
-    pub(super) fn tick_import(&mut self, now_ms: u64) {
-        self.flow(Input::Clock(now_ms));
+    pub(super) fn tick_import(&mut self, now_ms: u64) -> Vec<Ask> {
+        self.flow(Input::Tick(now_ms))
     }
 
     pub fn type_backup_address(&mut self, address: String) {
@@ -336,7 +347,7 @@ impl Settings {
                 title: "Server".to_owned(),
                 note: "Press Start in step 1.".to_owned(),
                 tone: Tone::Bad,
-                list: Vec::new(),
+                list: Lines::default(),
                 controls: Vec::new(),
             });
         }

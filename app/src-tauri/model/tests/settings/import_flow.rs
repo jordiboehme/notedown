@@ -1,9 +1,11 @@
 //! Step 5 of the setup: its stages, what they show and what each press does.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use notedown_app_core::import_job::{
-    BackupFolder, JobEvent, JobKind, JobProgress, JobResult, rfc3339_ms,
+    BACKUP_CHANGED, BackupFolder, Checked, JobEvent, JobKind, JobProgress, JobResult,
+    SNBAK_CHANGED, rfc3339_ms,
 };
 use notedown_app_core::status::{ImportState as Imported, Status};
 use notedown_app_model::settings::checklist::Seen;
@@ -84,12 +86,18 @@ pub fn done(kind: JobKind, ok: bool, mut json: Value, error: Option<&str>) -> Jo
     if let Some(error) = error {
         json["error"] = error.into();
     }
+    let is_check = matches!(kind, JobKind::ImportDryRun | JobKind::AppDataDryRun);
     JobEvent::Done(JobResult {
         kind,
         ok,
         json,
-        checked: None,
+        checked: is_check.then(|| Arc::new(looked_at(FOLDER))),
     })
+}
+
+/// What a check in this folder looked at.
+fn looked_at(folder: &str) -> Checked {
+    Checked::backup(&local(), Path::new(folder))
 }
 
 fn failed(kind: JobKind, text: &str) -> JobEvent {
@@ -251,6 +259,13 @@ impl Flow {
         self.put(Input::Job(done(kind, true, json, None)))
     }
 
+    /// A job that the page did not begin, or whose start it did not hear.
+    fn runs(&mut self, kind: JobKind) {
+        let asks = self.put(Input::Job(progress(kind, |_| {})));
+        assert_eq!(names(&asks), ["ReadJob"]);
+        self.put(Input::Reply(Reply::Job(turn(&asks), Some(kind))));
+    }
+
     fn fail(&mut self, kind: JobKind, why: &str) -> Vec<Command> {
         self.put(Input::Job(failed(kind, why)))
     }
@@ -309,8 +324,8 @@ impl Flow {
             Tone::Plain => "",
         };
         let rows = self.view().rows.into_iter().flat_map(|row| {
-            let list = row.list.into_iter();
-            let list = list.map(|(text, tone)| format!("{}: {text}", mark(tone)));
+            let list = row.list.iter();
+            let list = list.map(|(text, tone)| format!("{}: {text}", mark(*tone)));
             let mark = mark(row.tone);
             let mut text = format!("{mark}{}: {}", row.title, row.note);
             for control in row.controls {
@@ -397,7 +412,7 @@ fn the_job_that_runs_decides() {
         for all in [false, true] {
             let mut flow = Flow::new();
             flow.imported(all, all);
-            flow.put(Input::Job(progress(kind, |_| {})));
+            flow.runs(kind);
             assert_eq!(flow.stage(), stage);
             assert_eq!(flow.state.job(), Some(kind));
         }
@@ -582,6 +597,7 @@ fn an_import_that_failed_can_be_tried_again_with_replace() {
     let again = Run::Import {
         replace: true,
         allow_empty: false,
+        checked: Arc::new(looked_at(FOLDER)),
     };
     assert_eq!(run(&asks), &again);
 
@@ -838,6 +854,7 @@ fn import_again_takes_nothing_from_before() {
     let import = Run::Import {
         replace: true,
         allow_empty: false,
+        checked: Arc::new(looked_at(FOLDER)),
     };
     assert_eq!(run(&asks), &import);
     flow.answer(&asks);
@@ -865,6 +882,7 @@ fn import_again_takes_nothing_from_before() {
     let import = Run::ImportDigests {
         empty: true,
         replace: true,
+        checked: Arc::new(looked_at(FOLDER)),
     };
     assert_eq!(run(&asks), &import);
     flow.answer(&asks);
@@ -1117,6 +1135,7 @@ fn an_empty_supernote_is_imported_as_one() {
     let run_it = Run::Import {
         replace: false,
         allow_empty: true,
+        checked: Arc::new(looked_at(FOLDER)),
     };
     assert_eq!(run(&asks), &run_it);
     flow.answer(&asks);
@@ -1127,6 +1146,7 @@ fn an_empty_supernote_is_imported_as_one() {
     let retry = Run::Import {
         replace: true,
         allow_empty: true,
+        checked: Arc::new(looked_at(FOLDER)),
     };
     assert_eq!(run(&asks), &retry);
 }
@@ -1149,6 +1169,7 @@ fn files_on_the_server_are_replaced_only_with_the_tick() {
     let import = Run::Import {
         replace: true,
         allow_empty: false,
+        checked: Arc::new(looked_at(FOLDER)),
     };
     assert_eq!(run(&asks), &import);
 
@@ -1160,6 +1181,7 @@ fn files_on_the_server_are_replaced_only_with_the_tick() {
     let import = Run::Import {
         replace: false,
         allow_empty: false,
+        checked: Arc::new(looked_at(FOLDER)),
     };
     assert_eq!(run(&asks), &import);
 }
@@ -1419,6 +1441,7 @@ fn the_digests_have_their_rows() {
     let import = Run::ImportDigests {
         empty: false,
         replace: false,
+        checked: Arc::new(looked_at(FOLDER)),
     };
     assert_eq!(run(&asks), &import);
     flow.answer(&asks);
@@ -1432,6 +1455,7 @@ fn the_digests_have_their_rows() {
     let again = Run::ImportDigests {
         empty: false,
         replace: true,
+        checked: Arc::new(looked_at(FOLDER)),
     };
     assert_eq!(run(&asks), &again);
     flow.answer(&asks);
@@ -1505,6 +1529,7 @@ fn no_digests_are_a_choice_too() {
     let import = Run::ImportDigests {
         empty: true,
         replace: true,
+        checked: Arc::new(looked_at(FOLDER)),
     };
     assert_eq!(run(&asks), &import);
 }
@@ -1639,7 +1664,8 @@ fn a_refused_import_does_not_show_as_one_that_runs() {
     // What was checked is still right.
     assert_eq!(flow.stage(), Stage::Review);
     assert!(flow.view().offers(Press::Import));
-    // A real progress shows.
+    // A real progress shows, as soon as it is known that the job runs.
+    flow.runs(JobKind::Import);
     flow.put(Input::Job(progress(JobKind::Import, |progress| {
         progress.phase = Some("importing".to_owned());
         (progress.done, progress.total) = (Some(1), Some(4));
@@ -1702,7 +1728,8 @@ fn a_late_answer_does_not_touch_the_next_job() {
     flow.put(Input::Reply(Reply::Began(first, Ok(()))));
     // The import is still only asked for. Its own answer comes, and a look from before it says nothing.
     let asks = flow.put(Input::Opened);
-    assert_eq!(names(&asks), ["ReadFolder", "ReadSnbak"]);
+    assert_eq!(names(&asks), ["ReadFolder", "ReadSnbak", "ReadJob"]);
+    flow.put(Input::Reply(Reply::Job(turn(&asks), None)));
     flow.put(Input::Reply(Reply::Began(first, Err("late".to_owned()))));
     assert!(!flow.state.has_problem());
     assert_eq!(flow.state.job(), Some(JobKind::Import));
@@ -1833,10 +1860,9 @@ fn only_the_newest_read_of_the_folder_counts() {
 fn a_folder_that_is_not_read_says_so() {
     let mut flow = Flow::with(complete(MADE));
     let asks = flow.put(Input::Opened);
-    let Answer::Import(reply) = Ask::Import(asks[0].clone()).lost() else {
-        panic!();
-    };
-    flow.put(Input::Reply(reply));
+    let asks = loses(&mut flow, &asks[0]);
+    assert!(!flow.state.has_problem(), "it looks once more");
+    loses(&mut flow, &asks[0]);
     assert_eq!(flow.row("Problem"), "!Problem: That did not work.");
     // What was known stays.
     assert_eq!(flow.stage(), Stage::Review);
@@ -1990,4 +2016,427 @@ fn a_count_does_not_break() {
     let view = flow.view();
     let (line, _) = &view.rows[0].list[0];
     assert_eq!(line, "Note: 120\u{a0}files, 340.2\u{a0}MB");
+}
+
+// What the review of the first version found.
+
+const UNHEARD: &str = "Notedown did not hear how it ended.";
+
+/// The files were imported in an earlier run of the app. While the digests are imported and the server
+/// starts again, nobody says so.
+#[test]
+fn files_of_an_earlier_run_are_not_offered_again_while_the_server_is_off() {
+    for ends_well in [true, false] {
+        let mut flow = Flow::with(complete(MADE));
+        flow.imported(true, false);
+        flow.choose_snbak(NOW - HOUR);
+        flow.end(JobKind::AppDataDryRun, digests(0));
+        flow.press(Press::ImportDigests);
+        flow.status.account = None;
+        flow.know();
+        let stage = match ends_well {
+            true => {
+                flow.end(JobKind::AppData, digests(0));
+                Stage::Done
+            }
+            false => {
+                flow.fail(JobKind::AppData, "x");
+                Stage::DigestsFailed
+            }
+        };
+        assert_eq!(flow.stage(), stage);
+    }
+    // Another account has its own files.
+    let mut flow = Flow::with_files();
+    flow.config.account = Some("ben".to_owned());
+    flow.status.account = None;
+    flow.know();
+    assert_eq!(flow.stage(), Stage::Address);
+}
+
+fn refuse(flow: &mut Flow, asks: &[Command], why: &str) {
+    let refused = Reply::Began(turn(asks), Err(why.to_owned()));
+    let asks = flow.put(Input::Reply(refused));
+    flow.answer(&asks);
+    if names(&asks).contains(&"ReadFolder".to_owned()) {
+        flow.folder(&asks, FOLDER, complete(MADE));
+    }
+}
+
+/// Else the page would offer an import without Replace over half of the files.
+#[test]
+fn a_try_that_is_refused_keeps_the_failure() {
+    let why = "Notedown is still starting or changing the server. Try again in a moment.";
+    let mut flow = Flow::checked(plan(|_| {}));
+    flow.press(Press::Import);
+    let asks = flow.fail(JobKind::Import, "The disk is full.");
+    flow.folder(&asks, FOLDER, complete(MADE));
+    let before = flow.rows();
+    let asks = flow.press(Press::RetryImport);
+    refuse(&mut flow, &asks, why);
+    assert_eq!(flow.stage(), Stage::ImportFailed);
+    assert_eq!(flow.row("Problem"), format!("!Problem: {why}"));
+    assert_eq!(flow.rows()[..before.len()], before);
+
+    let mut flow = Flow::with_digests();
+    flow.press(Press::ImportDigests);
+    flow.fail(JobKind::AppData, "The disk is full.");
+    let asks = flow.press(Press::RetryDigests);
+    refuse(&mut flow, &asks, why);
+    assert_eq!(flow.stage(), Stage::DigestsFailed);
+
+    // The error of a check and what a backup could not copy are still there too.
+    let mut flow = Flow::with(complete(MADE));
+    flow.press(Press::Check);
+    let asks = flow.fail(JobKind::ImportDryRun, "The disk is gone.");
+    flow.folder(&asks, FOLDER, complete(MADE));
+    let asks = flow.press(Press::Check);
+    refuse(&mut flow, &asks, why);
+    assert!(flow.row("Review").contains("The disk is gone."));
+    let mut flow = Flow::with(resumable(MADE));
+    flow.press(Press::Resume);
+    let asks = flow.fail(JobKind::Backup, "no answer");
+    flow.folder(&asks, FOLDER, resumable(MADE));
+    let asks = flow.press(Press::Resume);
+    let refused = Reply::Began(turn(&asks), Err(why.to_owned()));
+    let asks = flow.put(Input::Reply(refused));
+    flow.answer(&asks);
+    flow.folder(&asks, FOLDER, resumable(MADE));
+    assert_eq!(flow.stage(), Stage::BackupFailed);
+    // One that begins starts anew.
+    let asks = flow.press(Press::Resume);
+    flow.answer(&asks);
+    flow.put(Input::Job(JobEvent::Paused {
+        kind: JobKind::Backup,
+    }));
+    assert_eq!(flow.stage(), Stage::Paused);
+}
+
+/// The core compares it with what is there when the import starts.
+#[test]
+fn an_import_says_what_was_checked() {
+    let checked = Arc::new(looked_at("/somewhere/else"));
+    let ends = |kind, json| {
+        JobEvent::Done(JobResult {
+            kind,
+            ok: true,
+            json,
+            checked: Some(checked.clone()),
+        })
+    };
+    let mut flow = Flow::with(complete(MADE));
+    flow.press(Press::Check);
+    flow.put(Input::Job(ends(JobKind::ImportDryRun, plan(|_| {}))));
+    let asks = flow.press(Press::Import);
+    assert!(matches!(run(&asks), Run::Import { checked: own, .. } if *own == checked));
+    flow.fail(JobKind::Import, "x");
+    let asks = flow.press(Press::RetryImport);
+    assert!(matches!(run(&asks), Run::Import { checked: own, .. } if *own == checked));
+
+    let mut flow = Flow::with_files();
+    flow.choose_snbak(NOW - HOUR);
+    flow.put(Input::Job(ends(JobKind::AppDataDryRun, digests(0))));
+    let asks = flow.press(Press::ImportDigests);
+    assert!(matches!(run(&asks), Run::ImportDigests { checked: own, .. } if *own == checked));
+    flow.fail(JobKind::AppData, "x");
+    let asks = flow.press(Press::RetryDigests);
+    assert!(matches!(run(&asks), Run::ImportDigests { checked: own, .. } if *own == checked));
+}
+
+/// The old check offers nothing any more.
+#[test]
+fn a_backup_that_changed_has_to_be_checked_again() {
+    for has_failed in [false, true] {
+        let mut flow = Flow::checked(on_server(3));
+        flow.press(Press::Tick(Tick::Files, true));
+        let mut asks = flow.press(Press::Import);
+        if has_failed {
+            flow.answer(&asks);
+            flow.fail(JobKind::Import, "x");
+            asks = flow.press(Press::RetryImport);
+        }
+        refuse(&mut flow, &asks, BACKUP_CHANGED);
+        assert!(flow.row("Problem").contains("Check it again."));
+        assert!(!flow.view().offers(Press::Import) && !flow.view().offers(Press::RetryImport));
+        flow.press(Press::Check);
+        flow.end(JobKind::ImportDryRun, on_server(3));
+        assert!(!flow.view().offers(Press::Import), "the box has no tick");
+    }
+    for has_failed in [false, true] {
+        let mut flow = Flow::with_digests();
+        let mut asks = flow.press(Press::ImportDigests);
+        if has_failed {
+            flow.answer(&asks);
+            flow.fail(JobKind::AppData, "x");
+            asks = flow.press(Press::RetryDigests);
+        }
+        refuse(&mut flow, &asks, SNBAK_CHANGED);
+        assert_eq!(flow.stage(), Stage::Digests);
+        assert!(flow.row("Problem").contains("Choose it again."));
+        assert!(flow.view().offers(Press::ChooseSnbak));
+    }
+}
+
+/// The core reads the output of a program that is gone for a moment longer.
+#[test]
+fn a_progress_after_the_end_begins_no_job() {
+    let mut flow = Flow::new();
+    let folder = flow.begin_backup();
+    let late = || progress(JobKind::Backup, |progress| progress.files = Some(3));
+    let asks = flow.end(JobKind::Backup, json!({"errors": [], "stale": []}));
+    let looks = flow.put(Input::Job(late()));
+    assert_eq!(names(&looks), ["ReadJob"]);
+    assert_eq!(flow.state.job(), None);
+    // One look is enough for many of them.
+    assert_eq!(names(&flow.put(Input::Job(late()))), NOTHING);
+    let checks = flow.folder(&asks, &folder, complete(NOW));
+    assert_eq!(names(&checks), ["CheckBackup"]);
+    let more = flow.put(Input::Reply(Reply::Job(turn(&looks), None)));
+    assert_eq!(names(&more), NOTHING);
+    // The check runs, and another late one does not take its place.
+    flow.answer(&checks);
+    let looks = flow.put(Input::Job(late()));
+    assert_eq!(names(&looks), ["ReadJob"]);
+    assert_eq!(flow.state.job(), Some(JobKind::ImportDryRun));
+    let runs = Reply::Job(turn(&looks), Some(JobKind::ImportDryRun));
+    flow.put(Input::Reply(runs));
+    flow.end(JobKind::ImportDryRun, plan(|_| {}));
+    assert!(flow.view().offers(Press::Import));
+}
+
+/// Opens the page again and says that no job runs.
+fn hears_of_no_job(flow: &mut Flow) {
+    let asks = flow.put(Input::Opened);
+    let looks = flow.put(Input::Reply(Reply::Job(turn(&asks), None)));
+    assert_eq!(names(&looks), ["ReadFolder"]);
+    flow.folder(&looks, FOLDER, complete(MADE));
+}
+
+#[test]
+fn a_job_whose_end_was_lost_does_not_show_for_ever() {
+    let mut flow = Flow::checked(plan(|_| {}));
+    let asks = flow.press(Press::Import);
+    flow.answer(&asks);
+    // A read that did not work says nothing.
+    let asks = flow.put(Input::Opened);
+    loses(&mut flow, &Command::ReadJob(turn(&asks)));
+    assert_eq!(flow.stage(), Stage::Importing);
+    hears_of_no_job(&mut flow);
+    // Nobody knows how many files are there now, so only Replace is right.
+    assert_eq!(flow.stage(), Stage::ImportFailed);
+    assert!(flow.row("Import").contains(UNHEARD));
+    assert!(flow.view().offers(Press::RetryImport));
+    // The end comes after all.
+    flow.end(JobKind::Import, json!({}));
+    assert_eq!(flow.stage(), Stage::Digests);
+
+    // It was for another account.
+    let mut flow = Flow::checked(plan(|_| {}));
+    let asks = flow.press(Press::Import);
+    flow.answer(&asks);
+    flow.config.account = Some("ben".to_owned());
+    flow.imported(false, false);
+    hears_of_no_job(&mut flow);
+    assert_eq!(flow.stage(), Stage::Review);
+    flow.end(JobKind::Import, json!({}));
+    assert_eq!(flow.stage(), Stage::Review);
+
+    let mut flow = Flow::with_digests();
+    let asks = flow.press(Press::ImportDigests);
+    flow.answer(&asks);
+    hears_of_no_job(&mut flow);
+    assert_eq!(flow.stage(), Stage::DigestsFailed);
+    for (press, stage) in [
+        (Press::Check, Stage::Review),
+        (Press::NewBackup, Stage::BackupFailed),
+    ] {
+        let mut flow = Flow::with(complete(MADE));
+        let asks = match press {
+            Press::Check => flow.press(press),
+            _ => {
+                flow.press(press);
+                flow.put(Input::FolderChosen(FOLDER.into()));
+                flow.put(Input::Address(ADDRESS.to_owned()));
+                flow.press(Press::MakeBackup)
+            }
+        };
+        flow.answer(&asks);
+        hears_of_no_job(&mut flow);
+        assert_eq!(flow.stage(), stage);
+        assert!(flow.rows().iter().any(|row| row.contains(UNHEARD)));
+    }
+}
+
+/// A look from before the answer of the start says "no job".
+#[test]
+fn a_look_from_before_the_job_began_does_not_end_it() {
+    let mut flow = Flow::with(complete(MADE));
+    let begins = flow.press(Press::Check);
+    let looks = flow.put(Input::Opened);
+    flow.answer(&begins);
+    flow.put(Input::Reply(Reply::Job(turn(&looks), None)));
+    assert_eq!(flow.state.job(), Some(JobKind::ImportDryRun));
+}
+
+/// Somebody looks at the page all the time, so it never opens again.
+#[test]
+fn a_job_without_a_word_is_asked_for() {
+    let mut flow = Flow::checked(plan(|_| {}));
+    let asks = flow.press(Press::Import);
+    flow.answer(&asks);
+    let tick = |flow: &mut Flow, ms: u64| {
+        flow.now_ms += ms;
+        let now_ms = flow.now_ms;
+        names(&flow.put(Input::Tick(now_ms)))
+    };
+    assert_eq!(flow.state.next_ms(&Utc), Some(30_000));
+    assert_eq!(tick(&mut flow, 29_000), NOTHING);
+    flow.put(Input::Job(progress(JobKind::Import, |progress| {
+        progress.done = Some(1);
+    })));
+    assert_eq!(tick(&mut flow, 29_000), NOTHING);
+    assert_eq!(flow.state.next_ms(&Utc), Some(1_000));
+    assert_eq!(tick(&mut flow, 1_000), ["ReadJob"]);
+    // It waits for the answer, and the next look has its time again.
+    assert_eq!(tick(&mut flow, 1_000), NOTHING);
+    assert_eq!(flow.state.next_ms(&Utc), Some(29_000));
+}
+
+/// The folder became another backup while its check ran.
+#[test]
+fn a_check_counts_only_for_the_backup_that_it_read() {
+    let mut flow = Flow::with(complete(MADE));
+    let asks = flow.press(Press::Check);
+    flow.answer(&asks);
+    let looks = flow.put(Input::Opened);
+    let runs = Reply::Job(turn(&looks), Some(JobKind::ImportDryRun));
+    flow.put(Input::Reply(runs));
+    flow.folder(&looks, FOLDER, complete(MADE + MINUTE));
+    flow.end(JobKind::ImportDryRun, plan(|_| {}));
+    assert_eq!(flow.stage(), Stage::Review);
+    assert!(!flow.view().offers(Press::Import));
+    assert!(flow.view().offers(Press::Check));
+}
+
+#[test]
+fn digests_with_an_error_in_their_check_are_not_offered() {
+    let mut flow = Flow::with_files();
+    flow.choose_snbak(NOW - HOUR);
+    let event = done(
+        JobKind::AppDataDryRun,
+        false,
+        digests(0),
+        Some("a bad page"),
+    );
+    flow.put(Input::Job(event));
+    assert_eq!(flow.stage(), Stage::Digests);
+    assert_eq!(
+        flow.row("Digests").split(" [").next(),
+        Some("!Digests: a bad page")
+    );
+}
+
+#[test]
+fn a_file_of_digests_waits_while_another_job_runs() {
+    let mut flow = Flow::with_files();
+    flow.press(Press::ChooseSnbak);
+    let asks = flow.put(Input::SnbakChosen(SNBAK.into()));
+    let [Command::UseSnbak(number, file)] = &asks[..] else {
+        panic!("{asks:?}");
+    };
+    flow.runs(JobKind::Backup);
+    let used = Reply::SnbakUsed(*number, Ok((file.clone(), NOW - HOUR)));
+    assert_eq!(names(&flow.put(Input::Reply(used))), NOTHING);
+    assert_eq!(flow.state.job(), Some(JobKind::Backup));
+}
+
+/// "Import again" takes only a backup that was made for it.
+#[test]
+fn a_backup_in_another_folder_was_not_made_here() {
+    let mut flow = Flow::again();
+    let folder = flow.begin_backup();
+    assert_eq!(folder, SECOND);
+    let asks = flow.end(JobKind::Backup, json!({"errors": [], "stale": []}));
+    let asks = flow.folder(&asks, FOLDER, complete(NOW));
+    assert_eq!(names(&asks), NOTHING);
+    assert_eq!(flow.stage(), Stage::Address);
+}
+
+#[test]
+fn a_pause_that_worked_takes_no_problem_away() {
+    let mut flow = Flow::new();
+    flow.begin_backup();
+    flow.press(Press::Pause);
+    let mut asks = flow.put(Input::Opened);
+    for _ in 0..2 {
+        asks = loses(&mut flow, &asks[0]);
+    }
+    assert_eq!(flow.row("Problem"), "!Problem: That did not work.");
+    flow.put(Input::Reply(Reply::Paused(Ok(()))));
+    assert_eq!(flow.row("Problem"), "!Problem: That did not work.");
+}
+
+/// The page opened again with the saved folder. The free one of the look before comes too late.
+#[test]
+fn a_late_free_folder_does_not_replace_the_saved_one() {
+    let mut flow = Flow::closed();
+    let old = flow.put(Input::Opened);
+    let find = old.iter().find_map(|ask| match ask {
+        Command::FindFolder(number) => Some(*number),
+        _ => None,
+    });
+    flow.config.setup.backup_dir = Some(FOLDER.into());
+    flow.know();
+    flow.put(Input::Opened);
+    flow.put(Input::Reply(Reply::Found(
+        find.unwrap(),
+        Some(SECOND.into()),
+    )));
+    assert!(
+        flow.row("Backup folder")
+            .contains(FOLDER.trim_start_matches("/Users/mia"))
+    );
+}
+
+/// The call broke, or the system gave no thread.
+fn loses(flow: &mut Flow, ask: &Command) -> Vec<Command> {
+    let Answer::Import(lost) = Ask::Import(ask.clone()).lost() else {
+        panic!();
+    };
+    flow.put(Input::Reply(lost))
+}
+
+/// The backup is there, only the look at its folder got lost.
+#[test]
+fn a_lost_look_at_the_folder_is_done_again() {
+    let mut flow = Flow::again();
+    let folder = flow.begin_backup();
+    let asks = flow.end(JobKind::Backup, json!({"errors": [], "stale": []}));
+    let asks = loses(&mut flow, &asks[0]);
+    assert_eq!(names(&asks), ["ReadFolder"]);
+    // Also the second one: then it says so, and the next opening goes on.
+    assert_eq!(names(&loses(&mut flow, &asks[0])), NOTHING);
+    assert_eq!(flow.row("Problem"), "!Problem: That did not work.");
+    let asks = flow.put(Input::Opened);
+    let looks: Vec<_> = asks
+        .iter()
+        .filter(|ask| !matches!(ask, Command::ReadFolder(_)))
+        .cloned()
+        .collect();
+    flow.answer(&looks);
+    let asks = flow.folder(&asks, &folder, complete(NOW));
+    assert_eq!(names(&asks), ["CheckBackup"]);
+}
+
+/// Thousands of lines are made once, and not for each frame.
+#[test]
+fn the_lines_of_a_check_are_made_once() {
+    let mut flow = Flow::checked(plan(|_| {}));
+    let lines = |flow: &Flow| flow.view().rows[0].list.clone();
+    let first = lines(&flow);
+    flow.now_ms += MINUTE;
+    flow.put(Input::Clock(flow.now_ms));
+    assert!(Arc::ptr_eq(&first, &lines(&flow)));
+    let flow = backup_failed(complete(MADE), json!([]));
+    assert!(Arc::ptr_eq(&lines(&flow), &lines(&flow)));
 }

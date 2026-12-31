@@ -159,8 +159,8 @@ pub fn write_atomically(path: &Path, text: impl AsRef<[u8]>) -> Result<(), Strin
     write_with_mode(&behind_link(path), text.as_ref(), 0o666)
 }
 
-/// [`write_atomically`] for a file that only its owner may read (mode 0600). Nobody picked its place, so
-/// a link there is not followed: it is replaced, and what it leads to stays as it is.
+/// [`write_atomically`] for a file that only its owner may read (mode 0600). A link
+/// there is replaced and not followed, so a private file never ends up where the link leads.
 pub fn write_private_atomically(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
     write_with_mode(path, bytes.as_ref(), 0o600)
 }

@@ -472,6 +472,59 @@ fn a_save_has_its_place_while_it_waits_for_the_server() {
     assert_eq!(target.names(), ["Plan.pdf"]);
 }
 
+/// The server hangs, and another account comes. The call for the account of before can take long to end.
+#[test]
+fn a_stopped_save_without_a_note_keeps_no_place_and_writes_nothing() {
+    let Act::Answer(answer) = entry() else {
+        unreachable!()
+    };
+    let (first, asked, go) = held(look(NOTE), answer);
+    let file = (FILE.to_owned(), bytes_of(BYTES));
+    let s = setup(vec![first, (look(NOTE), entry()), file]);
+    s.info(&[("P0", false)]);
+    s.flag("hold", "");
+    let target = Target::with_old();
+    let old = s.saving(&target);
+    asked.recv_timeout(WAIT).unwrap();
+    s.review.downgrade().bound_for(None);
+    let new = s.saving(&target);
+    s.wait_until("the new PDF or its end", || {
+        new.is_finished() || s.pdf_calls().len() == 1
+    });
+    assert!(!new.is_finished(), "{:?}", new.join());
+    // The answer comes while the new one runs.
+    go.send(()).unwrap();
+    assert_eq!(old.join().unwrap().unwrap_err(), OTHER_BINDING);
+    assert!(target.is_untouched() && s.pdf_calls().len() == 1);
+    s.flag("release", "");
+    new.join().unwrap().unwrap();
+    assert_eq!(fs::read(target.path()).unwrap(), pdf_of(BYTES));
+    assert_eq!((target.names().len(), s.pdf_calls().len()), (1, 1));
+}
+
+#[test]
+fn the_end_of_a_stopped_save_frees_only_its_own_place() {
+    let s = ready(0);
+    let target = Target::new();
+    let begin = || {
+        let place = Place::of(&target.path()).unwrap();
+        s.review.inner.begin_save(Some("me".to_owned()), place)
+    };
+    let old = begin().unwrap();
+    assert_eq!(begin().err().as_deref(), Some(SAME_PLACE));
+    s.review.downgrade().bound_for(None);
+    let new = begin().expect("the old one does not count");
+    assert_eq!(old.has_note("old").unwrap_err(), OTHER_BINDING);
+    drop(old);
+    assert_eq!(begin().err().as_deref(), Some(SAME_PLACE));
+    // One that has its note can have files, so it counts until its end.
+    new.has_note("new").unwrap();
+    s.review.downgrade().bound_for(None);
+    assert_eq!(begin().err().as_deref(), Some(SAME_PLACE));
+    drop(new);
+    assert!(begin().is_ok());
+}
+
 /// Or nothing could be saved there until the app ends.
 #[test]
 fn a_look_that_finds_nothing_frees_the_place() {

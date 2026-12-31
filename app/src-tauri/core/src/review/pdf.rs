@@ -76,6 +76,12 @@ impl Save {
     pub(super) fn stop(&self, why: &'static str) {
         stop(&mut lock(&self.slot.state), why);
     }
+
+    /// Whether it can still write to its place. A stopped one without its note cannot, because
+    /// [`Saving::has_note`] refuses it. Its call to the server can take long to end.
+    fn holds_place(&self) -> bool {
+        self.md5.is_some() || lock(&self.slot.state).stopped.is_none()
+    }
 }
 
 /// Where a PDF goes. Two are the same when they mean one file, also through a link or in upper and
@@ -262,7 +268,8 @@ impl Inner {
         if table.quitting {
             return Err(QUITTING.to_owned());
         }
-        if table.saves.iter().any(|one| one.place == place) {
+        let is_taken = |one: &Save| one.place == place && one.holds_place();
+        if table.saves.iter().any(is_taken) {
             return Err(SAME_PLACE.to_owned());
         }
         table.saves.push(Save {

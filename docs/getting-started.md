@@ -154,7 +154,7 @@ If the device reaches the server through a reverse proxy, set `external_base_url
 
 The output shows one or more lines like `device URL: http://192.168.1.10:19072`. Use the first one. macOS may ask if Notedown may accept incoming connections. Allow it.
 
-Some routers know a name for each machine. If your router has one for this machine, the first line shows it, for example `device URL: http://mac.home.example:19072`. The name stays when the IP address changes, so it is the better one. Notedown asks only the DNS server of your home network for it.
+Some routers know a name for each machine. If your router has one for this machine, the first line shows it, for example `device URL: http://mac.home.example:19072`. The name stays when the IP address changes, so it is the better one. Notedown asks the DNS server that this machine uses, and only when that one is in the network where the machine is now. With a DNS server on the internet or with a VPN there is no name, and the first line shows the IP address.
 
 ### Keep the address
 
@@ -162,7 +162,8 @@ The device keeps the address of its Private Cloud. If the address changes, you h
 
 1. With Wi-Fi: open Apple menu > System Settings, click Wi-Fi in the sidebar and then Details next to the name of your home network. Set "Private Wi-Fi address" to Off. With a private address the router may not recognize the Mac later. This is only for your home network, the other networks keep their setting. With a cable you don't need this step.
 2. Open the settings of your router. In the DHCP settings, always give this machine the same IP address. Routers call this fixed lease, DHCP reservation or static DHCP.
-3. Start the server again and use the address that it prints now.
+3. Turn Wi-Fi off and on again. With a cable, unplug it and plug it in again. Only then the Mac takes the new address from the router.
+4. Start the server again and use the address that it prints now.
 
 I recommend this also when the router has a name for the machine.
 

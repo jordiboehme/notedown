@@ -158,9 +158,9 @@ Private Cloud with the first `device URL` that the server prints, and select the
 
 The device keeps this address, so make sure that it does not change. On a Mac with Wi-Fi, first set
 "Private Wi-Fi address" to Off for your home network (System Settings > Wi-Fi > Details). Then give
-the Mac a fixed address in the DHCP settings of your router. Do both before you log in on the device,
-see [Keep the address](docs/getting-started.md#keep-the-address). The Supernote syncs only while the
-Mac is on and awake.
+the Mac a fixed address in the DHCP settings of your router and turn Wi-Fi off and on. Do this
+before you log in on the device, see [Keep the address](docs/getting-started.md#keep-the-address).
+The Supernote syncs only while the Mac is on and awake.
 
 Give the note text to your agent, for example Claude Code:
 

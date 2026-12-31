@@ -116,6 +116,55 @@ fn the_styles_of_words() {
 }
 
 #[test]
+fn a_br_is_a_line_break() {
+    assert_eq!(pieces("a<br>b<BR/> c <br /> d"), [paragraph("a\nb\nc \nd")]);
+    // The line end behind it is the same one.
+    assert_eq!(pieces("a<br>\nb\n<br>\nc"), [paragraph("a\nb \nc")]);
+    assert_eq!(pieces("a<br><br>b"), [paragraph("a\n\nb")]);
+    assert_eq!(pieces("- a<br>b\n- c"), [paragraph("a\nb"), paragraph("c")]);
+    // On a line of its own Markdown calls it a block of HTML.
+    assert_eq!(
+        pieces("<br>\na<br/>b\n\nc"),
+        [paragraph("a\nb"), paragraph("c")]
+    );
+    assert_eq!(pieces("a\n\n<br>\n\nb"), [paragraph("a"), paragraph("b")]);
+    // At the ends there is nothing to break.
+    assert_eq!(
+        pieces("<br>a<br><br>\n\nb"),
+        [paragraph("a"), paragraph("b")]
+    );
+    // In code it stays, and what only looks like it too.
+    assert_eq!(pieces("`a<br>b`"), [paragraph("a<br>b")]);
+    assert_eq!(pieces("    a<br>b"), [(Kind::Code, "a<br>b".to_owned())]);
+    let other = "a<br class=\"x\">b<brx>c<br";
+    assert_eq!(pieces(other), [paragraph(other)]);
+    assert_eq!(raw("a<br>b").text(), "a<br>b");
+}
+
+#[test]
+fn a_br_in_a_cell_keeps_the_table() {
+    let doc = parse("|a|b|\n|-|-|\n|<br>one<br>twenty<br><br>|x<br/>y|\n|~~c<br><br>~~|d|");
+    let row = &doc.pieces()[1];
+    let cells: Vec<_> = doc
+        .cells(row)
+        .iter()
+        .map(|cell| &doc.text()[cell.clone()])
+        .collect();
+    assert_eq!(cells, ["one\ntwenty", "x\ny"]);
+    assert_eq!(doc.pieces().len(), 3);
+    // A style ends with its cell.
+    let struck: Vec<_> = styled(&doc).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(struck, ["c"]);
+    // The column is as wide as the widest line of it.
+    let source = "|a|\n|-|\n|one<br>two<br>three<br>four|\n|fifteen letters|";
+    let doc = parse(source);
+    let Of::Table(columns) = &doc.groups()[0].of else {
+        panic!("a table");
+    };
+    assert_eq!(&doc.text()[columns[0].widest[0].clone()], "fifteen letters");
+}
+
+#[test]
 fn lists_with_numbers_boxes_and_lists_in_them() {
     let doc = parse("9. a\n10. b\n    - c\n\n      d\n    - [x] e\n\nf\n\n- [ ] g\n-\n- - h");
     let texts: Vec<_> = doc.pieces().iter().map(|one| text(&doc, one)).collect();

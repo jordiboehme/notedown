@@ -42,6 +42,17 @@ fn a_copy_over_pages_lists_and_tables() {
 }
 
 #[test]
+fn a_copy_has_a_line_end_for_a_br_and_a_space_in_a_cell() {
+    let read = read(&["a<br>b\n\n|c<br>d|e|\n|-|-|\n|f<br>g|h|\n\ni<br>j"]);
+    let all = Selection::all(&read, false).unwrap();
+    assert_eq!(all.text(&read, false), "a\nb\n\nc d\te\nf g\th\n\ni\nj");
+    assert_eq!(copied(&read, (0, "d"), (0, "f")), "d\te\nf");
+    assert_eq!(copied(&read, (0, "f"), (0, "g")), "f g");
+    let all = Selection::all(&read, true).unwrap();
+    assert!(all.text(&read, true).starts_with("a<br>b\n\n|c<br>d|e|\n"));
+}
+
+#[test]
 fn a_mark_grows_by_whole_parts() {
     let read = read(&["one two three four"]);
     let part = |words| at(&read, 0, words);

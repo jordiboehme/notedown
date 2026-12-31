@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::markdown::{Doc, Piece};
+use crate::markdown::{Doc, Kind, Piece};
 use crate::note::NoteRead;
 
 /// A place in the text: a page, and a place in the text of its [`Doc`].
@@ -93,14 +93,30 @@ impl Selection {
             } else {
                 all.len()
             };
-            let part = &all[whole(doc, from..to)];
+            let part = whole(doc, from..to);
             if !text.is_empty() && !part.is_empty() {
                 text.push_str("\n\n");
             }
-            text.push_str(part);
+            copy(doc, part, &mut text);
         }
         text
     }
+}
+
+/// Adds a part of a page to a copy. A line break in a cell is a space there: a line of the copy is a row.
+fn copy(doc: &Doc, part: Range<usize>, to: &mut String) {
+    let pieces = doc.pieces();
+    let first = pieces.partition_point(|piece| piece.text.end <= part.start);
+    let mut at = part.start;
+    let there = pieces[first..].iter();
+    let there = there.take_while(|piece| piece.text.start < part.end);
+    for row in there.filter(|piece| matches!(piece.kind, Kind::Row { .. })) {
+        let cells = row.text.start.max(at)..row.text.end.min(part.end);
+        to.push_str(&doc.text()[at..cells.start]);
+        to.push_str(&doc.text()[cells.clone()].replace('\n', " "));
+        at = cells.end;
+    }
+    to.push_str(&doc.text()[at..part.end]);
 }
 
 /// The part with the mark of its first item, when it is more than words of that item, and without the

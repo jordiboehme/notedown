@@ -368,6 +368,15 @@ fn a_cell_wraps_before_a_table_scrolls() {
     assert!(side.contains_rect(app.painted("short")[0]));
 }
 
+#[test]
+fn a_br_makes_a_row_higher_and_voiceover_hears_no_line_end() {
+    let app = shown("|Day|Work|\n|-|-|\n|Monday|dig<br>water|\n|Tuesday|rest|");
+    let high = |text: &str| app.painted(text)[0].height();
+    assert_eq!(high("dig\nwater"), 2.0 * high("rest"));
+    let said: Vec<_> = app.nodes().filter_map(|(_, node)| said(node)).collect();
+    assert!(said.contains(&"Monday, dig water".to_owned()), "{said:?}");
+}
+
 /// Beside many columns a table is wider than the side, and scrolls on its own.
 #[test]
 fn a_wide_table_scrolls_in_its_own_place() {

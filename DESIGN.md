@@ -286,8 +286,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - The foot says which page it is.
 - The text of a page is Markdown and shows as formatted text: headings, lists with the numbers of the note,
   tables, quotes, code, links, bold, italics, strikethrough and letters above or below their line. A checkbox
-  only shows its state. All other HTML is plain text, a picture shows its words and its address, and nothing
-  is ever loaded.
+  only shows its state. `<br>` begins a new line, also in a cell. All other HTML is plain text, a picture
+  shows its words and its address, and nothing is ever loaded.
 - A line has about 72 letters at most. In a wider side the lines stand in the middle. From line to line it
   is 21 points. There are 24 points above a big heading, 20 above a middle one and 16 above a small one,
   12 between paragraphs and 4 between the items of a list, so a heading belongs to what follows.

@@ -721,7 +721,7 @@ pub(super) fn spoken(doc: &Doc, piece: &Piece) -> String {
             .iter()
             .map(|cell| &doc.text()[cell.clone()]);
         let cells: Vec<_> = cells.filter(|cell| !cell.is_empty()).collect();
-        return cells.join(", ");
+        return cells.join(", ").replace('\n', " ");
     }
     let mut text = String::new();
     for mark in doc.marks(piece) {

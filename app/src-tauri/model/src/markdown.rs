@@ -1,8 +1,8 @@
 //! The text of a page, ready to be drawn: its Markdown as a flat list of [`Piece`]s, one below the
 //! other.
 //!
-//! The text comes from the OCR, so nothing in it is trusted. The only HTML with an effect is `<sup>`
-//! and `<sub>`, a picture is its words and its address, and only an address of the web is a link. All
+//! The text comes from the OCR, so nothing in it is trusted. The only HTML with an effect is
+//! `<sup>`, `<sub>` and `<br>`, a picture is its words and its address, and only an address of the web is a link. All
 //! else shows as it was written.
 //!
 //! A list and not a tree, so that a page which is nested without end needs no stack, and a window finds
@@ -33,6 +33,8 @@ const CODE_PIECE: usize = 1_000;
 pub const DEEPEST: usize = 8;
 /// A table with more columns shows as it was written.
 pub const COLUMNS: usize = 64;
+/// How many signs a `<br />` has at most.
+const BREAK: usize = 8;
 /// How many cells of a column are remembered as the widest ones.
 const WIDEST: usize = 6;
 
@@ -369,7 +371,34 @@ fn room(text: &str) -> usize {
         '\u{1100}'.. => 2,
         _ => 1,
     };
-    text.chars().map(of).sum()
+    let lines = text.split('\n');
+    lines
+        .map(|line| line.chars().map(of).sum())
+        .max()
+        .unwrap_or_default()
+}
+
+/// Whether a tag is `<br>`, `<br/>` or `<br />`.
+fn is_break(tag: &str) -> bool {
+    let name = tag
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'));
+    let name = name.map(|name| name.strip_suffix('/').unwrap_or(name).trim_end());
+    name.is_some_and(|name| name.eq_ignore_ascii_case("br"))
+}
+
+/// Takes the first `<br>` of a text: what stands before it, and how long both are.
+fn next_break(text: &str) -> Option<(&str, usize)> {
+    text.match_indices('<').find_map(|(at, _)| {
+        let end = at
+            + text[at..]
+                .char_indices()
+                .take(BREAK)
+                .find(|(_, sign)| *sign == '>')?
+                .0
+            + 1;
+        is_break(&text[at..end]).then_some((&text[..at], end))
+    })
 }
 
 /// The `<sup>` or `<sub>` that a tag is, and whether it is the closing one.
@@ -563,7 +592,7 @@ impl<'a> Reader<'a> {
         self.words = words;
         self.words.clear();
         let end = start + self.doc.text[start..].trim_end().len();
-        self.doc.text.truncate(end);
+        self.cut(end);
         if start == end && self.marks.is_empty() {
             self.doc.text.truncate(before);
             return;
@@ -681,6 +710,8 @@ impl<'a> Reader<'a> {
                     }
                     let start = self.doc.text.len();
                     self.write(&words);
+                    let end = self.doc.text[start..].trim_end_matches('\n').len();
+                    self.cut(start + end);
                     let cell = start..self.doc.text.len();
                     is_long |= cell.len() > PIECE;
                     if let Some(column) = columns.get_mut(column) {
@@ -860,9 +891,13 @@ impl<'a> Reader<'a> {
         let mut link = None;
         // The links and pictures that are open: where their words begin and where they lead to.
         let mut open: Vec<(usize, String)> = Vec::new();
+        let first = self.doc.text.len();
+        // Right behind a `<br>` a line end and spaces are only how the Markdown was written.
+        let mut is_after_break = false;
         for (number, (event, at)) in words.iter().enumerate() {
             let start = self.doc.text.len();
             let mut is_code = false;
+            let mut ends_in_break = false;
             match event {
                 Event::Start(Tag::Strong) => bold += 1,
                 Event::End(TagEnd::Strong) => bold -= 1,
@@ -891,6 +926,10 @@ impl<'a> Reader<'a> {
                         self.put(&format!(" ({address})"), at, false);
                     }
                 }
+                Event::InlineHtml(tag) if is_break(tag) => {
+                    self.line_break(first, at);
+                    ends_in_break = true;
+                }
                 Event::InlineHtml(tag) => match shifts.get(&number) {
                     Some((Shift::Up, is_end)) => up = !is_end,
                     Some((_, is_end)) => down = !is_end,
@@ -900,7 +939,14 @@ impl<'a> Reader<'a> {
                     is_code = true;
                     self.put(code, at, false);
                 }
-                Event::Text(text) | Event::Html(text) => self.put(text, at, false),
+                Event::Text(text) if is_after_break => {
+                    let words = text.trim_start_matches(' ');
+                    let from = (at.start + text.len() - words.len()).min(at.end);
+                    self.put(words, &(from..at.end), false);
+                }
+                Event::Text(text) => self.put(text, at, false),
+                Event::Html(text) => ends_in_break = self.html(text, at, first, is_after_break),
+                Event::SoftBreak if is_after_break => {}
                 Event::SoftBreak => self.put(" ", at, false),
                 Event::HardBreak => self.put("\n", at, false),
                 _ => {}
@@ -918,9 +964,52 @@ impl<'a> Reader<'a> {
                 link,
             };
             self.style(start..self.doc.text.len(), style);
+            is_after_break = ends_in_break || is_after_break && self.doc.text.len() == start;
             if matches!(event, Event::End(TagEnd::Link)) {
                 link = None;
             }
+        }
+    }
+
+    /// A line of a block of HTML, which is plain text but for its `<br>`. Gives whether one was the last
+    /// of it.
+    fn html(&mut self, text: &str, at: &Range<usize>, first: usize, after_break: bool) -> bool {
+        let mut rest = text;
+        let mut is_after_break = after_break;
+        loop {
+            if is_after_break {
+                let words = rest.trim_start_matches(' ');
+                let words = words.strip_prefix('\r').unwrap_or(words);
+                rest = words.strip_prefix('\n').unwrap_or(words);
+            }
+            let from = (at.start + text.len() - rest.len()).min(at.end);
+            let Some((before, end)) = next_break(rest) else {
+                self.put(rest, &(from..at.end), false);
+                return is_after_break && rest.is_empty();
+            };
+            self.put(before, &(from..at.end), false);
+            self.line_break(first, &(from..at.end));
+            is_after_break = true;
+            rest = &rest[end..];
+        }
+    }
+
+    /// Begins another line, but not above the first word of what begins at `first`.
+    fn line_break(&mut self, first: usize, at: &Range<usize>) {
+        if self.doc.text.len() > first {
+            self.put("\n", at, false);
+        }
+    }
+
+    /// Takes away the end of the text, with its styles.
+    fn cut(&mut self, end: usize) {
+        self.doc.text.truncate(end);
+        while let Some((at, _)) = self.doc.styles.last_mut() {
+            if at.start < end {
+                at.end = at.end.min(end);
+                break;
+            }
+            self.doc.styles.pop();
         }
     }
 

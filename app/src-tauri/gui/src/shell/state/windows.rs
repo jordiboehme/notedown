@@ -3,7 +3,10 @@
 use std::sync::{Arc, Mutex};
 
 use eframe::egui_glow::CallbackFn;
-use egui::{Context, Id, PaintCallback, Rect, Sense, Ui, Vec2, ViewportBuilder, ViewportCommand};
+use egui::{
+    Context, Id, PaintCallback, Rect, Sense, Ui, Vec2, ViewportBuilder, ViewportCommand,
+    ViewportId, ViewportInfo,
+};
 use notedown_app_core::notify::LibraryAt;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::actions::Item;
@@ -416,6 +419,25 @@ pub fn show_windows(
     };
     show(library_id(), library, State::draw_library);
     show(settings_id(), settings, State::draw_settings);
+}
+
+/// Hears that a window in the Dock, or behind others, was closed. eframe draws no frame of it, so it cannot
+/// say so itself. Call it for each frame of the small window, also when eframe draws nothing of that one.
+pub fn hear_closed(ctx: &Context, inbox: &Inbox) {
+    let closes = |id| {
+        ctx.input_for(ViewportId::ROOT, |input| {
+            let window = input.raw.viewports.get(&id);
+            window.is_some_and(ViewportInfo::close_requested)
+        })
+    };
+    for (window, id) in [
+        (Window::Library, library_id()),
+        (Window::Settings, settings_id()),
+    ] {
+        if closes(id) {
+            inbox.send(Message::Closed(window));
+        }
+    }
 }
 
 pub const NOT_OPENED: &str = "The browser did not open.";

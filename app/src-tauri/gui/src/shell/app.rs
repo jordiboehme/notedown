@@ -11,7 +11,7 @@ use objc2::MainThreadMarker;
 
 use super::autostart::AtLogin;
 use super::engine::Engine;
-use super::inbox::Message;
+use super::inbox::{Inbox, Message};
 use super::single::{First, Own, WAITS, start_as_one};
 use super::start::{Build, Places, Start, what_to_start};
 use super::state::{Parts, SMALL_TITLE, State};
@@ -134,6 +134,7 @@ fn show(launch: Launch, own: Own) -> Result<(), String> {
 
 pub struct App {
     state: Arc<Mutex<State>>,
+    inbox: Inbox,
 }
 
 impl App {
@@ -159,7 +160,15 @@ impl App {
             at_login: launch.at_login.clone(),
         })?;
         let state = Arc::new(Mutex::new(state));
-        mac::start(before, ctx, root, state.clone(), inbox, launch.clock, guard)?;
+        mac::start(
+            before,
+            ctx,
+            root,
+            state.clone(),
+            inbox.clone(),
+            launch.clock,
+            guard,
+        )?;
         // It reads and can write a file.
         let at_login = launch.at_login;
         std::thread::spawn(move || {
@@ -171,14 +180,16 @@ impl App {
         if let Some(core) = launch.script {
             super::script::start(launch.places, core);
         }
-        Ok(Self { state })
+        Ok(Self { state, inbox })
     }
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+    /// It runs for each frame of the small window, also when eframe draws nothing of it.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         #[cfg(feature = "fake")]
         super::script::count(super::script::Drawn::Nothing);
+        super::state::hear_closed(ctx, &self.inbox);
         mac::with(mac::Mac::begins_frame);
     }
 
@@ -214,5 +225,59 @@ impl eframe::App for App {
         state.end_now();
         // Now the next start may begin.
         mac::with(mac::Mac::has_ended);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::App as _;
+    use egui::{RawInput, ViewportEvent, ViewportInfo};
+
+    use super::super::inbox::Window;
+    use super::super::state::{library_id, settings_id};
+    use super::*;
+    use crate::fake::FakeCore;
+
+    /// eframe draws no frame of a window in the Dock, so only the logic of the app can hear that it closes.
+    #[test]
+    fn the_app_hears_that_a_window_in_the_dock_closes() {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::within(folder.path());
+        places.make().unwrap();
+        let clock = notedown_app_core::supervisor::system_clock();
+        // The one of the state gets the answers of its threads. This one gets only what the logic says.
+        let inbox = Inbox::new(|| {});
+        let ctx = egui::Context::default();
+        let state = State::new(Parts {
+            ctx: ctx.clone(),
+            engine: Arc::new(FakeCore::new(places.clone(), clock.clone(), 1)),
+            events: Events::default(),
+            inbox: Inbox::new(|| {}),
+            clock,
+            config: places.config,
+            at_login: AtLogin::new(&places.agents, folder.path().join("Notedown")),
+        });
+        let mut app = App {
+            state: Arc::new(Mutex::new(state.unwrap())),
+            inbox: inbox.clone(),
+        };
+        let mut hears = |id, events| {
+            let info = ViewportInfo {
+                events,
+                ..ViewportInfo::default()
+            };
+            let input = RawInput {
+                viewports: [(id, info)].into_iter().collect(),
+                ..RawInput::default()
+            };
+            let mut frame = eframe::Frame::_new_kittest();
+            let _ = ctx.run_logic(&input, |ctx| app.logic(ctx, &mut frame));
+            Vec::from(inbox.take())
+        };
+        assert!(hears(library_id(), vec![]).is_empty());
+        let said = hears(library_id(), vec![ViewportEvent::Close]);
+        assert!(matches!(said[..], [Message::Closed(Window::Library)]));
+        let said = hears(settings_id(), vec![ViewportEvent::Close]);
+        assert!(matches!(said[..], [Message::Closed(Window::Settings)]));
     }
 }

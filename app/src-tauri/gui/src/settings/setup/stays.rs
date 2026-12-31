@@ -19,6 +19,8 @@ pub(super) struct Stays {
     asked: f32,
     /// The page moved by itself, because it changed.
     moved: bool,
+    /// Somebody scrolled since the last [`Stays::begin`].
+    is_by_hand: bool,
     /// The field where somebody types, and how far below the top of the view it stood when the page was still.
     field: Option<(Id, f32)>,
 }
@@ -63,12 +65,14 @@ impl Stays {
         }
         let (step, below) = self.held?;
         let (top, end) = (self.edges[step * 2], self.edges[step * 2 + 1]);
+        let was_longer = before
+            .get(step * 2..=step * 2 + 1)
+            .is_some_and(|was| was[1] - was[0] > end - top);
         // It closed, so what somebody saw of it is gone.
-        let to = match top + below + metrics::CONTROL > end {
-            true => top,
-            false => top + below,
-        };
-        let to = to.min(most).max(0.0);
+        let is_gone = was_longer && top + below + metrics::CONTROL > end;
+        let below = if is_gone { 0.0 } else { below };
+        self.held = Some((step, below));
+        let to = (top + below).min(most).max(0.0);
         // It never asks for the same in each frame.
         let is_asked = !is_other && (to - self.asked).abs() < NEAR;
         if is_asked || (to - scrolled).abs() < NEAR {
@@ -77,6 +81,15 @@ impl Stays {
         self.asked = to;
         self.moved = true;
         Some(to)
+    }
+
+    /// A form was sent. From now on it counts whether somebody scrolls.
+    pub fn begin(&mut self) {
+        self.is_by_hand = false;
+    }
+
+    pub fn was_scrolled(&self) -> bool {
+        self.is_by_hand
     }
 
     /// The view is on its way to its place.
@@ -92,6 +105,7 @@ impl Stays {
 
     /// Somebody scrolled.
     fn hold(&mut self, edges: &[f32], scrolled: f32) {
+        self.is_by_hand = true;
         let at = step_at(edges, scrolled);
         self.held = at.map(|at| (at, scrolled - edges[at * 2]));
     }
@@ -221,6 +235,17 @@ mod tests {
             field.map(|(id, _)| (id, 210.0)),
         );
         assert_eq!(to, Some(440.0));
+    }
+
+    /// Only its last lines are in view, and another step gets shorter.
+    #[test]
+    fn the_end_of_a_step_stays_too() {
+        let mut stays = opened_at(Some(0), 100.0);
+        stays.next(page([50.0; 3]), 100.0, FAR, None, None);
+        stays.next(page([50.0; 3]), 190.0, FAR, None, None);
+        let short = || page([20.0, 50.0, 50.0]);
+        assert_eq!(stays.next(short(), 190.0, FAR, None, None), Some(160.0));
+        assert_eq!(stays.next(short(), 160.0, FAR, None, None), None);
     }
 
     #[test]

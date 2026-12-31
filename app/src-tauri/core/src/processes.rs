@@ -110,7 +110,7 @@ pub struct Processes {
     /// Starts and stops that wait for `ops`. They end the question of the one that holds it: what
     /// it finds does not count any more.
     newer: AtomicUsize,
-    /// How many looks in a row got no answer from the server outside. Changed only under `ops`.
+    /// How many timed looks in a row got no answer from the server outside. Changed only under `ops`.
     silent_looks: AtomicU32,
     /// Whether anybody started or stopped the children yet. Changed only under `ops`.
     touched: AtomicBool,
@@ -121,7 +121,7 @@ pub struct Processes {
     clock: Clock,
 }
 
-/// So many looks in a row a server outside can stay silent and still counts as a Notedown.
+/// So many timed looks in a row a server outside can stay silent and still counts as a Notedown.
 const SILENT_LOOKS: u32 = 3;
 
 type ServeListeners = Arc<Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>>;
@@ -370,6 +370,16 @@ impl Processes {
     /// Probes again what is `Outside` and starts it when the other process is gone. Skipped
     /// while a start or a stop runs. The config is read inside the lock.
     pub fn reprobe_with(&self, read: impl FnOnce() -> AppConfig) {
+        self.reprobe_counting(0, read);
+    }
+
+    /// [`reprobe_with`](Self::reprobe_with) at its time. Only these looks count for
+    /// [`SILENT_LOOKS`]: the others can come many times in a few seconds.
+    pub(crate) fn timed_look_with(&self, read: impl FnOnce() -> AppConfig) {
+        self.reprobe_counting(1, read);
+    }
+
+    fn reprobe_counting(&self, count: u32, read: impl FnOnce() -> AppConfig) {
         let Ok(_ops) = self.ops.try_lock() else {
             return;
         };
@@ -385,6 +395,8 @@ impl Processes {
             if matches!(sup.state(), ChildState::Outside { .. }) {
                 if sup.kind() == ChildKind::Pipeline {
                     *lock(&self.pipeline_launch) = Some(launch.clone());
+                } else {
+                    self.silent_looks.fetch_add(count, Ordering::SeqCst);
                 }
                 self.launch(sup, launch, config, true);
             }
@@ -514,18 +526,17 @@ impl Processes {
         let kind = sup.kind();
         let looks = matches!(launch, Launch::Start(_) | Launch::Paused);
         let found = looks.then(|| self.look(kind, config));
-        if kind == ChildKind::Server {
-            let is_silent = was_outside && found == Some(Found::Undecided);
-            let before = self.silent_looks.load(Ordering::SeqCst);
-            let looks = if is_silent { before + 1 } else { 0 };
-            self.silent_looks.store(looks, Ordering::SeqCst);
+        let stays = was_outside
+            && found == Some(Found::Undecided)
+            && self.silent_looks.load(Ordering::SeqCst) <= SILENT_LOOKS;
+        if kind == ChildKind::Server && !stays {
+            self.silent_looks.store(0, Ordering::SeqCst);
         }
-        let was_outside = was_outside && self.silent_looks.load(Ordering::SeqCst) <= SILENT_LOOKS;
         match (launch, found) {
             (_, Some(Found::Notedown)) => sup.outside(kind.name()),
             // A server that was a Notedown until now and answers too late still is one, but not for
             // good: another program can have taken its port.
-            (_, Some(Found::Undecided)) if was_outside => sup.outside(kind.name()),
+            (_, Some(Found::Undecided)) if stays => sup.outside(kind.name()),
             (Launch::Start(args), found) => {
                 let ask = (kind == ChildKind::Server).then(|| self.ask_again(config));
                 sup.start_asking(args.clone(), ask, found == Some(Found::Undecided));

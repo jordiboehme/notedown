@@ -648,7 +648,7 @@ fn supervise(with: Supervised) {
         let _ = with.tell.send(Event::PauseChanged);
         first_start(config, processes, &with.server);
         look_outside(&with.ending, processes, REPROBE_EVERY, || {
-            processes.reprobe_with(|| config.current());
+            processes.timed_look_with(|| config.current());
         });
     });
 }

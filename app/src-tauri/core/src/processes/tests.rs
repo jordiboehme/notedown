@@ -645,7 +645,7 @@ fn what_stays_silent_is_outside_for_three_looks_in_a_row() {
     let states = server_states(&p);
     let look = |p: &mut Processes, first, count| {
         (p.ask.first, p.ask.again) = (first, SHORT);
-        (0..count).for_each(|_| p.reprobe(&rig.config()));
+        (0..count).for_each(|_| p.timed_look_with(|| rig.config()));
     };
     other.fall_silent();
     look(&mut p, SHORT, 3);
@@ -654,10 +654,43 @@ fn what_stays_silent_is_outside_for_three_looks_in_a_row() {
     look(&mut p, WAIT, 1);
     other.fall_silent();
     look(&mut p, SHORT, 3);
+    // Somebody opens the panel or presses Try Again, which can be often in a few seconds.
+    for _ in 0..2 {
+        p.reprobe(&rig.config());
+        p.try_again_with(ChildKind::Server, || rig.config());
+    }
     assert_eq!(*lock(&states), []);
     look(&mut p, SHORT, 1);
     running_pid(p.server());
     assert!(!p.is_undecided());
+    p.stop_all();
+}
+
+/// The own server could not take its port, and a later try found it: it has its three looks again.
+#[test]
+fn a_notedown_that_is_found_again_has_its_looks_again() {
+    let rig = Rig::new();
+    let other = TestServer::start(Some(notedown_401()));
+    rig.listen_on(other.port);
+    std::fs::write(rig.dir.path().join("serve.sh"), "exit 3").unwrap();
+    let mut p = rig.processes(Path::new("/bin/sleep"));
+    p.start_all(&rig.config());
+    (p.ask.first, p.ask.again) = (SHORT, SHORT);
+    other.fall_silent();
+    for _ in 0..4 {
+        assert!(is_outside(&p.server().state()));
+        p.timed_look_with(|| rig.config());
+    }
+    assert!(!is_outside(&p.server().state()));
+    // The later tries ask until one gets its answer in time.
+    other.speak_again();
+    assert_eq!(wait_for(p.server(), is_outside), outside("server"));
+    other.fall_silent();
+    let states = server_states(&p);
+    for _ in 0..3 {
+        p.timed_look_with(|| rig.config());
+    }
+    assert_eq!(*lock(&states), []);
     p.stop_all();
 }
 

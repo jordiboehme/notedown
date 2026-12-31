@@ -3,6 +3,8 @@
 //! `notedown-app-model`.
 
 mod bidi;
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 pub mod files;
 pub mod fonts;
 pub mod icons;

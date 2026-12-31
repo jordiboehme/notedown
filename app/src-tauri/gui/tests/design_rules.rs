@@ -389,6 +389,15 @@ fn files(folder: &Path, ending: &str) -> Vec<PathBuf> {
     files
 }
 
+/// Whether the file is the tests of the module that its folder is for.
+fn is_tests(path: &Path) -> bool {
+    path.ends_with("tests.rs")
+        && path.parent().is_some_and(|folder| {
+            let module = std::fs::read_to_string(folder.with_extension("rs"));
+            module.is_ok_and(|code| code.contains("#[cfg(test)]\nmod tests;"))
+        })
+}
+
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -399,6 +408,9 @@ fn colours_fonts_and_sizes_have_one_place() {
     let mut used = vec![false; ALLOWED.len()];
     let mut problems = Vec::new();
     for path in files(&src, "rs") {
+        if is_tests(&path) {
+            continue;
+        }
         let file = path.strip_prefix(&src).unwrap().to_str().unwrap();
         let code = std::fs::read_to_string(&path).unwrap();
         for (line, rule) in breaks(file, &code) {

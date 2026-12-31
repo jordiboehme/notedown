@@ -185,6 +185,8 @@ pub const CARD_FOLDER_Y: f32 = 68.0;
 pub const NEW_DOT: f32 = SPACE_6;
 /// The width of a text that stands alone in an empty list.
 pub const EMPTY_W: f32 = 320.0;
+/// The bar of macOS above the settings, or a little more.
+pub const TITLE_BAR: f32 = 32.0;
 /// The settings window and its sidebar.
 pub const SETTINGS_SIZE: Vec2 = vec2(780.0, 500.0);
 pub const SETTINGS_SIDEBAR_W: f32 = 200.0;

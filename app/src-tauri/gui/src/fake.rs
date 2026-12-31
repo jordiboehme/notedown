@@ -1,0 +1,548 @@
+//! A made-up library in memory, for the scripted run and for the tests of the shell. It reads and writes
+//! only below the folder that it gets, and it starts no program.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+use notedown_app_core::actions::ShownListing;
+use notedown_app_core::config::{ExistingSetup, Mode};
+use notedown_app_core::info::{Info, Wanted};
+use notedown_app_core::library::{
+    Binding, Choice, Entry, EntryKind, FolderState, Found, Job, JobKind, JobState, Key,
+    LibraryError, LibraryState, Listed, RecyclePage, StateView, UploadAsk, Which,
+};
+use notedown_app_core::notes::{NOTE_GONE, NoteSummary, ReadLists, ReadNew};
+use notedown_app_core::page_image::write_share;
+use notedown_app_core::pause::{OcrPause, PauseChoice, pause_for};
+use notedown_app_core::process::ChildKind;
+use notedown_app_core::review::{BlockView, NoteView, PageState, PageView};
+use notedown_app_core::search::ContentHit;
+use notedown_app_core::status::{
+    Connection, DeviceStatus, OcrStatus, PipelineStatus, ServerStatus, Setup, Status,
+};
+use notedown_app_core::supervisor::{ChildState, Clock};
+
+use crate::files::{FileCore, FindInBin};
+use crate::shell::engine::{Engine, Saves, Shown};
+use crate::shell::start::Places;
+use crate::worker::Core;
+
+const MINUTE: u64 = 60_000;
+/// The pixels of a page of a Nomad.
+const PAGE: [u32; 2] = [1404, 1872];
+const PAGES: usize = 4;
+const FOLDERS: [&str; 7] = [
+    "INBOX",
+    "EXPORT",
+    "SCREENSHOT",
+    "NOTE/Note",
+    "NOTE/MyStyle",
+    "NOTE/Note/Garden",
+    "DOCUMENT/Document",
+];
+const TITLES: [&str; 5] = [
+    "Garden plan",
+    "Meeting",
+    "Shopping",
+    "Ideas for the shed",
+    "Reading list",
+];
+
+pub struct FakeCore {
+    places: Places,
+    clock: Clock,
+    notes: Vec<NoteSummary>,
+    page: OnceLock<Arc<[u8]>>,
+    searches: AtomicU64,
+    said: Mutex<Said>,
+    /// A backup runs.
+    pub works: AtomicBool,
+}
+
+#[derive(Default)]
+struct Said {
+    account: Option<String>,
+    pause: Option<OcrPause>,
+    /// What was called, in words.
+    calls: Vec<String>,
+    /// These calls fail with this reason.
+    fails: Vec<(&'static str, &'static str)>,
+    folders: Vec<(Saves, PathBuf)>,
+}
+
+impl FakeCore {
+    pub fn new(places: Places, clock: Clock, notes: usize) -> Self {
+        let now = clock();
+        let notes = (0..notes).map(|n| {
+            let title = match n / TITLES.len() {
+                0 => TITLES[n].to_owned(),
+                round => format!("{} {}", TITLES[n % TITLES.len()], round + 1),
+            };
+            let folder = if n % 3 == 0 { "INBOX" } else { "NOTE/Note" };
+            NoteSummary {
+                key: format!("key {n}"),
+                path: format!("{folder}/{title}.note"),
+                title,
+                pages: PAGES,
+                pages_with_text: PAGES,
+                changed_ms: now.saturating_sub(n as u64 * 37 * MINUTE) as i64,
+            }
+        });
+        Self {
+            notes: notes.collect(),
+            places,
+            clock,
+            page: OnceLock::new(),
+            searches: AtomicU64::new(0),
+            said: Mutex::new(Said {
+                account: Some("somebody".to_owned()),
+                ..Said::default()
+            }),
+            works: AtomicBool::new(false),
+        }
+    }
+
+    /// All is well.
+    pub fn status(&self) -> Status {
+        let running = || ChildState::Running {
+            pid: 0,
+            since_ms: 1,
+        };
+        Status {
+            setup: Setup {
+                mode: Mode::Local,
+                ready: true,
+                line: None,
+                note: None,
+            },
+            server: ServerStatus {
+                line: "Runs on this Mac".to_owned(),
+                state: Some(running()),
+                device_urls: Vec::new(),
+            },
+            pipeline: PipelineStatus {
+                line: "Runs".to_owned(),
+                state: running(),
+            },
+            device: DeviceStatus {
+                line: None,
+                name: Some("Nomad".to_owned()),
+                last_sync_ms: Some((self.clock)().saturating_sub(4 * MINUTE)),
+                syncing: false,
+                online: true,
+                files_changed: None,
+            },
+            ocr: OcrStatus {
+                line: "Caught up".to_owned(),
+                in_work: None,
+                last_error: None,
+                queued: 0,
+                pending: 0,
+                waiting: 0,
+                last_run_ms: None,
+                facts: true,
+                token_refused: false,
+                paused: false,
+            },
+            agents: Vec::new(),
+            attention: Vec::new(),
+            existing: ExistingSetup::default(),
+            account: None,
+            connection: Connection::Reached,
+            first_sync_error: None,
+        }
+    }
+
+    pub fn log_in(&self, account: Option<&str>) {
+        self.said().account = account.map(str::to_owned);
+    }
+
+    /// From now on this call fails with this reason.
+    pub fn fails(&self, call: &'static str, why: &'static str) {
+        self.said().fails.push((call, why));
+    }
+
+    /// What was called since the last time, without the calls that only read.
+    pub fn calls(&self) -> Vec<String> {
+        std::mem::take(&mut self.said().calls)
+    }
+
+    fn said(&self) -> MutexGuard<'_, Said> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn call(&self, name: &str, what: &str) -> Result<(), String> {
+        let mut said = self.said();
+        said.calls.push(format!("{name} {what}").trim().to_owned());
+        let fails = said.fails.iter().find(|(call, _)| *call == name);
+        fails.map_or(Ok(()), |(_, why)| Err((*why).to_owned()))
+    }
+
+    fn at(&self, path: &str) -> Option<&NoteSummary> {
+        self.notes.iter().find(|note| note.path == path)
+    }
+
+    fn job(&self) -> Job {
+        Job {
+            id: 1,
+            kind: JobKind::Change,
+            label: "Change".to_owned(),
+            done: 0,
+            total: None,
+            state: JobState::Failed,
+            text: Some(NOT_HERE.to_owned()),
+            question: None,
+            result: None,
+            drop_id: None,
+            generation: 1,
+        }
+    }
+
+    /// A page with a few lines on it. Made once, because it takes a moment.
+    fn page(&self) -> Arc<[u8]> {
+        let draw = || {
+            let [width, height] = PAGE;
+            let rows = (0..height).flat_map(|y| {
+                let is_line = y % 90 < 4 && y > 200;
+                (0..width).map(move |x| {
+                    let is_word = is_line && x > 120 && x % 200 < 150 && x < width - 120;
+                    if is_word { 30 } else { 255 }
+                })
+            });
+            let rows: Vec<u8> = rows.collect();
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(png::ColorType::Grayscale);
+            let written = encoder
+                .write_header()
+                .and_then(|mut writer| writer.write_image_data(&rows));
+            // An empty file shows as a page that cannot be drawn.
+            written.map(|()| bytes).unwrap_or_default().into()
+        };
+        self.page.get_or_init(draw).clone()
+    }
+}
+
+const NOT_HERE: &str = "The made-up library does not do that.";
+
+fn entry(id: usize, path: &str, kind: EntryKind, changed_ms: i64) -> Entry {
+    Entry {
+        id: id as u64,
+        path: path.to_owned(),
+        name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+        kind,
+        size: matches!(kind, EntryKind::File).then_some(420_000),
+        md5: None,
+        mtime_ms: changed_ms,
+        writable: true,
+    }
+}
+
+impl Core for FakeCore {
+    fn binding(&self) -> Binding {
+        Binding {
+            generation: 1,
+            account: self.said().account.clone(),
+        }
+    }
+
+    fn state(&self) -> Option<StateView> {
+        Some(StateView::of(LibraryState::Ready))
+    }
+
+    fn shown(&self, _: &[ShownListing], _: bool) {}
+
+    fn list(&self, key: &Key, _: Option<&str>) -> Result<Listed, LibraryError> {
+        let is_in = |path: &str| path.rsplit_once('/').map_or("", |(folder, _)| folder) == key.path;
+        let folders = FOLDERS.iter().enumerate().filter(|(_, path)| is_in(path));
+        let folders = folders.map(|(n, path)| entry(10_000 + n, path, EntryKind::Folder, 0));
+        let files = self.notes.iter().enumerate();
+        let files = files.filter(|(_, note)| !key.folders_only && is_in(&note.path));
+        let files = files.map(|(n, note)| entry(n, &note.path, EntryKind::File, note.changed_ms));
+        Ok(Listed {
+            folder: FolderState {
+                path: key.path.clone(),
+                entries: folders.chain(files).collect(),
+                complete: true,
+                loading: false,
+                error: None,
+                generation: 1,
+            },
+            next: None,
+            revision: 1,
+        })
+    }
+
+    fn read_notes(&self) -> Result<ReadLists, String> {
+        let new = self.notes.iter().take(3).map(|note| note.key.clone());
+        Ok(ReadLists {
+            all: self.notes.clone(),
+            new: Ok(new.collect()),
+            not_read: None,
+        })
+    }
+
+    fn seen(&self, key: &str) -> Result<(), String> {
+        self.call("seen", key)
+    }
+
+    fn seen_all(&self) -> Result<(), String> {
+        self.call("seen all", "")
+    }
+
+    fn first_lines(&self, path: &str) -> Option<String> {
+        self.at(path)
+            .map(|note| format!("{}\nThe first line of it", note.title))
+    }
+
+    fn begin_search(&self) -> u64 {
+        self.searches.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn end_search(&self, _: u64) {}
+
+    fn find_names(&self, _: u64, text: &str, _: Option<&str>) -> Result<Found, LibraryError> {
+        let found = self.notes.iter().enumerate();
+        let found = found.filter(|(_, note)| note.title.contains(text));
+        Ok(Found {
+            entries: found
+                .map(|(n, note)| entry(n, &note.path, EntryKind::File, note.changed_ms))
+                .collect(),
+            more: false,
+        })
+    }
+
+    fn find_text(&self, _: u64, _: &str, _: Option<&str>) -> Result<Vec<ContentHit>, String> {
+        Ok(Vec::new())
+    }
+
+    fn open_note(&self, path: &str, _: Option<&str>) -> Result<NoteView, String> {
+        let note = self.at(path).ok_or(NOTE_GONE)?;
+        let pages = (0..note.pages).map(|index| {
+            let text = format!("# Page {}\n\nSome words of {}.", index + 1, note.title);
+            PageView {
+                index,
+                page_id: format!("P{index}"),
+                state: PageState::Done,
+                markdown: text.clone(),
+                blocks: vec![BlockView {
+                    id: format!("b{index}"),
+                    text,
+                }],
+                landscape: false,
+            }
+        });
+        Ok(NoteView {
+            key: Some(note.key.clone()),
+            md5: Some("1".to_owned()),
+            path: path.to_owned(),
+            title: note.title.clone(),
+            catching_up: false,
+            pages: pages.collect(),
+        })
+    }
+
+    fn close_note(&self, _: &str) {}
+
+    fn note_renamed(&self, _: &str, _: &str) {}
+
+    fn page_png(&self, _: &str, _: usize) -> Result<Arc<[u8]>, String> {
+        Ok(self.page())
+    }
+
+    fn drop_page(&self, _: &str, _: usize) {}
+
+    fn info(&self, _: Wanted<'_>) -> Info {
+        Info::default()
+    }
+}
+
+/// Nothing is changed here: each change says so.
+impl FileCore for FakeCore {
+    fn binding(&self) -> Binding {
+        Core::binding(self)
+    }
+
+    fn new_folder(&self, _: u64, _: &str, _: &str) -> Job {
+        self.job()
+    }
+
+    fn rename(&self, _: u64, _: &Which, _: &str) -> Job {
+        self.job()
+    }
+
+    fn move_to(&self, _: u64, _: &Which, _: &str) -> Job {
+        self.job()
+    }
+
+    fn delete(&self, _: u64, _: &Which) -> (Job, Option<FindInBin>) {
+        (self.job(), None)
+    }
+
+    fn restore(&self, _: u64, _: &str, _: Option<&str>) -> Job {
+        self.job()
+    }
+
+    fn empty_bin(&self, _: u64) -> Job {
+        self.job()
+    }
+
+    fn recycle(&self, _: u64, _: Option<&str>) -> Result<RecyclePage, LibraryError> {
+        Ok(RecyclePage {
+            items: Vec::new(),
+            next: None,
+        })
+    }
+
+    fn look_up(&self, _: u64, _: &str, _: EntryKind) -> Result<Option<u64>, String> {
+        Ok(None)
+    }
+
+    fn download(&self, _: u64, _: &Which) -> Result<u64, String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn add_files(&self, _: u64, paths: Vec<PathBuf>) -> Result<u64, String> {
+        self.call("add files", &paths.len().to_string())?;
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn upload(
+        &self,
+        _: u64,
+        _: u64,
+        _: &str,
+        _: bool,
+        _: Option<bool>,
+    ) -> Result<Option<UploadAsk>, String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn save_pdf(&self, _: u64, _: &Which, target: &Path) -> Result<(), String> {
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        self.call("save pdf", &name)
+    }
+
+    fn reveal(&self, _: &str) -> Result<(), String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn answer(&self, _: u64, _: Choice) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn retry(&self, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn cancel(&self, _: u64) {}
+
+    fn cancel_drop(&self, _: u64) {}
+}
+
+impl Engine for FakeCore {
+    fn account(&self) -> Option<String> {
+        self.said().account.clone()
+    }
+
+    fn set_visible(&self, shown: Shown, opened: bool) {
+        let parts = [
+            (shown.panel, "panel"),
+            (shown.library, "library"),
+            (shown.settings, "settings"),
+            (opened, "opened"),
+        ];
+        let parts: Vec<_> = parts.iter().filter(|one| one.0).map(|one| one.1).collect();
+        let _ = self.call("visible", &parts.join(" "));
+    }
+
+    fn library_again(&self) {
+        let _ = self.call("library again", "");
+    }
+
+    fn clock_moved(&self) {
+        let _ = self.call("clock moved", "");
+    }
+
+    fn is_working(&self) -> bool {
+        self.works.load(Ordering::SeqCst)
+    }
+
+    fn pause(&self) -> Option<OcrPause> {
+        self.said().pause
+    }
+
+    fn look_outside(&self) {
+        let _ = self.call("look outside", "");
+    }
+
+    fn read_new(&self) -> Result<ReadNew, String> {
+        self.call("read new", "")?;
+        Ok(ReadNew {
+            notes: self.notes.iter().take(3).cloned().collect(),
+            not_read: None,
+        })
+    }
+
+    fn dismiss_reset(&self) -> Result<(), String> {
+        self.call("dismiss reset", "")
+    }
+
+    fn try_again(&self, _: ChildKind) -> Result<(), String> {
+        self.call("try again", "")
+    }
+
+    fn check_again(&self) {
+        let _ = self.call("check again", "");
+    }
+
+    fn pause_ocr(&self, choice: PauseChoice) -> Result<(), String> {
+        self.call("pause", "")?;
+        self.said().pause = Some(pause_for(choice, (self.clock)()));
+        Ok(())
+    }
+
+    fn resume_ocr(&self) -> Result<(), String> {
+        self.call("resume", "")?;
+        self.said().pause = None;
+        Ok(())
+    }
+
+    fn note_with_text(&self, path: &str) -> Result<NoteSummary, String> {
+        self.call("note", path)?;
+        self.at(path).cloned().ok_or_else(|| NOTE_GONE.to_owned())
+    }
+
+    fn markdown(&self, key: &str) -> Result<String, String> {
+        self.call("markdown", key)?;
+        Ok(format!("The text of {key}\n"))
+    }
+
+    fn save_folder(&self, what: Saves) -> PathBuf {
+        let said = self.said();
+        let last = said.folders.iter().rev().find(|(of, _)| *of == what);
+        last.map_or_else(|| self.places.downloads.clone(), |(_, to)| to.clone())
+    }
+
+    fn keep_save_folder(&self, what: Saves, folder: &Path) {
+        self.said().folders.push((what, folder.to_owned()));
+    }
+
+    fn share_file(&self, name: &str, png: &[u8]) -> Result<PathBuf, String> {
+        self.call("share", name)?;
+        write_share(&self.places.cache, name, png)
+    }
+
+    fn open_link(&self, url: &str) -> Result<(), String> {
+        self.call("open link", url)
+    }
+
+    fn take_first_start(&self) -> bool {
+        false
+    }
+
+    fn stop_for_good(&self) {
+        let _ = self.call("stop", "");
+    }
+}

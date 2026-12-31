@@ -30,8 +30,9 @@ const USAGE: &str = "usage:
       make a key pair for a try, never for a release
   sign-update sign <file> <public key file>
       write <file>.sig for this version of Notedown, and check it with the public key
-  sign-update verify <file> <signature file> <public key file>
-      check a signature
+  sign-update verify <file> <signature file> <public key file> <version>
+      check that the updater of the released apps takes the file when latest.json has this
+      signature and this version. The public key file is byte for byte the pubkey of the updater
 
 sign reads the key from TAURI_SIGNING_PRIVATE_KEY and its password from
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD. throwaway takes the password from there too, without one it is
@@ -46,8 +47,10 @@ fn main() -> ExitCode {
     let done = match (args.first().and_then(|c| c.to_str()), paths.as_slice()) {
         (Some("throwaway"), [key, public]) => throwaway(key, public),
         (Some("sign"), [file, public]) => sign(file, public),
-        (Some("verify"), [file, sig, public]) => verify(file, sig, public)
-            .map(|comment| format!("{} is signed: {comment}", file.display())),
+        (Some("verify"), [file, sig, public, version]) => {
+            verify(file, sig, public, &version.to_string_lossy())
+                .map(|comment| format!("{} is signed: {comment}", file.display()))
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -127,29 +130,67 @@ fn sign(file: &Path, public: &Path) -> Result<String> {
     let target = PathBuf::from(target);
     let made = unnamed(&target, &STANDARD.encode(signature.into_string()), 0o644)?;
     // What is on the disk now, with the key that the apps have.
-    verify(file, made.path(), public)?;
+    verify(file, made.path(), public, env!("CARGO_PKG_VERSION"))?;
     made.persist(&target)
         .map_err(|e| format!("could not write {}: {}", target.display(), e.error))?;
     Ok(format!("made {}: {comment}", target.display()))
 }
 
+/// Says yes only when `verify_signature` of tauri-plugin-updater 2.14.1 would, the updater of 0.3.1.
 /// Gives back the comment, which is signed too.
-fn verify(file: &Path, sig: &Path, public: &Path) -> Result<String> {
-    let key = minisign_text(&read(public)?)
+///
+/// Stricter than the updater in three things that every release fulfills: it takes no old kind of
+/// signature, the comment must name a version, and that version must be written like the expected
+/// one (the updater takes `v1.2.3` for `1.2.3`).
+fn verify(file: &Path, sig: &Path, public: &Path, version: &str) -> Result<String> {
+    let key = updater_text(&read(public)?)
         .and_then(|text| PublicKey::decode(&text).ok())
-        .ok_or_else(|| format!("{} is not a public key", public.display()))?;
-    let signature = minisign_text(&read(sig)?)
+        .ok_or_else(|| {
+            format!(
+                "{} is not a public key as the updater wants it: one line of base64, without a \
+                 line end",
+                public.display()
+            )
+        })?;
+    let signature = updater_text(&read(sig)?)
         .and_then(|text| Signature::decode(&text).ok())
-        .ok_or_else(|| format!("{} is not a signature", sig.display()))?;
-    // false: not the old kind of signature, no release has one.
+        .ok_or_else(|| {
+            format!(
+                "{} is not a signature as the updater wants it: one line of base64, without a \
+                 line end",
+                sig.display()
+            )
+        })?;
     match key.verify(&read(file)?, &signature, false) {
-        Ok(()) => Ok(signature.trusted_comment().to_owned()),
-        Err(VerifyError::UnexpectedKeyId) => Err(format!(
-            "the signature is from another key than {}, so no app could install the update",
-            public.display()
-        )),
-        Err(_) => Err(format!("the signature does not fit {}", file.display())),
+        Ok(()) => {}
+        Err(VerifyError::UnexpectedKeyId) => {
+            return Err(format!(
+                "the signature is from another key than {}, so no app could install the update",
+                public.display()
+            ));
+        }
+        Err(VerifyError::UnexpectedAlgorithm) => {
+            return Err("the signature is of the old kind, no release has one".to_owned());
+        }
+        Err(_) => return Err(format!("the signature does not fit {}", file.display())),
     }
+    // Only now: until here anybody could have written the comment.
+    let comment = signature.trusted_comment();
+    match comment
+        .split('\t')
+        .find_map(|field| field.strip_prefix("version:"))
+    {
+        Some(signed) if signed == version => Ok(comment.to_owned()),
+        Some(signed) => Err(format!(
+            "the signature is for version {signed}, not for {version}"
+        )),
+        None => Err("the signature names no version".to_owned()),
+    }
+}
+
+/// The text in the base64, read like the updater does it: no blank and no line end is forgiven.
+fn updater_text(bytes: &[u8]) -> Option<String> {
+    String::from_utf8(STANDARD.decode(bytes).ok()?).ok()
 }
 
 fn signing_key() -> Result<SecretKey> {
@@ -158,7 +199,7 @@ fn signing_key() -> Result<SecretKey> {
     if text.trim().is_empty() {
         return Err(format!("{KEY} is empty"));
     }
-    let text = minisign_text(text.as_bytes()).ok_or_else(|| format!("{KEY} cannot be read"))?;
+    let text = key_text(&text).ok_or_else(|| format!("{KEY} cannot be read"))?;
     // A password that is Some never asks on the terminal.
     SecretKeyBox::from(text.to_string())
         .into_secret_key(Some(password.to_string()))
@@ -180,9 +221,10 @@ fn secret(name: &str) -> Result<Zeroizing<String>> {
     }
 }
 
-/// The lines of a minisign file, which can have base64 around them as Tauri does it.
-fn minisign_text(bytes: &[u8]) -> Option<Zeroizing<String>> {
-    let text = std::str::from_utf8(bytes).ok()?.trim();
+/// The lines of a private key. The secret of a release can be these lines or Tauri's base64 around
+/// them.
+fn key_text(text: &str) -> Option<Zeroizing<String>> {
+    let text = text.trim();
     if text.starts_with("untrusted comment:") {
         return Some(Zeroizing::new(text.to_owned()));
     }

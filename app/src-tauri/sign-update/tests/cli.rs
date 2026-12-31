@@ -9,10 +9,12 @@ use std::sync::LazyLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use minisign::{SecretKey, SecretKeyBox};
 
 const KEY: &str = "TAURI_SIGNING_PRIVATE_KEY";
 const PASSWORD: &str = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD";
 const SECRET: &str = "a pass word 1234";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn program() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sign-update"));
@@ -43,6 +45,8 @@ struct Shared {
     _dir: tempfile::TempDir,
     ours: Pair,
     other: Pair,
+    /// What must never be in an output.
+    secrets: Vec<String>,
 }
 
 static SHARED: LazyLock<Shared> = LazyLock::new(|| {
@@ -67,12 +71,48 @@ static SHARED: LazyLock<Shared> = LazyLock::new(|| {
         }
     };
     let (ours, other) = (pair("ours", SECRET), pair("other", ""));
+    let secrets = secrets(&ours.key, SECRET);
     Shared {
         ours,
         other,
+        secrets,
         _dir: dir,
     }
 });
+
+fn opened(key: &str, password: &str) -> SecretKey {
+    SecretKeyBox::from(decoded(key))
+        .into_secret_key(Some(password.to_owned()))
+        .unwrap()
+}
+
+/// The forms in which a key could get into a message. Of the long ones the beginning, so that a
+/// part of the key is found too.
+fn secrets(key: &str, password: &str) -> Vec<String> {
+    let opened = opened(key, password);
+    // `Debug` of the crate prints the key as hex and leaves out zeros.
+    let debug = format!("{opened:?}");
+    // The key without what is not secret before it: kinds, salt, cost and key id.
+    let bytes = opened.to_bytes()[62..126].to_vec();
+    let short: String = bytes.iter().map(|b| format!("{b:x}")).collect();
+    assert_eq!(short, debug, "the test looks at the wrong bytes");
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let list = format!("{:?}", &bytes[..8]);
+    let mut secrets = vec![
+        key.trim().to_owned(),
+        decoded(key).lines().nth(1).unwrap().to_owned(),
+        STANDARD.encode(&bytes)[..20].to_owned(),
+        debug[..16].to_owned(),
+        debug[..16].to_uppercase(),
+        hex[..16].to_owned(),
+        hex[..16].to_uppercase(),
+        list.trim_matches(['[', ']']).to_owned(),
+    ];
+    if !password.is_empty() {
+        secrets.push(password.to_owned());
+    }
+    secrets
+}
 
 /// A folder with an archive in it.
 fn archive() -> (tempfile::TempDir, PathBuf) {
@@ -95,7 +135,14 @@ fn sign(file: &Path, key: &str, password: &str, public: &Path) -> (i32, String) 
 }
 
 fn verify(file: &Path, sig: &Path, public: &Path) -> (i32, String) {
-    run(program().arg("verify").args([file, sig, public]))
+    verify_for(file, sig, public, VERSION)
+}
+
+fn verify_for(file: &Path, sig: &Path, public: &Path, version: &str) -> (i32, String) {
+    run(program()
+        .arg("verify")
+        .args([file, sig, public])
+        .arg(version))
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -120,10 +167,11 @@ fn refused(dir: &Path, (code, output): (i32, String), text: &str) {
 }
 
 fn silent(output: &str) {
-    let ours = &SHARED.ours.key;
-    let inner = decoded(ours);
-    for secret in [SECRET, ours.trim(), inner.lines().nth(1).unwrap()] {
-        assert!(!output.contains(secret), "a secret is in the output");
+    for (n, secret) in SHARED.secrets.iter().enumerate() {
+        assert!(
+            !output.contains(secret),
+            "form {n} of a secret is in the output"
+        );
     }
 }
 
@@ -222,16 +270,119 @@ fn verify_takes_only_the_signed_file_and_the_right_key() {
     assert!(output.contains("is not a signature"), "{output}");
 }
 
+/// The updater decodes the text of both as it is, so what it refuses is refused here too.
+#[test]
+fn verify_is_as_strict_as_the_updater() {
+    let (dir, file) = archive();
+    let ours = &SHARED.ours;
+    assert_eq!(sign(&file, &ours.key, SECRET, &ours.public).0, 0);
+    let good_sig = fs::read_to_string(sig_of(&file)).unwrap();
+    let good_public = fs::read_to_string(&ours.public).unwrap();
+    let changed = |good: &str| {
+        let (start, end) = good.split_at(40);
+        [
+            ("no base64 around it", decoded(good)),
+            ("a line end", format!("{good}\n")),
+            ("CRLF", format!("{good}\r\n")),
+            ("a blank before", format!(" {good}")),
+            ("a blank after", format!("{good} ")),
+            ("a tab after", format!("{good}\t")),
+            ("two lines", format!("{start}\n{end}")),
+            ("a mark at the start", format!("\u{feff}{good}")),
+            ("nothing", String::new()),
+        ]
+    };
+    let (sig, public) = (dir.path().join("sig"), dir.path().join("pub"));
+    fs::write(&public, &good_public).unwrap();
+    for (what, text) in changed(&good_sig) {
+        fs::write(&sig, text).unwrap();
+        let (code, output) = verify(&file, &sig, &public);
+        assert_eq!(code, 1, "signature with {what}: {output}");
+        assert!(output.contains("is not a signature"), "{what}: {output}");
+    }
+    fs::write(&sig, &good_sig).unwrap();
+    assert_eq!(verify(&file, &sig, &public).0, 0);
+    fs::remove_file(sig_of(&file)).unwrap();
+    for (what, text) in changed(&good_public) {
+        fs::write(&public, text).unwrap();
+        for (code, output) in [
+            verify(&file, &sig, &public),
+            sign(&file, &ours.key, SECRET, &public),
+        ] {
+            assert_eq!(code, 1, "public key with {what}: {output}");
+            assert!(output.contains("is not a public key"), "{what}: {output}");
+        }
+        assert!(!sig_of(&file).exists());
+    }
+}
+
+/// The updater compares the first version in the signed comment with the one in latest.json.
+#[test]
+fn verify_wants_the_version_of_the_release() {
+    let (dir, file) = archive();
+    let ours = &SHARED.ours;
+    assert_eq!(sign(&file, &ours.key, SECRET, &ours.public).0, 0);
+    for version in [
+        "9.9.9",
+        "",
+        "version",
+        &VERSION[1..],
+        &format!("{VERSION}-rc.1"),
+    ] {
+        let (code, output) = verify_for(&file, &sig_of(&file), &ours.public, version);
+        assert_eq!(code, 1, "{version}: {output}");
+        assert!(
+            output.contains(&format!("is for version {VERSION}, not for {version}")),
+            "{output}"
+        );
+    }
+
+    let sig = dir.path().join("sig");
+    let key = opened(&ours.key, SECRET);
+    for (comment, text) in [
+        ("timestamp:1\tfile:x".to_owned(), "names no version"),
+        (
+            format!("version:9.9.9\tversion:{VERSION}"),
+            "is for version 9.9.9",
+        ),
+    ] {
+        let made = minisign::sign(None, &key, &b"the archive"[..], Some(&comment), None).unwrap();
+        fs::write(&sig, STANDARD.encode(made.into_string())).unwrap();
+        let (code, output) = verify(&file, &sig, &ours.public);
+        assert_eq!(code, 1, "{output}");
+        assert!(output.contains(text), "{output}");
+    }
+}
+
+/// A public example of minisign-verify. The updater would take this kind, but no release has it.
+#[test]
+fn the_old_kind_of_signature_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, sig, public] = ["file", "sig", "pub"].map(|name| dir.path().join(name));
+    fs::write(&file, "test").unwrap();
+    let key = "untrusted comment: minisign public key E7620F1842B4E81F
+RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3
+";
+    let signature = "untrusted comment: signature from minisign secret key
+RWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=
+trusted comment: timestamp:1555779966\tfile:test
+QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==
+";
+    fs::write(&public, STANDARD.encode(key)).unwrap();
+    fs::write(&sig, STANDARD.encode(signature)).unwrap();
+    let (code, output) = verify(&file, &sig, &public);
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("old kind"), "{output}");
+}
+
 /// The secret of the release can be the text of a minisign file or Tauri's base64 around it, with
 /// or without a line end.
 #[test]
-fn both_forms_of_the_keys_work() {
-    let (dir, file) = archive();
+fn both_forms_of_the_key_work() {
+    let (_dir, file) = archive();
     let ours = &SHARED.ours;
-    let public = dir.path().join("plain.pub");
-    fs::write(&public, decoded(&fs::read_to_string(&ours.public).unwrap())).unwrap();
     for key in [decoded(&ours.key), format!("{}\r\n", ours.key.trim())] {
-        let (code, output) = sign(&file, &key, SECRET, &public);
+        let (code, output) = sign(&file, &key, SECRET, &ours.public);
         assert_eq!(code, 0, "{output}");
         assert_eq!(verify(&file, &sig_of(&file), &ours.public).0, 0);
         fs::remove_file(sig_of(&file)).unwrap();
@@ -247,14 +398,35 @@ fn an_empty_password_works() {
 }
 
 #[test]
+fn blanks_at_the_edges_of_a_password_belong_to_it() {
+    let (dir, file) = archive();
+    let (key, public) = (dir.path().join("key"), dir.path().join("key.pub"));
+    let password = format!(" {SECRET}\t ");
+    let (code, output) = run(program()
+        .env(PASSWORD, &password)
+        .arg("throwaway")
+        .args([&key, &public]));
+    assert_eq!(code, 0, "{output}");
+    let key = fs::read_to_string(key).unwrap();
+    let (code, output) = sign(&file, &key, &password, &public);
+    assert_eq!(code, 0, "{output}");
+    let (code, output) = sign(&file, &key, SECRET, &public);
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("wrong password"), "{output}");
+}
+
+#[test]
 fn a_wrong_password_or_key_leaves_nothing() {
     let (dir, file) = archive();
     let Shared { ours, other, .. } = &*SHARED;
-    refused(
-        dir.path(),
-        sign(&file, &ours.key, "wrong", &ours.public),
-        "wrong password",
+    // A wrong password is often the right one with a slip, so it is a secret too.
+    let slip = "a pass wrod 1234";
+    let (code, output) = sign(&file, &ours.key, slip, &ours.public);
+    assert!(
+        !output.contains(slip),
+        "the wrong password is in the output"
     );
+    refused(dir.path(), (code, output), "wrong password");
     refused(
         dir.path(),
         sign(&file, &ours.key, "", &ours.public),
@@ -368,9 +540,9 @@ fn throwaway_replaces_no_file_and_shows_no_key() {
     let (code, output) = run(program().arg("throwaway").args([&key, &public]));
     assert_eq!(code, 0, "{output}");
     let text = fs::read_to_string(&key).unwrap();
-    assert!(
-        !output.contains(text.trim()) && !output.contains(decoded(&text).lines().nth(1).unwrap())
-    );
+    for secret in secrets(&text, "") {
+        assert!(!output.contains(&secret), "the key is in the output");
+    }
 }
 
 #[test]
@@ -380,7 +552,8 @@ fn wrong_use_shows_the_help() {
         &["sign"],
         &["sign", "a"],
         &["sign", "a", "b", "c"],
-        &["verify", "a", "b"],
+        &["verify", "a", "b", "c"],
+        &["verify", "a", "b", "c", "1.2.3", "d"],
         &["throwaway", "a"],
         &["other", "a", "b"],
     ] {

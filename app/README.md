@@ -14,7 +14,7 @@ The root workspace does not see it. It has five crates:
   Their look is in [DESIGN.md](../DESIGN.md).
 - `notedown-sign-update` in `app/src-tauri/sign-update` is a tool for the release and never in the
   app. It signs the update file and checks it with the public key in `app/updater.pub`, which is
-  the one in `tauri.conf.json`.
+  the one in `tauri.conf.json`, byte for byte and without a line end.
 
 The tests of `notedown-gui` compare pictures in `gui/tests/pictures`. When a window is meant to
 look different, write them again with `UPDATE_SNAPSHOTS=1 cargo test -p notedown-gui` and look at

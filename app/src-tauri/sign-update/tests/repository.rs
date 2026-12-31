@@ -9,17 +9,18 @@ fn app() -> PathBuf {
 }
 
 /// The updater of the released app has its key in tauri.conf.json. As long as both files are
-/// there, they name the same key.
+/// there, they are the same, byte for byte: the updater takes no line end at the end of the key.
 #[test]
 fn the_public_key_is_the_one_of_the_released_app() {
     let key = fs::read_to_string(app().join("updater.pub")).unwrap();
+    assert_eq!(key.trim(), key, "app/updater.pub has a line end or a blank");
     // Who has a released app can only update with this key.
-    assert!(key.trim().starts_with(
+    assert!(key.starts_with(
         "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYwNDE0N0EwNEY5QzM0REEK"
     ));
     if let Ok(conf) = fs::read_to_string(app().join("src-tauri/tauri.conf.json")) {
         assert!(
-            conf.contains(&format!("\"pubkey\": \"{}\"", key.trim())),
+            conf.contains(&format!("\"pubkey\": \"{key}\"")),
             "app/updater.pub is not the key of tauri.conf.json"
         );
     }

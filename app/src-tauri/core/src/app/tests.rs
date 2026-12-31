@@ -1258,13 +1258,17 @@ fn a_lost_address_is_told_once_somebody_asked_for_it() {
     );
     rig.also(&format!(
         r#"if [ "$1" = serve ]; then
+  while [ ! -e "$dir/go" ]; do "$dir/sleep" 0.1; done
   echo "notedown cloud server"
   echo "listening on: 0.0.0.0:{}"
 fi"#,
         server.port
     ));
-    let started = rig.start(&rig.config(Mode::Local));
+    let started = rig.start_asleep(&rig.config(Mode::Local), LOCAL_START);
     let core = &started.core;
+    // Not before the start is over: its first poll would take the word of the server for its own
+    // and ask the port of `server.toml`.
+    std::fs::write(rig.path("go"), "").unwrap();
     assert!(wait_until(|| core.poller.device_host().is_some()));
     assert_eq!(core.address(), None, "nobody asked yet");
 
@@ -1355,6 +1359,12 @@ fi"#
     let url = Some(format!("http://192.168.1.35:{port}"));
     started.next("address", |event| match event {
         Event::Address(a) => (a.best() == url).then_some(()),
+        _ => None,
+    });
+    // While it does not run its file counts. The new state of the server is the only word of it.
+    core.processes.server().stop();
+    started.next("address without the server", |event| match event {
+        Event::Address(a) => a.best().is_none().then_some(()),
         _ => None,
     });
 }

@@ -46,6 +46,9 @@ pub struct Address {
     pub interface: String,
     /// The MAC address in use, for the fixed address in the router.
     pub mac: Option<Mac>,
+    /// The interface leads to a router ([`Network::has_default_route`]). Without this the
+    /// address is never named as the new place of this Mac.
+    pub default_route: bool,
 }
 
 impl Address {
@@ -60,8 +63,8 @@ impl Address {
     }
 }
 
-impl From<Reached> for Address {
-    fn from(reached: Reached) -> Self {
+impl Address {
+    fn new(reached: Reached, network: &Network) -> Self {
         let (kind, interface, mac) = match reached.host {
             Some(host) => (host.kind, host.interface, host.mac),
             None => (Kind::Other, String::new(), None),
@@ -69,6 +72,7 @@ impl From<Reached> for Address {
         Self {
             ip: reached.ip,
             port: reached.port,
+            default_route: network.has_default_route(&interface),
             kind,
             interface,
             mac,
@@ -94,7 +98,7 @@ pub struct Used {
 pub enum Found {
     Here,
     Gone,
-    /// Nobody can say from here, such as for an address in the internet.
+    /// Nobody can say from here, such as for an address in the internet or in a VPN that is off.
     Unknown,
 }
 
@@ -115,6 +119,7 @@ impl Addresses {
     /// All addresses as the user types them into the Supernote, best first.
     pub fn urls(&self) -> Vec<String> {
         // A name leads to the addresses of the home network, and the first one is the best.
+        // There is no name when their ports differ.
         let port = self.ips.first().map(|a| a.port);
         let named = port.map(|port| self.names.iter().map(move |n| name_url(n, port)));
         let named = named.into_iter().flatten();
@@ -126,7 +131,9 @@ impl Addresses {
         self.urls().into_iter().next()
     }
 
-    /// The sentence for [`AddressState::Lost`].
+    /// The sentence for [`AddressState::Lost`]. It is right also when the Mac is only in another
+    /// network for a while: look at [`Used::same_network`] before you tell the user to change
+    /// something on the Supernote or in the router.
     pub fn lost(&self) -> Option<String> {
         let used = self.used.as_ref().filter(|u| u.found == Found::Gone)?;
         let now = self.now_at()?;
@@ -136,14 +143,12 @@ impl Addresses {
         ))
     }
 
-    /// Where the Supernote can find this Mac: a name, else an address of a home network that an
-    /// interface really has.
+    /// Where the Supernote can find this Mac: at a name or an address, but only when the Mac is
+    /// in a network with a router. A network of virtual machines is not its new place.
     fn now_at(&self) -> Option<String> {
-        let ip = || {
-            let at_home = |a: &&Address| a.kind.is_local() && !a.interface.is_empty();
-            self.ips.iter().find(at_home).map(|a| a.ip.to_string())
-        };
-        self.names.first().cloned().or_else(ip)
+        let at_home = |a: &&Address| a.kind.is_local() && a.default_route;
+        let ip = self.ips.iter().find(at_home)?.ip.to_string();
+        Some(self.names.first().cloned().unwrap_or(ip))
     }
 }
 
@@ -249,8 +254,10 @@ pub(crate) fn follow<L: Look>(
             tell(&addresses);
         }
     };
-    let _watch = look.watch(shared.look_again());
+    // Many events change nothing here: the look compares, and asks only a new network.
+    let _watch = look.watch(shared.wake.waker());
     let mut known: Option<Answers> = None;
+    let mut seen: Vec<IpAddr> = Vec::new();
     loop {
         shared.wake.clear();
         if ended() {
@@ -267,20 +274,27 @@ pub(crate) fn follow<L: Look>(
         let network = look.network();
         let reached = notedown_address::reached(&listen, &network);
         let mine = notedown_address::local_ips(&reached);
+        remember(&mut seen, &network);
+        let host = used.as_deref().map(|used| split_host(used).0);
         let names = |known: &Option<Answers>| known.as_ref().map(|k| k.names.clone());
-        known = known.filter(|k| k.network == network && k.mine == mine);
-        if fresh || known.is_none() {
-            // The IP addresses do not wait for a DNS server. The old names stay while they are
-            // asked for again, but not in another network.
+        let is_new = known.as_ref().is_none_or(|k| k.network != network);
+        known = known.filter(|k| k.is_of(&network, &mine));
+        if fresh || is_new || known.is_none() {
+            // The IP addresses do not wait for a DNS server. The old answers stay while the same
+            // servers are asked again about the same addresses.
             let old = names(&known).unwrap_or_default();
-            let mut first = judge(&network, reached.clone(), old, used.as_deref(), None);
-            first.looking = !mine.is_empty();
+            let said = known.as_ref().and_then(|k| k.about(host.as_deref()));
+            let used = used.as_deref();
+            let mut first = judge(&network, reached.clone(), old, used, said, &seen);
+            // With different ports nobody could say which one belongs to a name.
+            let can_have_name = notedown_address::name_port(&reached).is_some();
+            first.looking = can_have_name;
             publish(first);
             known = Some(Answers {
-                names: if mine.is_empty() {
-                    Vec::new()
-                } else {
+                names: if can_have_name {
                     look.names(&network, &mine)
+                } else {
+                    Vec::new()
                 },
                 network: network.clone(),
                 mine: mine.clone(),
@@ -292,9 +306,10 @@ pub(crate) fn follow<L: Look>(
         }
         let names = names(&known).unwrap_or_default();
         if let Some(known) = &mut known {
-            let host = used.as_deref().map(|u| split_host(u).0);
             // Nobody has to be asked about a name that is a known one of this Mac.
-            let host = host.filter(|h| name_ok(h) && !names.contains(h) && !mine.is_empty());
+            let host = host
+                .clone()
+                .filter(|h| name_ok(h) && !names.contains(h) && !mine.is_empty());
             if host.as_ref() != known.used.as_ref().map(|(host, _)| host) {
                 let v6 = mine.iter().all(IpAddr::is_ipv6);
                 known.used = host.map(|h| {
@@ -303,10 +318,27 @@ pub(crate) fn follow<L: Look>(
                 });
             }
         }
-        let resolved = known.as_ref().and_then(|k| k.used.as_ref());
-        let resolved = resolved.map(|(_, said)| said);
-        publish(judge(&network, reached, names, used.as_deref(), resolved));
+        let said = known.as_ref().and_then(|k| k.about(host.as_deref()));
+        let addresses = judge(&network, reached, names, used.as_deref(), said, &seen);
+        publish(addresses);
         shared.wake.wait(None);
+    }
+}
+
+/// The most addresses that [`remember`] keeps.
+const MAX_SEEN: usize = 64;
+
+/// Adds the addresses that this Mac has in networks with a router now. An address that was one
+/// of them and is gone is surely an old one of this Mac at home, and not the one of a VPN.
+fn remember(seen: &mut Vec<IpAddr>, network: &Network) {
+    for i in &network.ips {
+        let at_home = i.kind.is_local() && network.has_default_route(&i.interface);
+        if at_home && !seen.contains(&i.ip) {
+            if seen.len() >= MAX_SEEN {
+                seen.remove(0);
+            }
+            seen.push(i.ip);
+        }
     }
 }
 
@@ -317,6 +349,21 @@ struct Answers {
     names: Vec<String>,
     /// The name that the Supernote used, and what the network says about it.
     used: Option<(String, Known<IpAddr>)>,
+}
+
+impl Answers {
+    /// Whether they came from the DNS servers of `network` and are about `mine`.
+    fn is_of(&self, network: &Network, mine: &[IpAddr]) -> bool {
+        self.mine == mine
+            && self.network.servers == network.servers
+            && self.network.domains == network.domains
+    }
+
+    /// What the network said about `host`.
+    fn about(&self, host: Option<&str>) -> Option<&Known<IpAddr>> {
+        let (name, said) = self.used.as_ref()?;
+        (Some(name.as_str()) == host).then_some(said)
+    }
 }
 
 /// The host and the port of a `host` that the server remembered.
@@ -335,25 +382,36 @@ fn split_host(host: &str) -> (String, Option<u16>) {
 }
 
 /// The addresses as one look found them. `resolved` is what the home network says about a name
-/// that the Supernote used.
+/// that the Supernote used, and `seen` are the addresses that this Mac had at home before.
 fn judge(
     network: &Network,
     reached: Vec<Reached>,
     names: Vec<String>,
     used: Option<&str>,
     resolved: Option<&Known<IpAddr>>,
+    seen: &[IpAddr],
 ) -> Addresses {
     let mut addresses = Addresses {
         names,
-        ips: reached.into_iter().map(Address::from).collect(),
+        ips: reached
+            .into_iter()
+            .map(|r| Address::new(r, network))
+            .collect(),
         ..Addresses::default()
     };
     // Only where the Supernote can be too, an address can be the wrong one.
     let at_home = addresses.now_at().is_some();
     let is_mine = |ip: &IpAddr| network.ips.iter().any(|i| i.ip == *ip);
+    let near = |ip: IpAddr| {
+        let mut local = network.ips.iter().filter(|i| i.kind.is_local());
+        local.any(|i| i.is_near(ip))
+    };
+    // A private address alone tells nothing: a VPN that is off had one too. So it must be of the
+    // network in which this Mac is, or one that it had at home.
+    let was_mine = |ip: IpAddr| near(ip) || seen.contains(&ip);
     let of_ip = |ip: IpAddr| match is_mine(&ip) {
         true => Found::Here,
-        false if at_home && notedown_address::is_private(ip) => Found::Gone,
+        false if at_home && notedown_address::is_private(ip) && was_mine(ip) => Found::Gone,
         false => Found::Unknown,
     };
     addresses.used = used.map(split_host).map(|(host, port)| {
@@ -368,10 +426,6 @@ fn judge(
             // Another network does not know the names of the home network.
             (None, Some(Known::No)) if at_home && network.has_domain_of(&host) => Found::Gone,
             _ => Found::Unknown,
-        };
-        let near = |ip| {
-            let mut local = network.ips.iter().filter(|i| i.kind.is_local());
-            local.any(|i| i.is_near(ip))
         };
         Used {
             // A name that is gone was one of this network.

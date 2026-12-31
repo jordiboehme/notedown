@@ -331,6 +331,8 @@ impl AppCore {
         // Each of these can change where the server is, or where the Supernote looks for it.
         self.config.on_change(shared.wake.waker());
         self.processes.on_serve_info(shared.wake.waker());
+        // Its first line can come before its state, and the lines count only while it runs.
+        self.processes.on_state(shared.wake.waker());
         self.poller.on_device_host(shared.wake.waker());
         let (ending, tell) = (self.ending.clone(), self.tell.clone());
         let (config, poller) = (self.config.reader(), self.poller.clone());

@@ -17,7 +17,7 @@ fn host(text: &str, interface: &str, kind: Kind) -> HostIp {
         index: None,
         kind,
         mac: Some(Mac([0x02, 0, 0, 0, 0, 1])),
-        route: None,
+        route: (kind == Kind::WiFi).then_some(0),
     }
 }
 
@@ -39,9 +39,20 @@ fn judged(
     used: Option<&str>,
     said: Option<Known<IpAddr>>,
 ) -> Addresses {
+    judged_after(network, names, used, said, &[])
+}
+
+/// With the addresses that this Mac had at home before.
+fn judged_after(
+    network: &Network,
+    names: &[&str],
+    used: Option<&str>,
+    said: Option<Known<IpAddr>>,
+    seen: &[IpAddr],
+) -> Addresses {
     let reached = notedown_address::reached(&everywhere(), network);
     let names = names.iter().map(|n| (*n).to_owned()).collect();
-    judge(network, reached, names, used, said.as_ref())
+    judge(network, reached, names, used, said.as_ref(), seen)
 }
 
 fn found(a: &Addresses) -> Found {
@@ -101,9 +112,74 @@ fn an_old_ip_address_is_lost_and_both_are_named() {
 
 #[test]
 fn an_address_of_another_network_is_lost_but_says_so() {
-    let a = judged(&wifi("10.1.1.7"), &[], Some("192.168.1.20:19072"), None);
+    let (now, used) = (wifi("10.1.1.7"), Some("192.168.1.20:19072"));
+    let a = judged_after(&now, &[], used, None, &[ip("192.168.1.20")]);
     assert_eq!(a.state, AddressState::Lost);
     assert!(!a.used.unwrap().same_network);
+}
+
+/// It can be the one of a VPN that is off now, or of any other place.
+#[test]
+fn an_address_of_another_network_that_was_never_at_home_here_is_unknown() {
+    let network = wifi("192.168.1.35");
+    for used in ["10.8.0.2:19072", "[fd00:8::2]:19072"] {
+        let a = judged_after(&network, &[], Some(used), None, &[ip("192.168.1.20")]);
+        assert_eq!(found(&a), Found::Unknown, "{used}");
+        assert_eq!(
+            (a.state, a.lost()),
+            (AddressState::MayChange, None),
+            "{used}"
+        );
+    }
+}
+
+/// Wi-Fi is off: what is left leads to no router, so nothing is said about the Supernote.
+#[test]
+fn a_network_without_a_default_route_is_not_where_the_mac_is_now() {
+    let only_here = Network {
+        ips: vec![
+            host("192.168.56.1", "en9", Kind::Cable),
+            host("10.2.2.1", "bridge0", Kind::Other),
+        ],
+        domains: vec!["home.example".into()],
+        ..Network::default()
+    };
+    let seen = [ip("192.168.1.20")];
+    for (used, said) in [
+        ("192.168.1.20:19072", None),
+        ("192.168.56.7:19072", None),
+        ("mac.home.example:19072", Some(Known::No)),
+    ] {
+        let a = judged_after(&only_here, &[], Some(used), said, &seen);
+        assert_eq!(
+            (a.state, a.lost()),
+            (AddressState::MayChange, None),
+            "{used}"
+        );
+        assert!(a.ips.iter().all(|i| !i.default_route));
+    }
+    // With Wi-Fi on again its address is the new place, wherever it is in the list.
+    let mut both = only_here;
+    both.ips.push(host("192.168.1.35", "en0", Kind::WiFi));
+    let a = judged_after(&both, &[], Some("192.168.1.20:19072"), None, &seen);
+    assert_eq!(
+        a.lost().as_deref(),
+        Some("The Supernote looks for this Mac at 192.168.1.20. It is now at 192.168.1.35.")
+    );
+}
+
+/// The router can be one for IPv6 only.
+#[test]
+fn a_default_route_of_either_kind_counts_for_the_interface() {
+    let mut network = wifi("192.168.1.35");
+    network.ips[0].route = None;
+    network.ips.push(HostIp {
+        route: Some(0),
+        ..host("fd00::35", "en0", Kind::WiFi)
+    });
+    let a = judged(&network, &[], Some("192.168.1.20:19072"), None);
+    assert!(a.ips[0].default_route);
+    assert_eq!(a.state, AddressState::Lost);
 }
 
 #[test]
@@ -144,6 +220,7 @@ fn an_address_that_no_interface_has_is_not_where_the_mac_is_now() {
         Vec::new(),
         Some("192.168.1.20:19072"),
         None,
+        &[],
     );
     assert_eq!(a.ips[0].interface, "");
     assert_eq!((a.state, a.lost()), (AddressState::MayChange, None));
@@ -221,6 +298,8 @@ pub(crate) struct World {
     names: Vec<String>,
     pub(crate) names_asked: usize,
     resolved: Vec<String>,
+    /// The last one was a question for an IPv6 address.
+    resolved_v6: bool,
     changed: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Each question for the names waits for one word of this.
     slow: Option<Receiver<()>>,
@@ -249,7 +328,8 @@ impl Look for Fake {
     fn names(&self, _: &Network, _: &[IpAddr]) -> Vec<String> {
         let slow = self.0.lock().unwrap().slow.take();
         if let Some(slow) = slow {
-            let _ = slow.recv();
+            // Not for ever: a test that fails joins this thread.
+            let _ = slow.recv_timeout(Duration::from_secs(20));
             self.0.lock().unwrap().slow = Some(slow);
         }
         let mut world = self.0.lock().unwrap();
@@ -257,8 +337,10 @@ impl Look for Fake {
         world.names.clone()
     }
 
-    fn resolve(&self, _: &Network, name: &str, _: bool) -> Known<IpAddr> {
-        self.0.lock().unwrap().resolved.push(name.to_owned());
+    fn resolve(&self, _: &Network, name: &str, v6: bool) -> Known<IpAddr> {
+        let mut world = self.0.lock().unwrap();
+        world.resolved.push(name.to_owned());
+        world.resolved_v6 = v6;
         Known::No
     }
 }
@@ -484,4 +566,117 @@ fn a_server_for_this_mac_alone_asks_nobody() {
     assert!(a.urls().is_empty());
     f.sleeps();
     assert_eq!(f.asked(), 1);
+}
+
+/// Such as an interface that comes and goes without an address for the Supernote.
+#[test]
+fn a_network_event_without_a_change_asks_nobody_and_tells_nothing() {
+    let f = Following::new(wifi("192.168.1.35"), &[], Some("mac.home.example:19072"));
+    f.settled();
+    f.sleeps();
+    f.change(|_| ());
+    f.sleeps();
+    assert_eq!(f.asked(), 1);
+    assert_eq!(f.world.0.lock().unwrap().resolved.len(), 1);
+    assert!(f.told.try_recv().is_err());
+    // Another DNS server can know other names, also at the same address.
+    f.change(|w| {
+        w.network.servers = vec!["192.168.1.2:53".parse().unwrap()];
+        w.names = vec!["mac.home.example".into()];
+    });
+    assert_eq!(f.settled().names, ["mac.home.example"]);
+    f.sleeps();
+    assert_eq!(f.asked(), 2);
+}
+
+/// What was known stays while the same network is asked again.
+#[test]
+fn nothing_blinks_while_the_network_is_asked_again() {
+    let (go, slow) = mpsc::channel();
+    let used = Some("mac.home.example:19072");
+    let f = Following::slow(
+        wifi("192.168.1.35"),
+        &["other.home.example"],
+        used,
+        Some(slow),
+    );
+    go.send(()).unwrap();
+    let before = f.settled();
+    assert_eq!(before.state, AddressState::Lost);
+    assert_eq!(before.names, ["other.home.example"]);
+    f.sleeps();
+    f.shared.look_again()();
+    let during = f.next();
+    let want = Addresses {
+        looking: true,
+        ..before.clone()
+    };
+    assert_eq!(during, want);
+    go.send(()).unwrap();
+    assert_eq!(f.next(), before);
+}
+
+/// The names belong to the addresses at which the server answers.
+#[test]
+fn another_listen_address_asks_for_the_names_again() {
+    let mut network = wifi("192.168.1.20");
+    network.ips.push(HostIp {
+        ip: ip("192.168.2.5"),
+        ..host("192.168.1.20", "en5", Kind::WiFi)
+    });
+    let f = Following::new(network, &["mac.home.example"], None);
+    f.settled();
+    f.sleeps();
+    f.world.0.lock().unwrap().names.clear();
+    f.inputs.lock().unwrap().listen = Some(vec!["192.168.2.5:19072".parse().unwrap()]);
+    f.shared.wake.wake();
+    let first = f.next();
+    assert!(first.looking && first.names.is_empty());
+    assert!(f.settled().names.is_empty());
+    assert_eq!(f.asked(), 2);
+    // Two ports: no name, as nobody knows which one is right for it.
+    f.sleeps();
+    f.world.0.lock().unwrap().names = vec!["mac.home.example".into()];
+    let two = ["192.168.1.20:80", "192.168.2.5:19072"].map(|a| a.parse().unwrap());
+    f.inputs.lock().unwrap().listen = Some(two.to_vec());
+    f.shared.wake.wake();
+    let a = f.settled();
+    assert_eq!(
+        a.urls(),
+        ["http://192.168.1.20:80", "http://192.168.2.5:19072"]
+    );
+    f.sleeps();
+    assert_eq!(f.asked(), 2);
+}
+
+#[test]
+fn a_used_name_is_asked_for_with_the_kind_of_address_that_this_mac_has() {
+    for (at, v6) in [("192.168.1.35", false), ("fd00::35", true)] {
+        let f = Following::new(wifi(at), &[], Some("mac.home.example:19072"));
+        f.inputs.lock().unwrap().listen = Some(vec!["[::]:19072".parse().unwrap()]);
+        f.shared.wake.wake();
+        assert!(wait_until(|| {
+            let world = f.world.0.lock().unwrap();
+            !world.resolved.is_empty() && world.resolved_v6 == v6
+        }));
+    }
+}
+
+/// The Mac leaves home while the app runs, and comes back.
+#[test]
+fn a_home_address_is_known_after_the_network_is_gone() {
+    let used = Some("192.168.1.20:19072");
+    let f = Following::new(wifi("192.168.1.20"), &[], used);
+    assert_eq!(f.settled().state, AddressState::MayChange);
+    f.sleeps();
+    f.change(|w| w.network = Network::default());
+    assert_eq!(f.settled().state, AddressState::MayChange);
+    f.sleeps();
+    f.change(|w| w.network = wifi("10.1.1.7"));
+    let away = f.settled();
+    assert_eq!(away.state, AddressState::Lost);
+    assert!(!away.used.unwrap().same_network);
+    f.sleeps();
+    f.change(|w| w.network = wifi("192.168.1.20"));
+    assert_eq!(f.settled().used.unwrap().found, Found::Here);
 }

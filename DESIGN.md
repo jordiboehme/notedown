@@ -301,9 +301,10 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   that all of it is in view, as long as its words keep 9.5 points. When that is not enough, a flowchart is
   laid out for a narrow place, and what is still too wide has words of 11 points and scrolls sideways like a
   table. While the side gets another width the picture is stretched, and 200 ms after that there is a sharp
-  one. The words of a message have a small ground, so that no line goes through them. A box has the ground of a field, a line of 1 point in `edge` and round corners of
-  6. A choice, a circle and a note have `tint`, a group `side`, and an arrow is 1.25 points in `muted`. The
-  colours and links that the source asks for are not used.
+  one. The words of a message have a small ground, so that no line goes through them. A box has the ground
+  of a field, a line of 1 point in `edge` and round corners of 6. A choice, a circle and a note have `tint`,
+  a group `side`, and an arrow is 1.25 points in `muted`. The colours and links that the source asks for are
+  not used.
 - Until its picture is there, the place of a diagram is empty and as high as its source, and what is in view
   does not move when it comes. One that cannot be drawn shows its source as code, with "This diagram cannot
   be drawn." above it. When it only took too long, it is tried again after 30 seconds, when it comes back

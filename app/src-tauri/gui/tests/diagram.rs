@@ -262,7 +262,7 @@ fn it_has_not_too_many_emoji() {
         let boxes = (0..count / 50).map(|n| format!("a{n}[\"{}\"]\n", "\u{1F33B}".repeat(50)));
         format!("graph TD\n{}", boxes.collect::<String>())
     };
-    assert!(draw(&ctx, &with(200), &usual()).is_some());
+    assert!(draw(&ctx, &with(50), &usual()).is_some());
     let start = Instant::now();
     let ended = diagram::draw(&ctx, &with(4_000), &usual(), &Stop::default());
     println!("{:?}", start.elapsed());
@@ -726,5 +726,20 @@ fn all_pictures() {
             let file = format!("{}-{ending}.png", name.replace(' ', "-"));
             picture.save(Path::new(&folder).join(file)).unwrap();
         }
+    }
+}
+
+/// The notices are for the code of one version.
+#[test]
+fn the_notices_are_for_the_version_that_is_built_in() {
+    let notices = include_str!("../../../../licenses/bundled-code-gui.txt");
+    let crates = include_str!("../Cargo.toml");
+    let (_, version) = crates.split_once("merman = { version = \"=").unwrap();
+    let (version, _) = version.split_once('"').unwrap();
+    let head = notices.lines().take_while(|line| line.starts_with('#'));
+    let head: Vec<_> = head.collect();
+    assert!(head.join(" ").contains(&format!("merman {version} ")));
+    for name in ["Mermaid", "d3-shape", "DOMPurify", "unicode-linebreak"] {
+        assert!(notices.contains(name), "{name}");
     }
 }

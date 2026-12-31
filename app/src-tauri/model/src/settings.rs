@@ -684,6 +684,11 @@ impl Settings {
         }
     }
 
+    /// A program of this Mac began or ended, so it may have said why.
+    pub fn program_changed(&mut self) -> Vec<Ask> {
+        self.logs()
+    }
+
     // Links.
 
     pub fn open_link(&mut self, link: Link) -> Vec<Ask> {

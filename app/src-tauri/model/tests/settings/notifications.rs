@@ -119,10 +119,10 @@ fn a_change_sends_all_five_and_shows_at_once() {
         ..choices(true)
     };
     assert!(matches!(asks[..], [Ask::SetNotifications(sent)] if sent == all));
-    assert_eq!(settings.notification(Choice::Agent), (true, false));
-    // Nothing else can be changed while it saves.
+    assert_eq!(settings.notification(Choice::Agent), (true, true));
+    // Nothing else can be changed while it saves. The one that saves keeps the focus.
     for choice in Choice::ALL {
-        assert!(!settings.notification(choice).1);
+        assert_eq!(settings.notification(choice).1, choice == Choice::Agent);
         assert_eq!(said(&settings.set_notification(choice, false)), NOTHING);
     }
     settings.know(AppConfig {
@@ -138,7 +138,7 @@ fn a_change_sends_all_five_and_shows_at_once() {
 fn a_change_that_fails_goes_back_and_says_why() {
     let mut settings = page(false);
     settings.set_notification(Choice::Show, true);
-    assert_eq!(settings.notification(Choice::Show), (true, false));
+    assert_eq!(settings.notification(Choice::Show), (true, true));
     let why = "the config was not saved: the disk is full";
     settings.answer(Answer::Notifications(Err(why.to_owned())), NOW);
     assert_eq!(settings.notification(Choice::Show), (false, true));

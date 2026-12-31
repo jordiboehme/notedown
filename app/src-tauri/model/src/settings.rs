@@ -445,7 +445,7 @@ impl Settings {
         can.then_some(Ask::SetAtLogin(on)).into_iter().collect()
     }
 
-    /// Whether this switch is on, and whether it can be changed.
+    /// Whether this switch is on, and whether it is enabled.
     pub fn notification(&self, choice: Choice) -> (bool, bool) {
         self.notifications.shows(self.config.notifications, choice)
     }

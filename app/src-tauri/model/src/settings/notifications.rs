@@ -74,7 +74,7 @@ pub struct Permission {
 pub struct Notifications {
     permission: Option<Authorization>,
     /// What the choices will be, while they are saved.
-    wanted: Option<NotificationChoices>,
+    wanted: Option<(Choice, NotificationChoices)>,
     /// How many changes there were. A read that is older than one does not count.
     changes: u64,
     problem: Option<String>,
@@ -108,11 +108,13 @@ impl Notifications {
         self.problem = None;
     }
 
-    /// Whether the switch is on, and whether it can be changed.
+    /// Whether the switch is on, and whether it is enabled. The one that is saved stays enabled, so that it
+    /// keeps the focus, but a press does nothing then.
     pub(super) fn shows(&self, saved: NotificationChoices, choice: Choice) -> (bool, bool) {
-        let mut choices = self.wanted.unwrap_or(saved);
-        let can = self.wanted.is_none() && (choice == Choice::Show || choices.enabled);
-        (*choice.of(&mut choices), can)
+        let mut choices = self.wanted.map_or(saved, |(_, choices)| choices);
+        let is_free = self.wanted.is_none_or(|(changes, _)| changes == choice);
+        let is_enabled = is_free && (choice == Choice::Show || choices.enabled);
+        (*choice.of(&mut choices), is_enabled)
     }
 
     pub(super) fn set(
@@ -121,12 +123,12 @@ impl Notifications {
         choice: Choice,
         on: bool,
     ) -> Option<NotificationChoices> {
-        if !self.shows(saved, choice).1 {
+        if self.wanted.is_some() || !self.shows(saved, choice).1 {
             return None;
         }
         let mut choices = saved;
         *choice.of(&mut choices) = on;
-        self.wanted = Some(choices);
+        self.wanted = Some((choice, choices));
         self.changes += 1;
         self.problem = None;
         Some(choices)

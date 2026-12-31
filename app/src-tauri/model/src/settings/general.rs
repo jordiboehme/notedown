@@ -14,10 +14,11 @@ pub struct General {
 }
 
 impl General {
-    /// Whether the switch is on, and whether it can be changed.
+    /// Whether the switch is on, and whether it is enabled. It stays enabled while its change runs, so
+    /// that it keeps the focus, but a press does nothing then.
     pub fn at_login(&self) -> (bool, bool) {
         let on = self.wanted.or(self.at_login).unwrap_or(false);
-        (on, self.at_login.is_some() && self.wanted.is_none())
+        (on, self.at_login.is_some())
     }
 
     pub fn note(&self) -> (&str, Tone) {
@@ -36,7 +37,7 @@ impl General {
     }
 
     pub(super) fn set(&mut self, on: bool) -> bool {
-        let can = self.at_login().1;
+        let can = self.at_login.is_some() && !self.is_busy();
         if can {
             self.wanted = Some(on);
             self.problem = None;

@@ -22,12 +22,12 @@ fn a_change_shows_at_once_and_then_what_is_set() {
     let mut settings = open(local(), SettingsPage::General);
     settings.answer(Answer::AtLogin(false), NOW);
     assert_eq!(said(&settings.set_at_login(true)), ["SetAtLogin(true)"]);
-    assert_eq!(settings.general.at_login(), (true, false));
+    assert_eq!(settings.general.at_login(), (true, true));
     // Nothing else while it runs, also no older answer.
     assert_eq!(said(&settings.set_at_login(false)), NOTHING);
     assert_eq!(said(&settings.front()), NOTHING);
     settings.answer(Answer::AtLogin(false), NOW);
-    assert_eq!(settings.general.at_login(), (true, false));
+    assert_eq!(settings.general.at_login(), (true, true));
     settings.answer(Answer::AtLoginSet(true, None), NOW);
     assert_eq!(settings.general.at_login(), (true, true));
 }
@@ -56,7 +56,7 @@ fn a_change_goes_on_without_its_page() {
     settings.set_at_login(true);
     settings.open(SettingsPage::About);
     settings.open(SettingsPage::General);
-    assert_eq!(settings.general.at_login(), (true, false));
+    assert_eq!(settings.general.at_login(), (true, true));
     settings.answer(Answer::AtLoginSet(true, None), NOW);
     assert_eq!(settings.general.at_login(), (true, true));
 }

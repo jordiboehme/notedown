@@ -570,8 +570,15 @@ fn main() {
         a_view_that_somebody_watches_is_left_alone,
     ];
     // The words that `cargo test` takes: a part of a name, and options that mean nothing here.
-    let wanted: Vec<String> = std::env::args().skip(1).collect();
-    let wanted: Vec<&String> = wanted.iter().filter(|one| !one.starts_with('-')).collect();
+    let mut wanted = Vec::new();
+    let mut words = std::env::args().skip(1);
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--test-threads" => drop(words.next()),
+            option if option.starts_with('-') => {}
+            _ => wanted.push(word),
+        }
+    }
     std::thread::spawn(|| {
         std::thread::sleep(LONGEST);
         println!("a test hangs");
@@ -579,7 +586,7 @@ fn main() {
     });
     let (mut passed, mut failed) = (0, 0);
     for (name, test) in all {
-        if !wanted.is_empty() && !wanted.iter().any(|one| name.contains(*one)) {
+        if !wanted.is_empty() && !wanted.iter().any(|one| name.contains(one.as_str())) {
             continue;
         }
         let shell = Shell {

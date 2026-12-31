@@ -928,12 +928,6 @@ impl Inner {
         after_stop: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let holds = kind.holds_server();
-        if holds && self.host.undecided() {
-            return Err(SERVER_IN_USE.to_owned());
-        }
-        if holds && self.host.outside() {
-            return Err(OUTSIDE_LINE.to_owned());
-        }
         let hold = {
             let mut run = lock(&self.run);
             if run.quitting {
@@ -947,6 +941,14 @@ impl Inner {
             } else {
                 None
             };
+            // Only now: a start that ran until the hold has said what it found. For the order see
+            // `Host::undecided`.
+            if holds && self.host.undecided() {
+                return Err(SERVER_IN_USE.to_owned());
+            }
+            if holds && self.host.outside() {
+                return Err(OUTSIDE_LINE.to_owned());
+            }
             // Taken before the stop, which can take the children's grace: no second job
             // gets in meanwhile.
             run.kind = Some(kind);

@@ -4,7 +4,8 @@
 //   rights                       what macOS allows this program
 //   tree <pid>                   every element with its role, words and place. Never a password
 //   texts <pid>                  only the words, one per line
-//   press <pid> <words>          presses the first control with exactly these words
+//   press <pid> <words>          presses the first control with exactly these words, with a click when
+//                                it knows no press
 //   focus <pid> <words>          gives the focus to a control
 //   place <pid> <words>          the middle of an element: "x y"
 //   wait <pid> <words> <secs>    until an element has these words. "Page*" begins so,
@@ -208,7 +209,11 @@ case "press":
     let one = needed(pid(), argument(1))
     if !one.isOn { fail("\"\(argument(1))\" is off") }
     let answer = AXUIElementPerformAction(one.element, kAXPressAction as CFString)
-    if answer != .success { fail("the press was refused: \(answer.rawValue)") }
+    if answer == .actionUnsupported {
+        click(middle(one.element), right: false)
+    } else if answer != .success {
+        fail("the press was refused: \(answer.rawValue)")
+    }
 case "focus":
     let one = needed(pid(), argument(1))
     let answer = AXUIElementSetAttributeValue(one.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)

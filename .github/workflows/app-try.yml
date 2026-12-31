@@ -82,12 +82,16 @@ jobs:
           name: app
           path: ${{ runner.temp }}/packed
 
+      # Less than the job has, so that what was seen until then is kept.
       - name: Try the app
+        timeout-minutes: 45
+        env:
+          IDLE_SECONDS: '60'
         run: bash scripts/ci/app-try.sh run "$RUNNER_TEMP/packed" "$RUNNER_TEMP/out"
 
       # The script looks for passwords and tokens in all of it before it ends.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         with:
           name: seen
           path: ${{ runner.temp }}/out

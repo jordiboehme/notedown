@@ -104,7 +104,7 @@ shots=0
 
 part() {
   echo
-  echo "=== $*"
+  echo "=== $(date +%T) $*"
 }
 
 row() {
@@ -127,6 +127,9 @@ check() {
 }
 
 not() { ! "$@"; }
+
+# limited <seconds> <command>...: macOS has no `timeout`.
+limited() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 
 # note <what> <words>: something to know, neither right nor wrong.
 note() { row note "$1" "$2"; }
@@ -440,8 +443,7 @@ second_start() {
   check "the first one stays" test "$(pid)" = "$first"
   "$ui" key 53
   check "Escape closes the small window" within 5 no_window
-  "$gui" 2>/dev/null
-  check "a start in the Terminal ends well" test "$?" = 0
+  check "a start in the Terminal ends well" limited 20 "$gui"
   "$ui" key 53
   open "$app"
   check "a click in the Finder shows the small window" says "Open Library" 10
@@ -504,13 +506,14 @@ at_login() {
 }
 
 rest() {
-  local one
+  local one measures=()
   for one in "app:$(pid)" "server:$(pgrep -f "$cli serve")" "OCR:$(pgrep -f "$cli pipeline")"; do
     if [ -n "${one#*:}" ]; then
       bash "$root/scripts/app-idle.sh" "${one#*:}" "$idle" >"$out/idle-${one%%:*}.txt" 2>&1 &
+      measures+=($!)
     fi
   done
-  wait
+  [ "${#measures[@]}" = 0 ] || wait "${measures[@]}"
   for one in "$out"/idle-*.txt; do
     {
       echo "--- $(basename "$one" .txt)"
@@ -585,7 +588,7 @@ no_secret() {
 
 logs() {
   part "Logs"
-  log show --last 90m --style compact --predicate 'process == "notedown-app" OR process == "notedown"' >"$out/macos.log" 2>&1
+  limited 150 log show --last 90m --style compact --predicate 'process == "notedown-app" OR process == "notedown"' >"$out/macos.log" 2>&1
   check "no crash report" no_crash
   printf '%s\n%s\nndt1\\.[A-Za-z0-9_-]+\n' "$password" "$(md5 -q -s "$password")" >"$tools/secrets"
   printf 'x%sx\n' "$password" >"$tools/planted"

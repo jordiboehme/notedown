@@ -721,6 +721,33 @@ fn the_menu_copies() {
     assert_eq!(copied.as_deref(), Some("one two\n\nthree"));
 }
 
+/// What was marked in the old text is another part of the new one.
+#[test]
+fn the_mark_goes_when_the_text_changes() {
+    let mut app = shown("one two three");
+    app.double_click_at(app.letter("one two three", "wo"));
+    assert_eq!(app.copy().as_deref(), Some("two"));
+    app.changed(Ok(page_of("nothing of it is here")));
+    app.window.run_steps(10);
+    assert!(app.has("nothing of it is here"));
+    assert_eq!(app.copy(), None);
+}
+
+/// Without the mouse, whose click would take the mark away on its own.
+#[test]
+fn the_switch_takes_the_mark_away() {
+    let mut app = shown("one two three");
+    app.double_click_at(app.letter("one two three", "wo"));
+    app.window
+        .get_by_role_and_label(Role::Switch, SHOW_MARKDOWN)
+        .focus();
+    app.window.run();
+    assert_eq!(app.copy().as_deref(), Some("two"));
+    app.key(Key::Space);
+    assert!(app.markdown());
+    assert_eq!(app.copy(), None);
+}
+
 /// Below and beside the words of a cell is still that cell.
 #[test]
 fn a_mark_in_a_table_goes_by_the_cell() {
@@ -758,6 +785,16 @@ fn a_held_pointer_below_the_end_lets_the_window_rest() {
         app.has("Line 59") && !app.asks_again()
     });
     assert!(rests, "it still asks for frames");
+}
+
+/// A drag from there upwards takes the text along in which it began.
+#[test]
+fn a_drag_up_from_a_text_from_the_right_marks_it() {
+    let hebrew = "\u{5e8}\u{5e9}\u{5d9}\u{5de}\u{5ea}";
+    let mut app = shown(&format!("before\n\n{hebrew}\n\nafter"));
+    let from = app.painted("after")[0].left_top() - vec2(-10.0, 20.0);
+    app.mark(from, app.letter("before", "fore"));
+    assert_eq!(app.copy(), Some(format!("fore\n\n{hebrew}")));
 }
 
 /// egui draws such a line in the order of the eye, so only the whole of it can be marked. The copy has
@@ -884,6 +921,70 @@ fn a_link_with_a_strong_word_is_one_link() {
     let nodes = app.nodes().filter(|(_, node)| node.role() == Role::Link);
     let names: Vec<_> = nodes.filter_map(|(_, node)| said(node)).collect();
     assert_eq!(names, ["one two three", "four"]);
+}
+
+/// The ring stands around the words, and Space opens the link.
+#[test]
+fn a_link_with_the_focus_has_a_ring_and_opens_with_space() {
+    let mut app = shown(LINKED);
+    let link = |app: &App| {
+        let node = app.window.get_by_role_and_label(Role::Link, "seed list");
+        node.rect()
+    };
+    let rings = |app: &App| {
+        let around = link(app).expand(metrics::FOCUS_GAP);
+        let shapes = app.window.output().shapes.iter();
+        let is_ring = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(it) => {
+                it.stroke.width == metrics::FOCUS_LINE && it.rect.distance_to_pos(around.min) < 1.0
+            }
+            _ => false,
+        };
+        shapes.filter(|shape| is_ring(&shape.shape)).count()
+    };
+    assert_eq!(rings(&app), 0);
+    app.window
+        .get_by_role_and_label(Role::Link, "seed list")
+        .focus();
+    app.window.run();
+    assert_eq!(rings(&app), 1);
+    app.key(Key::Space);
+    assert_eq!(app.opened(), ["https://example.org/seeds"]);
+}
+
+/// What cannot be seen of a link is no place to click or to point at.
+#[test]
+fn a_link_ends_where_its_side_or_its_table_ends() {
+    let link = "[a link with some words](https://a.example)";
+    let row = format!("|{}|", [link; 8].join("|"));
+    let line = format!("|{}|", ["-"; 8].join("|"));
+    let below: String = (0..80).map(|n| format!("Line {n}\n\n")).collect();
+    let mut app = shown(&format!("{row}\n{line}\n\n{link}\n\n{below}"));
+    let side = app.side(TEXT);
+    let places = |app: &App| -> Vec<Rect> {
+        let links = app.window.get_all_by_role(Role::Link);
+        links.map(|link| link.rect()).collect()
+    };
+    let table = side.shrink2(vec2(metrics::SPACE_24, 0.0));
+    let there = places(&app);
+    assert!((2..8).contains(&there.len()), "{there:?}");
+    assert!(
+        there.iter().all(|at| at.right() <= table.right() + 0.5),
+        "{there:?}"
+    );
+    assert!(
+        there.iter().any(|at| at.right() > table.right() - 0.5),
+        "one is cut"
+    );
+    let last = there.last().unwrap();
+    let to_middle = last.center().y - side.top();
+    app.wheel(side.center(), vec2(0.0, -to_middle), Modifiers::NONE);
+    let there = places(&app);
+    assert_eq!(there.len(), 1);
+    assert!(
+        there[0].top() >= side.top() - 0.5 && there[0].height() < 18.0,
+        "{there:?}"
+    );
 }
 
 #[test]

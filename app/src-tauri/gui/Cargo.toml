@@ -15,6 +15,11 @@ name = "notedown_gui"
 name = "notedown-gui"
 path = "src/main.rs"
 
+[features]
+# The app with made-up notes, for a scripted run. Such a build cannot start the real app: the code that
+# knows its folders, its socket and the Keychain is not in it. Never on in a release.
+fake = []
+
 [dependencies]
 # What the app knows and does. The password of a field goes into its type.
 notedown-app-core = { path = "../core" }
@@ -60,6 +65,8 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 # test in a temp folder.
 notedown-app-core = { path = "../core", features = ["testing"] }
 tempfile = "=3.27.0"
+# Writes the file for the login in the released app: tests/shell.rs compares ours with it.
+auto-launch = "=0.6.1"
 # Without its wgpu feature: tests/common draws the pictures on the CPU.
 egui_kittest = { version = "=0.38.1", default-features = false, features = ["snapshot"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }

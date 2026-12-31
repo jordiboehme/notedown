@@ -13,6 +13,7 @@ mod motion;
 mod note;
 pub mod page_picture;
 pub mod panel;
+pub mod shell;
 pub mod theme;
 pub mod widgets;
 pub mod worker;

@@ -85,6 +85,11 @@ pub const INDENT: f32 = SPACE_16;
 pub const START_SIZE: Vec2 = vec2(940.0, 150.0);
 /// The width of the small window under the menu bar icon.
 pub const PANEL_W: f32 = 340.0;
+/// Between the menu bar and the small window, and at least this much below it. Beside it is
+/// [`SPACE_8`].
+pub const PANEL_GAP: f32 = 6.0;
+/// How far the mouse can be beside the menu bar icon that it clicked.
+pub const ICON_NEAR: f32 = 2.0;
 /// The least height of the small window.
 pub const PANEL_MIN_H: f32 = 60.0;
 /// From the left edge of the small window to its words. The mark of a state stands before them.

@@ -1370,6 +1370,36 @@ fn nobody_logs_in_while_the_place_is_saved() {
     assert_eq!(said(&settings.send_account(password())), ["LogIn"]);
 }
 
+/// A password that is sent to nobody is lost, so nothing can be sent while an earlier step is to do.
+#[test]
+fn a_step_that_waits_sends_nothing() {
+    let why = "Do the steps above first.";
+    let mut settings = page(nobody(local()));
+    settings.account.email = "mia@example.com".to_owned();
+    let note =
+        |settings: &Settings, text, tone| settings.waiting_note(StepId::Account, (text, tone));
+    assert_eq!(settings.waits(StepId::Account), None);
+    assert_eq!(note(&settings, "It is so.", Tone::Fine), fine("It is so."));
+    let mut now = works();
+    now.server.state = Some(ChildState::Stopped);
+    // The one that runs goes on.
+    let asks = settings.send_account(password());
+    told(&mut settings, &now);
+    assert_eq!(
+        note(&settings, "Logging in.", Tone::Plain),
+        plain("Logging in.")
+    );
+    settings.answer(asks[0].lost(), NOW);
+    assert_eq!(settings.waits(StepId::Account), Some(why));
+    assert_eq!(note(&settings, "It is so.", Tone::Plain), plain(why));
+    assert_eq!(
+        note(&settings, "No answer.", Tone::Bad),
+        bad("No answer. Do the steps above first.")
+    );
+    assert!(!settings.can_send_account());
+    assert_eq!(said(&settings.send_account(password())), NOTHING);
+}
+
 /// Why the OCR did not connect belongs to the login before.
 #[test]
 fn a_new_login_forgets_why_the_ocr_did_not_connect() {

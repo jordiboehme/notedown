@@ -781,7 +781,7 @@ fn the_line_of_the_supernote() {
     let says = |state, line: &str| (state, line.to_owned());
     let connect = "Connect the Supernote and sync it once.";
     let adopted = "Notedown did not check this first sync for deletes, because the import was \
-                   done outside the app.";
+                   done outside the app. Now turn Auto Sync on, on the Supernote.";
     // No mark of this login: what was checked for another one does not count.
     for start in [elsewhere, done] {
         let mut known = start();

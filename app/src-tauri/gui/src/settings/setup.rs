@@ -81,7 +81,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     let next = after_form(ui, page, &steps);
     hold(ui, page, &steps, next.is_some());
     let main = main_step(&steps);
-    let has_arrows = steps.iter().any(|step| page.settings.can_fold(step));
+    let has_arrows = steps.iter().any(|step| is_open(page, step).is_some());
     let mut drawn = Vec::new();
     page.window.setup.shown.clear();
     for (n, step) in steps.iter().enumerate() {
@@ -139,8 +139,8 @@ fn is_changed(page: &Page<'_>, step: StepId) -> bool {
 }
 
 /// Finds the steps that stay open though they are done or have to wait again: the ones with something that is
-/// not saved, and the one with the field where somebody types, until the focus leaves the step. `goes_on` says that
-/// the focus leaves it now.
+/// not saved, and the one with the field where somebody types, until the focus leaves the step. One that waits
+/// stays only that long: what is typed is kept, and comes back with it. `goes_on` says that the focus leaves it now.
 fn hold(ui: &Ui, page: &mut Page<'_>, steps: &[Step; 7], goes_on: bool) {
     let types = ui.ctx().text_edit_focused();
     let has_focus = ui.memory(|memory| memory.focused().is_some());
@@ -148,18 +148,20 @@ fn hold(ui: &Ui, page: &mut Page<'_>, steps: &[Step; 7], goes_on: bool) {
     let works_in = |step: StepId| {
         !goes_on && has_focus && seen.focus == Some(step) && (types || seen.held.contains(&step))
     };
-    let held = steps.iter().map(|step| step.id).filter(|step| {
+    let held = steps.iter().filter(|step| {
+        let keeps = || step.state != Is::Blocked && is_changed(page, step.id);
         // Nobody works in one that is closed.
-        seen.shown.contains(step) && (works_in(*step) || is_changed(page, *step))
+        seen.shown.contains(&step.id) && (works_in(step.id) || keeps())
     });
-    page.window.setup.held = held.collect();
+    page.window.setup.held = held.map(|step| step.id).collect();
 }
 
 /// The controls of the step are there: `None` for one whose title says only how it is.
 fn is_open(page: &Page<'_>, step: &Step) -> Option<bool> {
-    let can_fold = page.settings.can_fold(step);
     let seen = &page.window.setup;
-    can_fold.then(|| seen.opened.contains(&step.id) || seen.held.contains(&step.id))
+    let is_held = seen.held.contains(&step.id);
+    let can_fold = page.settings.can_fold(step) || is_held && step.state == Is::Blocked;
+    can_fold.then(|| is_held || seen.opened.contains(&step.id))
 }
 
 fn one(ui: &mut Ui, page: &mut Page<'_>, step: &Step, has_arrows: bool) -> Drawn {
@@ -346,6 +348,14 @@ fn link(ui: &mut Ui, page: &mut Page<'_>, step: StepId, text: &str, link: Link) 
     button
 }
 
+/// VoiceOver says at the button why it is off.
+fn says_why(ui: &Ui, button: &Response, off: Option<&'static str>) {
+    if let Some(why) = off {
+        ui.ctx()
+            .accesskit_node_builder(button.id, |node| node.set_description(why));
+    }
+}
+
 fn not_opened(ui: &mut Ui, page: &Page<'_>, step: StepId) {
     let is_here = page.window.setup.link == Some(step);
     let why = page.settings.failed_link().filter(|_| is_here);
@@ -492,6 +502,8 @@ fn send(ui: &mut Ui, page: &mut Page<'_>, creates: bool, fields: &[Response]) {
     let is_busy = page.settings.account.logs_in();
     let can = page.settings.can_send_account();
     let (note, tone) = page.settings.account_note();
+    let step = StepId::Account;
+    let (note, tone) = page.settings.waiting_note(step, (&note, tone));
     says(ui, "Log in, result", (&note, tone));
     let (title, text, busy) = match creates {
         true => (
@@ -508,7 +520,9 @@ fn send(ui: &mut Ui, page: &mut Page<'_>, creates: bool, fields: &[Response]) {
             for field in fields {
                 button = button.on_return(field);
             }
-            button.show(ui).clicked()
+            let shown = button.show(ui);
+            says_why(ui, &shown, page.settings.waits(step));
+            shown.clicked()
         })
         .inner
     });
@@ -568,11 +582,18 @@ fn connection(ui: &mut Ui, page: &mut Page<'_>) -> Vec<Response> {
 /// Gives the field of the password.
 fn connect(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
     let connect = page.settings.connect_row();
+    let has_field = connect.as_ref().is_some_and(|one| one.button.is_some());
+    let step = StepId::Connection;
+    let off = page.settings.waits(step).filter(|_| has_field);
     let note = connect
         .as_ref()
         .map_or(("", Tone::Plain), |one| (one.note.as_str(), one.tone));
+    let (note, tone) = match off {
+        Some(_) => page.settings.waiting_note(step, note),
+        None => (note.0.to_owned(), note.1),
+    };
+    let note = (note.as_str(), tone);
     says(ui, "Connect, result", note);
-    let has_field = connect.as_ref().is_some_and(|one| one.button.is_some());
     if !has_field {
         // What was typed goes together with its field.
         page.window.setup.connect.clear();
@@ -597,15 +618,16 @@ fn connect(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
         let (Some(text), Some(password)) = (connect.button, &password) else {
             return false;
         };
-        let can = !page.window.setup.connect.is_empty();
+        let can = off.is_none() && !page.window.setup.connect.is_empty();
         ui.add_enabled_ui(is_busy || can, |ui| {
             let text = if is_busy { "Connecting..." } else { text };
-            Button::new(text, page.main)
+            let shown = Button::new(text, page.main)
                 .id("Connect")
                 .busy(is_busy)
                 .on_return(password)
-                .show(ui)
-                .clicked()
+                .show(ui);
+            says_why(ui, &shown, off);
+            shown.clicked()
         })
         .inner
     });

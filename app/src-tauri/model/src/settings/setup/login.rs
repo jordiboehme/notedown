@@ -6,7 +6,7 @@ use notedown_app_core::setup::ACCOUNT_MADE;
 use notedown_app_core::status::Connection;
 
 use super::super::account::{Doing, logged_in_line};
-use super::super::checklist::Seen;
+use super::super::checklist::{Seen, StepId};
 use super::super::ocr::RECONNECT;
 use super::super::{Answer, Ask, Row, Settings, Tone};
 use crate::panel::Mark;
@@ -177,7 +177,8 @@ impl Settings {
     /// Whether the button can be pressed. A form that is not right says so after the press.
     pub fn can_send_account(&self) -> bool {
         // While the place is saved nobody knows yet where it would go.
-        self.account.is_free() && !self.server.saves()
+        let has_way = !self.server.saves() && self.waits(StepId::Account).is_none();
+        self.account.is_free() && has_way
     }
 
     /// Whether the form is right. Else its note says why.

@@ -104,7 +104,7 @@ impl Press {
     pub fn is_harmless(self) -> bool {
         matches!(
             self,
-            Self::ChooseFolder | Self::ChooseSnbak | Self::Pause | Self::Tick(..)
+            Self::ChooseFolder | Self::ChooseSnbak | Self::Tick(..)
         )
     }
 }

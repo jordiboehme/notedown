@@ -1174,7 +1174,9 @@ fn a_backup_begins_with_the_typed_address_and_pauses() {
         (SUPERNOTE, Path::new(FOLDER))
     );
     shown.answer(mac.answer(ask));
-    // The one that ends it gets the focus, so nobody has to look for it.
+    // The button that ends it is the next stop, and a second Return does not press it.
+    assert_eq!(shown.focused().as_deref(), Some(IMPORT));
+    press(&mut shown.window, Key::Tab);
     assert_eq!(shown.focused().as_deref(), Some("Pause"));
     press(&mut shown.window, Key::Enter);
     assert_eq!(shown.asked(), ["PauseBackup"]);
@@ -1664,6 +1666,111 @@ fn a_field_stays_while_the_server_is_away() {
     }
 }
 
+/// Whether a step has its controls.
+fn has_field(shown: &Shown, role: Role, name: &str) -> bool {
+    shown.window.query_by_role_and_label(role, name).is_some()
+}
+
+/// It closes like a done one, and what was typed comes back with it.
+#[test]
+fn a_step_that_waits_can_be_left() {
+    let address = "Supernote address";
+    for way in [Way::Keys, Way::Mouse] {
+        let mut shown = Mac::before_the_import().shown(all());
+        type_into(&mut shown, address, "http://192.");
+        server_is(&mut shown, ChildState::Stopped);
+        assert_eq!(shown.is_open(IMPORT), Some(true));
+        match way {
+            Way::Mouse => shown.click(IMPORT),
+            _ => shown.tab_to("Copy MCP config"),
+        }
+        assert!(!has_field(&shown, Role::TextInput, address), "{way:?}");
+        assert_eq!(shown.is_open(IMPORT), None, "{way:?}");
+        assert_eq!(shown.says(IMPORT), "Waiting. Do step 1 first.");
+        assert_eq!(next_frame(&shown), std::time::Duration::MAX);
+        server_is(&mut shown, facts::running());
+        let field = shown
+            .window
+            .get_by_role_and_label(Role::TextInput, address)
+            .value();
+        assert_eq!(field.as_deref(), Some("http://192."), "{way:?}");
+    }
+}
+
+/// It could only fail, and the password would be gone.
+#[test]
+fn nobody_logs_in_while_the_step_waits() {
+    let why = "Do the steps above first.";
+    for (form, button) in [
+        (AccountForm::LogIn, "Log in"),
+        (AccountForm::Create, "Create account"),
+    ] {
+        let mut shown = Mac::new(nobody(config()), works()).shown(all());
+        shown.change(|settings| settings.choose_account_form(form));
+        type_into(&mut shown, "E-mail", "mia@example.com");
+        if form == AccountForm::Create {
+            type_into(&mut shown, "Repeat the password", "korrekt-pferd");
+        }
+        types_password(&mut shown);
+        server_is(&mut shown, ChildState::Stopped);
+        assert_eq!(shown.says(ACCOUNT), "Waiting. Do step 1 first.");
+        press(&mut shown.window, Key::Enter);
+        assert!(shown.asked().is_empty(), "{button}");
+        assert!(!shown.has(button));
+        assert!(!places_of(&shown, why).is_empty());
+        let off = shown.window.get_by_role_and_label(Role::Button, button);
+        assert_eq!(off.accesskit_node().description().as_deref(), Some(why));
+        assert_eq!(shown.focused().as_deref(), Some("Password"));
+        server_is(&mut shown, facts::running());
+        press(&mut shown.window, Key::Enter);
+        let asked: Vec<_> = shown.asked.borrow_mut().drain(..).collect();
+        let [Action::Ask(Ask::LogIn { password, .. } | Ask::CreateAccount { password, .. })] =
+            &asked[..]
+        else {
+            panic!("{button}")
+        };
+        assert_eq!(password.one_line(), Ok("korrekt-pferd"));
+    }
+}
+
+#[test]
+fn nobody_connects_while_the_step_waits() {
+    let mut away = works();
+    away.existing.pipeline = false;
+    let mut shown = Mac::new(remote(), away.clone())
+        .without_model()
+        .shown(all());
+    types_password(&mut shown);
+    shown.change(|settings| {
+        let asks = settings.know(nobody(remote()));
+        drop(asks);
+        told(settings, &away);
+    });
+    assert_eq!(shown.says(CONNECTION), "Waiting. Do step 2 first.");
+    let off = shown.window.get_by_role_and_label(Role::Button, "Connect");
+    let why = "Do the steps above first.";
+    assert_eq!(off.accesskit_node().description().as_deref(), Some(why));
+    assert!(!shown.has("Connect") && !places_of(&shown, why).is_empty());
+}
+
+/// The field is gone then, and a second Return neither pauses the backup nor begins a download.
+#[test]
+fn after_return_in_the_address_the_focus_is_on_the_title() {
+    let mac = Mac::before_the_import().without_model();
+    let mut shown = mac.shown(all());
+    type_into(&mut shown, "Supernote address", SUPERNOTE);
+    press(&mut shown.window, Key::Enter);
+    let mut asked: Vec<_> = shown.asked.borrow_mut().drain(..).collect();
+    let Some(Action::Ask(ask)) = asked.pop() else {
+        panic!()
+    };
+    shown.answer(mac.answer(&ask));
+    assert!(shown.has("Pause") && shown.has("Download"));
+    assert_eq!(shown.focused().as_deref(), Some(IMPORT));
+    press(&mut shown.window, Key::Enter);
+    assert!(shown.asked().is_empty());
+}
+
 /// The page is at its top, and a step above the field gets its rows.
 #[test]
 fn a_field_with_the_focus_does_not_move() {
@@ -1951,7 +2058,8 @@ fn this_mac_gets_to_its_first_sync_on_the_page() {
     }
     me.mac.config = first_sync(&me.mac.config, 2, 0, Some(0));
     me.hears(None, &synced());
-    me.clicks("I have seen this");
+    me.shown.click("I have seen this");
+    assert_eq!(me.gets_answers(), ["SeeFirstSync"]);
     me.mac.config.setup.sync_acknowledged = true;
     me.hears(None, &synced());
     me.sees(

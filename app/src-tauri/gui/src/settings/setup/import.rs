@@ -91,10 +91,7 @@ impl Step {
                     button = button.on_return(address);
                 }
                 let shown = ui.add_enabled_ui(off.is_none(), |ui| button.show(ui)).inner;
-                if let Some(why) = off {
-                    ui.ctx()
-                        .accesskit_node_builder(shown.id, |node| node.set_description(*why));
-                }
+                super::says_why(ui, &shown, *off);
                 if shown.clicked() {
                     self.press(page, *press);
                 }

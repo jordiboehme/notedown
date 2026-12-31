@@ -39,6 +39,8 @@ pub const EMAIL_NOTE: &str = "The same e-mail the Supernote uses.";
 pub const NAME_NOTE: &str = "Made from the e-mail. You can change it.";
 pub const INSTRUCTIONS_NOTE: &str = "How to set up Notedown on the other machine.";
 pub const KEEP_OFF: &str = "Do not write on the Supernote until this step is done.";
+/// Why nothing can be sent from a step that stays open though it waits.
+const WAITS: &str = "Do the steps above first.";
 pub const BIN_NOTE: &str = "Restore what the Supernote should not have deleted.";
 
 /// What the first look at the page waits for.
@@ -290,6 +292,23 @@ impl Settings {
         }
     }
 
+    /// Why the button of its form is off while an earlier step is to do. What is typed stays.
+    pub fn waits(&self, step: StepId) -> Option<&'static str> {
+        let is_blocked = self.steps()[step as usize].state == State::Blocked;
+        is_blocked.then_some(WAITS)
+    }
+
+    /// The note beside that button, with the reason. What went wrong before stays, and so does what runs.
+    pub fn waiting_note(&self, step: StepId, (note, tone): (&str, Tone)) -> (String, Tone) {
+        match self.waits(step).filter(|_| !self.is_sending(step)) {
+            None => (note.to_owned(), tone),
+            Some(why) if tone == Tone::Bad => {
+                (format!("{}. {why}", note.trim_end_matches('.')), tone)
+            }
+            Some(why) => (why.to_owned(), Tone::Plain),
+        }
+    }
+
     /// Whether the step has something that somebody typed and that is not saved. The fields of the passwords are
     /// the page's own.
     pub fn has_changed_form(&self, step: StepId) -> bool {
@@ -401,7 +420,7 @@ impl Settings {
     pub fn held_import_view(&self, local: &dyn LocalTime) -> Option<View> {
         let waits = || {
             let mut view = self.import.view(local, self.setup.found.home.as_deref());
-            view.waits("Do the steps above first.");
+            view.waits(WAITS);
             view
         };
         let view = self.import_view(local);

@@ -2019,12 +2019,13 @@ fn the_clock_runs_only_while_something_can_become_too_old() {
 #[test]
 fn a_press_that_starts_something_is_known() {
     let tick = Press::Tick(Tick::Files, true);
-    for press in [Press::ChooseFolder, Press::ChooseSnbak, Press::Pause, tick] {
+    for press in [Press::ChooseFolder, Press::ChooseSnbak, tick] {
         assert!(press.is_harmless(), "{press:?}");
     }
     for press in [
         Press::MakeBackup,
         Press::NewBackup,
+        Press::Pause,
         Press::Resume,
         Press::Check,
         Press::Import,

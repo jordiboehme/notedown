@@ -399,7 +399,7 @@ fn supernote(facts: &Facts<'_>) -> Own {
         return match is_adopted {
             true => done(
                 "Notedown did not check this first sync for deletes, because the import was done \
-                 outside the app.",
+                 outside the app. Now turn Auto Sync on, on the Supernote.",
             ),
             false => todo(CONNECT),
         };

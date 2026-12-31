@@ -290,8 +290,8 @@ impl Processes {
         });
         let plan = process::plan(config, self.parent, self.now_ms());
         *lock(&self.pipeline_launch) = Some(plan.pipeline.clone());
-        self.launch(&self.server, &plan.server, config);
-        self.launch(&self.pipeline, &plan.pipeline, config);
+        self.launch(&self.server, &plan.server, config, false);
+        self.launch(&self.pipeline, &plan.pipeline, config, false);
     }
 
     /// A start, a probe or a stop is in work.
@@ -337,7 +337,7 @@ impl Processes {
                 if sup.kind() == ChildKind::Pipeline {
                     *lock(&self.pipeline_launch) = Some(launch.clone());
                 }
-                self.launch(sup, launch, config);
+                self.launch(sup, launch, config, true);
             }
         }
     }
@@ -354,10 +354,9 @@ impl Processes {
             ChildKind::Server => &self.server,
             ChildKind::Pipeline => &self.pipeline,
         };
-        if !matches!(
-            sup.state(),
-            ChildState::Backoff { .. } | ChildState::Outside { .. }
-        ) {
+        let state = sup.state();
+        let was_outside = matches!(state, ChildState::Outside { .. });
+        if !was_outside && !matches!(state, ChildState::Backoff { .. }) {
             return;
         }
         // Its wait can end right now: the probe would take the app's own child for another
@@ -376,7 +375,7 @@ impl Processes {
                 plan.pipeline
             }
         };
-        self.launch(sup, &launch, config);
+        self.launch(sup, &launch, config, was_outside);
     }
 
     /// Starts the pipeline again when what it is to run changed (another Markdown folder, a log
@@ -410,7 +409,7 @@ impl Processes {
         if self.quitting.load(Ordering::SeqCst) {
             return;
         }
-        self.launch(&self.pipeline, &launch, config);
+        self.launch(&self.pipeline, &launch, config, false);
     }
 
     /// Stops both children at once. They stay stopped until the next start.
@@ -452,11 +451,18 @@ impl Processes {
 
     /// Starts the child unless another Notedown does its job. A paused pipeline looks too: the
     /// pause cannot stop the pipeline of another Notedown, so the status says that it runs
-    /// outside the app instead of "OCR paused". It never starts one.
-    fn launch(&self, sup: &ProcessSupervisor, launch: &Launch, config: &AppConfig) {
+    /// outside the app instead of "OCR paused". It never starts one. `was_outside`: until now
+    /// another Notedown did it.
+    fn launch(
+        &self,
+        sup: &ProcessSupervisor,
+        launch: &Launch,
+        config: &AppConfig,
+        was_outside: bool,
+    ) {
         let kind = sup.kind();
         match launch {
-            Launch::Start(_) | Launch::Paused if self.found_outside(kind, config) => {
+            Launch::Start(_) | Launch::Paused if self.found_outside(kind, config, was_outside) => {
                 sup.outside(kind.name());
             }
             Launch::Start(args) => sup.start(args.clone()),
@@ -466,12 +472,17 @@ impl Processes {
 
     /// Whether another Notedown does the job of `kind`: a server answering on the port, or a
     /// pipeline holding the writer lock. Another program on the port is not Notedown; `serve`
-    /// then fails to bind and says so in its backoff.
-    fn found_outside(&self, kind: ChildKind, config: &AppConfig) -> bool {
+    /// then fails to bind and says so in its backoff. A server that was a Notedown until now and
+    /// answers too late still is one.
+    fn found_outside(&self, kind: ChildKind, config: &AppConfig, was_outside: bool) -> bool {
         match kind {
             ChildKind::Server => {
                 let addr = serve_info::server_toml_addr(&config.data_dir);
-                probe::server_at(addr) == ServerProbe::Notedown
+                match probe::server_at(addr) {
+                    ServerProbe::Notedown => true,
+                    ServerProbe::Slow => was_outside,
+                    ServerProbe::None | ServerProbe::Other => false,
+                }
             }
             ChildKind::Pipeline => probe::pipeline_lock(&config.data_dir),
         }

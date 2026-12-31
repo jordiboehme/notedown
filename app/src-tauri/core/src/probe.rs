@@ -20,6 +20,9 @@ pub enum ServerProbe {
     Notedown,
     /// Something else listens there.
     Other,
+    /// Something listens there, but did not answer in time: a Notedown on a busy Mac, or another
+    /// program.
+    Slow,
 }
 
 /// How long the probe waits for the connection and for the answer.
@@ -37,11 +40,17 @@ pub fn server_at(addr: SocketAddr) -> ServerProbe {
         Err(_) => return ServerProbe::None,
     };
     let deadline = Instant::now() + ANSWER_TIMEOUT;
-    if is_notedown(&mut stream, addr, deadline).unwrap_or(false) {
-        ServerProbe::Notedown
-    } else {
-        ServerProbe::Other
+    match is_notedown(&mut stream, addr, deadline) {
+        Ok(true) => ServerProbe::Notedown,
+        Err(e) if is_timeout(&e) => ServerProbe::Slow,
+        _ => ServerProbe::Other,
     }
+}
+
+/// A socket whose timeout ran out says `WouldBlock` on a Mac.
+fn is_timeout(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    matches!(e.kind(), TimedOut | WouldBlock)
 }
 
 /// The time left until `deadline`, as a socket timeout; none left is an error.
@@ -142,6 +151,7 @@ pub(crate) mod test_server {
     pub struct TestServer {
         pub port: u16,
         stop: Arc<AtomicBool>,
+        silent: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
     }
 
@@ -194,10 +204,15 @@ pub(crate) mod test_server {
             listener.set_nonblocking(true).unwrap();
             let port = listener.local_addr().unwrap().port();
             let stop = Arc::new(AtomicBool::new(false));
-            let flag = stop.clone();
+            let silent = Arc::new(AtomicBool::new(false));
+            let (flag, says_nothing) = (stop.clone(), silent.clone());
             let thread = std::thread::spawn(move || {
+                let mut waiting = Vec::new();
                 while !flag.load(Ordering::SeqCst) {
                     match listener.accept() {
+                        Ok((stream, _)) if says_nothing.load(Ordering::SeqCst) => {
+                            waiting.push(stream);
+                        }
                         Ok((stream, _)) => answer(stream, response.as_deref()),
                         Err(_) => std::thread::sleep(Duration::from_millis(5)),
                     }
@@ -206,8 +221,14 @@ pub(crate) mod test_server {
             Self {
                 port,
                 stop,
+                silent,
                 thread: Some(thread),
             }
+        }
+
+        /// From now on it takes connections and never answers, as on a Mac that is too busy.
+        pub fn fall_silent(&self) {
+            self.silent.store(true, Ordering::SeqCst);
         }
     }
 
@@ -326,12 +347,12 @@ mod tests {
     }
 
     #[test]
-    fn a_listener_that_never_answers_is_other_and_does_not_hang() {
+    fn a_listener_that_never_answers_is_slow_and_does_not_hang() {
         // Accepts (the backlog does) but never reads or writes.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let started = Instant::now();
-        assert_eq!(server(port), ServerProbe::Other);
+        assert_eq!(server(port), ServerProbe::Slow);
         assert!(started.elapsed() < crate::test_procs::HANG_GUARD);
         drop(listener);
     }
@@ -370,7 +391,7 @@ mod tests {
             done_rx.recv_timeout(crate::test_procs::HANG_GUARD),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
         );
-        assert_eq!(got, ServerProbe::Other);
+        assert_eq!(got, ServerProbe::Slow);
         assert!(
             took < crate::test_procs::HANG_GUARD,
             "the probe took {took:?}"

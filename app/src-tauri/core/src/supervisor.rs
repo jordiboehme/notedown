@@ -204,18 +204,20 @@ impl ProcessSupervisor {
         self.inner.stop_with(None);
     }
 
-    /// Stops the child and shows that another Notedown process does its job (`what`).
+    /// Stops the child and shows that another Notedown process does its job (`what`). When it is
+    /// shown already, nothing changes, not even for a moment.
     pub fn outside(&self, what: &str) {
         let _control = lock(&self.inner.control);
+        let outside = ChildState::Outside {
+            what: what.to_string(),
+        };
+        if lock(&self.inner.shared).state == outside {
+            return;
+        }
         self.inner.stop();
         let mut s = lock(&self.inner.shared);
         s.generation += 1;
-        self.inner.set(
-            s,
-            ChildState::Outside {
-                what: what.to_string(),
-            },
-        );
+        self.inner.set(s, outside);
     }
 
     /// Keeps a pid file at `path` while a child runs; `exe` is the program it names.

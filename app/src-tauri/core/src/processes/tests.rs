@@ -560,6 +560,69 @@ fn a_listener_may_add_a_listener() {
     p.stop_all();
 }
 
+/// The states of the server from now on.
+fn server_states(p: &Processes) -> Arc<Mutex<Vec<ChildState>>> {
+    let all: Arc<Mutex<Vec<ChildState>>> = Arc::default();
+    let seen = all.clone();
+    p.server()
+        .on_change(move |state| lock(&seen).push(state.clone()));
+    all
+}
+
+/// Else an import that begins in the middle of a look would not see the other one.
+#[test]
+fn what_is_still_outside_is_outside_during_the_look_too() {
+    let rig = Rig::new();
+    let other = TestServer::start(Some(notedown_401()));
+    rig.listen_on(other.port);
+    let p = rig.processes(Path::new("/bin/sleep"));
+    p.start_all(&rig.config());
+    assert!(matches!(p.server().state(), ChildState::Outside { .. }));
+    let states = server_states(&p);
+    for _ in 0..3 {
+        p.reprobe(&rig.config());
+    }
+    assert_eq!(*lock(&states), []);
+    p.stop_all();
+}
+
+/// A busy Mac: the other server is there, only too slow for the look.
+#[test]
+fn a_notedown_that_answers_too_late_is_still_outside() {
+    let rig = Rig::new();
+    let other = TestServer::start(Some(notedown_401()));
+    rig.listen_on(other.port);
+    let p = rig.processes(Path::new("/bin/sleep"));
+    p.start_all(&rig.config());
+    let states = server_states(&p);
+    other.fall_silent();
+    p.reprobe(&rig.config());
+    p.try_again_with(ChildKind::Server, || rig.config());
+    let started = lock(&states)
+        .iter()
+        .any(|state| matches!(state, ChildState::Starting | ChildState::Running { .. }));
+    assert!(!started, "{:?}", lock(&states));
+    assert!(matches!(p.server().state(), ChildState::Outside { .. }));
+    // Its end is noticed all the same.
+    drop(other);
+    p.reprobe(&rig.config());
+    running_pid(p.server());
+    p.stop_all();
+}
+
+/// Nobody said yet that it is a Notedown: the own server then says that the port is taken.
+#[test]
+fn a_program_that_never_answered_is_not_outside() {
+    let rig = Rig::new();
+    let other = TestServer::start(None);
+    other.fall_silent();
+    rig.listen_on(other.port);
+    let p = rig.processes(Path::new("/bin/sleep"));
+    p.start_all(&rig.config());
+    running_pid(p.server());
+    p.stop_all();
+}
+
 #[test]
 fn nothing_is_probed_while_nothing_is_outside() {
     let mut look = OutsideLook::new(REPROBE_EVERY);

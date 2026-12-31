@@ -41,6 +41,8 @@ pub(super) struct Anchor {
     /// The part of the Markdown whose piece is there. `None` above the first one.
     source: Option<usize>,
     inside: f32,
+    /// How far it stands below the top of the view.
+    above: f32,
 }
 
 /// The room around the words of a piece.
@@ -230,25 +232,55 @@ impl Heights {
                 page,
                 source: Some(piece.source.start),
                 inside: inside - self.place(page, pieces.start).0,
+                above: 0.0,
             },
             None => Anchor {
                 page,
                 source: None,
                 inside,
+                above: 0.0,
             },
         })
     }
 
-    /// Where that place is now.
+    /// The first place from `at` on that was laid out already, so that it stays where it is while what is
+    /// new above it gets its height.
+    pub fn still(&self, sheets: &Sheets, read: &NoteRead, at: f32, view: f32) -> Option<Anchor> {
+        let raw = self.of?.raw;
+        for page in sheets.in_view(at, view)? {
+            let top = sheets.top(page);
+            let heights = &self.pages.get(page)?.heights;
+            let mut pieces = self.between(page, at - top, at + view - top);
+            let Some(piece) = pieces.find(|piece| heights[*piece].1) else {
+                continue;
+            };
+            let above = top + self.place(page, piece).0 - at;
+            if above <= 0.0 {
+                break;
+            }
+            let source = read.pages().get(page)?.doc(raw).pieces()[piece]
+                .source
+                .start;
+            return Some(Anchor {
+                page,
+                source: Some(source),
+                inside: 0.0,
+                above,
+            });
+        }
+        self.anchor(sheets, read, at)
+    }
+
+    /// Where the top of the view is now for that place.
     pub fn find(&self, sheets: &Sheets, read: &NoteRead, anchor: Anchor) -> f32 {
         let top = sheets.top(anchor.page);
         let raw = self.of.is_some_and(|of| of.raw);
         let doc = read.pages().get(anchor.page).map(|page| page.doc(raw));
         let Some((doc, source)) = doc.zip(anchor.source) else {
-            return top + anchor.inside;
+            return top + anchor.inside - anchor.above;
         };
         let (piece, height) = self.place(anchor.page, doc.piece_of(source));
-        top + piece + anchor.inside.min(height)
+        top + piece + anchor.inside.min(height) - anchor.above
     }
 
     /// Lays out these pieces of a page. Gives whether a height was another one than it was.
@@ -353,8 +385,7 @@ impl Heights {
 
     /// The same as [`Self::wide`], or nothing for a piece that is in neither.
     pub fn wide_of(&mut self, ui: &Ui, doc: &Doc, page: usize, piece: &Piece) -> Wide {
-        let is_in = piece.group.is_some();
-        if is_in {
+        if piece.group.is_some() {
             self.wide(ui, doc, page, piece).clone()
         } else {
             Wide::default()

@@ -296,8 +296,8 @@ impl NoteUi {
     /// Lays out what is in view of the text, and what comes into view by that.
     fn measure_view(&mut self, ui: &Ui, read: &NoteRead) {
         for _ in 0..MOST_LAYOUTS {
-            let top = self.top(read);
             let (at, view) = (self.text.at.y, self.text.view.y);
+            let top = self.heights.still(&self.text.sheets, read, at, view);
             let mut is_new = false;
             for page in self.text.sheets.in_view(at, view).into_iter().flatten() {
                 let above = at - self.text.sheets.top(page);

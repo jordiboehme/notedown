@@ -160,6 +160,30 @@ impl App {
         self.click_at(at, PointerButton::Primary);
     }
 
+    fn click_with(&mut self, at: Pos2, modifiers: Modifiers) {
+        self.window.event(Event::PointerMoved(at));
+        for pressed in [true, false] {
+            let event = Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            self.window.event_modifiers(event, modifiers);
+            self.window.step();
+        }
+        self.window.run();
+    }
+
+    /// The addresses that were to be opened since the last call.
+    fn opened(&self) -> Vec<String> {
+        let links = self.asked().into_iter().filter_map(|action| match action {
+            Action::OpenLink(address) => Some(address.as_str().to_owned()),
+            _ => None,
+        });
+        links.collect()
+    }
+
     fn markdown(&self) -> bool {
         self.state.borrow().ui.columns().markdown
     }
@@ -379,6 +403,61 @@ fn the_arrows_scroll_a_wide_table() {
     assert_eq!(app.painted("Tomato")[0], first);
 }
 
+/// Only the first one that is in view.
+#[test]
+fn the_arrows_leave_the_second_table_alone() {
+    let line = "word ".repeat(30);
+    let mut app = shown(&format!(
+        "Above\n\n```\none {line}\n```\n\n```\ntwo {line}\n```"
+    ));
+    let left = |app: &App, name: &str| app.painted(&format!("{name} {line}"))[0].left();
+    let before = [left(&app, "one"), left(&app, "two")];
+    app.click_text(app.painted("Above")[0].center());
+    app.key(Key::ArrowRight);
+    assert!(left(&app, "one") < before[0] - 20.0);
+    assert_eq!(left(&app, "two"), before[1]);
+}
+
+/// Code that is only a little wider than the side scrolls too.
+#[test]
+fn a_little_too_wide_is_too_wide() {
+    let line = "0123456789".repeat(4);
+    let mut app = shown(&format!("```\n{line}\n```"));
+    let (before, side) = (app.painted(&line)[0], app.side(TEXT));
+    assert!(before.right() > side.right() - 30.0 && before.right() < side.right() + 60.0);
+    app.wheel(
+        before.left_center() + vec2(9.0, 0.0),
+        vec2(-500.0, 0.0),
+        Modifiers::NONE,
+    );
+    let after = app.painted(&line)[0];
+    assert!(after.left() < before.left() && after.right() < side.right() - 30.0);
+}
+
+/// The words of a head are strong and wider than others.
+#[test]
+fn the_head_of_a_narrow_column_has_one_line() {
+    let app = shown("|Rows of beans|b|\n|-|-|\n|1|2|");
+    let head = app.painted("Rows of beans")[0];
+    assert!(head.height() < metrics::READING_LINE * 1.5, "{head}");
+}
+
+#[test]
+fn what_stands_before_the_words_has_room() {
+    let app = shown("123456. far\n123457. farther\n\nplain");
+    let number = app.painted("123457.")[0];
+    let left = app.painted("plain")[0].left();
+    assert!(number.left() >= left - 0.5, "{number} {left}");
+    assert!(number.right() < app.painted("farther")[0].left());
+    // Deep lists leave half of the side to the words.
+    let deep: String = (0..8)
+        .map(|n| format!("{}- in {n}\n", "  ".repeat(n)))
+        .collect();
+    let app = shown(&deep);
+    let side = app.side(TEXT);
+    assert!(app.painted("in 7")[0].left() < side.center().x + 1.0);
+}
+
 // The Markdown itself
 
 #[test]
@@ -478,20 +557,7 @@ fn a_copy_over_paragraphs_lists_and_tables() {
 fn shift_and_a_click_mark_up_to_there() {
     let mut app = shown("one two three\n\nfour five six");
     app.click_text(app.letter("one two three", "two"));
-    let to = app.letter("four five six", " six");
-    app.window.event(Event::PointerMoved(to));
-    for pressed in [true, false] {
-        let modifiers = Modifiers::SHIFT;
-        let event = Event::PointerButton {
-            pos: to,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers,
-        };
-        app.window.event_modifiers(event, modifiers);
-        app.window.step();
-    }
-    app.window.run();
+    app.click_with(app.letter("four five six", " six"), Modifiers::SHIFT);
     assert_eq!(app.copy().as_deref(), Some("two three\n\nfour five"));
 }
 
@@ -624,39 +690,32 @@ const LINKED_TEXT: &str = "See the seed list or this (javascript:alert(1)).";
 #[test]
 fn only_a_link_of_the_web_opens() {
     let mut app = shown(LINKED);
-    let opened = |app: &App| {
-        let asked = app.asked().into_iter();
-        let links = asked.filter_map(|action| match action {
-            Action::OpenLink(address) => Some(address.as_str().to_owned()),
-            _ => None,
-        });
-        links.collect::<Vec<_>>()
-    };
     app.click_text(app.letter(LINKED_TEXT, "list"));
-    assert_eq!(opened(&app), ["https://example.org/seeds"]);
+    assert_eq!(app.opened(), ["https://example.org/seeds"]);
     app.click_text(app.letter(LINKED_TEXT, "this"));
     app.click_text(app.letter(LINKED_TEXT, "See"));
-    assert_eq!(opened(&app), [""; 0]);
+    assert_eq!(app.opened(), [""; 0]);
     // To mark the words of a link opens nothing.
     app.mark(
         app.letter(LINKED_TEXT, "seed"),
         app.letter(LINKED_TEXT, "list"),
     );
-    assert_eq!(opened(&app), [""; 0]);
+    assert_eq!(app.opened(), [""; 0]);
     // With the keyboard.
     app.window
         .get_by_role_and_label(Role::Link, "seed list")
         .focus();
     app.window.run();
     app.key(Key::Enter);
-    assert_eq!(opened(&app), ["https://example.org/seeds"]);
+    assert_eq!(app.opened(), ["https://example.org/seeds"]);
     // VoiceOver.
     app.window
         .get_by_role_and_label(Role::Link, "seed list")
         .click_accesskit();
     app.window.run();
-    assert_eq!(opened(&app), ["https://example.org/seeds"]);
+    assert_eq!(app.opened(), ["https://example.org/seeds"]);
     let link = app.node(Role::Link, "seed list");
+    assert!(link.supports_action(egui::accesskit::Action::Click));
     assert_eq!(link.description(), Some("https://example.org/seeds"));
     assert_eq!(
         app.nodes()
@@ -664,6 +723,45 @@ fn only_a_link_of_the_web_opens() {
             .count(),
         1
     );
+}
+
+/// With Shift a click marks up to there, with Ctrl it opens the menu, and the second click of two marks
+/// the word.
+#[test]
+fn a_click_that_means_something_else_opens_no_link() {
+    let mut app = shown(LINKED);
+    let (at, link) = (Modifiers::SHIFT, app.letter(LINKED_TEXT, "list"));
+    app.click_with(link, at);
+    assert_eq!(app.opened(), [""; 0]);
+    app.window.run_steps(20);
+    app.click_with(link, Modifiers::CTRL);
+    assert_eq!(app.opened(), [""; 0]);
+    app.key(Key::Escape);
+    app.window.run_steps(20);
+    app.double_click_at(link);
+    assert_eq!(app.opened().len(), 1);
+}
+
+/// A right click with Ctrl keeps what is marked, so that the menu can copy it.
+#[test]
+fn a_click_with_ctrl_keeps_the_mark() {
+    let mut app = shown("one two three\n\nfour");
+    app.double_click_at(app.letter("one two three", "wo"));
+    app.window.run_steps(20);
+    app.click_with(app.painted("four")[0].center(), Modifiers::CTRL);
+    app.key(Key::Escape);
+    assert_eq!(app.copy().as_deref(), Some("two"));
+}
+
+#[test]
+fn the_mark_is_only_for_the_text() {
+    let mut app = shown("one two three\n\nfour");
+    app.double_click_at(app.letter("one two three", "wo"));
+    app.click_text(app.side(PAGES).left_bottom() + vec2(3.0, -3.0));
+    assert_eq!(app.copy(), None, "a click beside it takes the mark away");
+    assert_ne!(app.focused(), TEXT);
+    app.cmd_a();
+    assert_eq!(app.copy(), None, "the keys belong to the other side");
 }
 
 #[test]
@@ -868,6 +966,50 @@ fn nothing_jumps_while_a_long_text_is_laid_out() {
         );
     }
     assert!(frames > 5, "{frames}");
+}
+
+/// What comes into view above is higher than it was guessed. The rest moves only as far as the wheel goes.
+#[test]
+fn nothing_jumps_on_the_way_up() {
+    // The guess is made for usual letters, and these are wide.
+    let source: String = (0..900)
+        .map(|n| format!("Start {n}\n\n{}\n\n", "WWWWWW MMMMMM ".repeat(12)))
+        .collect();
+    let pages = [source.as_str(); 20];
+    let mut app = opened(note_view(PLAN, &pages), WIDE);
+    let side = app.side(TEXT);
+    let wheel = |app: &mut App, by: f32| {
+        app.window.event(Event::PointerMoved(side.center()));
+        app.window.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, by),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        app.window.step();
+    };
+    wheel(&mut app, -900_000.0);
+    app.window.run_steps(12);
+    let there = |app: &App| -> Vec<(usize, f32)> {
+        let all = (0..900).filter_map(|n| {
+            let at = *app.painted(&format!("Start {n}")).first()?;
+            Some((n, at.top()))
+        });
+        all.collect()
+    };
+    let mut before = there(&app);
+    for _ in 0..60 {
+        assert!(app.asks_again(), "the heights are still found out");
+        wheel(&mut app, 30.0);
+        let now = there(&app);
+        for (n, top) in &now {
+            let was = before.iter().find(|(one, _)| one == n);
+            let by = was.map_or(0.0, |(_, was)| top - was);
+            assert!((-1.5..32.0).contains(&by), "{n} went {by}");
+        }
+        before = now;
+    }
 }
 
 /// A page of a megabyte in one line, and the window rests after a while.

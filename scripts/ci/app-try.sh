@@ -193,6 +193,10 @@ fill() {
   sleep 0.3
 }
 
+# in_tree <expression>: a line of the tree is so.
+in_tree() { grep -Eq "$1" <<<"$("$ui" tree "$(pid)")"; }
+is_focused() { grep -Eq "$1" <<<"$("$ui" focused "$(pid)")"; }
+
 window() { grep -q "^seen \"$1\"" <<<"$("$ui" windows "$(pid)")"; }
 no_window() { ! grep -Eq '^seen "Notedown( Library| Settings)?"' <<<"$("$ui" windows "$(pid)")"; }
 
@@ -309,7 +313,14 @@ first_start() {
   check "first start: the settings open by themselves" within 10 window "Notedown Settings"
   sleep 2
   shot first-start
+  "$ui" tree "$(pid)" >/dev/null # the first question gets an empty window
+  sleep 0.5
   tree first-start
+  check "VoiceOver reads the settings" in_tree 'AXButton "General"'
+  press OCR
+  check "VoiceOver can press a button there" within 5 in_tree '"Model"'
+  shot page-ocr
+  press Setup
   check "first start: macOS asks nothing" no_question
   check "first start: the config is there" within 5 json_is "$support/config.json" setup.setupShown true
   check "first start: the socket is there" test -S "$socket"
@@ -389,7 +400,20 @@ log_in() {
   close_questions
   check "the connection is checked" seek "*The server answers, and the login works*"
   shot setup-connection
+  "$ui" listen "$(pid)" 8 >"$out/said-settings.txt" 2>&1 &
+  local listener=$!
+  sleep 1
+  press "Check again"
+  wait "$listener"
+  check "VoiceOver says the result once" once "$out/said-settings.txt" "Checked. The answers above are new."
   check "the OCR runs" within 10 test -n "$(pgrep -f "$cli pipeline")"
+}
+
+once() {
+  local times
+  times="$(grep -cF "$2" "$1")"
+  echo "$times times"
+  [ "$times" = 1 ]
 }
 
 # back_up <name>: a backup of the made-up Supernote, until the page says what it has.
@@ -407,7 +431,7 @@ import() {
   /usr/bin/python3 -I "$root/scripts/ci/made-up-supernote.py" "$device" 8089 >/dev/null 2>"$out/supernote.log" &
   server=$!
   check "the page asks for the Supernote" seek "Supernote address"
-  printf 'http://127.0.0.1:8089\n' | fill "http://192.168.1.20:8089"
+  printf 'http://127.0.0.1:8089\n' | fill "Supernote address"
   shot setup-address
   back_up empty-supernote
   check "an empty Supernote has a button of its own" seek "My Supernote is empty"
@@ -473,6 +497,34 @@ sys.exit(f"the pipeline has no note {title}")
 PY
 }
 
+# The tree has the number of the notes in the name, the picture has it beside it.
+all_notes() { press "All notes,*" 2>/dev/null || press "All notes" left; }
+new_notes() { press "New,*" 2>/dev/null || press New left; }
+
+# What another program reads of the library, as VoiceOver does.
+voice_over() {
+  local cover
+  check "VoiceOver reads the library" within 3 in_tree 'AXTextField "Search"'
+  "$ui" focus "$(pid)" Search
+  check "VoiceOver knows where the keyboard is" within 3 is_focused 'AXTextField "Search"'
+  "$ui" dock "$(pid)" "Notedown Library" on
+  check "the library is in the Dock" within 5 no_window
+  new_notes
+  check "VoiceOver can press there" within 5 in_tree '"New notes"'
+  all_notes
+  check "and reads what comes" within 5 not in_tree '"New notes"'
+  "$ui" dock "$(pid)" "Notedown Library" off
+  check "it comes back" within 5 window "Notedown Library"
+  "$ui" cover 15 &
+  cover=$!
+  sleep 2
+  new_notes
+  check "VoiceOver can press in a covered window" within 5 in_tree '"New notes"'
+  all_notes
+  check "and reads what comes there" within 5 not in_tree '"New notes"'
+  kill "$cover"
+}
+
 notes() {
   part "Notes"
   put test1.note "Garden plan.note"
@@ -496,10 +548,11 @@ notes() {
 
   open_library
   check "the library opens" within 10 window "Notedown Library"
-  press "All notes" || press All
+  all_notes
   sleep 2
   shot library
   tree library
+  voice_over
   press Note left
   check "the pushed note is in the library" says "Garden plan*" 15
   check "so is the one of the import" says "Two drawings*" 5
@@ -509,7 +562,7 @@ notes() {
   tree library-notes
 
   check "the pipeline knows the note" within 60 give_text "Garden plan" "Plant the tomatoes beside the shed"
-  press New left
+  new_notes
   check "a note with text is new" says "Garden plan*" 15
   printf 'tomatoes\n' | fill Search
   check "the search finds the text" says "*beside*" 15
@@ -527,6 +580,7 @@ notes() {
   says "Save as PDF..." 5
   press "Save as PDF..."
   check "the dialog for the PDF opens" within 15 has_sheet
+  check "VoiceOver reads the window below it too" in_tree 'AXTextField "Search"'
   sleep 1
   shot save-dialog
   "$ui" key 36
@@ -635,6 +689,24 @@ rest() {
       cat "$one"
     } | tee -a "$numbers"
   done
+}
+
+# The library as it is without VoiceOver: nothing asks for its tree.
+open_at_rest() {
+  part "The library at rest"
+  start_again
+  export APP_TRY_NO_TREE=1
+  click_icon
+  says "Open Library" 5 && press "Open Library"
+  check "the library opens without VoiceOver" within 10 window "Notedown Library"
+  sleep 15
+  measure "memory with the library open"
+  {
+    echo "--- idle-library"
+    bash "$root/scripts/app-idle.sh" "$(pid)" 60 2>&1
+  } | tee -a "$numbers"
+  unset APP_TRY_NO_TREE
+  quit_with ask_to_quit
 }
 
 log_out_of_mac() {
@@ -749,6 +821,7 @@ notes
 second_start
 quit_and_start
 at_login
+open_at_rest
 log_out_of_mac
 other_places
 logs

@@ -22,8 +22,15 @@
 //   windows <pid>                the windows as the window server knows them
 //   watch <pid> <secs>           each change of these windows, with its time in ms
 //   screen                       the windows that can be seen, of all programs, the front one first
+//   focused <pid>                what has the keyboard, as VoiceOver asks it
+//   listen <pid> <secs>          what the app gives VoiceOver to say, one line for each time
+//   dock <pid> <title> <on|off>  puts a window into the Dock, or back
+//   cover <secs>                 a window of its own over the whole screen
 //   icon <pid>                   the middle of the menu bar icon: "x y"
 //   ask-to-quit <pid> [logout]   the Apple event of a quit, or the one that a log out sends
+//
+// With APP_TRY_NO_TREE set nothing is asked of the windows' trees: the app then runs as it does without
+// VoiceOver.
 //
 // Exit 1 when it was not so, 2 on a usage error, 3 when macOS does not allow it.
 import AppKit
@@ -88,6 +95,7 @@ func walk(_ element: AXUIElement, _ depth: Int, _ found: inout [Seen]) {
 
 /// The windows first, then the menus: a button is meant before an entry of a menu.
 func all(_ pid: pid_t) -> [Seen] {
+    if ProcessInfo.processInfo.environment["APP_TRY_NO_TREE"] != nil { return [] }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 5)
     var found: [Seen] = []
@@ -292,6 +300,34 @@ func type(_ text: String) {
     }
 }
 
+/// The announcements of the app and of its windows, until the time is over.
+func listen(_ pid: pid_t, _ seconds: Double) {
+    var observer: AXObserver?
+    let made = AXObserverCreateWithInfoCallback(pid, { _, _, _, info, _ in
+        let text = (info as NSDictionary)["AXAnnouncementKey"] as? String ?? "?"
+        print(text)
+        fflush(stdout)
+    }, &observer)
+    guard made == .success, let observer else { fail("no observer: \(made.rawValue)", 3) }
+    let app = AXUIElementCreateApplication(pid)
+    let added = AXObserverAddNotification(observer, app, kAXAnnouncementRequestedNotification as CFString, nil)
+    if added != .success { fail("no announcements: \(added.rawValue)", 3) }
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer), .defaultMode)
+    CFRunLoopRunInMode(.defaultMode, seconds, false)
+}
+
+func cover(_ seconds: Double) {
+    guard let screen = NSScreen.screens.first else { fail("no screen") }
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.backgroundColor = .gray
+    window.isOpaque = true
+    window.level = .floating
+    window.orderFrontRegardless()
+    RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+}
+
 func code(_ letters: String) -> UInt32 {
     letters.utf8.reduce(0) { $0 << 8 | UInt32($1) }
 }
@@ -425,6 +461,23 @@ case "screen":
         let owner = one[kCGWindowOwnerName as String] as? String ?? "?"
         print("\(owner): \"\(one[kCGWindowName as String] as? String ?? "")\"")
     }
+case "focused":
+    guard let one = read(AXUIElementCreateApplication(pid()), kAXFocusedUIElementAttribute) else { fail("nothing") }
+    let seen = Seen(one as! AXUIElement, 0)
+    print("\(seen.role) \(seen.words.map { "\"\($0)\"" }.joined(separator: " "))")
+case "listen":
+    listen(pid(), number(1))
+case "dock":
+    let app = AXUIElementCreateApplication(pid())
+    let all = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    guard let one = all.first(where: { read($0, kAXTitleAttribute) as? String == argument(1) }) else {
+        fail("no window \(argument(1))")
+    }
+    let isIn = argument(2) == "on" ? kCFBooleanTrue : kCFBooleanFalse
+    let answer = AXUIElementSetAttributeValue(one, kAXMinimizedAttribute as CFString, isIn!)
+    if answer != .success { fail("the window stays: \(answer.rawValue)") }
+case "cover":
+    cover(number(0))
 case "icon":
     let app = AXUIElementCreateApplication(pid())
     guard let bar = read(app, kAXExtrasMenuBarAttribute),

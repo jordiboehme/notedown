@@ -1318,11 +1318,17 @@ fn the_app_hears_of_a_job_of_the_core_at_once() {
     rig.until(|rig| !rig.state.work.is_busy());
 }
 
-/// The core says it with an event, and the window asks for nothing.
+/// The answer of a job goes only to the jobs, so the window has to be asked for a frame.
 #[test]
-fn the_library_draws_what_happens_to_its_files() {
+fn the_library_draws_what_came_of_a_job() {
     let mut rig = Rig::new();
     rig.open_library();
+    let item = rig.item();
+    let place = rig.state.work.ask_pdf(item, &mut Vec::new()).unwrap();
+    rig.say(Message::Library(Asks::SavePdf(place)));
+    let dialog = rig.dialog();
+    let target = rig.folder.path().join("a.pdf");
+    rig.say(Message::Picked(dialog.number, vec![target]));
     let asked = Arc::new(AtomicBool::new(true));
     let to = asked.clone();
     rig.ctx.set_request_repaint_callback(move |info| {
@@ -1330,16 +1336,28 @@ fn the_library_draws_what_happens_to_its_files() {
             to.store(true, Ordering::SeqCst);
         }
     });
-    // Until it is at rest. A frame for the next minute is ordered then.
+    // Until it is at rest. The answer may be there, but nobody has read it.
     let until = Instant::now() + GUARD;
     while asked.swap(false, Ordering::SeqCst) {
         assert!(Instant::now() < until, "it draws and draws");
         std::thread::sleep(Duration::from_millis(5));
         rig.library_frame(false);
     }
-    rig.events.library(job(JobState::Running));
-    rig.until(|rig| rig.state.work.is_busy());
+    rig.until(|rig| !rig.state.work.is_busy());
     assert!(asked.load(Ordering::SeqCst));
+}
+
+/// The second change waits for the first, and nobody draws a frame meanwhile.
+#[test]
+fn a_change_that_waited_is_made_without_a_window() {
+    let mut rig = Rig::new();
+    let item = rig.item();
+    for name in ["One", "Two"] {
+        let commands = rig.state.work.rename(&item, name);
+        rig.state.files.run(commands);
+    }
+    assert!(rig.state.work.is_busy());
+    rig.until(|rig| !rig.state.work.is_busy());
 }
 
 #[test]

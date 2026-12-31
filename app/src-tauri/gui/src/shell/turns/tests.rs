@@ -54,6 +54,8 @@ struct MadeUp {
     turns: OnceCell<Weak<Turns>>,
     state: Arc<Mutex<State>>,
     did: RefCell<Vec<String>>,
+    /// Comes while the first thing is done.
+    meanwhile: RefCell<Option<Message>>,
     front: Cell<Front>,
     /// Those with a window, the last one in front.
     windows: RefCell<Vec<Window>>,
@@ -148,6 +150,10 @@ impl Macos for MadeUp {
         self.did.borrow_mut().push(format!("{effect:?}"));
         // eframe takes it in each frame, and macOS can make one now.
         drop(lock(&self.state).expect("the state is free while macOS works"));
+        if let Some(message) = self.meanwhile.take() {
+            self.inbox.put(message);
+            self.turns.get().unwrap().upgrade().unwrap().turn(self);
+        }
         match effect {
             Effect::ShowPanel(_) => self.front(Front::Small),
             Effect::HidePanel { .. } if self.front.get() == Front::Small => {
@@ -244,6 +250,7 @@ impl Rig {
             turns: OnceCell::from(Rc::downgrade(&turns)),
             state: state.clone(),
             did: RefCell::default(),
+            meanwhile: RefCell::default(),
             front: Cell::new(Front::Else),
             windows: RefCell::default(),
             dialog: Cell::default(),
@@ -462,10 +469,38 @@ fn the_timer_shows_a_window_that_never_gets_its_words() {
     assert_eq!(timers.len(), 1);
     rig.after(Duration::from_millis(100));
     assert_eq!(rig.count("RevealPanel"), 1);
-    // It rings once more, or for a time that does not count any more.
+    // One that does not count any more orders no other one.
+    rig.after(Duration::from_secs(1));
+    rig.click();
+    rig.after(Duration::from_secs(1));
+    rig.click();
+    let ordered = rig.macos.timers.borrow().len();
+    assert!(ordered > 0);
+    rig.turns.rings(timers[0], &rig.macos);
+    assert_eq!(rig.macos.timers.borrow().len(), ordered);
+}
+
+#[test]
+fn a_timer_that_rings_twice_shows_nothing_twice() {
+    let rig = Rig::new(Says::AtOnce);
+    rig.click();
+    let timers = rig.macos.timers.borrow().clone();
+    rig.after(Duration::from_millis(500));
     rig.turns.rings(timers[0], &rig.macos);
     rig.after(Duration::from_secs(1));
     assert_eq!(rig.count("RevealPanel"), 1);
+}
+
+/// What macOS does for one message is done before the next one counts.
+#[test]
+fn a_turn_inside_a_turn_waits_for_its_end() {
+    let rig = Rig::new(Says::AtOnce);
+    rig.click();
+    rig.did();
+    rig.macos.meanwhile.replace(Some(Message::PauseChanged));
+    rig.menu(OPEN_LIBRARY_ID);
+    let did = rig.did();
+    assert_eq!(did[..4], ["HidePanel", "Dock on", "Windows", "IconMenu"]);
 }
 
 /// macOS can ask for a turn while a frame is drawn, which has the state.

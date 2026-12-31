@@ -650,7 +650,9 @@ fn nothing_new_starts_while_the_door_is_closed() {
     rig.act(|w| w.press(4, JobAction::Replace, false));
     rig.expect("answer 4").go();
     rig.hear(upload(5, JobState::Running));
-    rig.step();
+    // The end of the answer can come before it.
+    let is_there = |line: &JobLine| matches!(line, JobLine::Job(row) if row.id == 5);
+    rig.until(|w| w.jobs.lines().iter().any(is_there));
     rig.act(|w| w.press(5, JobAction::Cancel, false));
     rig.expect("cancel 5").go();
 }

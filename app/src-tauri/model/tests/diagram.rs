@@ -258,18 +258,32 @@ fn hostile_sources_end() {
         "#",
         "\u{0}",
         "\u{202e}",
+        "[\"\n",
+        "[\"a\"\n",
+        "[\"a\n",
+        "\"\n",
+        " \"",
+        "[\"\"\"\n",
+        "accDescr {\n",
+        "\naccDescr {}",
+        "a-",
+        "a-b",
     ];
     for part in parts {
         for source in [
             long(part),
             long(part).replace("graph TD", "sequenceDiagram"),
         ] {
-            let start = Instant::now();
-            let one = Diagram::read(&source);
-            let took = start.elapsed();
-            assert!(one.is_some(), "{part}");
-            // A slow machine and a build without optimization.
-            assert!(took < Duration::from_secs(1), "{part}: {took:?}");
+            let ways = [Diagram::written, Diagram::read, Diagram::put_right];
+            for (way, read) in ways.into_iter().enumerate() {
+                let start = Instant::now();
+                let one = read(&source);
+                let took = start.elapsed();
+                // Not each of them can be put right.
+                assert!(one.is_some() || way == 2, "{part:?}");
+                // A slow machine and a build without optimization.
+                assert!(took < Duration::from_secs(1), "{part:?} {way}: {took:?}");
+            }
         }
     }
     let lines = "A->>B: a; b\n".repeat(1_500);
@@ -327,8 +341,10 @@ fn changed_sources_end_too() {
             }
         }
         let source: String = one.into_iter().collect();
-        if let Some(one) = Diagram::read(&source) {
-            assert!(!one.source().contains("%%{"), "{source}");
+        for read in [Diagram::written, Diagram::read, Diagram::put_right] {
+            if let Some(one) = read(&source) {
+                assert!(!one.source().contains("%%{"), "{source}");
+            }
         }
     }
 }

@@ -306,11 +306,10 @@ fn lines_with_labels(source: &str) -> Vec<&str> {
     let mut rest = source;
     while !rest.is_empty() {
         let mut end = rest.find('\n').unwrap_or(rest.len());
-        while let Some(quote) = open_quote(&rest[..end]) {
+        while open_quote(&rest[..end]) {
             let Some(closes) = rest[end..].find('"') else {
                 break;
             };
-            debug_assert!(quote < end);
             let from = end + closes;
             end = rest[from..].find('\n').map_or(rest.len(), |at| from + at);
         }
@@ -320,18 +319,18 @@ fn lines_with_labels(source: &str) -> Vec<&str> {
     all
 }
 
-/// Where a label in quotes begins that does not end in this text. Another `"` alone is a letter.
-fn open_quote(text: &str) -> Option<usize> {
+/// Whether a label in quotes begins that does not end in this text. Another `"` alone is a letter.
+fn open_quote(text: &str) -> bool {
     let mut quotes = text.match_indices('"').map(|(at, _)| at);
     while let Some(at) = quotes.next() {
         let before = text[..at].trim_end();
         if before.ends_with(['[', '(', '{', '|', '>', '/', '\\', '-', '=', '.'])
             && quotes.next().is_none()
         {
-            return Some(at);
+            return true;
         }
     }
-    None
+    false
 }
 
 /// Without a comment at the end of a line or a whole line of it.

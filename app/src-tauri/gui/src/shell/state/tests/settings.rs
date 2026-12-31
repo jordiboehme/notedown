@@ -608,6 +608,22 @@ fn a_server_on_another_machine_needs_no_look() {
     assert_eq!(looks(&rig), 0);
 }
 
+/// The steps of the page Setup come from the status, also from one that came before the page.
+#[test]
+fn the_setup_knows_the_status() {
+    let mut rig = Rig::new();
+    let first = |rig: &Rig| rig.pages().steps()[0].line.clone();
+    let mut status = rig.core.status();
+    for (state, line) in [
+        (ChildState::Starting, "The server is starting."),
+        (ChildState::Stopped, "The server is stopped. Press Start."),
+    ] {
+        status.server.state = Some(state);
+        rig.say(Message::Status(Box::new(status.clone())));
+        assert_eq!(first(&rig), line);
+    }
+}
+
 /// Then the small window can say that the Supernote looks at an old address.
 #[test]
 fn a_server_with_a_known_supernote_looks_once_without_a_page() {

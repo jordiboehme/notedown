@@ -202,7 +202,10 @@ impl State {
         // A round that runs brings its own message.
         let ends = ends.filter(|_| is_seen && !self.wordings.is_running);
         let ends = ends.map(|at| at.saturating_sub(world.now_ms));
-        let reads = self.pages.next_ms(world.now_ms).filter(|_| is_seen);
+        let reads = self
+            .pages
+            .next_ms(world.now_ms, &self.local)
+            .filter(|_| is_seen);
         let page = ends.into_iter().chain(reads).map(Duration::from_millis);
         page.chain(self.search.next(world)).min()
     }
@@ -323,6 +326,10 @@ fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin, inbox: &Inbox) -> O
             Answer::LoggedIn(engine.log_in_and_connect(&email, password).map(Box::new))
         }
         Ask::LogOut => Answer::LoggedOut(engine.log_out()),
+        Ask::CheckAgain => {
+            engine.check_again();
+            Answer::CheckedAgain(Ok(()))
+        }
         Ask::Open(link) => match (open(link, engine), link) {
             (Ok(()), _) => return None,
             (Err(_), Link::NotificationSettings | Link::WifiSettings) => {
@@ -337,6 +344,10 @@ fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin, inbox: &Inbox) -> O
         Ask::Ocr(ask) => Answer::Ocr(ocr_answer(ask, engine)),
         Ask::Model(ask) => Answer::Model(model_answer(&ask, engine)),
         Ask::Hand(place, ask) => Answer::Hand(place, hand_answer(ask, engine, inbox)),
+        // The page Setup is not drawn yet, and only it asks for these.
+        ask @ (Ask::CreateAccount { .. } | Ask::Import(_) | Ask::Find(_) | Ask::SeeFirstSync) => {
+            ask.lost()
+        }
         // They need no thread of their own.
         Ask::CheckUpdate | Ask::ChooseFolder(_) | Ask::ChooseMarkdown(_) => return None,
     })

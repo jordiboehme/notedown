@@ -448,6 +448,10 @@ impl State {
                 if std::mem::replace(&mut self.has_dot, has_dot) != has_dot {
                     out.push(Effect::Icon(has_dot));
                 }
+                // What the status says belongs to the newest place.
+                self.config_changed(out);
+                let asks = self.pages.know_status(&status, world.now_ms);
+                self.do_asks(asks, out);
                 self.status = Some(Arc::new(*status));
                 self.look_if_seen();
                 self.look_at_settings();

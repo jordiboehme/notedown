@@ -6,6 +6,16 @@ use std::path::{Path, PathBuf};
 /// Places that may break a rule: file, a part of the line, and why. An entry that is not needed
 /// any more fails the test.
 const ALLOWED: &[(&str, &str, &str)] = &[
+    ("shell/mac.rs", "setAlphaValue(1.0)", "all of the colour"),
+    ("shell/script.rs", "const MOST_CPU: f64 = 1.0", "percent"),
+    ("shell/script.rs", "const KEPT: f64 = 10.0", "memory"),
+    ("shell/script.rs", "const MB: f64 = 1_000_000.0", "memory"),
+    ("shell/script.rs", "* 100.0", "percent"),
+    (
+        "shell/script.rs",
+        "window.alphaValue() > 0.9",
+        "nearly all of the colour",
+    ),
     (
         "page_picture.rs",
         "self.pixels.push(Color32::from_rgb(r, g, b));",

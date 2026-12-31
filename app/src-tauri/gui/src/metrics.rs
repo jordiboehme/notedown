@@ -3,7 +3,7 @@
 //! No other module writes such a number, `tests/design_rules.rs` sees to it. The sizes come from
 //! the approved pictures; `DESIGN.md` says what each text style is for.
 
-use egui::{FontId, Vec2, vec2};
+use egui::{FontId, Pos2, Vec2, pos2, vec2};
 
 use crate::fonts;
 
@@ -81,8 +81,6 @@ pub const INDENT: f32 = SPACE_16;
 
 // Windows and columns
 
-/// The size of the window that shows the look.
-pub const START_SIZE: Vec2 = vec2(940.0, 150.0);
 /// The width of the small window under the menu bar icon.
 pub const PANEL_W: f32 = 340.0;
 /// Between the menu bar and the small window, and at least this much below it. Beside it is
@@ -185,6 +183,11 @@ pub const CARD_FOLDER_Y: f32 = 68.0;
 pub const NEW_DOT: f32 = SPACE_6;
 /// The width of a text that stands alone in an empty list.
 pub const EMPTY_W: f32 = 320.0;
+/// The red dot of the menu bar icon, in its 18 points: its middle, and a radius in the empty ring around it.
+pub const TRAY_DOT: Pos2 = pos2(14.2, 3.8);
+pub const TRAY_DOT_RADIUS: f32 = 3.5;
+/// The pixels of its pictures for each point.
+pub const TRAY_SCALE: f64 = 2.0;
 /// The bar of macOS above the settings, or a little more.
 pub const TITLE_BAR: f32 = 32.0;
 /// The settings window and its sidebar.

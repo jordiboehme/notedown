@@ -8,7 +8,7 @@ mod save;
 mod windows;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use egui::{Context, Pos2, ViewportId};
@@ -38,6 +38,7 @@ use crate::panel::{Height, Panel};
 use crate::worker::Events;
 use crate::{fonts, metrics};
 use save::Ask;
+pub use windows::{LIBRARY_TITLE, NOT_OPENED, SETTINGS_TITLE, SMALL_TITLE, show_windows};
 use windows::{LibraryWindow, SettingsWindow};
 
 /// A click so soon after the small window lost the focus is the click that took it.
@@ -871,6 +872,15 @@ impl State {
 }
 
 const DID_NOT_WORK: &str = "That did not work.";
+
+/// The state, also after a panic in a frame. `None` while somebody further up on this thread has it.
+pub fn lock(state: &Mutex<State>) -> Option<MutexGuard<'_, State>> {
+    match state.try_lock() {
+        Ok(state) => Some(state),
+        Err(TryLockError::Poisoned(state)) => Some(state.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
 
 pub fn library_id() -> ViewportId {
     ViewportId::from_hash_of("library")

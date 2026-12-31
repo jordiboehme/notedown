@@ -18,7 +18,7 @@ path = "src/main.rs"
 [features]
 # The app with made-up notes, for a scripted run. Such a build cannot start the real app: the code that
 # knows its folders, its socket and the Keychain is not in it. Never on in a release.
-fake = []
+fake = ["dep:libc"]
 
 [dependencies]
 # What the app knows and does. The password of a field goes into its type.
@@ -57,8 +57,16 @@ objc2-core-text = { version = "=0.3.2", default-features = false, features = ["s
 # user's region. And where the pointer is while files from the Finder hover.
 block2 = "=0.6.2"
 objc2 = { version = "=0.6.5", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSEvent", "NSResponder", "NSScreen", "NSWorkspace"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSCalendar", "NSDate", "NSDateFormatter", "NSFormatter", "NSGeometry", "NSLocale", "NSNotification", "NSOperation", "NSString", "NSTimeZone", "block2"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSAccessibility", "NSAlert", "NSAppearance", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSCalendar", "NSDate", "NSDateFormatter", "NSFormatter", "NSGeometry", "NSLocale", "NSNotification", "NSOperation", "NSRunLoop", "NSString", "NSTimeZone", "NSURL", "block2"] }
+# The menu bar icon and, with the muda in it, all menus. The defaults are for Linux.
+tray-icon = { version = "=0.27.0", default-features = false }
+# The window library of eframe: no Dock icon and no focus at the start, and a frame of a hidden window.
+winit = { version = "=0.30.13", default-features = false }
+# Calls on the main thread from any other one, and at a later time.
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
+# How much memory and time the scripted run needs.
+libc = { version = "=0.2.192", optional = true }
 
 [dev-dependencies]
 # The test helpers of the core: it runs whole in tests/worker.rs, with a server and a sidecar of the

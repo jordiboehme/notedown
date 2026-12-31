@@ -1,0 +1,198 @@
+//! The real app: its folders, its socket, the Keychain, the notices and the programs that it starts. This
+//! is the only file that names them, and a build with the feature `fake` does not have it.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock, mpsc};
+
+use notedown_app_core::app::{AppCore, Outside, Paths};
+use notedown_app_core::identifier;
+use notedown_app_core::notes::{NOTE_GONE, NoteSummary, ReadNew};
+use notedown_app_core::notify::macos::MacDeliver;
+use notedown_app_core::page_image::write_share;
+use notedown_app_core::pause::{OcrPause, PauseChoice};
+use notedown_app_core::process::{ChildKind, sidecar_path};
+use notedown_app_core::save_markdown::{NO_TEXT, markdown_of, start_folder};
+use notedown_app_core::supervisor::system_clock;
+use notedown_app_core::token::{KeychainStore, token_key};
+
+use super::app::{Launch, Told};
+use super::autostart::AtLogin;
+use super::engine::{Engine, Saves, Shown};
+use super::inbox::Message;
+use super::start::Places;
+use super::state::NOT_OPENED;
+
+/// The one of the released app, so that it and this one never run at the same time.
+const SOCKET: &str = "/tmp/io_github_jordiboehme_notedown_si.sock";
+
+/// Set at the start of the core, which does not keep them.
+static PLACES: OnceLock<Places> = OnceLock::new();
+
+pub fn launch() -> Result<Launch, String> {
+    let home = std::env::home_dir().filter(|home| home.is_absolute());
+    let home = home.ok_or("macOS did not say where the home folder is.")?;
+    let support = home.join("Library/Application Support").join(identifier());
+    let places = Places {
+        config: support.clone(),
+        data: support,
+        cache: home.join("Library/Caches").join(identifier()),
+        downloads: home.join("Downloads"),
+        socket: SOCKET.into(),
+        agents: home.join("Library/LaunchAgents"),
+    };
+    let program = std::env::current_exe().map_err(|why| why.to_string())?;
+    Ok(Launch {
+        at_login: AtLogin::new(&places.agents, program),
+        clock: system_clock(),
+        engine: {
+            let places = places.clone();
+            Box::new(move |told| start(places, told))
+        },
+        places,
+    })
+}
+
+fn start(places: Places, told: Told) -> Result<Arc<dyn Engine>, String> {
+    // On each start, whatever the choices say: a click on a notice of an earlier run comes here too.
+    let (clicked, clicks) = mpsc::channel();
+    let deliver = Arc::new(MacDeliver::start(clicked));
+    let inbox = told.inbox.clone();
+    std::thread::Builder::new()
+        .name("notices".to_owned())
+        .spawn(move || {
+            for target in clicks {
+                inbox.send(Message::Notice(target));
+            }
+        })
+        .map_err(|why| why.to_string())?;
+    let paths = Paths {
+        config_dir: places.config.clone(),
+        data_dir: places.data.clone(),
+        cache_dir: places.cache.clone(),
+        downloads: Some(places.downloads.clone()),
+        sidecar: sidecar_path().map_err(|why| why.to_string())?,
+    };
+    let outside = Outside {
+        deliver,
+        tokens: Arc::new(KeychainStore::new()),
+        clock: system_clock(),
+    };
+    let _ = PLACES.set(places);
+    let core = AppCore::start(paths, outside, Box::new(move |event| told.tell(event)))?;
+    Ok(core)
+}
+
+fn places() -> Result<&'static Places, String> {
+    // The core started, so they are set.
+    PLACES.get().ok_or_else(|| "Notedown did not start.".into())
+}
+
+impl Engine for AppCore {
+    fn account(&self) -> Option<String> {
+        token_key(&self.config.current())
+    }
+
+    fn set_visible(&self, shown: Shown, opened: bool) {
+        self.set_visible(shown.panel, shown.library, shown.settings, opened);
+    }
+
+    fn library_again(&self) {
+        self.library.set_visible(true);
+    }
+
+    fn clock_moved(&self) {
+        self.clock_moved();
+    }
+
+    fn is_working(&self) -> bool {
+        self.jobs.busy()
+    }
+
+    fn pause(&self) -> Option<OcrPause> {
+        self.config.current().ocr_pause
+    }
+
+    fn look_outside(&self) {
+        self.processes.reprobe_with(|| self.config.current());
+    }
+
+    fn read_new(&self) -> Result<ReadNew, String> {
+        self.notes.read_new()
+    }
+
+    fn dismiss_reset(&self) -> Result<(), String> {
+        self.config.dismiss_reset()
+    }
+
+    fn try_again(&self, kind: ChildKind) -> Result<(), String> {
+        self.try_again(kind)
+    }
+
+    fn check_again(&self) {
+        self.poller.poll_now();
+    }
+
+    fn pause_ocr(&self, choice: PauseChoice) -> Result<(), String> {
+        self.pause_ocr(choice)
+    }
+
+    fn resume_ocr(&self) -> Result<(), String> {
+        self.resume_ocr()
+    }
+
+    fn note_with_text(&self, path: &str) -> Result<NoteSummary, String> {
+        // A page that the window shows with text can be newer than the index.
+        self.notes.refresh();
+        let note = self.notes.live_at(path).ok_or(NOTE_GONE)?;
+        if note.pages_with_text == 0 {
+            return Err(NO_TEXT.to_owned());
+        }
+        Ok(note)
+    }
+
+    fn markdown(&self, key: &str) -> Result<String, String> {
+        markdown_of(&self.sidecar, &self.config.current(), key)
+    }
+
+    fn save_folder(&self, what: Saves) -> PathBuf {
+        let config = self.config.current();
+        let last = match what {
+            Saves::Text => config.last_markdown_save_dir,
+            Saves::Image => config.last_image_save_dir,
+        };
+        let downloads = places().map(|places| places.downloads.as_path());
+        start_folder(last.as_deref(), downloads.unwrap_or(Path::new("/")))
+    }
+
+    fn keep_save_folder(&self, what: Saves, folder: &Path) {
+        let folder = folder.to_owned();
+        let kept = match what {
+            Saves::Text => self.config.set_last_markdown_save_dir(folder),
+            Saves::Image => self.config.set_last_image_save_dir(folder),
+        };
+        if let Err(why) = kept {
+            eprintln!("notedown: the folder of the save was not kept: {why}");
+        }
+    }
+
+    fn share_file(&self, name: &str, png: &[u8]) -> Result<PathBuf, String> {
+        write_share(&places()?.cache, name, png)
+    }
+
+    fn open_link(&self, url: &str) -> Result<(), String> {
+        let status = Command::new("/usr/bin/open").arg(url).status();
+        match status {
+            Ok(status) if status.success() => Ok(()),
+            _ => Err(NOT_OPENED.to_owned()),
+        }
+    }
+
+    fn take_first_start(&self) -> bool {
+        self.take_first_start()
+    }
+
+    fn stop_for_good(&self) {
+        self.stop_for_good();
+    }
+}

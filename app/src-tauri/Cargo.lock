@@ -3152,11 +3152,13 @@ version = "0.3.1"
 dependencies = [
  "auto-launch",
  "block2 0.6.2",
+ "dispatch2",
  "eframe",
  "egui",
  "egui_kittest",
  "epaint",
  "image",
+ "libc",
  "memmap2",
  "notedown-app-core",
  "notedown-app-model",
@@ -3169,9 +3171,11 @@ dependencies = [
  "resvg",
  "skrifa",
  "tempfile",
+ "tray-icon",
  "unicode-bidi",
  "unicode-general-category",
  "unicode-segmentation",
+ "winit",
  "zeroize",
 ]
 

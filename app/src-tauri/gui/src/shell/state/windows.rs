@@ -1,9 +1,11 @@
 //! The library and the settings: opening, closing, and what they remember.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui_glow::CallbackFn;
-use egui::{Id, PaintCallback, Rect, RichText, Sense, Ui, Vec2, ViewportBuilder, ViewportCommand};
+use egui::{
+    Context, Id, PaintCallback, Rect, RichText, Sense, Ui, Vec2, ViewportBuilder, ViewportCommand,
+};
 use notedown_app_core::notify::LibraryAt;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::actions::Item;
@@ -13,11 +15,14 @@ use notedown_app_model::memory::{ColumnsMemory, Frame};
 
 use super::super::inbox::{Inbox, Message, Window};
 use super::super::panel_place::{Why, spot};
+#[cfg(feature = "fake")]
+use super::super::script;
 use super::super::windows::Wanted;
-use super::{Effect, State, World, library_id, settings_id};
+use super::{Effect, State, World, library_id, lock, settings_id};
 use crate::library::{Action, Around, Columns, Saved, pointer_in_window};
 use crate::{library, metrics, theme};
 
+pub const SMALL_TITLE: &str = "Notedown";
 pub const LIBRARY_TITLE: &str = "Notedown Library";
 pub const SETTINGS_TITLE: &str = "Notedown Settings";
 
@@ -287,6 +292,8 @@ impl State {
     }
 
     pub fn draw_library(&mut self, ui: &mut Ui) {
+        #[cfg(feature = "fake")]
+        script::count(script::Drawn::Library);
         let Some(open) = &mut self.library else {
             return;
         };
@@ -316,6 +323,8 @@ impl State {
 
     /// Until its pages are made, the window has only its name.
     pub fn draw_settings(&mut self, ui: &mut Ui) {
+        #[cfg(feature = "fake")]
+        script::count(script::Drawn::Settings);
         let Some(open) = &mut self.settings else {
             return;
         };
@@ -357,6 +366,26 @@ impl State {
             }
         }
     }
+}
+
+/// Makes the windows that have to be there. Each draws itself, also when the small one does not.
+pub fn show_windows(
+    ctx: &Context,
+    state: &Arc<Mutex<State>>,
+    [library, settings]: [Option<ViewportBuilder>; 2],
+) {
+    let show = |id, builder: Option<ViewportBuilder>, draw: fn(&mut State, &mut Ui)| {
+        if let Some(builder) = builder {
+            let state = state.clone();
+            ctx.show_viewport_deferred(id, builder, move |ui, _| {
+                if let Some(mut state) = lock(&state) {
+                    draw(&mut state, ui);
+                }
+            });
+        }
+    };
+    show(library_id(), library, State::draw_library);
+    show(settings_id(), settings, State::draw_settings);
 }
 
 pub const NOT_OPENED: &str = "The browser did not open.";

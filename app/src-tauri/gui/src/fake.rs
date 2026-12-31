@@ -544,5 +544,7 @@ impl Engine for FakeCore {
 
     fn stop_for_good(&self) {
         let _ = self.call("stop", "");
+        #[cfg(feature = "fake")]
+        println!("the core stopped");
     }
 }

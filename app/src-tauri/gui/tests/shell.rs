@@ -140,6 +140,52 @@ fn everything_of_a_fake_start_is_in_its_folder() {
     }
 }
 
+/// The names that lead to the real app stand in one file, and this file is not in a fake build.
+#[test]
+fn only_one_file_knows_the_real_places() {
+    const NAMES: [&str; 12] = [
+        "AppCore::start",
+        "KeychainStore",
+        "MacDeliver",
+        "identifier()",
+        "LaunchAgents",
+        "Command::new",
+        "/tmp/io_github",
+        "io.github.jordiboehme",
+        "home_dir",
+        "\"HOME\"",
+        "Application Support",
+        "sidecar_path",
+    ];
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    let mut folders = vec![source.clone()];
+    let mut in_real = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Not what stands in the tests of a file.
+            let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+            let names = NAMES.iter().filter(|name| text.contains(**name));
+            if path.ends_with("shell/real.rs") {
+                in_real = names.count();
+            } else {
+                found.extend(names.map(|name| format!("{}: {name}", path.display())));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    // The names are the ones that are really used.
+    assert!(in_real >= 8, "{in_real}");
+    let shell = std::fs::read_to_string(source.join("shell/mod.rs")).unwrap();
+    assert!(shell.contains("#[cfg(not(feature = \"fake\"))]\nmod real;"));
+}
+
 // Where the small window goes. macOS counts from the lower left corner of the first screen, in points.
 
 const W: f64 = 340.0;

@@ -52,17 +52,35 @@ pub(crate) fn found() -> Found {
             let named = |t: &String| (Some(s.interface.clone()), t.clone());
             list(s).iter().map(named).collect()
         };
-        services.iter().flat_map(one).collect()
+        services.iter().flat_map(one).collect::<Vec<_>>()
     };
+    let used = global("DNS").map(|d| texts(&d, "ServerAddresses"));
     Found {
         ips: crate::interfaces(|name| {
             let routes = routes.get(name).copied().unwrap_or_default();
             (kinds.get(name).copied(), routes)
         }),
-        dns: of_services(|s| &s.dns),
+        dns: in_use(&used.unwrap_or_default(), &of_services(|s| &s.dns)),
         domains: of_services(|s| &s.domains),
         host_name: SCDynamicStore::local_host_name(Some(&store)).map(|n| n.to_string()),
     }
+}
+
+/// The DNS servers that may be asked, each with its interface: only those that this Mac uses
+/// itself (`used`). `given` are the ones that each network gave out, with their interface.
+///
+/// macOS lets an app ask its own DNS server. For another one in the local network it shows the
+/// question for the Local Network permission, and already the choice of the way to it does
+/// (Apple's TN3179). So with a DNS server of the user or of a VPN the one of the router is not
+/// asked, and this Mac has no name.
+fn in_use(used: &[String], given: &[(Option<String>, String)]) -> Vec<(Option<String>, String)> {
+    let bare = |server: &str| server.split('%').next().unwrap_or_default().to_owned();
+    let interface = |server: &String| {
+        let mut given = given.iter();
+        let found = given.find(|(_, g)| bare(g) == bare(server));
+        found.and_then(|(interface, _)| interface.clone())
+    };
+    used.iter().map(|s| (interface(s), s.clone())).collect()
 }
 
 /// The services in the order of the user (`order`, their ids), others last.
@@ -95,9 +113,8 @@ fn routes(services: &[Service], v4: Option<&str>, v6: Option<&str>) -> HashMap<S
     routes
 }
 
-/// What each network told this Mac. The DNS servers are the ones that the router gave out, not
-/// the ones that the user typed into System Settings for this Mac: the Supernote asks the same
-/// ones.
+/// What each network told this Mac. Its DNS servers are the ones that the router gave out, not
+/// the ones that the user typed into System Settings.
 fn services(store: &SCDynamicStore) -> Vec<Service> {
     const ALL: &str = "State:/Network/Service/";
     let pattern = CFString::from_str(&format!("{ALL}[^/]+/(IPv4|IPv6|DNS)"));
@@ -200,6 +217,14 @@ fn objects(list: &CFRetained<CFArray>) -> Vec<CFRetained<CFType>> {
     list.to_vec()
 }
 
+/// The keys of the store that change with the address of this Mac or with its name.
+const WATCHED: [&str; 4] = [
+    "State:/Network/Global/(IPv4|IPv6|DNS)",
+    "State:/Network/Interface/[^/]+/IPv[46]",
+    "State:/Network/Service/[^/]+/(IPv4|IPv6|DNS)",
+    "Setup:/Network/HostNames",
+];
+
 type Changed = Box<dyn Fn() + Send + Sync>;
 
 /// Tells that the networks changed until it is dropped. It costs nothing while nothing changes:
@@ -224,13 +249,7 @@ pub fn watch(changed: impl Fn() + Send + Sync + 'static) -> Option<Watch> {
         copyDescription: None,
     };
     let store = open(Some(on_change), &mut context)?;
-    let patterns = [
-        "State:/Network/Global/IPv[46]",
-        "State:/Network/Interface/[^/]+/IPv[46]",
-        "State:/Network/Service/[^/]+/(IPv4|IPv6|DNS)",
-        "Setup:/Network/HostNames",
-    ]
-    .map(CFString::from_static_str);
+    let patterns = WATCHED.map(CFString::from_static_str);
     let patterns = CFArray::from_retained_objects(&patterns);
     let queue = DispatchQueue::new("notedown.network", DispatchQueueAttr::SERIAL);
     // SAFETY: the patterns are strings, as asked for. The queue is a serial one of our own, and
@@ -282,6 +301,65 @@ mod tests {
         assert!(watch.is_some());
         drop(watch);
         assert_eq!(Arc::strong_count(&calls), 1);
+    }
+
+    /// The patterns against the keys that this Mac has now. Loopback is there without a network
+    /// too. Only the names of the keys are read.
+    #[test]
+    fn the_watch_hears_of_each_key_that_matters() {
+        let store = open(None, std::ptr::null_mut()).unwrap();
+        let keys = |pattern: &str| {
+            let list = SCDynamicStore::key_list(Some(&store), &CFString::from_str(pattern));
+            let mut keys = list.map(|l| strings(&l)).unwrap_or_default();
+            keys.sort();
+            keys
+        };
+        let matters = |key: &String| {
+            let parts: Vec<&str> = key.split('/').collect();
+            match parts[..] {
+                ["State:", "Network", "Global", what]
+                | ["State:", "Network", "Service", _, what] => {
+                    ["IPv4", "IPv6", "DNS"].contains(&what)
+                }
+                ["State:", "Network", "Interface", _, what] => ["IPv4", "IPv6"].contains(&what),
+                ["Setup:", "Network", "HostNames"] => true,
+                _ => false,
+            }
+        };
+        let mut want = keys("(State|Setup):/Network/.*");
+        want.retain(matters);
+        let mut heard: Vec<String> = WATCHED.iter().flat_map(|p| keys(p)).collect();
+        heard.sort();
+        // Not the keys themselves: a failed test would print them.
+        assert!(heard == want, "{} of {} keys", heard.len(), want.len());
+        assert!(!keys(WATCHED[1]).is_empty(), "not even loopback");
+    }
+
+    #[test]
+    fn only_a_dns_server_that_this_mac_uses_may_be_asked() {
+        let of = |name: &str, server: &str| (Some(name.to_owned()), server.to_owned());
+        let list =
+            |servers: &[&str]| -> Vec<String> { servers.iter().map(|s| (*s).to_owned()).collect() };
+        let given = vec![
+            of("en0", "192.168.1.1"),
+            of("en0", "fe80::1"),
+            of("utun4", "10.8.0.1"),
+        ];
+        // The usual home: the Mac uses what the router gave out.
+        assert_eq!(
+            in_use(&list(&["192.168.1.1", "fe80::1%en0"]), &given),
+            [of("en0", "192.168.1.1"), of("en0", "fe80::1%en0")]
+        );
+        // The user typed another one into System Settings, or a VPN set its own.
+        assert_eq!(
+            in_use(&list(&["1.1.1.1"]), &given),
+            [(None, "1.1.1.1".to_owned())]
+        );
+        assert_eq!(
+            in_use(&list(&["10.8.0.1"]), &given),
+            [of("utun4", "10.8.0.1")]
+        );
+        assert!(in_use(&[], &given).is_empty());
     }
 
     fn service(id: &str, interface: &str, v4: bool, v6: bool) -> Service {

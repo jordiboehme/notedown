@@ -11,6 +11,7 @@ mod linux;
 mod macos;
 mod names;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 
@@ -63,11 +64,16 @@ impl Kind {
         }
         // macOS counts the networks of virtual machines from bridge100 on.
         let of_macos = numbered("bridge").is_some_and(|n| n.len() >= 3);
-        let of_linux = starts(&[
-            "docker", "br-", "veth", "virbr", "vmnet", "vmenet", "cni", "podman", "lxcbr", "lxdbr",
-            "flannel", "cali",
+        // Docker names its networks by an id; `br-lan` is the home network of an OpenWrt router.
+        let of_docker = name
+            .strip_prefix("br-")
+            .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        // VMware, VirtualBox and Parallels are `vmnet`, `vboxnet` and `vnic`.
+        let of_others = starts(&[
+            "docker", "veth", "virbr", "vmnet", "vmenet", "vboxnet", "vnic", "cni", "podman",
+            "lxcbr", "lxdbr", "flannel", "cali",
         ]);
-        (of_macos || of_linux).then_some(Kind::Container)
+        (of_macos || of_docker || of_others).then_some(Kind::Container)
     }
 }
 
@@ -136,7 +142,7 @@ struct Found {
 pub struct Network {
     /// Every address a Supernote may reach, the best first.
     pub ips: Vec<HostIp>,
-    /// The DNS servers of the home network, at most [`MAX_SERVERS`]. Only these are ever asked.
+    /// The DNS servers in the network of this machine that it uses itself, at most [`MAX_SERVERS`]. Only these are ever asked.
     pub servers: Vec<SocketAddr>,
     /// The domains of the local networks.
     pub domains: Vec<String>,
@@ -177,7 +183,9 @@ impl Network {
                 i.ip,
             )
         });
-        ips.dedup_by(|a, b| a.ip == b.ip);
+        // The same one can be on two interfaces, such as Wi-Fi and a cable.
+        let mut there = HashSet::new();
+        ips.retain(|i| there.insert(i.ip));
 
         let mut servers = Vec::new();
         for (interface, server) in &found.dns {
@@ -205,6 +213,13 @@ impl Network {
             host_name: found.host_name.filter(|_| !ips.is_empty()),
             ips,
         }
+    }
+
+    /// Whether `interface` leads to a router. A network without one can be on this machine alone
+    /// (virtual machines), or a cable to another computer.
+    pub fn has_default_route(&self, interface: &str) -> bool {
+        let mut ips = self.ips.iter();
+        ips.any(|i| i.interface == interface && i.route.is_some())
     }
 
     /// Whether `name` belongs to a domain of this network.
@@ -360,6 +375,14 @@ pub fn name_url(name: &str, port: u16) -> String {
     format!("http://{name}:{port}")
 }
 
+/// The port for a name of this machine: the one of all addresses in local networks. `None` when
+/// they have different ones: a name can lead to any of them, so there is no right port for it.
+pub fn name_port(reached: &[Reached]) -> Option<u16> {
+    let mut ports = reached.iter().filter(|r| r.is_local()).map(|r| r.port);
+    let port = ports.next()?;
+    ports.all(|p| p == port).then_some(port)
+}
+
 /// The addresses that a name of this machine must have: those in local networks at which the
 /// server answers.
 pub fn local_ips(reached: &[Reached]) -> Vec<IpAddr> {
@@ -388,11 +411,12 @@ impl Network {
     }
 }
 
-/// The DNS server `text` (an address, for IPv6 maybe with `%interface`) as one of the home
-/// network, or `None`.
+/// The DNS server `text` (an address, for IPv6 maybe with `%interface`) as one of the network in
+/// which this machine is, or `None`. It is one of those that this machine uses itself: on a Mac
+/// the system would ask for the Local Network permission for another one (Apple's TN3179).
 ///
 /// This is the one place that decides what the home network is, and a question goes nowhere
-/// else. The server must have a private address (10/8, 172.16/12, 192.168/16), a link-local one
+/// else. Which home it is nobody can see: in a cafe it is the network of the cafe. The server must have a private address (10/8, 172.16/12, 192.168/16), a link-local one
 /// (169.254/16, fe80::/10) or an IPv6 unique local one (fc00::/7), and it must be in the same
 /// network as a Wi-Fi, cable or other local address of this machine, so that no router, VPN or
 /// provider is between them. A company's DNS server behind a VPN is private too, but not near.

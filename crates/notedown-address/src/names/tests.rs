@@ -223,3 +223,16 @@ fn without_an_address_or_a_server_nobody_is_asked() {
     let guess = ["mac.home.example".to_owned()];
     assert!(find_names(&[], &mine(&["192.168.1.20"]), &guess, LONG).is_empty());
 }
+
+/// It would not answer the next question either.
+#[test]
+fn a_server_that_falls_silent_gets_no_further_question() {
+    let dns = FakeDns::new(|_, _| Vec::new());
+    let guesses = ["a.home.example".to_owned(), "b.home.example".to_owned()];
+    let mine = mine(&["192.168.1.20", "192.168.1.21"]);
+    let limit = Duration::from_millis(400);
+    assert!(find_names(&[dns.resolver()], &mine, &guesses, limit).is_empty());
+    let mut asked = dns.asked();
+    asked.dedup();
+    assert_eq!(asked, ["PTR 20.1.168.192.in-addr.arpa"]);
+}

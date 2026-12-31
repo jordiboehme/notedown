@@ -2138,8 +2138,7 @@ const NAME_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// The URLs that a device can use: `names` first, as they stay when the address changes, then
 /// the addresses.
 fn device_urls(reached: &[notedown_address::Reached], names: &[String]) -> Vec<String> {
-    // The names lead to the addresses of the home network, and those are the first.
-    let port = reached.first().map(|r| r.port);
+    let port = notedown_address::name_port(reached);
     let named = |port| {
         names
             .iter()
@@ -2152,7 +2151,8 @@ fn device_urls(reached: &[notedown_address::Reached], names: &[String]) -> Vec<S
 }
 
 /// The addresses of the server and the names that the home network has for them. `find` asks for
-/// the names; it is not called when no other device reaches the server.
+/// the names; it is not called when no other device reaches the server, or when it answers at
+/// different ports.
 fn find_addresses(
     bound: &[std::net::SocketAddr],
     network: &notedown_address::Network,
@@ -2160,16 +2160,15 @@ fn find_addresses(
 ) -> (Vec<notedown_address::Reached>, Vec<String>) {
     let reached = notedown_address::reached(bound, network);
     let mine = notedown_address::local_ips(&reached);
-    let names = if mine.is_empty() {
-        Vec::new()
-    } else {
-        find(&mine)
+    let names = match notedown_address::name_port(&reached) {
+        Some(_) => find(&mine),
+        None => Vec::new(),
     };
     (reached, names)
 }
 
-/// The base URLs of the REST API: the addresses for a device, else (loopback only) the bound addresses
-/// that a client can use. An unspecified address (`0.0.0.0`, `[::]`) is never one.
+/// The base URLs of the REST API: the addresses for a device, else (loopback only) the bound
+/// addresses that a client can use. An unspecified address (`0.0.0.0`, `[::]`) is never one.
 fn rest_bases(bound: &[std::net::SocketAddr], device_urls: &[String]) -> Vec<String> {
     if !device_urls.is_empty() {
         return device_urls.to_vec();
@@ -3069,6 +3068,20 @@ mod tests {
         assert_eq!(
             device_urls(&reached, &names),
             ["http://mac.home.example:80", "http://192.168.1.20:80"]
+        );
+    }
+
+    /// A name can lead to either of them, and only one port is right.
+    #[test]
+    fn addresses_with_different_ports_get_no_name() {
+        let bound = [
+            "192.168.1.20:80".parse().unwrap(),
+            "192.168.2.5:19072".parse().unwrap(),
+        ];
+        let (reached, names) = find_addresses(&bound, &network(), |_| panic!("asked for a name"));
+        assert_eq!(
+            device_urls(&reached, &names),
+            ["http://192.168.1.20:80", "http://192.168.2.5:19072"]
         );
     }
 

@@ -18,7 +18,11 @@ pub(crate) struct FakeDns {
 
 impl FakeDns {
     pub(crate) fn new(answer: impl Fn(&[u8], &str) -> Vec<Vec<u8>> + Send + 'static) -> FakeDns {
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        FakeDns::on("127.0.0.1:0", answer)
+    }
+
+    fn on(at: &str, answer: impl Fn(&[u8], &str) -> Vec<Vec<u8>> + Send + 'static) -> FakeDns {
+        let socket = UdpSocket::bind(at).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
@@ -462,6 +466,20 @@ fn a_question_leaves_only_from_a_local_address() {
     assert!(began.elapsed() < Duration::from_secs(5));
     std::thread::sleep(Duration::from_millis(50));
     assert!(dns.asked().is_empty());
+}
+
+/// Only a link-local server names its interface; the way to every other one is looked at.
+#[test]
+fn a_question_to_an_ipv6_server_leaves_only_from_a_local_address_too() {
+    let dns = FakeDns::on("[::1]:0", |q, _| vec![good(q)]);
+    let asks = |from: &str| {
+        let resolver = Resolver::new(dns.address, vec![ip(from)]);
+        resolver.addresses("mac.home.example", false, later())
+    };
+    assert_eq!(asks("fd00::20"), Known::Silent);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(dns.asked().is_empty());
+    assert!(matches!(asks("::1"), Known::As(_)));
 }
 
 #[test]

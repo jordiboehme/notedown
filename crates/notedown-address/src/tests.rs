@@ -57,11 +57,17 @@ fn the_name_of_an_interface_tells_a_vpn_and_a_container_network() {
         ("virbr0", Some(Kind::Container)),
         ("vmnet8", Some(Kind::Container)),
         ("vmenet0", Some(Kind::Container)),
+        ("vboxnet0", Some(Kind::Container)),
+        ("vnic1", Some(Kind::Container)),
         ("cni0", Some(Kind::Container)),
         ("podman0", Some(Kind::Container)),
         // The networks macOS makes for virtual machines count from 100 on.
         ("bridge100", Some(Kind::Container)),
         ("bridge0", None),
+        // The home network of an OpenWrt router has this name.
+        ("br-lan", None),
+        ("br-0a1b2c3d4e5", None),
+        ("br-0a1b2c3d4e5g", None),
         ("br0", None),
         ("en0", None),
         ("eth0", None),
@@ -138,6 +144,35 @@ fn ipv4_comes_before_ipv6_and_a_unique_local_address_before_a_public_one() {
         shown(&network),
         ["192.168.1.20", "fd00::20", "2001:db8::20"]
     );
+}
+
+#[test]
+fn an_address_on_two_interfaces_is_there_once() {
+    let network = network(vec![
+        host("en0", "192.168.1.20", 24, Some(0)),
+        host("en0", "192.168.1.21", 24, Some(0)),
+        host("en5", "192.168.1.20", 24, Some(1)),
+    ]);
+    assert_eq!(shown(&network), ["192.168.1.20", "192.168.1.21"]);
+    assert_eq!(network.ips[0].interface, "en0");
+}
+
+/// With two ports nobody can say which one belongs to a name.
+#[test]
+fn a_name_has_a_port_when_all_local_addresses_have_the_same() {
+    let lan = network(vec![
+        host("en0", "192.168.1.20", 24, Some(0)),
+        host("en5", "192.168.2.5", 24, Some(1)),
+        host("utun4", "10.8.0.2", 24, None),
+    ]);
+    let port = |addresses: &[&str]| name_port(&reached(&listen(addresses), &lan));
+    assert_eq!(port(&["0.0.0.0:19072"]), Some(19072));
+    assert_eq!(port(&["192.168.1.20:80", "192.168.2.5:80"]), Some(80));
+    assert_eq!(port(&["192.168.1.20:80", "192.168.2.5:19072"]), None);
+    // The Supernote does not come through the VPN.
+    assert_eq!(port(&["192.168.1.20:80", "10.8.0.2:19072"]), Some(80));
+    assert_eq!(port(&["10.8.0.2:19072"]), None);
+    assert_eq!(port(&["127.0.0.1:19072"]), None);
 }
 
 #[test]

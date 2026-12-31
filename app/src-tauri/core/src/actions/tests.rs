@@ -528,6 +528,23 @@ fn a_login_stays_when_the_ocr_does_not_connect() {
     assert!(core.has_login().unwrap());
 }
 
+/// The status knows the data folder only after its next look, which has not come yet. A connection that
+/// is there stays.
+#[test]
+fn a_login_before_the_look_at_the_folder_does_not_connect_the_ocr_again() {
+    let rig = Rig::new();
+    rig.also(TAKES_PASSWORD);
+    let server = Routed::start_with(login_routes("jordi"), |_| {});
+    let started = rig.start(&remote(&server, &rig));
+    started.first_start_is_over();
+    std::fs::write(rig.data().join("pipeline.toml"), "").unwrap();
+    let core = &started.core;
+    assert!(!core.poller.status().existing.pipeline);
+    let done = core.log_in_and_connect("me@example.org", password());
+    assert_eq!(done.unwrap().not_connected, None);
+    assert!(!rig.path("password").exists());
+}
+
 #[test]
 fn a_login_that_fails_connects_nothing() {
     let rig = Rig::new();

@@ -153,11 +153,10 @@ impl AppCore {
     pub fn log_in_and_connect(&self, email: &str, password: Password) -> Result<LoggedIn, String> {
         // As it is before the login: that one makes the status new.
         let status = self.poller.status();
-        let connects = needs_connection(
-            self.config.current().mode,
-            status.existing.pipeline,
-            status.ocr.token_refused,
-        );
+        let config = self.config.current();
+        // The status knows the folder only after its first look.
+        let is_connected = crate::config::existing_setup(&config.data_dir).pipeline;
+        let connects = needs_connection(config.mode, is_connected, status.ocr.token_refused);
         let ConfigAnswer { config, keychain } = self.log_in_with(email, &password)?;
         let connected = match connects {
             true => self.connect_pipeline(password).map(|answer| answer.config),

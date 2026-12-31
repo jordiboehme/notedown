@@ -102,12 +102,13 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
 }
 
 /// A form that was sent and worked closes its step, unless somebody typed in it after that. Gives the place of the
-/// next step then: its title gets the focus. When it did not work, the focus stays where it is.
+/// next step then: its title gets the focus. When it did not work, the focus stays where it is. Nothing jumps for
+/// somebody who has the focus nowhere and scrolled since the press.
 fn after_form(ui: &Ui, page: &mut Page<'_>, steps: &[Step; 7]) -> Option<usize> {
     let step = page.window.setup.sent?;
     let own = step.number() - 1;
-    let is_elsewhere =
-        ui.memory(|memory| memory.focused().is_some()) && page.window.setup.focus != Some(step);
+    let has_focus = ui.memory(|memory| memory.focused().is_some());
+    let is_elsewhere = has_focus && page.window.setup.focus != Some(step);
     if page.settings.is_sending(step) {
         return None;
     }
@@ -122,6 +123,9 @@ fn after_form(ui: &Ui, page: &mut Page<'_>, steps: &[Step; 7]) -> Option<usize> 
         return None;
     }
     seen.opened.retain(|one| *one != step);
+    if !has_focus && seen.stays.was_scrolled() {
+        return None;
+    }
     // What was done stays in view above it.
     seen.stays.go_to(own);
     Some(own + 1)
@@ -198,6 +202,7 @@ fn one(ui: &mut Ui, page: &mut Page<'_>, step: &Step, has_arrows: bool) -> Drawn
         let seen = &mut page.window.setup;
         if !was_sending && page.settings.is_sending(step.id) {
             seen.sent = Some(step.id);
+            seen.stays.begin();
         } else if seen.sent == Some(step.id) && stops.iter().any(Response::changed) {
             seen.sent = None;
         }
@@ -291,7 +296,9 @@ fn keep_place(ui: &Ui, page: &mut Page<'_>, drawn: &[Drawn]) {
         .settings
         .first_step()
         .filter(|step| *step != StepId::Server);
-    let height = ui.min_rect().bottom() + metrics::SPACE_16 - page.top;
+    // The space at the end of the page, see `Window::show`.
+    let end = ui.spacing().item_spacing.y + metrics::SPACE_16;
+    let height = ui.min_rect().bottom() + end - page.top;
     let most = (height - ui.clip_rect().height()).max(0.0);
     let place = |step: StepId| step.number() - 1;
     let field = ui.memory(|memory| memory.focused());

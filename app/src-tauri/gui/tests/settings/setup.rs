@@ -1528,6 +1528,57 @@ fn another_choice_after_save_keeps_the_step_open() {
     assert_ne!(shown.focused().as_deref(), Some(ACCOUNT));
 }
 
+/// Turns the wheel over the page.
+fn scroll(shown: &mut Shown, by: f32) {
+    shown.window.hover_at(egui::pos2(400.0, 200.0));
+    shown.window.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, by),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    shown.window.run();
+}
+
+/// A server can take long. Who clicked elsewhere and reads something else by then stays there.
+#[test]
+fn a_form_that_worked_leaves_the_view_of_somebody_who_scrolled() {
+    for scrolls_after in [true, false] {
+        let mut shown = Mac::new(new_mac(), nothing_runs()).shown(SETTINGS_SIZE);
+        shown.tab_to("Save");
+        if !scrolls_after {
+            scroll(&mut shown, -60.0);
+        }
+        press(&mut shown.window, Key::Enter);
+        shown.change(|settings| {
+            settings.know(nobody(config()));
+            settings.answer(Answer::Place(Ok(None)), NOW);
+        });
+        server_is(&mut shown, ChildState::Starting);
+        shown.window.ctx.memory_mut(|memory| {
+            let id = memory.focused().expect("the button");
+            memory.surrender_focus(id);
+        });
+        shown.window.run();
+        assert_eq!(shown.focused(), None);
+        if scrolls_after {
+            scroll(&mut shown, -4000.0);
+        }
+        let before = shown.top(IMPORT);
+        server_is(&mut shown, facts::running());
+        assert_eq!(shown.is_open(SERVER), Some(false));
+        if scrolls_after {
+            assert_eq!(shown.focused(), None);
+            let after = shown.top(IMPORT);
+            assert!((after - before).abs() < 1.0, "{before} {after}");
+        } else {
+            assert_eq!(shown.focused().as_deref(), Some(ACCOUNT));
+        }
+        assert_eq!(next_frame(&shown), std::time::Duration::MAX);
+    }
+}
+
 /// Somebody reads the end of the page while the login runs.
 #[test]
 fn the_next_step_comes_into_view_from_far_away() {
@@ -1535,15 +1586,7 @@ fn the_next_step_comes_into_view_from_far_away() {
     type_into(&mut shown, "E-mail", "mia@example.com");
     types_password(&mut shown);
     press(&mut shown.window, Key::Enter);
-    shown.window.hover_at(egui::pos2(400.0, 200.0));
-    shown.window.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: vec2(0.0, -4000.0),
-        phase: egui::TouchPhase::Move,
-        source: egui::MouseWheelSource::Unknown,
-        modifiers: egui::Modifiers::NONE,
-    });
-    shown.window.run();
+    scroll(&mut shown, -4000.0);
     let top = shown.top(CONNECTION);
     assert!(top < 0.0, "{top}");
     shown.change(|settings| {

@@ -649,7 +649,7 @@ fn only_this_mac_makes_an_account() {
 #[test]
 fn the_name_follows_the_email_until_somebody_changes_it() {
     let mut settings = page(nobody(local()));
-    assert_eq!(settings.account_name(), "me");
+    assert_eq!(settings.account_name(), "");
     settings.account.email = "ben@example.com".to_owned();
     assert_eq!(settings.account_name(), "ben");
     settings.name_account("b".to_owned());
@@ -732,7 +732,7 @@ fn another_mode_and_the_end_of_the_page_empty_the_form() {
     assert_ne!(settings.password_round(), before);
     settings.know(nobody(local()));
     assert_eq!(settings.account_form(), AccountForm::LogIn);
-    assert_eq!(settings.account_name(), "me");
+    assert_eq!(settings.account_name(), "");
     assert_eq!(settings.account_note().1, Tone::Plain);
     let before = settings.password_round();
     settings.closed();

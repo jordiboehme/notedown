@@ -1146,6 +1146,16 @@ impl ImportState {
     }
 
     /// "Import again" was pressed, and not both imports are done since then.
+    /// Whether `press` takes something from the server. The focus never goes to such a button by itself.
+    pub fn deletes(&self, press: Press) -> bool {
+        match press {
+            Press::Import => self.replace || self.again,
+            Press::ImportDigests => self.replaces_digests(),
+            Press::RetryImport | Press::RetryDigests => true,
+            _ => false,
+        }
+    }
+
     pub fn again_runs(&self) -> bool {
         self.again && !(self.files_done && self.digests_done)
     }

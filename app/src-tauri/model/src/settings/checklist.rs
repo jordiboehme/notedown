@@ -241,6 +241,12 @@ pub fn opens_first(steps: &[Step; 7]) -> Option<StepId> {
     steps.iter().find(left).map(|step| step.id)
 }
 
+/// The step whose main button is the one of the page. There is one at most.
+pub fn main_step(steps: &[Step; 7]) -> Option<StepId> {
+    let next = steps.iter().find(|step| step.state == State::Todo);
+    next.map(|step| step.id)
+}
+
 /// Whether step 1 has the button "Start": for a server on this Mac that does not run and that no import
 /// holds. Not while its state is not known, and not while it changes.
 pub fn start_offered(facts: &Facts<'_>) -> bool {

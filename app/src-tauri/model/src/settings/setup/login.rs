@@ -144,8 +144,13 @@ impl Settings {
 
     /// The name of the new account, which follows the e-mail until somebody changes it.
     pub fn account_name(&self) -> String {
-        let name = self.setup.name.clone();
-        name.unwrap_or_else(|| account_name(&self.account.email))
+        if let Some(name) = &self.setup.name {
+            return name.clone();
+        }
+        match self.account.email.trim() {
+            "" => String::new(),
+            email => account_name(email),
+        }
     }
 
     pub fn name_account(&mut self, name: String) {

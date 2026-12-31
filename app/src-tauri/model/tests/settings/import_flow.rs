@@ -1073,8 +1073,8 @@ fn the_review_says_what_is_in_the_backup() {
             "Review: Backup made today at 12:05.",
             ": Note: 120 files, 340.2 MB",
             ": Document: 1 file, 1.3 MB",
-            ": Skipped REMOVABLE0 (SD card).",
             "!: Error: Note/x.note: a dot name",
+            ": Skipped REMOVABLE0 (SD card).",
             ": The server already holds 7 files. Replace moves them to the recycle bin first.",
             "Replace: Move the files on the server to the recycle bin first. [Replace=false]",
             "Import: Until the import is done, the Supernote cannot sync with this server. \
@@ -2011,6 +2011,31 @@ fn the_clock_runs_only_while_something_can_become_too_old() {
     assert_eq!(wait(&flow), None);
 }
 
+/// The focus does not go to such a button by itself.
+#[test]
+fn a_press_that_takes_files_away_is_known() {
+    let deletes = |flow: &Flow, press| flow.state.deletes(press);
+    let mut flow = Flow::checked(plan(|plan| {
+        plan["filesPresent"] = 7.into();
+        plan["needsReplace"] = true.into();
+    }));
+    assert!(!deletes(&flow, Press::Import));
+    flow.press(Press::Tick(Tick::Files, true));
+    assert!(deletes(&flow, Press::Import));
+    let failed = import_failed(plan(|_| {}));
+    assert!(deletes(&failed, Press::RetryImport));
+    assert!(!deletes(&failed, Press::NewBackup));
+    assert!(deletes(&Flow::again(), Press::Import));
+    let flow = Flow::with_digests();
+    assert!(!deletes(&flow, Press::ImportDigests));
+    assert!(deletes(&flow, Press::RetryDigests));
+    let mut flow = Flow::with_files();
+    flow.choose_snbak(NOW - HOUR);
+    flow.fail(JobKind::AppDataDryRun, "the account holds digests");
+    flow.press(Press::Tick(Tick::Digests, true));
+    assert!(deletes(&flow, Press::ImportDigests));
+}
+
 // What comes from outside.
 
 #[test]
@@ -2021,7 +2046,7 @@ fn names_and_errors_stay_in_one_line_and_out_of_logs() {
     });
     let flow = Flow::checked(found);
     assert_eq!(flow.rows()[1], ": No te: 120 files, 340.2 MB");
-    assert_eq!(flow.rows()[4], "!: Error: a b");
+    assert_eq!(flow.rows()[3], "!: Error: a b");
     let text = format!("{:?} {:?}", flow.state, flow.view());
     assert_eq!(text, "ImportState(..) View(..)");
     let view = flow.view();

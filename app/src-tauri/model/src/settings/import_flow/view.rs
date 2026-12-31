@@ -484,20 +484,20 @@ impl ImportState {
 /// What an import would do, a line for each folder and each file that it leaves out.
 pub(super) fn plan_lines(plan: &ImportPlan) -> Lines {
     let mut lines = Vec::new();
-    let mut say = |line: String| lines.push((line, Tone::Plain));
+    let mut say = |line, tone| lines.push((line, tone));
     for folder in &plan.folders {
         let name = one_line(&folder.source, NAME);
         let (n, size) = (files(folder.files), megabytes(folder.bytes));
-        say(format!("{name}: {n}, {size}"));
+        say(format!("{name}: {n}, {size}"), Tone::Plain);
+    }
+    // They stop the import, and what is left out can be a long list.
+    for error in &plan.errors {
+        say(format!("Error: {}", one_line(error, ERROR)), Tone::Bad);
     }
     for skipped in &plan.skipped {
         let path = one_line(&skipped.path, NAME);
         let reason = one_line(&skipped.reason, ERROR);
-        say(format!("Skipped {path} ({reason})."));
-    }
-    for error in &plan.errors {
-        let error = format!("Error: {}", one_line(error, ERROR));
-        lines.push((error, Tone::Bad));
+        say(format!("Skipped {path} ({reason})."), Tone::Plain);
     }
     lines.into()
 }

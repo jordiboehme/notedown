@@ -15,9 +15,10 @@ name = "sign-update"
 path = "src/main.rs"
 
 [dependencies]
-# Signs. The crate and version in the Tauri CLI 2.13.1 that signed 0.3.1. 0.10.1 and 0.11 have the
-# same code with a second kind of signature that released apps cannot read, and wipe the key in
-# their own memory too.
+# Signs. The crate and version in the Tauri CLI 2.13.1 that signed 0.3.1, so the format is the one
+# that released apps know. 0.10.1 and 0.11 add a second kind of signature that those apps cannot
+# read. They also overwrite the key in their own memory, which this version does not do. That is
+# fine here: the tool runs for a second on a throwaway machine of the release and ends.
 minisign = "=0.10.0"
 # Checks a signature, as the updater in the released apps does.
 minisign-verify = "=0.3.2"

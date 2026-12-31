@@ -247,6 +247,11 @@ impl AppCore {
         answer
     }
 
+    /// Asks the server and the OCR how they are (Check again). It blocks until the status says it.
+    pub fn check(&self) -> Result<(), String> {
+        self.poller.check()
+    }
+
     /// Connects this Mac's pipeline to the server on another machine (Remote mode only) with the
     /// config's address, folder and e-mail; then the pipeline starts and the status polls again.
     /// The password goes to the sidecar over stdin only.

@@ -4,7 +4,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::Condvar;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::Instant;
 
@@ -13,7 +12,7 @@ use crate::notify::STALE_MS;
 use crate::notify::store::{KeyRecord, SyncCount};
 use crate::probe::test_server::{TestServer, accept_within, free_port, http};
 use crate::state::ConfigState;
-use crate::status::Attention;
+use crate::status::{Attention, Connection, Subject};
 use crate::supervisor::ChildState;
 use crate::token::MemoryStore;
 
@@ -334,6 +333,79 @@ fn poll_now_polls_at_once() {
     rig.poll_now();
     rig.settle();
     assert_eq!(rig.calls(), (2, 2));
+}
+
+/// It ends with the answers of polls that began after it, however old the ones are that run already.
+#[test]
+fn a_check_waits_for_its_own_answers() {
+    let rig = Rig::local();
+    let over = rig.run();
+    wait_until("the first polls", || {
+        rig.calls() == (1, 1) && rig.poller.idle()
+    });
+    rig.fake.hold(true);
+    rig.poller.poll_now();
+    wait_until("the polls that run", || rig.calls() == (2, 2));
+    *lock(&rig.fake.account_answer) = Some(AccountAnswer::Unreachable("refused".into()));
+    let (tx, checked) = std::sync::mpsc::channel();
+    let poller = rig.poller.clone();
+    std::thread::spawn(move || {
+        let answer = poller.check();
+        let _ = tx.send((answer, poller.status().connection));
+    });
+    let short = Duration::from_millis(100);
+    assert!(checked.recv_timeout(short).is_err(), "nothing answered yet");
+    rig.fake.hold(false);
+    let (answer, connection) = checked.recv_timeout(WAIT).unwrap();
+    assert_eq!(answer, Ok(()));
+    assert_eq!(
+        connection,
+        Connection::Unreachable,
+        "the status has it already"
+    );
+    assert_eq!(rig.calls(), (3, 3), "one more of each");
+    rig.poller.stop();
+    over.recv_timeout(WAIT).unwrap();
+}
+
+#[test]
+fn a_check_with_nothing_to_ask_or_after_the_end_does_not_wait() {
+    let rig = Rig::new(AppConfig::default());
+    assert_eq!(rig.poller.check(), Ok(()));
+    let rig = Rig::local();
+    rig.fake.hold(true);
+    let over = rig.run();
+    let poller = rig.poller.clone();
+    let checks = std::thread::spawn(move || poller.check());
+    wait_until("the polls", || rig.calls() == (1, 1));
+    rig.poller.stop();
+    assert!(checks.join().unwrap().is_err());
+    rig.fake.hold(false);
+    over.recv_timeout(WAIT).unwrap();
+}
+
+/// Who hears a status can see whether it is about the place and the account of now.
+#[test]
+fn a_status_says_what_it_is_about() {
+    let rig = Rig::local();
+    let told: Arc<Mutex<Vec<Subject>>> = Arc::default();
+    let into = told.clone();
+    rig.poller
+        .on_status(move |status| lock(&into).push(status.subject.clone()));
+    rig.tick();
+    lock(&rig.inputs).config = local_config(Some("mia"));
+    rig.poller.refresh();
+    let of = |account| Subject::of(&local_config(account));
+    let told = lock(&told).clone();
+    assert_eq!(told.first(), Some(&of(None)));
+    assert_eq!(told.last(), Some(&of(Some("mia"))));
+    // Also when nothing else in it is another one: somebody waits for it.
+    let nobody = AppConfig::default();
+    let elsewhere = AppConfig {
+        data_dir: "/else".into(),
+        ..nobody.clone()
+    };
+    assert_ne!(Subject::of(&nobody), Subject::of(&elsewhere));
 }
 
 #[test]

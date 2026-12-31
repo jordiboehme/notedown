@@ -1054,7 +1054,11 @@ fn the_host_is_the_one_of_the_device_that_synced_last() {
         devices,
         ..AccountInfo::default()
     };
-    let old = device(true, Some(5), Some("192.168.1.20:19072"));
+    let old = Device {
+        // It only logged in later.
+        last_login_ms: Some(50),
+        ..device(true, Some(5), Some("192.168.1.20:19072"))
+    };
     let new = device(true, Some(9), Some("192.168.1.35:19072"));
     let never = device(true, None, Some("192.168.1.99:19072"));
     let gone = device(false, Some(20), Some("192.168.1.98:19072"));

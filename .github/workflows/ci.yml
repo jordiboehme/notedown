@@ -751,6 +751,11 @@ jobs:
           mkdir -p resources
           printf 'Placeholder of a CI build.\n' >resources/THIRD-PARTY-NOTICES.txt
 
+      # The other script tests run in workflow-lint; this one needs a Mac.
+      - name: Script test of the Mac bundle
+        if: ${{ needs.changes.outputs.tested != 'true' }}
+        run: bash scripts/ci/test-macos-app.sh
+
       - name: cargo fmt --check
         if: ${{ needs.changes.outputs.tested != 'true' }}
         run: cargo fmt --all --check

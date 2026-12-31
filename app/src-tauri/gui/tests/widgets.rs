@@ -592,8 +592,9 @@ fn next_frame(window: &Harness<'_>) -> Duration {
     window.output().viewport_output[&ViewportId::ROOT].repaint_delay
 }
 
+/// A download tells its share ten times a second. A bar that glides to each would draw all the time.
 #[test]
-fn a_progress_moves_only_when_its_share_changes_and_not_with_less_motion() {
+fn a_progress_draws_once_for_each_share() {
     let share = Cell::new(Some(0.2));
     let mut window = light(|ui| {
         inset(ui, |ui| {
@@ -601,21 +602,11 @@ fn a_progress_moves_only_when_its_share_changes_and_not_with_less_motion() {
         });
     });
     assert_eq!(next_frame(&window), Duration::MAX);
-    share.set(Some(0.8));
-    window.step();
-    assert_eq!(next_frame(&window), Duration::ZERO, "it moves");
-    window.run();
-    assert_eq!(next_frame(&window), Duration::MAX, "and stops");
-
-    theme::set_less_motion(&window.ctx, true);
-    window.run();
-    share.set(Some(0.5));
-    window.step();
-    assert_eq!(next_frame(&window), Duration::MAX, "less motion");
-    share.set(None);
-    window.run();
-    window.step();
-    assert_eq!(next_frame(&window), Duration::MAX, "nobody knows the share");
+    for next in [Some(0.8), Some(0.5), None, Some(1.0)] {
+        share.set(next);
+        window.step();
+        assert_eq!(next_frame(&window), Duration::MAX, "{next:?}");
+    }
 }
 
 /// Everything there is, in one window.

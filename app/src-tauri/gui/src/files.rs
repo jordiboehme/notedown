@@ -15,7 +15,7 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use egui::{Context, ViewportId};
+use egui::Context;
 use notedown_app_core::app::AppCore;
 use notedown_app_core::library::{
     Binding, Choice, EntryKind, Job, LibraryError, RecyclePage, UploadAsk, Which,
@@ -215,14 +215,14 @@ pub struct FileWorker {
 }
 
 impl FileWorker {
-    /// Each answer and each event wakes `viewport` of `ctx`: the one that is there as long as the
-    /// app. The first thing that comes is the binding of the library with its account. The error is
-    /// a thread that the system did not give.
+    /// `wake` is called after each answer and each event: somebody has to take them soon with
+    /// [`answers`](Self::answers), also without a window. The first thing that comes is the binding of the
+    /// library with its account. The error is a thread that the system did not give.
     pub fn start(
         core: Arc<dyn FileCore>,
         events: &Events,
         ctx: Context,
-        viewport: ViewportId,
+        wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         quiet_panics();
         let (answer, answers) = mpsc::channel();
@@ -230,7 +230,7 @@ impl FileWorker {
             core,
             answer,
             ctx,
-            viewport,
+            wake: Arc::new(wake),
         };
         let (commands, asked) = mpsc::channel();
         let order = desk.clone();
@@ -263,7 +263,7 @@ impl FileWorker {
         }
     }
 
-    /// What came since the last call. Take it at the start of each frame, also without a window.
+    /// What came since the last call.
     pub fn answers(&self) -> impl Iterator<Item = FileAnswer> {
         self.answers.try_iter()
     }
@@ -275,7 +275,7 @@ struct Desk {
     core: Arc<dyn FileCore>,
     answer: Sender<FileAnswer>,
     ctx: Context,
-    viewport: ViewportId,
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Desk {
@@ -409,7 +409,7 @@ impl Desk {
 
     fn say(&self, found: Finding) {
         if self.answer.send(FileAnswer(found)).is_ok() {
-            self.ctx.request_repaint_of(self.viewport);
+            (self.wake)();
         }
     }
 

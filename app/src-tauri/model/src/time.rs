@@ -98,3 +98,49 @@ pub fn day(at_ms: u64, now_ms: u64, local: &dyn LocalTime) -> Said {
     };
     Said { text, until_ms }
 }
+
+/// Says times and keeps the first moment at which one of them changes.
+pub(crate) struct Times<'a> {
+    now_ms: u64,
+    local: &'a dyn LocalTime,
+    next_ms: Option<u64>,
+}
+
+impl<'a> Times<'a> {
+    pub fn new(now_ms: u64, local: &'a dyn LocalTime) -> Self {
+        Self {
+            now_ms,
+            local,
+            next_ms: None,
+        }
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+
+    /// The first moment at which something that was said is not right any more.
+    pub fn next_ms(&self) -> Option<u64> {
+        self.next_ms
+    }
+
+    /// Something that was said holds only until `at_ms`.
+    pub fn ends_at(&mut self, at_ms: u64) {
+        self.next_ms = self.next_ms.into_iter().chain([at_ms]).min();
+    }
+
+    fn say(&mut self, said: Said) -> String {
+        if let Some(until_ms) = said.until_ms {
+            self.ends_at(until_ms);
+        }
+        said.text
+    }
+
+    pub fn ago(&mut self, at_ms: u64) -> String {
+        self.say(ago(at_ms, self.now_ms, self.local))
+    }
+
+    pub fn day(&mut self, at_ms: u64) -> String {
+        self.say(day(at_ms, self.now_ms, self.local))
+    }
+}

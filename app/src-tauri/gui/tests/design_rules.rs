@@ -6,6 +6,27 @@ use std::path::{Path, PathBuf};
 /// Places that may break a rule: file, a part of the line, and why. An entry that is not needed
 /// any more fails the test.
 const ALLOWED: &[(&str, &str, &str)] = &[
+    ("shell/mac.rs", "setAlphaValue(1.0)", "all of the colour"),
+    ("shell/told.rs", "*value >= 1.0", "a share, all is done"),
+    (
+        "fake.rs",
+        "handwriting::written(",
+        "how high made-up ink is",
+    ),
+    (
+        "settings/ink.rs",
+        "const SAME_PLACE: f32 = 0.01",
+        "nothing that is seen",
+    ),
+    ("shell/script.rs", "const MOST_CPU: f64 = 1.0", "percent"),
+    ("shell/script.rs", "const KEPT: f64 = 0.6", "memory"),
+    ("shell/script.rs", "const MB: f64 = 1_000_000.0", "memory"),
+    ("shell/script.rs", "* 100.0", "percent"),
+    (
+        "shell/script.rs",
+        "window.alphaValue() > 0.9",
+        "nearly all of the colour",
+    ),
     (
         "note/diagrams.rs",
         "const RESTS: f64 = 0.2",
@@ -441,6 +462,19 @@ fn files(folder: &Path, ending: &str) -> Vec<PathBuf> {
     files
 }
 
+/// Whether the file is the tests of the module that its folder is for, or a part of such tests.
+fn is_tests(path: &Path) -> bool {
+    let part_of = path.parent().filter(|folder| folder.ends_with("tests"));
+    if part_of.is_some_and(|folder| is_tests(&folder.with_extension("rs"))) {
+        return true;
+    }
+    path.ends_with("tests.rs")
+        && path.parent().is_some_and(|folder| {
+            let module = std::fs::read_to_string(folder.with_extension("rs"));
+            module.is_ok_and(|code| code.contains("#[cfg(test)]\nmod tests;"))
+        })
+}
+
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -451,6 +485,9 @@ fn colours_fonts_and_sizes_have_one_place() {
     let mut used = vec![false; ALLOWED.len()];
     let mut problems = Vec::new();
     for path in files(&src, "rs") {
+        if is_tests(&path) {
+            continue;
+        }
         let file = path.strip_prefix(&src).unwrap().to_str().unwrap();
         let code = std::fs::read_to_string(&path).unwrap();
         for (line, rule) in breaks(file, &code) {

@@ -121,6 +121,7 @@ Tells whose token this is and which devices the account has.
   "devices": [
     {"serial": "SN078C10000000", "name": "Jordis Nomad", "bound": true,
      "lastLoginMs": 1763290000000, "lastSyncMs": 1763290900000,
+     "host": "192.168.1.20:19072",
      "syncing": false, "online": true}
   ],
   "imported": true,
@@ -132,6 +133,7 @@ Tells whose token this is and which devices the account has.
 
 - `lastSyncMs` is the time of the last sync that the device ended with success. It is `null` until then. Servers of an older version do not record it, so it stays `null` until the device syncs once on a server of this version. An app that talks to an older server gets no `devices` at all and treats that as an empty list.
 - `lastLoginMs` is the last login of the device. A device keeps its token across syncs, so this is not the time of a sync.
+- `host` is the host and the port that the device used for this server in its last request, for example `192.168.1.20:19072`. It is `null` when the server does not know it, when the server is behind a reverse proxy (`external_base_url` or `trusted_proxies` is set) and on servers of an older version.
 - `syncing` is true while this device holds the sync lock of the account.
 - `online` is true while the device has an open auto-sync connection that is alive.
 - The list is sorted by `lastSyncMs`, newest first. Devices that never synced come last.

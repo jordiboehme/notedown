@@ -187,6 +187,7 @@ fn status(change: impl FnOnce(&mut Status)) -> PanelView {
     change(&mut status);
     let known = Known {
         status: Some(&status),
+        address: None,
         update: None,
         notes: &NewNotes::read(&all_read(&[]), |_| None),
         quit_asked: false,

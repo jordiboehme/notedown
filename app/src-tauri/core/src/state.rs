@@ -241,29 +241,20 @@ impl ConfigState {
         data_dir: Option<PathBuf>,
         server_url: Option<String>,
     ) -> Result<(AppConfig, AppConfig), String> {
-        let server_url = server_url
-            .map(|u| u.trim().to_owned())
-            .filter(|u| !u.is_empty());
-        if mode == Mode::Remote && !server_url.as_deref().is_some_and(is_web_address) {
-            return Err(NEEDS_ADDRESS.to_owned());
-        }
-        let data_dir = data_dir.map(|d| expand_home(&d)).transpose()?;
+        let place = Place::new(mode, data_dir.as_deref(), server_url.as_deref())?;
         let change = |c: &mut AppConfig| {
-            let before = (c.mode, c.server_url.clone(), c.data_dir.clone());
-            c.mode = mode;
-            if let Some(dir) = &data_dir {
-                c.data_dir.clone_from(dir);
-            }
-            c.server_url.clone_from(&server_url);
-            let new_server = before.0 != c.mode
-                || before.1 != c.server_url
-                || (c.mode == Mode::Local && before.2 != c.data_dir);
-            if new_server {
+            let before = c.mode;
+            if place.is_new_server(c) {
                 c.account = None;
                 c.email = None;
             }
+            c.mode = place.mode;
+            if let Some(dir) = &place.data_dir {
+                c.data_dir.clone_from(dir);
+            }
+            c.server_url.clone_from(&place.server_url);
             // The first change to this Mac turns Start at login on, once (`place::set_place`).
-            if before.0 != Mode::Local && c.mode == Mode::Local && !c.setup.autostart_offered {
+            if before != Mode::Local && c.mode == Mode::Local && !c.setup.autostart_offered {
                 c.setup.autostart_offered = true;
             }
         };
@@ -512,6 +503,48 @@ pub const NEEDS_ADDRESS: &str =
     "Another machine needs its address, starting with http:// or https://.";
 /// What Set refuses for a folder that is not a full path.
 pub const NEEDS_FULL_PATH: &str = "The folder must be a full path, such as ~/notedown-data.";
+
+/// Where the server runs, as [`ConfigState::set_mode`] keeps it.
+struct Place {
+    mode: Mode,
+    /// `None` leaves the folder as it is.
+    data_dir: Option<PathBuf>,
+    server_url: Option<String>,
+}
+
+impl Place {
+    /// The error is for the user.
+    fn new(mode: Mode, data_dir: Option<&Path>, server_url: Option<&str>) -> Result<Self, String> {
+        let server_url = server_url.map(str::trim).filter(|url| !url.is_empty());
+        if mode == Mode::Remote && !server_url.is_some_and(is_web_address) {
+            return Err(NEEDS_ADDRESS.to_owned());
+        }
+        Ok(Self {
+            mode,
+            data_dir: data_dir.map(expand_home).transpose()?,
+            server_url: server_url.map(str::to_owned),
+        })
+    }
+
+    fn is_new_server(&self, before: &AppConfig) -> bool {
+        let other_folder = |dir: &PathBuf| *dir != before.data_dir;
+        before.mode != self.mode
+            || before.server_url != self.server_url
+            || (self.mode == Mode::Local && self.data_dir.as_ref().is_some_and(other_folder))
+    }
+}
+
+/// Whether [`ConfigState::set_mode`] with these would leave the server of `config`, and so forget its
+/// login. It does not when it would refuse them.
+pub fn is_new_server(
+    config: &AppConfig,
+    mode: Mode,
+    data_dir: &str,
+    server_url: Option<&str>,
+) -> bool {
+    Place::new(mode, Some(Path::new(data_dir)), server_url)
+        .is_ok_and(|place| place.is_new_server(config))
+}
 
 /// An `http://` or `https://` address with a host and without a user or a password: a login
 /// in the address would end up in the config file and in status lines.
@@ -1164,6 +1197,45 @@ mod tests {
             .set_mode(Mode::Local, Some("/data/y".into()), None)
             .unwrap();
         assert_eq!((cfg.account, cfg.email), (None, None));
+    }
+
+    /// Settings asks before a change that deletes the login, so both have to agree.
+    #[test]
+    fn it_says_before_whether_a_place_is_a_new_server() {
+        let places = [
+            (Mode::Local, "/data/x", None),
+            (Mode::Local, "/data/x/", None),
+            (Mode::Local, " /data/./x ", None),
+            (Mode::Local, "/data/y", None),
+            (Mode::Remote, "/data/x", Some("https://a.example.org")),
+            (Mode::Remote, "/data/y", Some(" https://a.example.org ")),
+            (Mode::Remote, "/data/x", Some("https://b.example.org")),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let state = ConfigState::load(dir.path().to_owned());
+        for (mode, folder, url) in places {
+            for (next, next_folder, next_url) in places {
+                let url = url.map(str::to_owned);
+                state.set_mode(mode, Some(folder.into()), url).unwrap();
+                let before = state.update(|c| c.account = Some("jordi".into())).unwrap();
+                let next_url = next_url.map(str::to_owned);
+                let said = is_new_server(&before, next, next_folder, next_url.as_deref());
+                let after = state
+                    .set_mode(next, Some(next_folder.into()), next_url)
+                    .unwrap();
+                assert_eq!(said, after.account.is_none(), "{before:?} to {after:?}");
+            }
+        }
+        // What is refused deletes nothing.
+        let before = state.update(|c| c.account = Some("jordi".into())).unwrap();
+        assert!(!is_new_server(&before, Mode::Remote, "/data/x", None));
+        assert!(!is_new_server(
+            &before,
+            Mode::Remote,
+            "/data/x",
+            Some("pi.local")
+        ));
+        assert!(!is_new_server(&before, Mode::Local, "notes", None));
     }
 
     #[test]

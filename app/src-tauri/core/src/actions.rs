@@ -46,6 +46,16 @@ pub struct NotificationsAnswer {
     pub authorization: Authorization,
 }
 
+/// What a login did that may also have connected the OCR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedIn {
+    pub config: AppConfig,
+    /// The note about a Keychain problem, as in [`ConfigAnswer`].
+    pub keychain: Option<String>,
+    /// Why the OCR did not connect with the same password. The login holds anyway.
+    pub not_connected: Option<String>,
+}
+
 /// The last lines of both children's output, for the Server page.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcessLogs {
@@ -134,6 +144,36 @@ impl AppCore {
     /// password and the token never come back. Then the library binds to the new login, the
     /// pipeline starts again with the account's folder and the status polls again.
     pub fn log_in(&self, email: &str, password: Password) -> Result<ConfigAnswer, String> {
+        self.log_in_with(email, &password)
+    }
+
+    /// [`log_in`](Self::log_in), and then [`connect_pipeline`](Self::connect_pipeline) with the same
+    /// password where the OCR needs a login of its own ([`needs_connection`]). The error is the one of
+    /// the login; nothing is connected then.
+    pub fn log_in_and_connect(&self, email: &str, password: Password) -> Result<LoggedIn, String> {
+        // As it is before the login: that one makes the status new.
+        let status = self.poller.status();
+        let config = self.config.current();
+        // The status knows the folder only after its first look.
+        let is_connected = crate::config::existing_setup(&config.data_dir).pipeline;
+        let connects = needs_connection(config.mode, is_connected, status.ocr.token_refused);
+        let ConfigAnswer { config, keychain } = self.log_in_with(email, &password)?;
+        let connected = match connects {
+            true => self.connect_pipeline(password).map(|answer| answer.config),
+            false => Ok(config.clone()),
+        };
+        let (config, not_connected) = match connected {
+            Ok(config) => (config, None),
+            Err(why) => (config, Some(why)),
+        };
+        Ok(LoggedIn {
+            config,
+            keychain,
+            not_connected,
+        })
+    }
+
+    fn log_in_with(&self, email: &str, password: &Password) -> Result<ConfigAnswer, String> {
         let server = self.jobs.use_server()?;
         let serve_info = self.processes.serve_info();
         let saved = log_in_to(
@@ -143,10 +183,9 @@ impl AppCore {
             &*self.tokens,
             &self.library,
             email,
-            &password,
+            password,
         )
         .map_err(|e| e.to_string());
-        drop(password);
         self.hand.follow_account();
         let saved = saved?;
         self.login_changed(server);
@@ -243,6 +282,13 @@ impl AppCore {
             pipeline: last_lines(self.processes.pipeline().log(), LOG_SHOWN),
         }
     }
+}
+
+/// Whether a login on the server of `mode` connects the OCR of this Mac too. Only another machine has a
+/// login of its own for it: when there is none yet (`connected`), or when that server refused it, which
+/// it does after a change of the password.
+fn needs_connection(mode: Mode, connected: bool, refused: bool) -> bool {
+    mode == Mode::Remote && (!connected || refused)
 }
 
 /// The OCR.
@@ -460,6 +506,11 @@ impl AppCore {
         apply_notifications(&self.config, &*self.deliver, choices)
     }
 
+    /// What macOS allows now, without asking. It waits for the answer of the system.
+    pub fn notification_permission(&self) -> Authorization {
+        self.deliver.authorization()
+    }
+
     /// What the MCP config of an agent names.
     pub fn mcp_info(&self) -> McpInfo {
         McpInfo {
@@ -468,10 +519,21 @@ impl AppCore {
         }
     }
 
+    /// Whether something runs that a quit would cut off: an import or a push, the download of the
+    /// OCR model or a step of the handwriting.
+    pub fn is_working(&self) -> bool {
+        self.jobs.busy() || self.model.is_pulling() || self.hand.is_running()
+    }
+
     /// Whether the browser may open `url`: one of the About links, the setup's links, FlatCraft's
     /// website or a model's page on Hugging Face (the licences of the OCR page).
     pub fn may_open(&self, url: &str) -> bool {
         allowed_link(url, &self.model.model_pages())
+    }
+
+    /// What `open` says of `url`. `None` when the browser may not open it, then it is not called.
+    pub fn open_own<T>(&self, url: &str, open: impl FnOnce(&str) -> T) -> Option<T> {
+        self.may_open(url).then(|| open(url))
     }
 
     /// Saves when the updater last got an answer.

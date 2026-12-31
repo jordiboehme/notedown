@@ -35,6 +35,8 @@ struct Window {
     keep_view: bool,
     /// What had the focus is gone or off, and nothing has it since.
     lost: bool,
+    /// [`Self::lost`], and not because somebody clicked beside all controls.
+    gone: bool,
     /// What had the focus in a pass that was thrown away and did not draw it.
     left_out: Option<Id>,
     /// The open sheets and questions, the last one opened at the end.
@@ -180,6 +182,11 @@ pub(crate) fn focus_is_lost(ctx: &Context) -> bool {
     with(ctx, |window| window.lost)
 }
 
+/// The same, only when the control itself is gone or off. Who clicks beside all controls wants no focus.
+pub(crate) fn focus_is_gone(ctx: &Context) -> bool {
+    with(ctx, |window| window.gone)
+}
+
 /// Whether what has the focus was drawn inside of `place` in this pass. Asking egui for its response
 /// instead would take the focus away in the frame of a click.
 pub(crate) fn focus_is_in(ctx: &Context, place: Rect) -> bool {
@@ -200,6 +207,7 @@ pub(crate) fn forget_focus(ctx: &Context) {
         window.in_view = None;
         window.left_out = None;
         window.lost = false;
+        window.gone = false;
         window.dialogs.clear();
     });
     ctx.memory_mut(|memory| {
@@ -335,6 +343,8 @@ impl Plugin for Windows {
             // Once, for the window that gives the focus to something else.
             ctx.request_repaint();
         }
+        let was_there = window.last.is_none_or(|id| is_there(ctx, id));
+        window.gone = lost && (window.gone || !was_there);
         window.lost = lost;
         window.last = focused;
         if focused.is_none() {

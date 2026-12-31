@@ -168,6 +168,11 @@ perl -0pi -e 's/(\nname = "notedown-sign-update"\nversion = )"[^"]*"/$1"'"$other
 run "$root"
 expect_fail "the sign-update crate in app/src-tauri/Cargo.lock off the version fails" "app/src-tauri/Cargo.lock"
 
+root="$(fixture app-shared-lock)"
+perl -0pi -e 's/(\nname = "notedown-address"\nversion = )"[^"]*"/$1"'"$other"'"/' "$root/app/src-tauri/Cargo.lock"
+run "$root"
+expect_fail "a shared crate in app/src-tauri/Cargo.lock off the version fails" "app/src-tauri/Cargo.lock"
+
 # Moving the workspace version alone leaves every pin behind.
 root="$(fixture workspace-only)"
 perl -pi -e 's/^version = "'"$ver"'"$/version = "'"$other"'"/' "$root/Cargo.toml"

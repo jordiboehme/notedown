@@ -72,6 +72,10 @@ impl Window {
         commands.app
     }
 
+    pub fn library(&self) -> &Library {
+        &self.library
+    }
+
     /// For what comes from outside of the window: [`Library::open_at`], [`Library::visible`],
     /// [`Library::words_changed`]. Ask for a frame after it.
     pub fn act(&mut self, act: impl FnOnce(&mut Library) -> Vec<Command>) {

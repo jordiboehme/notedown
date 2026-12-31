@@ -170,7 +170,10 @@ fn json(state: &HandState) -> Value {
 #[test]
 fn one_long_job_at_a_time_and_short_commands_beside_it() {
     let fake = fake(RUNS);
+    assert!(!fake.jobs.is_running());
     fake.start(HandJob::Look);
+    // Quit asks first.
+    assert!(fake.jobs.is_running());
     for job in [HandJob::Pull, HandJob::Look, HandJob::Learn] {
         assert_eq!(fake.jobs.start(job), Err(JOB_RUNS.to_owned()));
     }
@@ -186,6 +189,7 @@ fn one_long_job_at_a_time_and_short_commands_beside_it() {
             .contains("hand practice --count 3 --data")
     );
     fake.jobs.stop().unwrap();
+    assert!(!fake.jobs.is_running());
     assert!(gone(fake.dir.path()));
 }
 
@@ -290,10 +294,7 @@ fn the_end_of_a_learning_has_its_result_and_the_new_status() {
 
 #[test]
 fn the_events_are_what_the_page_reads() {
-    let status = HandState {
-        hand: json!({"base": true}),
-        running: None,
-    };
+    let status = HandState::for_test(json!({"base": true}));
     let learned = Some(Learned {
         used: 3,
         readable: 1,
@@ -392,10 +393,7 @@ fn input_goes_over_stdin_only() {
 
 #[test]
 fn a_state_never_shows_its_texts_in_debug() {
-    let state = HandState {
-        hand: json!({"look": {"ask": [{"text": SECRET}]}}),
-        running: None,
-    };
+    let state = HandState::for_test(json!({"look": {"ask": [{"text": SECRET}]}}));
     assert!(!format!("{state:?}").contains("walrus"));
 }
 

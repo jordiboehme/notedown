@@ -21,7 +21,7 @@ use crate::process::{self, SpawnFn};
 use crate::processes::ProcessStates;
 use crate::serve_info::{self, ServeInfo};
 use crate::status::{
-    AccountAnswer, AccountInfo, AccountPoll, Parts, PipelineCall, PipelineFacts, Status,
+    AccountAnswer, AccountInfo, AccountPoll, Parts, PipelineCall, PipelineFacts, Status, Supernote,
     next_change_ms, status_from,
 };
 use crate::supervisor::Clock;
@@ -151,6 +151,8 @@ pub type InputsFn = Arc<dyn Fn() -> Inputs + Send + Sync>;
 
 type Listener = Box<dyn Fn(&Status) + Send + Sync>;
 type MarkListener = Box<dyn Fn(SyncMark) + Send + Sync>;
+/// Hears that the Supernote uses another host.
+type HostListener = Box<dyn Fn(bool) + Send + Sync>;
 type CheckListener = Box<dyn Fn(String, SyncCheck) + Send + Sync>;
 
 /// The status poller. Cheap to share: clones use the same state.
@@ -174,6 +176,8 @@ struct Inner {
     marks: Mutex<Option<MarkListener>>,
     /// Gets the check of the first sync (see [`Poller::on_sync_checked`]).
     checks: Mutex<Option<CheckListener>>,
+    /// Hear of another host of the Supernote (see [`Poller::on_supernote`]).
+    hosts: Mutex<Vec<HostListener>>,
     stopped: AtomicBool,
     /// Wakes [`Poller::run`]. Apart from the rest, so a [`Poller::waker`] holds nothing else.
     wake: Arc<Wake>,
@@ -216,6 +220,9 @@ struct State {
     failing_sync: Option<u64>,
     /// What the last `/account` answer in this run said of the device syncs.
     sync_seen: Option<SyncSeen>,
+    /// The Supernote and the host that it uses, of the last `/account` answer that was an account. It
+    /// stays while the server does not answer, such as between two runs.
+    supernote: Option<(Key, Supernote)>,
 }
 
 /// The newest device sync of one `/account` answer, for `SyncCount::counted_at_ms`.
@@ -389,6 +396,7 @@ impl Poller {
                 listeners: Mutex::new(Vec::new()),
                 marks: Mutex::new(None),
                 checks: Mutex::new(None),
+                hosts: Mutex::default(),
                 stopped: AtomicBool::new(false),
                 wake: Arc::default(),
                 listens: Arc::default(),
@@ -509,6 +517,20 @@ impl Poller {
     /// sync goes out; the config checks again that the mark is still the login's.
     pub(crate) fn on_sync_checked(&self, cb: impl Fn(String, SyncCheck) + Send + Sync + 'static) {
         *lock(&self.inner.checks) = Some(Box::new(cb));
+    }
+
+    /// The Supernote, and the host and the port that it used for the server in its last request.
+    pub(crate) fn supernote(&self) -> Option<Supernote> {
+        let key = self.inner.current_key();
+        let state = lock(&self.inner.state);
+        let known = state.supernote.as_ref().filter(|(of, _)| *of == key);
+        known.map(|(_, supernote)| supernote.clone())
+    }
+
+    /// Runs `cb` whenever [`supernote`](Self::supernote) is another one than before, with `true` when only
+    /// the time of its last sync or login is. It runs on a poller thread and must not block.
+    pub(crate) fn on_supernote(&self, cb: impl Fn(bool) + Send + Sync + 'static) {
+        lock(&self.inner.hosts).push(Box::new(cb));
     }
 
     /// No poll runs.
@@ -721,9 +743,22 @@ impl Inner {
         }
         let key = Key::of(config);
         let current = self.current_key();
+        let mut changed = None;
         {
             let now = (self.clock)();
             let mut state = lock(&self.state);
+            if let (true, AccountAnswer::Account(info)) = (current == key, &answer) {
+                let new = info.supernote(now);
+                let old = state.supernote.take().filter(|(of, _)| *of == key);
+                let old = old.map(|(_, supernote)| supernote);
+                if old.as_ref() != Some(&new) {
+                    let same = |old: &Supernote| {
+                        (&old.host, old.is_missing) == (&new.host, new.is_missing)
+                    };
+                    changed = Some(old.as_ref().is_some_and(same));
+                }
+                state.supernote = Some((key.clone(), new));
+            }
             let slot = &mut state.account;
             if current == key && slot.key.as_ref() == Some(&key) {
                 // Not answering counts from the first poll of a row without an answer.
@@ -742,6 +777,11 @@ impl Inner {
                     unreachable_since_ms,
                 });
                 slot.ended_ms = Some(now);
+            }
+        }
+        if let Some(only_time) = changed {
+            for cb in lock(&self.hosts).iter() {
+                cb(only_time);
             }
         }
         self.refresh();

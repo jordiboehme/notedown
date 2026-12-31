@@ -16,6 +16,7 @@
 #   tool that signs the update in app/src-tauri/sign-update/Cargo.toml, and of
 #   all five in app/src-tauri/Cargo.lock. The app bundle and its updater
 #   take the one of the app crate, the signature the one of the tool
+# - the version of each crate of crates/ that app/src-tauri/Cargo.lock has too
 # - `version` in app/package.json, and both places in app/package-lock.json
 #   (the top `version` and `packages[""].version`)
 #
@@ -70,6 +71,11 @@ for manifest in "$root"/crates/*/Cargo.toml; do
   locked="$(lock_version "$root/Cargo.lock" "$name")"
   if [ "$locked" != "$version" ]; then
     problem Cargo.lock "Cargo.lock has $name at version '$locked' but the workspace version is $version. Run cargo update --workspace."
+  fi
+  # The app takes some of them by their path, so its own lock file names them too.
+  locked="$(lock_version "$root/app/src-tauri/Cargo.lock" "$name")"
+  if [ -n "$locked" ] && [ "$locked" != "$version" ]; then
+    problem app/src-tauri/Cargo.lock "app/src-tauri/Cargo.lock has $name at version '$locked' but the workspace version is $version. Run cargo update --workspace in app/src-tauri."
   fi
 done
 if [ "$crates" = 0 ]; then

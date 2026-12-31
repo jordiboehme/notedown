@@ -1,13 +1,16 @@
 //! The source of a diagram: which ones are drawn, what is put right in them, what is dropped, and what
 //! VoiceOver says of them.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use notedown_app_model::diagram::{Diagram, LONGEST, can_be_drawn};
 use notedown_app_model::markdown::{parse, raw};
 
 const USUAL: &str = include_str!("../../gui/tests/data/diagrams-usual.md");
 const FORMS: &str = include_str!("../../gui/tests/data/diagrams-forms.md");
+
+/// Too short to say how it grows.
+const SHORT: Duration = Duration::from_millis(1);
 
 /// The source as it goes to the renderer, without the line of the kind.
 fn put_right(lines: &str) -> String {
@@ -276,12 +279,181 @@ fn a_source_stays_out_of_debug() {
     assert!(!format!("{one:?}").contains("secret"));
 }
 
+/// The time of the processor for this thread alone, so that other work on the Mac does not count.
+fn time_of_this_thread() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the clock is one that each system has, and `time` lives until the call ends.
+    let done = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(done, 0);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// Brackets that do not fit together are looked at from each box: that has no limit, only a quick way.
+#[test]
+fn a_long_source_with_odd_brackets_is_put_right_too() {
+    for (part, right) in [
+        ("A[(a)b];", "A[\"(a)b\"]"),
+        ("A[[a] b];", "A[\"[a] b\"]"),
+        ("A[(a) b (c)];", "A[\"(a) b (c)\"]"),
+    ] {
+        let source = format!("graph TD\n{}", part.repeat((LONGEST - 20) / part.len()));
+        let diagram = Diagram::put_right(&source).expect(part);
+        let lines: Vec<&str> = diagram.source().lines().skip(1).collect();
+        assert!(lines.len() > 1_000, "{part}");
+        assert!(
+            lines.iter().all(|line| *line == right),
+            "{part}: {}",
+            lines[0]
+        );
+    }
+}
+
+/// What is remembered of a line is right for each kind of arrow, each bracket and only for this line.
+#[test]
+fn what_is_known_of_a_line_changes_no_result() {
+    for (source, right) in [
+        ("A -- b; C == d ==> E", "A -- b\nC == \"d\" ==> E"),
+        (
+            "A -- b and more words\nC -- d --> E",
+            "A -- b and more words\nC -- \"d\" --> E",
+        ),
+        ("A[x [y] --> z] --> B", "A[\"x [y] --> z\"] --> B"),
+        ("A[x [y] --> B", "A[\"x [y\"] --> B"),
+        ("A([a) b]) --> B", "A([\"a) b\"]) --> B"),
+        ("A([a [x] b]) --> B", "A([\"a [x] b\"]) --> B"),
+        ("A[\"x] --> y\"] --> B", "A[\"x] --> y\"] --> B"),
+        (
+            "subgraph g\nA\nend ; B[(c) d]",
+            "subgraph g\nA\nend\nB[\"(c) d\"]",
+        ),
+    ] {
+        let diagram = Diagram::put_right(&format!("graph TD\n{source}")).expect(source);
+        assert_eq!(
+            diagram.source().trim_end(),
+            format!("graph TD\n{right}"),
+            "{source}"
+        );
+    }
+}
+
+/// Sources of two lengths, the second one four times the first: it takes about four times as long, and
+/// not sixteen times. Gives what does not.
+fn grows_too_fast(part: &str, lengths: [usize; 2]) -> Option<String> {
+    type Way = fn(&str) -> Option<Diagram>;
+    let ways: [(&str, Way); 4] = [
+        ("graph TD", Diagram::read),
+        ("graph TD", Diagram::put_right),
+        ("sequenceDiagram", Diagram::read),
+        ("sequenceDiagram", Diagram::put_right),
+    ];
+    let slow = ways.iter().position(|(kind, read)| {
+        let sources = lengths.map(|length| {
+            let count = (length - 20) / part.len();
+            format!("{kind}\n{}", part.repeat(count))
+        });
+        // A busy Mac can disturb one try, and what grows too fast fails in each.
+        !(0..5).any(|_| {
+            let [short, long] = sources.each_ref().map(|source| {
+                let start = time_of_this_thread();
+                std::hint::black_box(read(source));
+                time_of_this_thread() - start
+            });
+            long < short * 8 + SHORT
+        })
+    });
+    slow.map(|way| format!("{} {}", ways[way].0, ["read", "put right"][way % 2]))
+}
+
+/// Repeats what can be made of two and three of these, and takes each `step`th of the three. Gives how many
+/// there were.
+fn try_parts(step: usize) -> usize {
+    let bits = [
+        "A",
+        "é",
+        "x",
+        " ",
+        "\n",
+        "\r",
+        ";",
+        ":",
+        "\"",
+        "`",
+        "[",
+        "]",
+        "(",
+        ")",
+        "{",
+        "}",
+        "|",
+        "/",
+        "<",
+        ">",
+        "-",
+        "=",
+        ".",
+        "--",
+        "-.",
+        "==",
+        "-->",
+        "->>",
+        "&",
+        "#",
+        "@{",
+        "&lt;",
+        "%%",
+        "%%{",
+        "}%%",
+        ":::",
+        "A[",
+        "A[\"",
+        "http://a",
+        "style ",
+        "class ",
+        "click ",
+        "subgraph ",
+        "end",
+        "direction ",
+        "accDescr",
+        "box ",
+    ];
+    let twos = bits
+        .iter()
+        .flat_map(|one| bits.map(|two| format!("{one}{two}")));
+    let threes = twos
+        .clone()
+        .flat_map(|two| bits.map(|three| format!("{two}{three}")));
+    let mut count = 0;
+    for part in twos.chain(threes.step_by(step)) {
+        // Short ones first. What looks slow there can still come to its limit.
+        let short = [LONGEST / 32, LONGEST / 8];
+        let slow = grows_too_fast(&part, short)
+            .and_then(|_| grows_too_fast(&part, [LONGEST / 4, LONGEST]));
+        assert_eq!(slow, None, "{part:?}");
+        count += 1;
+    }
+    count
+}
+
+/// Nobody can name all places that look through the rest of a source again and again, so they are searched.
+#[test]
+fn no_part_makes_a_long_source_slow() {
+    let count = try_parts(97);
+    println!("{count} parts");
+    assert!(count > 3_000);
+}
+
+/// All of them, for a release build: `cargo test --release -- --ignored all_parts`.
+#[test]
+#[ignore = "takes minutes"]
+fn all_parts_are_quick() {
+    println!("{} parts", try_parts(1));
+}
+
 #[test]
 fn hostile_sources_end() {
-    let long = |part: &str| {
-        let count = (LONGEST - 20) / part.len();
-        format!("graph TD\n{}", part.repeat(count))
-    };
     let parts = [
         "[",
         "(",
@@ -334,22 +506,47 @@ fn hostile_sources_end() {
         "\naccDescr {}",
         "a-",
         "a-b",
+        " ",
+        "\t",
+        "\n",
+        "\n ",
+        "A \n",
+        "style ",
+        "style A;",
+        "click ",
+        "click A \"",
+        "click A;",
+        "%% a\n",
+        "%% \"\n",
+        " %%",
+        "A %%{y\n",
+        "\n%%{x\"%%{y}%%",
+        "subgraph ",
+        "accDescr ",
+        "accTitle: a\n",
+        "A@{",
+        "rect ",
+        "link A: ",
+        "--A;",
+        "-.A;",
+        "== a;",
+        "\n\"A[\"xstyle ",
+        "A[\"x];",
+        "A[(a)b];",
+        "style o&lt;",
+        "style A;",
     ];
     for part in parts {
-        for source in [
-            long(part),
-            long(part).replace("graph TD", "sequenceDiagram"),
-        ] {
-            let ways = [Diagram::written, Diagram::read, Diagram::put_right];
-            for (way, read) in ways.into_iter().enumerate() {
-                let start = Instant::now();
-                let one = read(&source);
-                let took = start.elapsed();
-                // Not each of them can be put right.
-                assert!(one.is_some() || way == 2, "{part:?}");
-                // A slow machine and a build without optimization.
-                assert!(took < Duration::from_secs(1), "{part:?} {way}: {took:?}");
-            }
+        assert_eq!(
+            grows_too_fast(part, [LONGEST / 4, LONGEST]),
+            None,
+            "{part:?}"
+        );
+        // A refusal would be quick too.
+        for kind in ["graph TD", "sequenceDiagram"] {
+            let source = format!("{kind}\n{}", part.repeat((LONGEST - 20) / part.len()));
+            assert!(Diagram::written(&source).is_some(), "{part:?} {kind}");
+            assert!(Diagram::read(&source).is_some(), "{part:?} {kind}");
         }
     }
     let lines = "A->>B: a; b\n".repeat(1_500);

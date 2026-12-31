@@ -15,6 +15,15 @@ use crate::{metrics, theme};
 ///
 /// Long lines go on in the next line. Copied, they are one line again. A long text scrolls.
 pub fn code_box(ui: &mut Ui, name: &str, text: &str) -> Response {
+    copy_box(ui, name, "Copy", text, metrics::mono())
+}
+
+/// One address in large letters, to type it off the screen. `copy` is the name of its button.
+pub fn address_box(ui: &mut Ui, name: &str, copy: &str, text: &str) -> Response {
+    copy_box(ui, name, copy, text, metrics::mono_large())
+}
+
+fn copy_box(ui: &mut Ui, name: &str, copies: &str, text: &str, font: FontId) -> Response {
     let p = theme::palette(ui);
     let id = id_of(ui, name);
     let frame = Frame::new()
@@ -30,15 +39,19 @@ pub fn code_box(ui: &mut Ui, name: &str, text: &str) -> Response {
                 .id_salt(id)
                 .max_width(all - button)
                 .max_height(metrics::CODE_MAX_H)
+                // Also at the lower edge of a page that scrolls itself.
+                .min_scrolled_height(metrics::CODE_MAX_H)
                 .auto_shrink([false, true])
-                .show(ui, |ui| read(ui, id, name, text, metrics::mono()));
+                .show(ui, |ui| read(ui, id, name, text, font));
             // The button stays in its corner while the text scrolls.
             let corner = pos2(
                 ui.max_rect().right() - metrics::CONTROL,
                 ui.min_rect().top(),
             );
             let place = egui::Rect::from_min_size(corner, egui::Vec2::splat(metrics::CONTROL));
-            ui.scope_builder(UiBuilder::new().max_rect(place), |ui| copy(ui, id, text));
+            // Of this box: a window can have two.
+            let builder = UiBuilder::new().id_salt(id).max_rect(place);
+            ui.scope_builder(builder, |ui| copy(ui, id, copies, text));
             area.inner
         });
     focus_ring(ui, &frame.inner, frame.response.rect, metrics::RADIUS);
@@ -59,10 +72,25 @@ pub fn notes_box(ui: &mut Ui, name: &str, text: &str) -> Response {
             ScrollArea::vertical()
                 .id_salt(id)
                 .max_height(metrics::NOTES_MAX_H)
+                .min_scrolled_height(metrics::NOTES_MAX_H)
                 .auto_shrink([false, true])
                 .show(ui, |ui| read(ui, id, name, text, metrics::secondary()))
                 .inner
         });
+    focus_ring(ui, &frame.inner, frame.response.rect, metrics::RADIUS);
+    frame.inner
+}
+
+/// A short text to read, to select and to copy, always with all of its lines.
+pub fn text_box(ui: &mut Ui, name: &str, text: &str) -> Response {
+    let p = theme::palette(ui);
+    let id = id_of(ui, name);
+    let frame = Frame::new()
+        .fill(p.field)
+        .stroke(Stroke::new(metrics::LINE, p.rule))
+        .corner_radius(CornerRadius::same(metrics::RADIUS))
+        .inner_margin(Margin::same(metrics::SPACE_2 as i8))
+        .show(ui, |ui| read(ui, id, name, text, metrics::secondary()));
     focus_ring(ui, &frame.inner, frame.response.rect, metrics::RADIUS);
     frame.inner
 }
@@ -89,8 +117,14 @@ fn read(ui: &mut Ui, id: egui::Id, name: &str, text: &str, font: FontId) -> Resp
     response
 }
 
+/// A button that copies `text`. `name` says what it is.
+pub fn copy_button(ui: &mut Ui, name: &str, text: &str) {
+    let id = id_of(ui, name);
+    ui.push_id(id, |ui| copy(ui, id, name, text));
+}
+
 /// The button says for a moment that it worked. That is the only frame it asks for.
-fn copy(ui: &mut Ui, code: egui::Id, text: &str) {
+fn copy(ui: &mut Ui, code: egui::Id, name: &str, text: &str) {
     let id = code.with("copied");
     let now = ui.input(|input| input.time);
     let until: f64 = ui.data(|data| data.get_temp(id)).unwrap_or(0.0);
@@ -98,7 +132,7 @@ fn copy(ui: &mut Ui, code: egui::Id, text: &str) {
     let (icon, name) = if copied {
         (Icon::Check, "Copied")
     } else {
-        (Icon::Copy, "Copy")
+        (Icon::Copy, name)
     };
     let response = Button::new(name, Kind::Plain)
         .id("copy")

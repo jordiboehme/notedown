@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -89,6 +90,10 @@ pub fn backoff_ms(attempt: u32) -> u64 {
     secs * 1000
 }
 
+/// Whether another Notedown does the job of the child. It can take long, and ends soon once what
+/// it is given says that nobody waits for it.
+pub(crate) type Ask = Arc<dyn Fn(&dyn Fn() -> bool) -> bool + Send + Sync>;
+
 type Listener = Box<dyn Fn(&ChildState) + Send + Sync>;
 type LineListener = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -110,6 +115,9 @@ struct Inner {
     /// waits for the listeners.
     current: Mutex<ChildState>,
     changed: Condvar,
+    /// An [`Ask`] is not answered yet. The thread of the child takes it back, also after
+    /// a stop, which waits for that thread.
+    asking: AtomicBool,
     /// The wait before a restart. Only the supervising thread sleeps on it. The time the Mac is
     /// asleep does not count: [`ProcessSupervisor::clock_moved`] ends the wait after it.
     sleep: Wake,
@@ -163,6 +171,7 @@ impl ProcessSupervisor {
                 shared: Mutex::new(shared),
                 current: Mutex::new(ChildState::Stopped),
                 changed: Condvar::new(),
+                asking: AtomicBool::new(false),
                 sleep: Wake::default(),
                 listeners: Mutex::new(Vec::new()),
                 line_listeners: Arc::new(Mutex::new(Vec::new())),
@@ -179,14 +188,32 @@ impl ProcessSupervisor {
     /// Starts the child with `args` (a running one is stopped first) and keeps it running
     /// until [`stop`](Self::stop).
     pub fn start(&self, args: Vec<String>) {
+        self.start_asking(args, None, false);
+    }
+
+    /// [`start`](Self::start) that asks before each restart whether another Notedown does the job
+    /// by now, with `first` also before the first start. The child is `Starting` during the first
+    /// one and in `Backoff` during a later one, so that its error can still be read. After a yes it
+    /// is `Outside`.
+    pub(crate) fn start_asking(&self, args: Vec<String>, ask: Option<Ask>, first: bool) {
         let _control = lock(&self.inner.control);
         self.inner.stop();
         let mut s = lock(&self.inner.shared);
         s.generation += 1;
         let generation = s.generation;
         let inner = self.inner.clone();
-        s.worker = Some(std::thread::spawn(move || inner.run(generation, args)));
+        let asks = first && ask.is_some();
+        self.inner.asking.store(asks, Ordering::SeqCst);
+        s.worker = Some(std::thread::spawn(move || {
+            inner.run(generation, args, ask, asks);
+        }));
         self.inner.set(s, ChildState::Starting);
+    }
+
+    /// Whether it is not known yet if another Notedown does the job. Who also needs the state
+    /// reads it after this: an answer changes the state first.
+    pub(crate) fn asks(&self) -> bool {
+        self.inner.asking.load(Ordering::SeqCst)
     }
 
     /// Stops the child: SIGTERM to its group, SIGKILL after the grace. Returns when the group
@@ -204,18 +231,20 @@ impl ProcessSupervisor {
         self.inner.stop_with(None);
     }
 
-    /// Stops the child and shows that another Notedown process does its job (`what`).
+    /// Stops the child and shows that another Notedown process does its job (`what`). When it is
+    /// shown already, nothing changes, not even for a moment.
     pub fn outside(&self, what: &str) {
         let _control = lock(&self.inner.control);
+        let outside = ChildState::Outside {
+            what: what.to_string(),
+        };
+        if lock(&self.inner.shared).state == outside {
+            return;
+        }
         self.inner.stop();
         let mut s = lock(&self.inner.shared);
         s.generation += 1;
-        self.inner.set(
-            s,
-            ChildState::Outside {
-                what: what.to_string(),
-            },
-        );
+        self.inner.set(s, outside);
     }
 
     /// Keeps a pid file at `path` while a child runs; `exe` is the program it names.
@@ -388,10 +417,31 @@ impl Inner {
         }
     }
 
-    /// The supervising thread of one generation: spawn, reap, back off, again.
-    fn run(&self, generation: u64, args: Vec<String>) {
+    /// Asks before a start. `true`: another Notedown does the job, and the state says so.
+    fn is_outside(&self, generation: u64, ask: &Ask) -> bool {
+        let outside = ask(&|| lock(&self.shared).generation != generation);
+        let state = if outside {
+            let what = self.kind.name().to_string();
+            ChildState::Outside { what }
+        } else {
+            ChildState::Starting
+        };
+        self.set_if(generation, state);
+        self.asking.store(false, Ordering::SeqCst);
+        outside
+    }
+
+    /// The supervising thread of one generation: spawn, reap, back off, again. With `asks` it asks
+    /// before the first spawn too.
+    fn run(&self, generation: u64, args: Vec<String>, ask: Option<Ask>, mut asks: bool) {
         let mut attempt: u32 = 0;
         loop {
+            if let Some(ask) = ask.as_ref().filter(|_| asks)
+                && self.is_outside(generation, ask)
+            {
+                return;
+            }
+            asks = true;
             let Some(ended) = self.run_once(generation, &args) else {
                 return;
             };
@@ -426,7 +476,11 @@ impl Inner {
                 }
                 let left_ms = until_ms.saturating_sub((self.clock)());
                 if left_ms == 0 {
-                    self.set(s, ChildState::Starting);
+                    if ask.is_some() {
+                        self.asking.store(true, Ordering::SeqCst);
+                    } else {
+                        self.set(s, ChildState::Starting);
+                    }
                     break;
                 }
                 drop(s);

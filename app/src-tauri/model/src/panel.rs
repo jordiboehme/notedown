@@ -5,6 +5,7 @@
 //! whatever came from outside.
 
 use notedown_app_core::config::Mode;
+use notedown_app_core::device_address::Addresses;
 use notedown_app_core::notes::ReadNew;
 use notedown_app_core::process::ChildKind;
 use notedown_app_core::status::{Attention, Connection, Status};
@@ -13,8 +14,9 @@ use notedown_app_core::update::UpdateState;
 
 use crate::SettingsPage;
 use crate::paths::{folder_label, short_folder_label};
+use crate::settings::address::moved_at_home;
 use crate::text::{ERROR, Handwriting, NAME, count, grouped, notes_reason, one_line};
-use crate::time::{DAY, LocalTime, Said, ago, day};
+use crate::time::{DAY, LocalTime, Times};
 
 pub const QUIT_QUESTION: &str =
     "The Supernote cannot sync while Notedown is not running. Quit anyway?";
@@ -40,6 +42,8 @@ pub enum Action {
     DismissReset,
     /// Settings at a page, or as they were with `None`.
     OpenSettings(Option<SettingsPage>),
+    /// Settings with the address for the Supernote in view.
+    ShowAddress,
     /// Start this child now and do not touch the other one.
     TryAgain(ChildKind),
     /// Ask the server again now.
@@ -153,6 +157,8 @@ fn beside(text: &str) -> String {
 pub struct Known<'a> {
     /// `None` until the first status is there.
     pub status: Option<&'a Status>,
+    /// What the last look for the address of this Mac found.
+    pub address: Option<&'a Addresses>,
     /// The version of [`ready_version`].
     pub update: Option<&'a str>,
     /// The answer of the newest read for the account of now. Reads run on a worker and can overtake
@@ -306,11 +312,7 @@ pub fn ready_version<'a>(state: &'a UpdateState, remembered: Option<&'a str>) ->
 
 /// What the small window shows at `now_ms`.
 pub fn view(known: &Known<'_>, now_ms: u64, local: &dyn LocalTime) -> PanelView {
-    let mut times = Times {
-        now_ms,
-        local,
-        next_ms: None,
-    };
+    let mut times = Times::new(now_ms, local);
     let mut view = PanelView {
         quit_asked: known.quit_asked,
         entries: Vec::new(),
@@ -337,6 +339,7 @@ pub fn view(known: &Known<'_>, now_ms: u64, local: &dyn LocalTime) -> PanelView 
         view.entries.extend(problems(status, &mut times));
         view.entries.extend(notes_not_read(known.notes));
         view.entries.extend(lines(status));
+        lost_address(&mut view.entries, status, known.address);
         presses(&mut view.entries, known);
         last_sync(&mut view, status, &mut times);
         (view.agents, view.more_agents) = agents(status);
@@ -351,43 +354,20 @@ pub fn view(known: &Known<'_>, now_ms: u64, local: &dyn LocalTime) -> PanelView 
         .map(|version| format!("Notedown {} is ready", one_line(version, AGENT)));
     view.notes = notes_part(known, &mut times);
     view.live = live(&view.entries);
-    view.next_change_ms = times.next_ms;
+    view.next_change_ms = times.next_ms();
     view
-}
-
-/// Says times and keeps the first moment at which one of them changes.
-struct Times<'a> {
-    now_ms: u64,
-    local: &'a dyn LocalTime,
-    next_ms: Option<u64>,
-}
-
-impl Times<'_> {
-    fn say(&mut self, said: Said) -> String {
-        self.next_ms = self.next_ms.into_iter().chain(said.until_ms).min();
-        said.text
-    }
-
-    fn ago(&mut self, at_ms: u64) -> String {
-        self.say(ago(at_ms, self.now_ms, self.local))
-    }
-
-    fn day(&mut self, at_ms: u64) -> String {
-        self.say(day(at_ms, self.now_ms, self.local))
-    }
-
-    /// The whole days since a sync that the core calls old. It does so only after [`OLD_SYNC`], so
-    /// with fewer days the clock was set back.
-    fn days_of_old_sync(&mut self, at_ms: u64) -> u64 {
-        let days = (self.now_ms.saturating_sub(at_ms) / DAY).max(OLD_SYNC);
-        let until_ms = at_ms.saturating_add((days + 1) * DAY);
-        self.next_ms = self.next_ms.into_iter().chain([until_ms]).min();
-        days
-    }
 }
 
 /// The days after which the core calls the last sync old.
 const OLD_SYNC: u64 = 7;
+
+/// The whole days since a sync that the core calls old. It does so only after [`OLD_SYNC`], so with
+/// fewer days the clock was set back.
+fn days_of_old_sync(at_ms: u64, times: &mut Times<'_>) -> u64 {
+    let days = (times.now_ms().saturating_sub(at_ms) / DAY).max(OLD_SYNC);
+    times.ends_at(at_ms.saturating_add((days + 1) * DAY));
+    days
+}
 
 /// The entry of a paused OCR.
 const PAUSED: &str = "paused";
@@ -469,6 +449,29 @@ fn problems(status: &Status, times: &mut Times<'_>) -> Vec<Entry> {
     ranked.map(|p| problem(*p, status, times)).collect()
 }
 
+/// The Supernote looks for this Mac where it is not any more. It is only a hint: the network of somebody else
+/// can look like the own one. So it stands below what is really wrong.
+fn lost_address(entries: &mut Vec<Entry>, status: &Status, known: Option<&Addresses>) {
+    // Without a server nobody has to know it.
+    let runs = matches!(status.server.state, Some(ChildState::Running { .. }));
+    let Some(moved) = known.filter(|_| runs).and_then(moved_at_home) else {
+        return;
+    };
+    let title = "If this is your home network: the Supernote looks at an old address";
+    let entry = Entry::new("lost address", Mark::Waits, title)
+        .text(&format!(
+            "This Mac is now at {}, not at {}.",
+            moved.to, moved.from
+        ))
+        .button("Show Address", Action::ShowAddress);
+    let is_first = |entry: &Entry| entry.mark == Mark::Problem || entry.id == "reset";
+    let at = entries
+        .iter()
+        .rposition(is_first)
+        .map_or(0, |last| last + 1);
+    entries.insert(at, entry);
+}
+
 fn problem(problem: Attention, status: &Status, times: &mut Times<'_>) -> Entry {
     let new = |id, title| Entry::new(id, Mark::Problem, title);
     let show = |page| Action::OpenSettings(Some(page));
@@ -506,8 +509,8 @@ fn problem(problem: Attention, status: &Status, times: &mut Times<'_>) -> Entry 
             entry.button(button, show(SettingsPage::Ocr))
         }
         Attention::OldSync => {
-            let at_ms = status.device.last_sync_ms.unwrap_or(times.now_ms);
-            let days = times.days_of_old_sync(at_ms);
+            let at_ms = status.device.last_sync_ms.unwrap_or(times.now_ms());
+            let days = days_of_old_sync(at_ms, times);
             Entry::new(
                 "old sync",
                 Mark::Problem,
@@ -750,7 +753,8 @@ fn agents(status: &Status) -> (Vec<String>, Option<String>) {
     (lines, more)
 }
 
-fn pause(status: &Status) -> Pause {
+/// Whether a pause of the OCR can begin.
+pub(crate) fn pause(status: &Status) -> Pause {
     match status.pipeline.state {
         _ if status.ocr.paused => Pause::Hidden,
         ChildState::NotConnected => Pause::Off("The OCR is not connected yet"),

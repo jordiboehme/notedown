@@ -17,7 +17,8 @@ const TOTAL_CAPACITY: &str = "25485312";
 const FILE_TYPES: &str = "note,mark,pdf,epub,doc,docx,txt,png,jpg,jpeg,webp,bmp,gif,tif,tga,psd,cbz,fb2,xps,chm,rtf,ppt,pptx,xls,xlsx,zip,rar,gz,tar.gz,zz,apk,snstk,snbak,read,spd,otf,ttf,ttc,eot,dfont,woff";
 const FILE_MAX: u64 = crate::sync::staging::FILE_MAX;
 
-/// Token from `x-access-token`, checked for signature, account and device generation.
+/// Token from `x-access-token`, checked for signature, account and device generation. With a
+/// good one the host of the request is kept ([`super::host`]).
 pub(crate) fn authenticate(
     state: &AppState,
     headers: &HeaderMap,
@@ -29,7 +30,10 @@ pub(crate) fn authenticate(
         .filter(|t| !t.is_empty())
         .ok_or_else(Reply::not_logged_in)?;
     match state.auth.authenticate(token) {
-        Ok(a) => Ok((a, token.to_string())),
+        Ok(a) => {
+            super::host::remember(state, &a, headers);
+            Ok((a, token.to_string()))
+        }
         Err(crate::auth::AuthError::Internal(e)) => {
             eprintln!("notedown cloud: {e}");
             Err(Reply::not_logged_in())

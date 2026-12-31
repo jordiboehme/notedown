@@ -107,6 +107,8 @@ pub struct Work {
     /// Those that wait for one that runs or that waits longer.
     waiting: Vec<Queued>,
     downloads: Vec<Loading>,
+    /// How many uploads the core got and did not answer.
+    sending: usize,
     /// The notes that are saved as a PDF now, and the one whose dialog is open.
     pdfs: Vec<Pdf>,
     notice: Option<String>,
@@ -164,6 +166,7 @@ impl Work {
             running: HashMap::new(),
             waiting: Vec::new(),
             downloads: Vec::new(),
+            sending: 0,
             pdfs: Vec::new(),
             notice: None,
             unsaved: VecDeque::new(),
@@ -274,6 +277,19 @@ impl Work {
             in_rows.extend(self.jobs.name_asked().filter(asks));
         }
         self.jobs.asked_elsewhere(&in_rows);
+    }
+
+    /// Whether something would be cut off when the app ends now: an upload, a download, a change or a
+    /// note on its way into a PDF. A dialog or a question before its beginning is none of them.
+    pub fn is_busy(&self) -> bool {
+        let is_loading = |one: &Loading| one.job.is_none();
+        let is_saved = |one: &Pdf| one.dialog.is_none();
+        self.sending > 0
+            || self.jobs.is_busy()
+            || !self.running.is_empty()
+            || !self.waiting.is_empty()
+            || self.downloads.iter().any(is_loading)
+            || self.pdfs.iter().any(is_saved)
     }
 
     /// What went wrong and has no row, until a window takes it.
@@ -756,12 +772,13 @@ impl Work {
     }
 
     fn send(
-        &self,
+        &mut self,
         files: Files,
         folder: FolderAt,
         many: bool,
         packages: Option<bool>,
     ) -> Vec<FileCommand> {
+        self.sending += 1;
         vec![FileCommand::Upload(SendAsk {
             files,
             folder,
@@ -773,6 +790,7 @@ impl Work {
     /// The answer to [`FileCommand::Upload`].
     #[must_use = "run them"]
     pub fn uploaded(&mut self, ask: SendAsk, answer: Result<Sent, String>) -> Vec<FileCommand> {
+        self.sending = self.sending.saturating_sub(1);
         match answer {
             // A new binding forgot the drop, so nobody can answer its question.
             Ok(sent) if ask.folder.generation >= self.generation => {

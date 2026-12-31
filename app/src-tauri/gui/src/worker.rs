@@ -1139,10 +1139,30 @@ mod tests {
 
     use super::*;
 
+    /// What the process below ends with after an abort.
+    const ABORTED: i32 = 86;
+
+    /// From now on an abort ends the process with [`ABORTED`]. It is still a real one: only its signal calls
+    /// this. But macOS writes no crash report, which would stay on the Mac of whoever runs the tests.
+    fn abort_without_a_report() {
+        const SIGABRT: i32 = 6;
+        unsafe extern "C" {
+            fn signal(number: i32, handler: extern "C" fn(i32)) -> usize;
+            fn _exit(code: i32) -> !;
+        }
+        extern "C" fn ends(_: i32) {
+            // SAFETY: it takes any code, and a handler of a signal may call it.
+            unsafe { _exit(ABORTED) }
+        }
+        // SAFETY: the handler has the type that signal.h wants, and lives as long as the program.
+        unsafe { signal(SIGABRT, ends) };
+    }
+
     /// Both change the whole process, so the test below runs this in one of its own.
     #[test]
     #[ignore = "the test below runs it"]
     fn panics_as_in_the_app() {
+        abort_without_a_report();
         quiet_all_panics();
         let words = "the words of a note";
         let on_thread = std::thread::spawn(move || panic!("{words}"));
@@ -1166,7 +1186,8 @@ mod tests {
         let said = String::from_utf8([run.stdout, run.stderr].concat()).unwrap();
         assert!(!said.contains("words of a note"), "{said}");
         assert_eq!(said.matches("worker.rs:").count(), 2, "{said}");
-        assert!(!said.contains("it went on") && !run.status.success());
+        assert!(!said.contains("it went on"), "{said}");
+        assert_eq!(run.status.code(), Some(ABORTED), "{said}");
     }
 
     /// A core that nobody asks for anything but a note.

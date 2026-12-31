@@ -9,15 +9,15 @@ use crate::app::Event;
 use crate::app::tests::{Rig, Started};
 use crate::config::{self, AppConfig, Mode, NotificationChoices, StartView};
 use crate::import_job::{BACKUP_TOO_OLD, HoldGuard, SNBAK_TOO_OLD, ServerUse, now_ms};
-use crate::library::{EntryKind, LibraryState};
+use crate::library::{CHANGED, EntryKind, LibraryState};
 use crate::login::Password;
 use crate::notify::deliver::{Authorization, FakeDeliver};
 use crate::pause::PauseChoice;
 use crate::processes::tests::{running_pid, wait_for, wait_until};
-use crate::rest::test_http::{Act, Routed, answer};
+use crate::rest::test_http::{Act, Routed, answer, file_answer};
 use crate::state::{ConfigState, NEEDS_ACCOUNT};
 use crate::supervisor::ChildState;
-use crate::test_procs::HANG_GUARD;
+use crate::test_procs::{HANG_GUARD, kill_in, runs_in};
 use crate::token::{Token, TokenStore, token_key};
 
 const PASSWORD: &str = "korrekt-pferd-4711";
@@ -783,4 +783,89 @@ fn the_log_shows_its_last_lines() {
     let last = last_lines(lines, 3);
     assert_eq!(last, vec!["47", "48", "49"]);
     assert_eq!(last_lines(vec!["a".into()], 3), vec!["a"]);
+}
+
+/// A server that has one note, and a program that makes a PDF of it. With the file `slow` it never ends.
+fn with_a_note(rig: &Rig) -> (Routed, Started) {
+    let md5 = "5d41402abc4b2a76b9719d911017c592";
+    let entry = format!(
+        r#"{{"id":9,"path":"NOTE/Note/Plan.note","name":"Plan.note","kind":"file","size":5,"md5":"{md5}","mtimeMs":1,"writable":true}}"#
+    );
+    let look = || {
+        (
+            "GET /rest/v1/entries/9".to_owned(),
+            Act::Answer(answer("200 OK", &entry)),
+        )
+    };
+    let etag = format!("\"{md5}\"");
+    let bytes = Act::Raw(file_answer("200 OK", &[("etag", &etag)], b"hello"));
+    let file = ("GET /rest/v1/files/9".to_owned(), bytes);
+    let server = Routed::start_with(vec![look(), look(), file], |_| {});
+    rig.also(
+        r#"if [ "$1" = render ]; then
+  for last in "$@"; do
+    if [ "$last" = --info ]; then echo '{"pages":[{"id":"P1"}]}'; exit 0; fi
+  done
+  if [ -e "$dir/slow" ]; then exec "$dir/sleep" 343; fi
+  echo "%PDF-1.7" > "$last/a.pdf"; echo "$last/a.pdf"; exit 0
+fi"#,
+    );
+    let config = AppConfig {
+        server_url: Some(format!("http://127.0.0.1:{}", server.port)),
+        ..rig.config(Mode::Remote)
+    };
+    let key = token_key(&config).unwrap();
+    rig.tokens.set(&key, &Token::new("secret")).unwrap();
+    let started = rig.start(&config);
+    assert!(wait_until(|| {
+        let state = started.core.library.state();
+        state.is_some_and(|view| view.state == LibraryState::Ready)
+    }));
+    (server, started)
+}
+
+#[test]
+fn a_pdf_is_saved_and_its_folder_is_kept() {
+    let rig = Rig::new();
+    let (_server, started) = with_a_note(&rig);
+    let core = &started.core;
+    let of = core.library.binding().generation;
+    let gone = rig.path("gone").join("Plan.pdf");
+    assert!(core.save_pdf(of, &Which::Id(9), &gone).is_err());
+    assert_eq!(core.config.current().last_markdown_save_dir, None);
+    let folder = rig.path("mine");
+    std::fs::create_dir(&folder).unwrap();
+    let target = folder.join("Plan.pdf");
+    core.save_pdf(of, &Which::Id(9), &target).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"%PDF-1.7\n");
+    let kept = core.config.current().last_markdown_save_dir;
+    assert_eq!(kept.as_deref(), Some(&*folder));
+}
+
+#[test]
+fn a_log_out_ends_a_pdf_that_is_made() {
+    let rig = Rig::new();
+    let (_server, started) = with_a_note(&rig);
+    std::fs::write(rig.path("slow"), "").unwrap();
+    let core = &started.core;
+    let target = rig.path("Plan.pdf");
+    let saving = {
+        let (core, target) = (core.clone(), target.clone());
+        let of = core.library.binding().generation;
+        std::thread::spawn(move || core.save_pdf(of, &Which::Id(9), &target))
+    };
+    let runs = || runs_in(&rig.path(""), "sleep 343");
+    assert!(wait_until(runs));
+    // The window hides: the save goes on.
+    core.set_visible(false, true, false, false);
+    core.set_visible(false, false, false, false);
+    assert!(runs() && !saving.is_finished());
+    core.config.forget_login().unwrap();
+    core.library.relogin();
+    let ended = wait_until(|| saving.is_finished());
+    kill_in(&rig.path(""));
+    let saved = saving.join().unwrap();
+    assert!(ended, "it still runs");
+    assert_eq!(saved.unwrap_err(), CHANGED);
+    assert!(!target.exists());
 }

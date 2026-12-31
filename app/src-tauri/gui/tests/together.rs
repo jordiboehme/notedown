@@ -247,7 +247,13 @@ fn a_name_that_is_there_twice_is_told_and_both_work() {
             }
         }
     });
-    assert_eq!(name_clashes(&window.ctx), ["Remove"]);
+    // Only a debug build looks for it.
+    let told: &[&str] = if cfg!(debug_assertions) {
+        &["Remove"]
+    } else {
+        &[]
+    };
+    assert_eq!(name_clashes(&window.ctx), told);
     for _ in 0..2 {
         press(&mut window, Key::Tab);
         press(&mut window, Key::Space);

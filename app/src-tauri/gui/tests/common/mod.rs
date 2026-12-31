@@ -43,6 +43,8 @@ pub fn window_with_frames_of<'a>(
         .with_size(size)
         .with_pixels_per_point(2.0)
         .with_step_dt(seconds)
+        // An open note gets its pages one after the other, each in a frame of its own.
+        .with_max_steps(40)
         .with_os(egui::os::OperatingSystem::Mac)
         .renderer(CpuRenderer::default())
         .build_ui(move |ui| {
@@ -103,6 +105,24 @@ pub fn montage(size: Vec2, cells: &mut [(egui::Pos2, Harness<'_>)]) -> RgbaImage
         image::imageops::replace(&mut whole, &part, place.x as i64, place.y as i64);
     }
     whole
+}
+
+fn luminance(colour: Color32) -> f32 {
+    let [r, g, b, _] = colour.to_array().map(|c| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// The contrast of two colours as in the WCAG.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 struct Texture {

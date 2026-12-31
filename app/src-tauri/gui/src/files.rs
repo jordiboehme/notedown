@@ -10,7 +10,7 @@
 //! Events and answers come through one channel. Every command with an answer gets one, also when its
 //! call panics or the system gives no thread.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,8 +23,8 @@ use notedown_app_core::library::{
 use notedown_app_core::name_order::places;
 use notedown_app_model::bin::BinPage;
 use notedown_app_model::file_command::{
-    BinAsk, ChangeAsk, Doing, DownloadAsk, Ended, EntryAsk, FileCommand, Files, LookAsk, PressAsk,
-    RevealAsk, SendAsk, Sent,
+    BinAsk, ChangeAsk, Doing, DownloadAsk, Ended, EntryAsk, FileCommand, Files, LookAsk, PdfAsk,
+    PressAsk, RevealAsk, SendAsk, Sent,
 };
 use notedown_app_model::work::{Heard, Work};
 
@@ -62,6 +62,8 @@ pub trait FileCore: Send + Sync + 'static {
         many: bool,
         packages: Option<bool>,
     ) -> Result<Option<UploadAsk>, String>;
+    /// Makes the PDF and puts it at `target`.
+    fn save_pdf(&self, of: u64, which: &Which, target: &Path) -> Result<(), String>;
     fn reveal(&self, path: &str) -> Result<(), String>;
     // These take a short lock.
     fn answer(&self, job: u64, choice: Choice) -> Result<(), String>;
@@ -130,6 +132,10 @@ impl FileCore for AppCore {
         self.library.within(of).upload(drop, folder, many, packages)
     }
 
+    fn save_pdf(&self, of: u64, which: &Which, target: &Path) -> Result<(), String> {
+        AppCore::save_pdf(self, of, which, target)
+    }
+
     fn reveal(&self, path: &str) -> Result<(), String> {
         run(self.library.reveal_command(path)?)
     }
@@ -172,6 +178,7 @@ enum Finding {
     Downloaded(DownloadAsk, Result<u64, String>),
     Uploaded(SendAsk, Result<Sent, String>),
     Pressed(PressAsk, Result<(), String>),
+    PdfSaved(PdfAsk, Result<(), String>),
     Revealed(RevealAsk, Result<(), String>),
     Listed(BinAsk, Result<BinPage, LibraryError>),
 }
@@ -194,6 +201,7 @@ impl FileAnswer {
             Finding::Downloaded(ask, answer) => work.downloaded(ask, answer),
             Finding::Uploaded(ask, answer) => work.uploaded(ask, answer),
             Finding::Pressed(ask, answer) => work.pressed(ask, answer),
+            Finding::PdfSaved(ask, answer) => work.pdf_saved(ask, answer),
             Finding::Revealed(ask, answer) => work.revealed(ask, answer),
             Finding::Listed(ask, answer) => work.bin_listed(ask, answer),
         }
@@ -319,6 +327,12 @@ impl Desk {
             FileCommand::Upload(ask) => self.alone(ask, |desk, ask| {
                 let answer = desk.upload(&ask);
                 Finding::Uploaded(ask, answer)
+            }),
+            FileCommand::SavePdf(ask) => self.alone(ask, |desk, ask| {
+                let (of, which) = (ask.generation(), ask.item().which());
+                let answer = attempt(|| desk.core.save_pdf(of, &which, ask.target()));
+                let answer = answer.unwrap_or_else(|| Err(ask.failed()));
+                Finding::PdfSaved(ask, answer)
             }),
             FileCommand::Reveal(ask) => self.alone(ask, |desk, ask| {
                 let answer = attempt(|| desk.core.reveal(ask.path()));

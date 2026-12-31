@@ -1,4 +1,4 @@
-//! A note counts as seen when its text was on the screen for one second.
+//! A note counts as seen when its text or a page of it was on the screen for one second.
 
 const SECOND: u64 = 1_000;
 

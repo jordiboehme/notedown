@@ -451,6 +451,8 @@ fn s20_paused() {
         s.ocr.queued = 3;
     });
     assert_eq!(lines(&v), ["o OCR paused until 14:32 [Resume]"]);
+    assert_eq!(v.paused(), Some("OCR paused until 14:32"));
+    assert_eq!(with(|_| ()).paused(), None);
     assert_eq!(v.synced.as_deref(), Some("Supernote synced 4\u{a0}min ago"));
     assert_eq!(actions(&v), [Action::ResumeOcr]);
     assert_eq!(v.pause, Pause::Hidden);

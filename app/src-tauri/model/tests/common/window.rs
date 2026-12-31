@@ -1,16 +1,21 @@
 //! The library window with a small core that answers at once, unless a test holds an answer back.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use notedown_app_core::info::Info;
 use notedown_app_core::library::{
     Binding, Entry, EntryKind, Found, Key, LibraryError, LibraryState, StateView, name_matches,
 };
 use notedown_app_core::notes::{NoteSummary, NotesChanged};
+use notedown_app_core::review::{BlockView, NoteView, PageState, PageView, title_of};
 use notedown_app_core::search::ContentHit;
-use notedown_app_model::command::{Command, ListAsk};
+use notedown_app_model::command::{Command, ListAsk, OpenAsk};
 use notedown_app_model::library::{Library, Memory, NameAt, Named, News};
 use notedown_app_model::listings::FolderRead;
 use notedown_app_model::names::End;
+use notedown_app_model::note::NoteRead;
+use notedown_app_model::page_images::{Picture, Pixels, Png, fitted};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::{Heights, RowId};
 use notedown_app_model::search::{NamesRead, TextRead};
@@ -47,6 +52,20 @@ pub struct Window {
     pub hits: Vec<ContentHit>,
     /// Whether the server has more names than it gives.
     pub more_names: bool,
+    /// What the core reads of a note, by the path that it is asked for. The others have two pages.
+    pub views: BTreeMap<String, Result<NoteView, String>>,
+    /// What was asked for the open note, and what waits for its answer while `holding_note`.
+    pub note_log: Vec<String>,
+    pub held_note: Vec<Command>,
+    pub holding_note: bool,
+    /// What the core finds for "Info", by the path that it is asked for. Of the others it finds nothing.
+    pub infos: BTreeMap<String, Info>,
+    /// The size of a page in its file.
+    pub page_size: fn(usize) -> [u32; 2],
+    /// What the core says when it is asked for a page. `None` is no answer.
+    pub page: fn(usize) -> Option<Result<(), &'static str>>,
+    /// The pixels of a page at a size, as the window needs them.
+    pub draws: fn(usize, [u32; 2]) -> Pixels,
 }
 
 impl Window {
@@ -69,6 +88,14 @@ impl Window {
             texts: BTreeMap::new(),
             hits: Vec::new(),
             more_names: false,
+            views: BTreeMap::new(),
+            note_log: Vec::new(),
+            held_note: Vec::new(),
+            holding_note: false,
+            infos: BTreeMap::new(),
+            page_size: |_| [1404, 1872],
+            page: |_| Some(Ok(())),
+            draws: |_, _| Arc::new(()),
         };
         w.folder(
             "INBOX",
@@ -164,6 +191,16 @@ impl Window {
         let mut waiting = commands;
         waiting.reverse();
         while let Some(command) = waiting.pop() {
+            if is_of_note(&command) {
+                self.note_log.push(said(&command));
+                assert!(self.note_log.len() < 5_000, "it asks and asks");
+                if self.holding_note {
+                    self.held_note.push(command);
+                } else {
+                    waiting.extend(self.answer(command));
+                }
+                continue;
+            }
             self.log.push(said(&command));
             assert!(
                 self.log.len() < 5_000,
@@ -218,7 +255,71 @@ impl Window {
                 let text = known.unwrap_or_else(|| format!("text of {}", ask.path()));
                 self.library.first_lines(ask, Some(&text))
             }
+            Command::CloseNote { .. } | Command::NoteRenamed { .. } | Command::DropPage { .. } => {
+                Vec::new()
+            }
+            Command::OpenNote(ask) => {
+                let known = self.views.get(ask.path()).cloned();
+                let view = known.unwrap_or_else(|| Ok(self.view_of(&ask)));
+                self.library.note_read(ask, view.map(NoteRead::new))
+            }
+            Command::ReadInfo(ask) => {
+                let found = self.infos.get(ask.wanted().path).cloned();
+                self.library.info_read(ask, found.unwrap_or_default())
+            }
+            Command::PageFile(ask) => match (self.page)(ask.index()) {
+                Some(answer) => {
+                    let png = Png::new([ask.index() as u8].as_slice().into());
+                    let answer = answer.map(|()| png).map_err(str::to_owned);
+                    self.library.page_file(ask, answer)
+                }
+                None => Vec::new(),
+            },
+            Command::DrawPage(ask) => {
+                let page = usize::from(ask.png().bytes()[0]);
+                let original = (self.page_size)(page);
+                let size = fitted(original, ask.size(), ask.limit());
+                let picture = Picture {
+                    original,
+                    size,
+                    pixels: (self.draws)(page, size),
+                };
+                self.library.page_drawn(ask, Ok(picture))
+            }
         }
+    }
+
+    /// The note as the store has it. One that the store does not know has no key and no text.
+    fn view_of(&self, ask: &OpenAsk) -> NoteView {
+        let mut stored = self.notes.iter();
+        let stored = stored.find(|note| ask.stored() == Some(&note.path));
+        let mut view = note_view(ask.path(), &["# One", "Two"]);
+        view.key = stored.map(|note| note.key.clone());
+        if stored.is_none() {
+            view = pending(view);
+        }
+        view
+    }
+
+    /// The oldest thing that was asked for the note and waits.
+    pub fn take_held(&mut self, start: &str) -> Command {
+        let mut held = self.held_note.iter();
+        let at = held.position(|command| said(command).starts_with(start));
+        self.held_note.remove(at.expect("it waits"))
+    }
+
+    /// Answers one read of the note that waits.
+    pub fn reads(&mut self, answer: Result<NoteView, &str>) {
+        let Command::OpenNote(ask) = self.take_held("open") else {
+            unreachable!()
+        };
+        let answer = answer.map(NoteRead::new).map_err(str::to_owned);
+        self.act(|l| l.note_read(ask, answer));
+    }
+
+    /// What was asked for the note since the last look.
+    pub fn of_note(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.note_log)
     }
 
     fn find(&self, text: &str, under: &str) -> Found {
@@ -435,7 +536,73 @@ pub fn said(command: &Command) -> String {
         Command::FindNames(ask) => format!("names {}{}", ask.text(), below(ask.under())),
         Command::FindText(ask) => format!("text {}{}", ask.text(), below(ask.under())),
         Command::EndSearch => "end".to_owned(),
+        Command::OpenNote(ask) => {
+            let stored = match ask.stored() {
+                Some(stored) if stored == ask.path() => String::new(),
+                Some(stored) => format!(" stored at {stored}"),
+                None => " not stored".to_owned(),
+            };
+            format!("open {}{stored}", ask.path())
+        }
+        Command::CloseNote { path } => format!("close {path}"),
+        Command::NoteRenamed { from, to } => format!("renamed {from} to {to}"),
+        Command::PageFile(ask) => format!("page {} of {}", ask.index(), ask.path()),
+        Command::DropPage { path, index } => format!("drop {index} of {path}"),
+        Command::DrawPage(_) => "draw".to_owned(),
+        Command::ReadInfo(ask) => {
+            let wanted = ask.wanted();
+            let entry = if wanted.entry { " on the server" } else { "" };
+            let stored = wanted.stored.map(|path| format!(" stored at {path}"));
+            format!("info {}{entry}{}", wanted.path, stored.unwrap_or_default())
+        }
     }
+}
+
+/// Whether it is about the pages of the open note.
+pub fn is_of_note(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::OpenNote(_)
+            | Command::CloseNote { .. }
+            | Command::NoteRenamed { .. }
+            | Command::PageFile(_)
+            | Command::DropPage { .. }
+            | Command::DrawPage(_)
+    )
+}
+
+/// A note as the core reads it, with one page for each text.
+pub fn note_view(path: &str, texts: &[&str]) -> NoteView {
+    let pages = texts.iter().enumerate().map(|(index, text)| PageView {
+        index,
+        page_id: format!("P{index}"),
+        state: PageState::Done,
+        markdown: (*text).to_owned(),
+        blocks: vec![BlockView {
+            id: format!("b{index}"),
+            text: (*text).to_owned(),
+        }],
+        landscape: false,
+    });
+    NoteView {
+        key: Some("k1".to_owned()),
+        md5: Some("m1".to_owned()),
+        path: path.to_owned(),
+        title: title_of(path),
+        catching_up: false,
+        pages: pages.collect(),
+    }
+}
+
+/// The same before the OCR read it.
+pub fn pending(mut view: NoteView) -> NoteView {
+    view.catching_up = true;
+    for page in &mut view.pages {
+        page.state = PageState::Pending;
+        page.markdown.clear();
+        page.blocks.clear();
+    }
+    view
 }
 
 fn below(under: Option<&str>) -> String {

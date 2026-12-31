@@ -25,6 +25,16 @@ pub(super) enum Of {
     Tree,
 }
 
+impl Of {
+    /// Where the focus goes after the menu.
+    fn part(&self) -> Part {
+        match self {
+            Self::Tree => Part::Tree,
+            _ => Part::List,
+        }
+    }
+}
+
 struct Open {
     of: Of,
     at: Pos2,
@@ -67,7 +77,7 @@ fn keys_for(action: Do, of: &Of) -> Option<&'static str> {
 }
 
 /// Whether a key asks for the menu: Ctrl and Return as on a Mac, or Shift and F10.
-pub(super) fn menu_key(ctx: &Context) -> bool {
+pub(crate) fn menu_key(ctx: &Context) -> bool {
     ctx.input_mut(|input| {
         input.consume_key(Modifiers::CTRL, Key::Enter)
             || input.consume_key(Modifiers::SHIFT, Key::F10)
@@ -132,6 +142,7 @@ impl Frame<'_> {
             text: item.text,
             keys: keys_for(item.action, &open.of).filter(|_| item.enabled),
             is_on: item.enabled,
+            why_off: item.why_off,
             is_apart: item.action == Do::Delete,
         });
         let entries: Vec<_> = entries.collect();
@@ -159,15 +170,23 @@ impl Frame<'_> {
         // A click beside the menu can have given the focus to something else.
         let is_beside = step == MenuStep::Closed && ctx.input(|input| input.pointer.any_click());
         if !is_beside || ctx.memory(|memory| memory.focused().is_none()) {
-            self.window.wants = Some(match open.of {
-                Of::Tree => Part::Tree,
-                _ => Part::List,
-            });
+            self.window.wants = Some(open.of.part());
         }
         if let MenuStep::Chosen(entry) = step {
             let action = open.items[entry].action;
-            self.act_on(ctx, action, &open.of, open.item.as_ref());
+            match open.item.as_ref().filter(|_| action == Do::Info) {
+                Some(item) => self.info_of(item, open.at, ui.max_rect(), open.of.part()),
+                None => self.act_on(ctx, action, &open.of, open.item.as_ref()),
+            }
         }
+    }
+
+    /// "Save as PDF..." of a row and of the open note.
+    pub(crate) fn ask_pdf(&mut self, item: Item) {
+        let place = self.work.ask_pdf(item, &mut self.commands.files);
+        self.commands.app.extend(place.map(Action::SavePdf));
+        // The entries say that the dialog is open.
+        self.acted = true;
     }
 
     /// Does `action` with what a menu was opened for. The next entry of a menu gets its line here.
@@ -196,6 +215,7 @@ impl Frame<'_> {
             (Do::SaveMarkdown, Some(item)) => {
                 self.commands.app.push(Action::SaveMarkdown(item.clone()));
             }
+            (Do::SavePdf, Some(item)) => self.ask_pdf(item.clone()),
             (Do::Rename, Some(item)) if *of == Of::Tree => {
                 self.act(|library| library.begin_rename_in_tree(item));
             }
@@ -207,10 +227,13 @@ impl Frame<'_> {
             (Do::ShowInFolder, Some(item)) => {
                 self.act(|library| library.show_in_folder(&item.path));
             }
+            // It needs the place of the menu, so [`Frame::menu`] did it.
+            (Do::Info, _) => {}
             // These are only for a row.
             (
                 Do::Open
                 | Do::SaveMarkdown
+                | Do::SavePdf
                 | Do::Rename
                 | Do::Download
                 | Do::Delete

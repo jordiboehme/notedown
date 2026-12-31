@@ -9,6 +9,7 @@ use notedown_app_core::library::{Ask, Clash, Job, JobState, RecycleItem, Recycle
 use notedown_app_model::bin::BinPage;
 use notedown_app_model::file_command::{FileCommand, Sent};
 use notedown_app_model::jobs::Asks;
+use notedown_app_model::pdfs::SAVES;
 use notedown_app_model::rows::RowKind;
 
 use super::facts::office::{change, clash, deleted, failed, upload};
@@ -243,16 +244,31 @@ pub(super) fn in_bin(theme: Theme, size: Vec2) -> App {
 fn each_row_has_its_menu() {
     let mut app = App::light(at_home());
     app.right_click("Garden plan.note");
-    let note = ["Open", "Save Markdown...", "Rename", "Download", "Delete"];
+    let note = [
+        "Open",
+        "Save Markdown...",
+        "Save as PDF...",
+        "Rename",
+        "Download",
+        "Info",
+        "Delete",
+    ];
     assert_eq!(app.menu(), note);
     app.key(Key::Escape);
     assert!(app.menu().is_empty());
     assert_eq!(app.focused(), "Files and folders");
     app.right_click("Seeds.pdf");
-    assert_eq!(app.menu(), ["Rename", "Download", "Delete"]);
+    assert_eq!(app.menu(), ["Rename", "Download", "Info", "Delete"]);
     app.key(Key::Escape);
     app.right_click("Old");
-    let folder = ["Open", "New Folder", "Add Files...", "Rename", "Delete"];
+    let folder = [
+        "Open",
+        "New Folder",
+        "Add Files...",
+        "Rename",
+        "Info",
+        "Delete",
+    ];
     assert_eq!(app.menu(), folder);
     app.key(Key::Escape);
     app.click_at(Pos2::new(700.0, 600.0), PointerButton::Secondary);
@@ -291,11 +307,37 @@ fn the_menu_of_a_note_opens_it_and_saves_its_text() {
     let said = format!("{asked:?}");
     assert!(!said.contains("Garden"), "{said}");
     app.right_click("Garden plan.note");
+    app.choose_entry("Save as PDF...");
+    let asked = std::mem::take(&mut app.state.borrow_mut().asked);
+    assert!(matches!(&asked[..], [Action::SavePdf(place)]
+            if place.file_name() == "Garden plan.pdf"));
+    let said = format!("{asked:?}");
+    assert!(!said.contains("Garden"), "{said}");
+    app.right_click("Garden plan.note");
     app.choose_entry("Open");
     assert_eq!(
         app.note().as_deref(),
         Some("NOTE/Note/Home/Garden plan.note")
     );
+}
+
+/// The entries of a row and those of the open note say the same.
+#[test]
+fn an_entry_of_a_row_that_is_off_says_why() {
+    let mut app = App::light(at_home());
+    app.right_click("Garden plan.note");
+    app.key(Key::Escape);
+    app.change(|state| {
+        let item = state.model.library.row_menu().unwrap().item.unwrap();
+        let work = &mut state.office.work;
+        let place = work.ask_pdf(item, &mut Vec::new()).unwrap();
+        assert_eq!(work.save_pdf(place, "/x/a.pdf".into()).len(), 1);
+    });
+    app.right_click("Garden plan.note");
+    let node = app.node(Role::MenuItem, "Save as PDF...");
+    assert!(node.is_disabled() && node.description() == Some(SAVES));
+    let node = app.node(Role::MenuItem, "Save Markdown...");
+    assert!(!node.is_disabled() && node.description().is_none());
 }
 
 #[test]
@@ -347,10 +389,10 @@ fn what_cannot_be_done_is_off_and_the_keys_leave_it_out() {
         state.model.show(HOME);
     });
     app.right_click("Locked.pdf");
-    assert_eq!(app.menu(), ["(Rename)", "Download", "(Delete)"]);
-    for _ in 0..2 {
+    assert_eq!(app.menu(), ["(Rename)", "Download", "Info", "(Delete)"]);
+    for entry in ["Download", "Info", "Info"] {
         app.key(Key::ArrowDown);
-        assert_eq!(app.focused(), "Download");
+        assert_eq!(app.focused(), entry);
     }
     // A click on one that is off does nothing.
     let off = app
@@ -359,7 +401,7 @@ fn what_cannot_be_done_is_off_and_the_keys_leave_it_out() {
     let at = off.rect().center();
     app.click_at(at, PointerButton::Primary);
     assert!(app.files().is_empty());
-    assert_eq!(app.menu().len(), 3);
+    assert_eq!(app.menu().len(), 4);
 }
 
 #[test]
@@ -409,7 +451,14 @@ fn a_folder_of_the_tree_has_its_menu() {
     let mut app = App::light(garden());
     let at = app.folder("Home").rect().center();
     app.click_at(at, PointerButton::Secondary);
-    let folder = ["Open", "New Folder", "Add Files...", "Rename", "Delete"];
+    let folder = [
+        "Open",
+        "New Folder",
+        "Add Files...",
+        "Rename",
+        "Info",
+        "Delete",
+    ];
     assert_eq!(app.menu(), folder);
     app.key(Key::Escape);
     assert_eq!(app.focused(), "Folders");
@@ -430,7 +479,7 @@ fn a_hit_of_a_search_shows_where_it_is() {
     app.change(|state| state.model.act(|library| library.search_for("Seeds")));
     app.change(|state| state.now_ms += 1_000);
     app.right_click("Seeds.pdf");
-    let menu = ["Rename", "Download", "Show in Folder", "Delete"];
+    let menu = ["Rename", "Download", "Info", "Show in Folder", "Delete"];
     assert_eq!(app.menu(), menu);
     app.choose_entry("Show in Folder");
     assert_eq!(app.at(), At::Folder(HOME.to_owned()));

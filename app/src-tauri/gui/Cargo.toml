@@ -28,8 +28,18 @@ egui = { version = "=0.38.1", default-features = false }
 # The text part of egui. color_fonts draws the emoji of the Mac, which are pictures: without it
 # they would be boxes.
 epaint = { version = "=0.38.1", default-features = false, features = ["color_fonts"] }
-# Draws the icons, which are SVG files. No text, no pictures inside an SVG.
-resvg = { version = "=0.51.0", default-features = false }
+# Draws the icons, which are SVG files, and the diagrams. text is for the words of a diagram, and
+# raster-images for its emoji, which are pictures in a font. No picture that an SVG names is loaded.
+resvg = { version = "=0.51.0", default-features = false, features = ["text", "raster-images"] }
+# Makes an SVG out of a Mermaid diagram. Two kinds of diagram: they are what the OCR writes, and each
+# one more makes the app bigger. parity-svg is needed for sequences, for an arrow from a box to itself
+# and for "<" in a label. Never turn on `layout-elk` or `layout-mermaid-legacy`, which brings the first
+# one with it, and no feature that has one of them: they bring code with the licence EPL-2.0 into the
+# app. `deny.toml` refuses it. It is young, so look at each new version before it is taken.
+merman = { version = "=0.14.0", default-features = false, features = ["diagram-flowchart", "diagram-sequence", "layout-shoal", "native-compact", "parity-svg", "system-timing"] }
+# Reads the pages of a note line by line, so that a file which says that it is huge takes no memory. The
+# one that resvg and eframe have.
+png = "=0.18.1"
 # Reads the font files of the Mac: which face of a file has a letter. The version epaint uses.
 skrifa = { version = "=0.49.0", default-features = false, features = ["std"] }
 # Tells marks and invisible characters from letters. The one egui uses.

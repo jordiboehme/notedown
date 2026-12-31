@@ -1024,23 +1024,23 @@ fn l43_the_menus() {
     };
     assert_eq!(
         menu(&mut w, "b.note"),
-        "Open, Save Markdown..., Rename, Download, Delete"
+        "Open, Save Markdown..., Save as PDF..., Rename, Download, Info, Delete"
     );
-    assert_eq!(menu(&mut w, "c.pdf"), "Rename, Download, Delete");
+    assert_eq!(menu(&mut w, "c.pdf"), "Rename, Download, Info, Delete");
     assert_eq!(
         menu(&mut w, "a"),
-        "Open, New Folder, Add Files..., Rename, Delete"
+        "Open, New Folder, Add Files..., Rename, Info, Delete"
     );
     // A note without text has nothing to save.
     w.show("INBOX/a");
     assert_eq!(
         menu(&mut w, "x.note"),
-        "Open, (Save Markdown...), Rename, Download, Delete"
+        "Open, (Save Markdown...), Save as PDF..., Rename, Download, Info, Delete"
     );
     w.act(|l| l.show(At::New));
     assert_eq!(
         menu(&mut w, "Plan.note"),
-        "Open, Save Markdown..., Rename, Download, Delete"
+        "Open, Save Markdown..., Save as PDF..., Rename, Download, Info, Delete"
     );
     // The empty part of the list.
     assert!(w.library.list_menu().is_empty());
@@ -1051,7 +1051,7 @@ fn l43_the_menus() {
     assert_eq!(tree(&w, "INBOX"), "New Folder, Add Files...");
     assert_eq!(
         tree(&w, "INBOX/a"),
-        "Open, New Folder, Add Files..., Rename, Delete"
+        "Open, New Folder, Add Files..., Rename, Info, Delete"
     );
     // New.
     assert_eq!(enabled(&w.library.new_menu()), "Mark All as Seen");
@@ -1729,7 +1729,7 @@ fn what_is_remembered_of_another_account_is_dropped() {
 /// The first lines come one after the other while the list scrolls. Each one is for one card.
 #[test]
 fn the_first_lines_of_a_note_change_only_its_card() {
-    use notedown_app_model::time::LocalTime;
+    use notedown_app_model::time::{Clock, LocalTime};
     use std::cell::Cell;
 
     struct Counting(Cell<u32>);
@@ -1745,6 +1745,10 @@ fn the_first_lines_of_a_note_change_only_its_card() {
         fn short_date(&self, ms: u64, year: bool) -> String {
             self.0.set(self.0.get() + 1);
             Utc.short_date(ms, year)
+        }
+        fn long_date(&self, ms: u64, clock: Clock) -> String {
+            self.0.set(self.0.get() + 1);
+            Utc.long_date(ms, clock)
         }
         fn midnight(&self, ms: u64, days: i32) -> u64 {
             Utc.midnight(ms, days)

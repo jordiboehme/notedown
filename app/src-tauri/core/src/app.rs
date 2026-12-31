@@ -321,9 +321,9 @@ impl AppCore {
         self.ending.end();
         // Quitting the children makes statuses that look like problems: no notice for them.
         self.notifier.stop();
-        // Kills the running renders; it does not wait.
-        self.review.quit();
         std::thread::scope(|s| {
+            // Kills the running renders, and gives the saves as a PDF a moment to clean up.
+            s.spawn(|| self.review.quit());
             s.spawn(|| self.model.quit());
             s.spawn(|| self.hand.quit());
             // An import that Quit ends does not start the server again.
@@ -512,7 +512,8 @@ fn import_jobs(
 /// through handles of their own. Each binding (the start, a login, a log out, a new place) also
 /// wakes a scan of the notes, so a new account gets its baseline at its login. Another account
 /// (a login, a log out, another server) closes the review `leaving` before it is told: the
-/// window shows another place, and no render of the old one runs on, however slow the UI is.
+/// window shows another place, and no render of the old one runs on, however slow the UI is. The
+/// saves as a PDF of the old account end there too.
 fn library_for(
     tokens: Arc<dyn TokenStore>,
     config: &ConfigState,
@@ -532,10 +533,8 @@ fn library_for(
                 notes.wake();
             }
             // It waits for no call and no render, and never takes the library's locks.
-            if let LibraryEvent::Relist { leave: true, .. } = &event
-                && let Some(review) = leaving.get()
-            {
-                review.close_all();
+            if let Some(review) = leaving.get() {
+                review.heard(&event);
             }
             let _ = tell.send(Event::Library(event));
         }),

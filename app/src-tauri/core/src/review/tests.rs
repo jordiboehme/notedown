@@ -20,6 +20,8 @@ use crate::serve_info::ServeInfo;
 use crate::test_procs::{HANG_GUARD, gone, kill_in, left_in, runs_in, tagged_sleep};
 use crate::token::{MemoryStore, Token, TokenStore, token_key};
 
+mod pdf;
+
 const ACCOUNT: &str = "jordi";
 const NOTE: &str = "NOTE/Note/Plan.note";
 const BYTES: &[u8] = b"the bytes of the note";
@@ -61,11 +63,13 @@ fn bytes_of(body: &[u8]) -> Act {
 }
 
 /// The fake `notedown`: every call goes to `calls`. `render <file> --info ...` prints the
-/// file `info` of the test folder (the pages of the note). `render <file> ... --page N --out D`
+/// file `info` of the test folder (the pages of the note), fails with what is in `fail-info`, or runs
+/// this test's own sleep of the length in `slow-info`. `render <file> ... --page N --out D`
 /// writes a PNG `D/Plan-page-00N.png` that holds the page and the note's bytes, and prints its
-/// path. With `fork` it forks this test's own sleep without a break (each round starts one
-/// and ends the one before) and writes `forking` after the first. With `fail` it reports the
-/// page as failed; with `hold` it waits for `release` or
+/// path. With `--pdf` in the place of `--page` that is `D/Plan.pdf`, or it prints what is in
+/// `prints`. With `fork` it forks this test's own sleep without a break (each round starts one
+/// and ends the one before) and writes `forking` after the first. With `fail` it reports what is in
+/// that file, or the page as failed when it is empty; with `hold` it waits for `release` or
 /// `release-<N>` (120 s at
 /// most, a guard against a hang) before it writes; with `linger` it writes, prints and then runs this test's own sleep
 /// of the length in `linger`.
@@ -79,19 +83,26 @@ S="{s}"
 echo "$*" >> "{d}/calls"
 [ "$1" = render ] || exit 2
 for a in "$@"; do
-  if [ "$a" = --info ]; then cat "{d}/info"; exit 0; fi
+  if [ "$a" = --info ]; then
+    if [ -f "{d}/fail-info" ]; then cat "{d}/fail-info" >&2; exit 1; fi
+    if [ -f "{d}/slow-info" ]; then exec "$S" "$(cat "{d}/slow-info")"; fi
+    cat "{d}/info"; exit 0
+  fi
 done
 file="$2"
 page=""
+pdf=""
 out=""
 shift 2
 while [ $# -gt 0 ]; do
   case "$1" in
   --page) page="$2"; shift 2 ;;
   --out) out="$2"; shift 2 ;;
+  --pdf) pdf=yes; shift ;;
   *) shift ;;
   esac
 done
+if [ -s "{d}/fail" ]; then cat "{d}/fail" >&2; exit 1; fi
 if [ -f "{d}/fail" ]; then
   echo "error: page $page: the note has 1 page and pages count from 1" >&2
   exit 1
@@ -112,6 +123,14 @@ if [ -f "{d}/hold" ]; then
   while [ ! -f "{d}/release" ] && [ ! -f "{d}/release-$page" ] && [ "$i" -lt 12000 ]; do
     sleep 0.01; i=$((i + 1))
   done
+fi
+if [ "$pdf" ]; then
+  made="$out/Plan.pdf"
+  printf '%%PDF-1.7 of %s' "$(cat "$file")" > "$made"
+  if [ -f "{d}/prints" ]; then made="$(cat "{d}/prints")"; fi
+  echo "$made"
+  if [ -f "{d}/linger" ]; then exec "$S" "$(cat "{d}/linger")"; fi
+  exit 0
 fi
 png="$out/Plan-page-$(printf %03d "$page").png"
 printf '\211PNG\r\n\032\npage %s of %s' "$page" "$(cat "$file")" > "$png"
@@ -1510,4 +1529,92 @@ fn a_dropped_page_stops_its_run() {
         s.review.page_image(NOTE, 4).unwrap(),
         data_url(&png_of(5, BYTES))
     );
+}
+
+/// The library renamed the note on the server, and the pipeline did not write it again yet.
+#[test]
+fn a_renamed_note_has_its_text_from_where_the_store_has_it() {
+    let s = setup(vec![(look(NEW), entry()), (look(NEW), entry())]);
+    let md5 = md5_hex(BYTES);
+    let one = page("P1", 0, "done", vec![block("b1", "x")]);
+    s.store(&stored(&md5, vec![one]));
+    let view = s.review.open_as(NEW, Some(NOTE)).unwrap();
+    assert_eq!((view.path.as_str(), view.title.as_str()), (NEW, "New"));
+    assert_eq!(rows(&view), [("P1", PageState::Done, "x", false)]);
+    assert!(view.key.is_some() && !view.catching_up);
+    assert!(
+        s.calls().is_empty(),
+        "the file is not read: {:?}",
+        s.calls()
+    );
+    // Its pages count at the new path. The review at the old one is another one.
+    s.review.close(NOTE);
+    assert_eq!(s.review.page_image(NEW, 1).unwrap_err(), NO_SUCH_PAGE);
+    s.review.close(NEW);
+    assert_eq!(s.downloads(), 0);
+}
+
+/// It is renamed while its review is open, and not read again.
+#[test]
+fn a_renamed_review_keeps_its_page_count() {
+    let s = setup(vec![
+        (look(NOTE), entry()),
+        (look(NEW), entry()),
+        (FILE.to_owned(), bytes_of(BYTES)),
+    ]);
+    s.info(&[("P1", false)]);
+    let one = page("P1", 0, "done", vec![]);
+    s.store(&stored(&md5_hex(BYTES), vec![one]));
+    s.review.open(NOTE).unwrap();
+    s.review.renamed(NOTE, NEW);
+    assert_eq!(s.review.page_image(NEW, 1).unwrap_err(), NO_SUCH_PAGE);
+    assert_eq!(
+        s.review.page_image(NEW, 0).unwrap(),
+        data_url(&png_of(1, BYTES))
+    );
+    // The old path keeps its count, because the note can come back to it.
+    assert_eq!(s.review.page_image(NOTE, 1).unwrap_err(), NO_SUCH_PAGE);
+    assert_eq!(lock(&s.review.inner.opened).len(), 2);
+    assert!(s.info_calls().is_empty(), "its pages are counted already");
+    // Each path is closed for itself.
+    s.review.close(NOTE);
+    assert_eq!(s.review.page_image(NEW, 1).unwrap_err(), NO_SUCH_PAGE);
+    s.review.close(NEW);
+    assert!(lock(&s.review.inner.opened).is_empty());
+    // One that is not open has nothing to keep.
+    s.review.renamed(NOTE, NEW);
+    assert!(lock(&s.review.inner.opened).is_empty());
+}
+
+/// Another note was at this path when the pipeline read it.
+#[test]
+fn the_text_of_another_note_at_the_same_path_is_not_taken() {
+    let s = setup(vec![
+        (look(NOTE), entry()),
+        (FILE.to_owned(), bytes_of(BYTES)),
+    ]);
+    let one = page("P1", 0, "done", vec![block("b1", "x")]);
+    s.store(&stored(&md5_hex(BYTES), vec![one]));
+    s.info(&[("P1", false)]);
+    let view = s.review.open_as(NOTE, None).unwrap();
+    assert_eq!(rows(&view), [("P1", PageState::Pending, "", false)]);
+    assert_eq!(view.key, None);
+}
+
+/// A failed assertion or a log line must not have the text of a note.
+#[test]
+fn debug_has_no_handwriting() {
+    let s = setup(vec![(look(NOTE), entry())]);
+    let one = page("P1", 0, "done", vec![block("b1", "Dear diary")]);
+    s.store(&stored(&md5_hex(BYTES), vec![one]));
+    let view = s.review.open(NOTE).unwrap();
+    assert_eq!(view.pages[0].markdown, "Dear diary");
+    for text in [
+        format!("{view:?}"),
+        format!("{:?}", view.pages),
+        format!("{:?}", view.pages[0].blocks),
+    ] {
+        assert!(!text.contains("diary"), "it has the text");
+        assert!(!text.is_empty());
+    }
 }

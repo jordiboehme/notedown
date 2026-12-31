@@ -11,6 +11,12 @@
 //! - [`SEARCHES`] threads look for names and as many look through the text of the notes. Each search has
 //!   its number when the user asks, so an older one ends by itself, and of those that wait for a thread
 //!   only the newest is left: see [`Newest`].
+//! - [`OPENS`] threads read the open note and [`PAGES`] get the files of its pages, the newest first.
+//!   What waits for a note that is closed, or for a page that is out of view, is dropped: see
+//!   [`Waits`]. The end of such a call goes to the core in the order of the commands, because the
+//!   same note can open again right after it.
+//! - One thread makes the pictures of the pages.
+//! - [`INFOS`] threads look for what "Info" shows. Only the newest ask counts.
 //! - One thread takes the events of the core in their order.
 //!
 //! Every command with an answer gets one, also when its call panics or when nobody wants it any more.
@@ -26,23 +32,28 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 use egui::{Context, ViewportId};
 use notedown_app_core::actions::ShownListing;
 use notedown_app_core::app::AppCore;
+use notedown_app_core::info::{Info, Wanted};
 use notedown_app_core::library::{
     Binding, Found, Key, LibraryError, LibraryEvent, LibraryState, Listed, StateView,
 };
 use notedown_app_core::name_order::places;
 use notedown_app_core::notes::{NotesChanged, ReadLists};
+use notedown_app_core::review::{NoteView, PAGE_DROPPED, REVIEW_CLOSED};
 use notedown_app_core::search::ContentHit;
 use notedown_app_model::command::{
-    Command, FindAsk, LinesAsk, ListAsk, NotesAsk, SeenAllAsk, TextAsk,
+    Command, DrawAsk, FindAsk, InfoAsk, LinesAsk, ListAsk, NotesAsk, OpenAsk, PageAsk, SeenAllAsk,
+    TextAsk,
 };
 use notedown_app_model::library::{Library, News};
 use notedown_app_model::listings::FolderRead;
+use notedown_app_model::note::NoteRead;
 use notedown_app_model::notes_lists::NotesRead;
+use notedown_app_model::page_images::{Picture, Png};
 use notedown_app_model::search::{NamesRead, TextRead};
 use notedown_app_model::text::LINES;
 use notedown_app_model::work::Heard;
 
-use crate::fonts;
+use crate::{fonts, page_picture};
 
 /// How many folders are listed at once before the tree has to wait.
 const AT_ONCE: usize = 4;
@@ -54,8 +65,16 @@ const STORE: usize = 2;
 /// The threads that look for names, and as many that look through the text. An older search ends by
 /// itself, but the call that it is in can hold its thread until the server or the program answers.
 pub const SEARCHES: usize = 4;
+/// The threads that read the open note. More than one, because a note that was closed can hold its
+/// thread until the server answers.
+pub const OPENS: usize = 3;
+/// The threads that wait for the pages of a note. The core draws fewer of them at once.
+pub const PAGES: usize = 4;
+/// The threads for "Info". More than one, because a panel that was closed can hold its thread until the
+/// server answers.
+pub const INFOS: usize = 2;
 /// All threads of a worker.
-pub const THREADS: usize = 1 + LISTS + STORE + 2 * SEARCHES + 1;
+pub const THREADS: usize = 1 + LISTS + STORE + 2 * SEARCHES + OPENS + PAGES + 1 + INFOS + 1;
 
 /// What the window needs of the core. Every call can block, and none is made on the thread that
 /// draws.
@@ -87,6 +106,18 @@ pub trait Core: Send + Sync + 'static {
         query: &str,
         under: Option<&str>,
     ) -> Result<Vec<ContentHit>, String>;
+    /// The note at `path`, with the text that the store has at `stored`.
+    fn open_note(&self, path: &str, stored: Option<&str>) -> Result<NoteView, String>;
+    /// Ends the calls for the note at `path`. This and [`drop_page`](Self::drop_page) wait for nothing.
+    fn close_note(&self, path: &str);
+    /// The open note at `from` is at `to` now. It waits for nothing.
+    fn note_renamed(&self, from: &str, to: &str);
+    /// The file of a page, from 0.
+    fn page_png(&self, path: &str, index: usize) -> Result<Arc<[u8]>, String>;
+    /// Ends the call for a page.
+    fn drop_page(&self, path: &str, index: usize);
+    /// What "Info" shows where the lists do not have it.
+    fn info(&self, wanted: Wanted<'_>) -> Info;
 }
 
 impl Core for AppCore {
@@ -149,6 +180,30 @@ impl Core for AppCore {
     ) -> Result<Vec<ContentHit>, String> {
         self.notes_search(number, query, under)
     }
+
+    fn open_note(&self, path: &str, stored: Option<&str>) -> Result<NoteView, String> {
+        self.review.open_as(path, stored)
+    }
+
+    fn close_note(&self, path: &str) {
+        self.review.close(path);
+    }
+
+    fn note_renamed(&self, from: &str, to: &str) {
+        self.review.renamed(from, to);
+    }
+
+    fn page_png(&self, path: &str, index: usize) -> Result<Arc<[u8]>, String> {
+        self.review.page_png(path, index)
+    }
+
+    fn drop_page(&self, path: &str, index: usize) {
+        self.review.drop_page(path, index);
+    }
+
+    fn info(&self, wanted: Wanted<'_>) -> Info {
+        self.info(wanted)
+    }
 }
 
 /// What a worker found out, ready for the model.
@@ -165,9 +220,13 @@ enum Finding {
     Lines(LinesAsk, Option<String>),
     Names(FindAsk, Result<NamesRead, LibraryError>),
     Text(TextAsk, Result<TextRead, String>),
+    Note(OpenAsk, Result<NoteRead, String>),
+    Page(PageAsk, Result<Png, String>),
+    Picture(DrawAsk, Result<Picture, String>),
+    Info(InfoAsk, Info),
 }
 
-/// Without the texts: the first lines and what a search found are private.
+/// Without the texts: the text of a note, its pages and what a search found are private.
 impl std::fmt::Debug for Finding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -180,6 +239,10 @@ impl std::fmt::Debug for Finding {
             Self::Lines(..) => "Lines",
             Self::Names(..) => "Names",
             Self::Text(..) => "Text",
+            Self::Note(..) => "Note",
+            Self::Page(..) => "Page",
+            Self::Picture(..) => "Picture",
+            Self::Info(..) => "Info",
         })
     }
 }
@@ -198,6 +261,10 @@ impl Answer {
             Finding::Lines(ask, text) => library.first_lines(ask, text.as_deref()),
             Finding::Names(ask, answer) => library.found_names(ask, answer),
             Finding::Text(ask, answer) => library.found_text(ask, answer),
+            Finding::Note(ask, answer) => library.note_read(ask, answer),
+            Finding::Page(ask, answer) => library.page_file(ask, answer),
+            Finding::Picture(ask, answer) => library.page_drawn(ask, answer),
+            Finding::Info(ask, found) => library.info_read(ask, found),
         }
     }
 }
@@ -268,6 +335,10 @@ pub struct Worker {
     ear: Ear,
     /// Ends the threads that list folders.
     _folders: Lister,
+    /// End the threads that read the note.
+    _note: (EndWaits<OpenAsk>, EndWaits<PageAsk>),
+    /// Ends those for "Info".
+    _infos: EndWaits<InfoAsk>,
     searches: Searches,
 }
 
@@ -292,12 +363,20 @@ impl Worker {
         };
         let folders = desk.listers()?;
         let store = desk.pool("store", STORE)?;
+        let note = NoteWork {
+            opens: desk.waiting("note", OPENS)?,
+            pages: desk.waiting("pages", PAGES)?,
+            pictures: desk.pool("pictures", 1)?,
+        };
+        let (opens, pages) = (note.opens.end(), note.pages.end());
+        let infos = desk.waiting("info", INFOS)?;
+        let end_infos = infos.end();
         let searches = Searches::start(desk.clone())?;
         let (commands, asked) = mpsc::channel::<Vec<Command>>();
         let (order, lists) = (desk.clone(), folders.0.clone());
         spawn("order", move || {
             for commands in asked {
-                order.hand_on(commands, &lists, &store);
+                order.hand_on(commands, &lists, &store, &note, &infos);
             }
         })?;
         let (told, news) = mpsc::channel();
@@ -319,6 +398,8 @@ impl Worker {
             events: events.clone(),
             ear,
             _folders: folders,
+            _note: (opens, pages),
+            _infos: end_infos,
             searches,
         })
     }
@@ -508,6 +589,107 @@ impl<T> Newest<T> {
     }
 }
 
+/// What waits for a thread and can be dropped until then. The newest goes first.
+struct Waits<T>(Arc<(Mutex<Waiting<T>>, Condvar)>);
+
+struct Waiting<T> {
+    asks: Vec<T>,
+    closed: bool,
+}
+
+impl<T> Default for Waits<T> {
+    fn default() -> Self {
+        let none = Waiting {
+            asks: Vec::new(),
+            closed: false,
+        };
+        Self(Arc::new((Mutex::new(none), Condvar::new())))
+    }
+}
+
+impl<T> Clone for Waits<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> Waits<T> {
+    fn lock(&self) -> MutexGuard<'_, Waiting<T>> {
+        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, asks: impl IntoIterator<Item = T>) {
+        self.lock().asks.extend(asks);
+        self.0.1.notify_all();
+    }
+
+    /// Takes these out, before a thread gets them.
+    #[must_use = "each needs its answer"]
+    fn take(&self, is_one: impl Fn(&T) -> bool) -> Vec<T> {
+        let mut waiting = self.lock();
+        waiting.asks.extract_if(.., |ask| is_one(ask)).collect()
+    }
+
+    /// Waits for the next one. `None` when the window is closed.
+    fn next(&self) -> Option<T> {
+        let mut waiting = self.lock();
+        loop {
+            if waiting.closed {
+                return None;
+            }
+            if let Some(ask) = waiting.asks.pop() {
+                return Some(ask);
+            }
+            let next = self.0.1.wait(waiting);
+            waiting = next.unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn end(&self) -> EndWaits<T> {
+        EndWaits(self.clone())
+    }
+}
+
+/// Its threads end with it.
+struct EndWaits<T>(Waits<T>);
+
+impl<T> Drop for EndWaits<T> {
+    fn drop(&mut self) {
+        self.0.lock().closed = true;
+        self.0.0.1.notify_all();
+    }
+}
+
+/// An ask that [`Waits`] can hold.
+trait Ask: Send + 'static {
+    fn command(self) -> Command;
+}
+
+impl Ask for OpenAsk {
+    fn command(self) -> Command {
+        Command::OpenNote(self)
+    }
+}
+
+impl Ask for PageAsk {
+    fn command(self) -> Command {
+        Command::PageFile(self)
+    }
+}
+
+impl Ask for InfoAsk {
+    fn command(self) -> Command {
+        Command::ReadInfo(self)
+    }
+}
+
+/// The threads for the open note.
+struct NoteWork {
+    opens: Waits<OpenAsk>,
+    pages: Waits<PageAsk>,
+    pictures: Sender<Command>,
+}
+
 /// The searches of a window. Its threads end with it, and so does the search that still runs.
 struct Searches {
     desk: Desk,
@@ -614,8 +796,16 @@ struct Desk {
 
 impl Desk {
     /// Runs or hands on what the model asked for in one go.
-    fn hand_on(&self, commands: Vec<Command>, folders: &Folders, store: &Sender<Command>) {
+    fn hand_on(
+        &self,
+        commands: Vec<Command>,
+        folders: &Folders,
+        store: &Sender<Command>,
+        note: &NoteWork,
+        infos: &Waits<InfoAsk>,
+    ) {
         let mut asks = Vec::new();
+        let mut pages = Vec::new();
         for command in commands {
             match command {
                 Command::Shown { listings, bin } => {
@@ -626,12 +816,46 @@ impl Desk {
                 }
                 // Together, so that the newest goes first and not the one that is here first.
                 Command::List(ask) => asks.push(ask),
+                Command::OpenNote(ask) => note.opens.add([ask]),
+                Command::PageFile(ask) => pages.push(ask),
+                Command::CloseNote { ref path } => {
+                    let of_it = |ask: &PageAsk| ask.path() == path;
+                    self.drop_pages(note.pages.take(of_it), REVIEW_CLOSED);
+                    for ask in note.opens.take(|ask| ask.path() == path) {
+                        self.say(Finding::Note(ask, Err(REVIEW_CLOSED.to_owned())));
+                    }
+                    self.run(command);
+                }
+                Command::NoteRenamed { .. } => self.run(command),
+                Command::DropPage { ref path, index } => {
+                    let is_it = |ask: &PageAsk| ask.path() == path && ask.index() == index;
+                    self.drop_pages(note.pages.take(is_it), PAGE_DROPPED);
+                    self.run(command);
+                }
+                Command::DrawPage(_) => {
+                    let _ = note.pictures.send(command);
+                }
+                Command::ReadInfo(ask) => {
+                    for ask in infos.take(|_| true) {
+                        let found = ask.failed();
+                        self.say(Finding::Info(ask, found));
+                    }
+                    infos.add([ask]);
+                }
                 other => {
                     let _ = store.send(other);
                 }
             }
         }
         self.drop_asks(folders.add(asks));
+        // The newest is the last one, and the model says first what it wants first.
+        note.pages.add(pages.into_iter().rev());
+    }
+
+    fn drop_pages(&self, asks: Vec<PageAsk>, why: &str) {
+        for ask in asks {
+            self.say(Finding::Page(ask, Err(why.to_owned())));
+        }
     }
 
     /// Answers what nobody waits for any more. The model forgot these asks, so the answer changes
@@ -656,6 +880,20 @@ impl Desk {
             })?;
         }
         Ok(folders)
+    }
+
+    /// `count` threads that take the newest ask as soon as they are free.
+    fn waiting<T: Ask>(&self, name: &str, count: usize) -> Result<Waits<T>, String> {
+        let wanted = Waits::<T>::default();
+        for _ in 0..count {
+            let (desk, wanted) = (self.clone(), wanted.clone());
+            spawn(name, move || {
+                while let Some(ask) = wanted.next() {
+                    desk.run(ask.command());
+                }
+            })?;
+        }
+        Ok(wanted)
     }
 
     /// `count` threads that take the next command as soon as they are free.
@@ -727,6 +965,40 @@ impl Desk {
             }
             // `Worker::run` keeps them for the threads of the search.
             Command::FindNames(_) | Command::FindText(_) | Command::EndSearch => {}
+            Command::OpenNote(ask) => {
+                let answer = attempt(|| {
+                    let read = NoteRead::new(core.open_note(ask.path(), ask.stored())?);
+                    self.fonts(std::iter::once(read.title()).chain(read.texts()));
+                    Ok(read)
+                });
+                let answer = answer.unwrap_or_else(|| Err(ask.failed()));
+                self.say(Finding::Note(ask, answer));
+            }
+            Command::PageFile(ask) => {
+                let answer = attempt(|| core.page_png(ask.path(), ask.index()).map(Png::new));
+                let answer = answer.unwrap_or_else(|| Err(ask.failed()));
+                self.say(Finding::Page(ask, answer));
+            }
+            Command::DrawPage(ask) => {
+                let made =
+                    attempt(|| page_picture::make(ask.png().bytes(), ask.size(), ask.limit()));
+                let answer = made.flatten().ok_or_else(|| ask.failed());
+                self.say(Finding::Picture(ask, answer));
+            }
+            Command::CloseNote { path } => {
+                attempt(|| core.close_note(&path));
+            }
+            Command::NoteRenamed { from, to } => {
+                attempt(|| core.note_renamed(&from, &to));
+            }
+            Command::DropPage { path, index } => {
+                attempt(|| core.drop_page(&path, index));
+            }
+            Command::ReadInfo(ask) => {
+                let found = attempt(|| core.info(ask.wanted()));
+                let found = found.unwrap_or_else(|| ask.failed());
+                self.say(Finding::Info(ask, found));
+            }
         }
     }
 
@@ -843,11 +1115,15 @@ pub(crate) fn quiet_panics() {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use notedown_app_core::library::{Entry, EntryKind, FolderState};
+    use notedown_app_core::review::{BlockView, PageState, PageView};
+    use notedown_app_model::library::Memory;
 
     use super::*;
 
-    /// A core that nobody asks.
+    /// A core that nobody asks for anything but a note.
     struct Silent;
 
     impl Core for Silent {
@@ -908,18 +1184,88 @@ mod tests {
         ) -> Result<Vec<ContentHit>, String> {
             unreachable!()
         }
+
+        fn open_note(&self, path: &str, _stored: Option<&str>) -> Result<NoteView, String> {
+            let page = PageView {
+                index: 0,
+                page_id: "P1".to_owned(),
+                state: PageState::Done,
+                markdown: String::new(),
+                blocks: vec![BlockView {
+                    id: "b1".to_owned(),
+                    text: "会議".to_owned(),
+                }],
+                landscape: false,
+            };
+            Ok(NoteView {
+                key: None,
+                md5: None,
+                path: path.to_owned(),
+                title: "日記".to_owned(),
+                catching_up: false,
+                pages: vec![page],
+            })
+        }
+
+        fn close_note(&self, _path: &str) {
+            unreachable!()
+        }
+
+        fn note_renamed(&self, _from: &str, _to: &str) {
+            unreachable!()
+        }
+
+        fn page_png(&self, _path: &str, _index: usize) -> Result<Arc<[u8]>, String> {
+            unreachable!()
+        }
+
+        fn drop_page(&self, _path: &str, _index: usize) {
+            unreachable!()
+        }
+
+        fn info(&self, _wanted: Wanted<'_>) -> Info {
+            unreachable!()
+        }
     }
 
-    #[test]
-    fn a_folder_comes_also_when_its_fonts_fail() {
+    fn desk(look_up: fn(&Context, &str)) -> (Desk, Receiver<Answer>) {
         let (answer, answers) = mpsc::channel();
         let desk = Desk {
             core: Arc::new(Silent),
             answer,
             ctx: Context::default(),
             viewport: ViewportId::ROOT,
-            look_up: |_, _| panic!("no fonts"),
+            look_up,
         };
+        (desk, answers)
+    }
+
+    /// Else the thread that draws would look for them.
+    #[test]
+    fn a_note_comes_with_the_fonts_of_its_title_and_its_text() {
+        thread_local! {
+            static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        let (desk, answers) = desk(|_, text| ASKED.with_borrow_mut(|all| all.push(text.into())));
+        let memory = Memory {
+            account: Some("me".to_owned()),
+            note: Some("INBOX/a.note".to_owned()),
+            ..Memory::default()
+        };
+        let (_, commands) = Library::new(memory, Some("me"), true);
+        for command in commands {
+            if matches!(command, Command::OpenNote(_)) {
+                desk.run(command);
+            }
+        }
+        let note = answers.try_iter().next().map(|answer| answer.0);
+        assert!(matches!(note, Some(Finding::Note(_, Ok(_)))));
+        assert_eq!(ASKED.take(), ["日記", "会議"]);
+    }
+
+    #[test]
+    fn a_folder_comes_also_when_its_fonts_fail() {
+        let (desk, answers) = desk(|_, _| panic!("no fonts"));
         let entry = Entry {
             id: 1,
             path: "INBOX/会議.pdf".to_owned(),

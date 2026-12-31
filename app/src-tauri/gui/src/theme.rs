@@ -84,6 +84,8 @@ const HOVER: f32 = 0.14;
 const PRESSED: f32 = 0.24;
 /// The same for a chosen row, which is filled already.
 const HOVER_CHOSEN: f32 = 0.06;
+/// How much ink lies over a picture in the text that is marked.
+const MARKED: f32 = 0.2;
 
 impl Palette {
     /// The names of `DESIGN.md` with their colours.
@@ -142,6 +144,11 @@ impl Palette {
     /// The ground of a chosen row under the pointer.
     pub fn tint_hover(&self) -> Color32 {
         self.tint.lerp_to_gamma(self.ink, HOVER_CHOSEN)
+    }
+
+    /// What lies over a marked picture. Behind it nobody would see the mark.
+    pub fn over_marked(&self) -> Color32 {
+        self.ink.gamma_multiply(MARKED)
     }
 
     /// The ground of any other control while it is pressed. Under the pointer it is `tint`.

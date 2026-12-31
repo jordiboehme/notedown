@@ -113,6 +113,68 @@ pub const NOTE_MIN: f32 = 320.0;
 /// that is narrower than the second.
 pub const SIDEBAR_FOLDS: f32 = 1100.0;
 pub const LIST_FOLDS: f32 = 900.0;
+/// In a window that is at least this wide the open note shows its pages beside their text, else one of
+/// them.
+pub const NOTE_SPLITS: f32 = 1000.0;
+/// The title of the open note keeps this much, as long as a button can go into a menu for it.
+pub const NOTE_TITLE_MIN: f32 = 120.0;
+/// The words and the values of the panel "Info", without the room around them.
+pub const INFO_W: f32 = 260.0;
+/// The line at the foot of the open note.
+pub const NOTE_FOOT: f32 = 36.0;
+/// The room around the pages, and the one below each of them for its number.
+pub const PAGE_PAD: f32 = SPACE_16;
+pub const PAGE_BELOW: f32 = 36.0;
+/// The lines of the text of a note are not longer than this, which is about 72 letters.
+pub const READING_W: f32 = 456.0;
+/// About the size of a letter and of a line of it, for a text that was not laid out yet.
+pub const READING_LETTER: Vec2 = vec2(6.5, READING_LINE);
+/// How strong the bar below a wide table or a long line of code is while nobody points at it.
+pub const SIDEWAYS_BAR: f32 = 0.6;
+/// From one line of the text of a note to the next one, of its biggest heading and of code.
+pub const READING_LINE: f32 = 21.0;
+pub const DISPLAY_LINE: f32 = 26.0;
+pub const CODE_LINE: f32 = 18.0;
+/// How far the words of a list stand to the right. Its marks are in this room.
+pub const LIST_INDENT: f32 = SPACE_24;
+/// The words in a diagram, and as small as they get so that all of it is in view. With less room it
+/// scrolls, and then they are as small as [`DIAGRAM_TEXT_SCROLLS`].
+pub const DIAGRAM_TEXT: f32 = 13.5;
+pub const DIAGRAM_TEXT_WHOLE: f32 = 9.5;
+pub const DIAGRAM_TEXT_SCROLLS: f32 = 11.0;
+/// How far the renderer puts the words below the middle of their box in IBM Plex.
+pub const DIAGRAM_TEXT_LOW: f32 = SPACE_2;
+/// How high the renderer makes some of its lines, for each point of their words.
+pub const DIAGRAM_LINE: f32 = 1.1;
+/// The ground around the words of a message, over the lines that go through them.
+pub const DIAGRAM_GROUND: f32 = SPACE_6;
+/// The line of an arrow in a diagram.
+pub const DIAGRAM_ARROW: f32 = 1.25;
+/// A second try for a diagram that is too wide: many are drawn from top to bottom then.
+pub const DIAGRAM_NARROW: f32 = 340.0;
+/// A smaller picture has nothing in it.
+pub const DIAGRAM_MIN: f32 = 20.0;
+/// How many times as large a diagram is in the large view at most, before anybody zooms.
+pub const DIAGRAM_LARGEST: f32 = 2.0;
+/// How many times as large as in the text its zoom makes it there at least.
+pub const DIAGRAM_ZOOM: f32 = 2.0;
+/// The sign that a diagram gets large.
+pub const DIAGRAM_SIGN: f32 = SPACE_20;
+/// The room below a diagram for the bar that scrolls it.
+pub const DIAGRAM_BAR: f32 = SPACE_12;
+/// The dot before an item of a list.
+pub const LIST_DOT: f32 = SPACE_4;
+/// The room around the words of a cell.
+pub const CELL_PAD: Vec2 = vec2(SPACE_8, SPACE_6);
+/// In a table that scrolls sideways a cell with many words is not wider than this.
+pub const CELL_MAX: f32 = 200.0;
+/// The line below a word that a search found in the text of a note.
+pub const FOUND_LINE: f32 = 1.5;
+/// How fast a text scrolls while the pointer marks above or below it: so many times in a second as far
+/// as it is away.
+pub const PULL: f32 = 12.0;
+/// How far an arrow scrolls the open note.
+pub const SCROLL_STEP: f32 = 48.0;
 /// The part of the line between two columns that can be dragged.
 pub const GRAB: f32 = SPACE_8;
 /// The buttons of macOS stand in the left top corner of the library. This is the first place right
@@ -243,6 +305,16 @@ pub fn reading() -> FontId {
     fonts::regular(14.0)
 }
 
+/// Strong words, a small heading and the head of a table in the text of a note.
+pub fn reading_strong() -> FontId {
+    fonts::semibold(14.0)
+}
+
+/// A letter above or below its line in the text of a note.
+pub fn raised() -> FontId {
+    fonts::regular(10.0)
+}
+
 /// A heading in the text of a note.
 pub fn heading() -> FontId {
     fonts::semibold(16.0)
@@ -254,7 +326,7 @@ pub fn mono() -> FontId {
 }
 
 /// Every text style, for the tests and for [`crate::fonts`].
-pub fn text_styles() -> [FontId; 12] {
+pub fn text_styles() -> [FontId; 14] {
     [
         body(),
         body_medium(),
@@ -266,6 +338,8 @@ pub fn text_styles() -> [FontId; 12] {
         title(),
         display(),
         reading(),
+        reading_strong(),
+        raised(),
         heading(),
         mono(),
     ]

@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::app::{AppCore, Event};
 use crate::config::{AppConfig, Mode, NotificationChoices};
 use crate::import_job::{self, UseGuard};
-use crate::library::{Entry, Found, Key, LibraryError};
+use crate::info::{self, Info, Wanted};
+use crate::library::{Entry, Found, Key, LibraryError, Which};
 use crate::links::allowed_link;
 use crate::login::{self, Password};
 use crate::notify::deliver::{Authorization, Deliver};
@@ -404,6 +405,24 @@ impl AppCore {
     /// The file or folder at `path` as the server has it now. Blocking.
     pub fn entry_at(&self, path: &str) -> Result<Entry, String> {
         self.library.entry_at(path).map_err(|e| e.to_string())
+    }
+
+    /// What "Info" shows where the lists do not have it. Blocking.
+    pub fn info(&self, wanted: Wanted<'_>) -> Info {
+        info::read(&self.library, &self.notes, wanted)
+    }
+
+    /// Saves the note `which` as a PDF at `target`, see [`Review::save_pdf`](crate::review::Review::save_pdf).
+    /// `of` is the binding that the window showed. The next save starts in the folder of `target`.
+    /// Blocking, and it can take minutes.
+    pub fn save_pdf(&self, of: u64, which: &Which, target: &Path) -> Result<(), String> {
+        self.review.save_pdf(of, which, target)?;
+        if let Some(folder) = target.parent()
+            && let Err(why) = self.config.set_last_markdown_save_dir(folder.to_owned())
+        {
+            eprintln!("notedown: the folder of the save was not kept: {why}");
+        }
+        Ok(())
     }
 
     /// The notes whose text holds `query`, one per note at its first block, by the bundled

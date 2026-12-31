@@ -68,6 +68,8 @@ IBM Plex Sans for everything, IBM Plex Mono for code, commands and paths to copy
 | `title` | SemiBold | 15 | The name of a list, the state in the small window |
 | `display` | SemiBold | 20 | The name of a settings page, the biggest heading of a note |
 | `reading` | Regular | 14 | The text of a note |
+| `reading_strong` | SemiBold | 14 | Strong words, a small heading and the head of a table in a note |
+| `raised` | Regular | 10 | A letter above or below its line in a note |
 | `heading` | SemiBold | 16 | A heading in a note |
 | `mono` | Mono | 13 | Code and commands |
 
@@ -209,6 +211,11 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   Ctrl and a click, and with Ctrl and Return or Shift and F10. What is not possible is off in it, and the
   arrows leave it out. A menu does what it says with what it was opened for, also when the list is another
   one by then.
+- Save as PDF... stands below Save Markdown... in the menu of a note. It works for a note without text too.
+  While the note goes into its PDF the entry is off and says so. When it is done nothing is said. What went
+  wrong stands in the line at the foot, with the name of the note. When two notes were not saved, the second
+  is said after the first was closed.
+- The two entries to save say in their tooltip why they are off.
 - A menu shows the keys that do the same where it was opened, muted at its right edge. A line stands before
   Delete. Opened with the pointer it marks nothing until the pointer moves onto an entry or an arrow goes to
   one. Opened with the keys it marks the first entry.
@@ -238,6 +245,99 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - When something cannot come back under its name, its row in the bin has a field for another name and says
   why beside it. Without the bin on the screen its job asks. It never asks in both.
 - The buttons of the rows, of the questions and of the jobs end at the right edge of the search field.
+
+- Info in a menu, or its button in the head of the note, opens a small panel there with the name and the
+  facts: Created, Changed, Size, Pages, Contents and Folder. The words stand muted on the left, the values
+  begin in one line right of them and can be marked and copied. A fact that is not known has no line. One
+  that is still looked up has its line with "...", so nothing above it moves. Created is the time that the
+  clock of the Supernote showed. Escape, Tab, a click beside it and a second click on the button close it,
+  and the focus goes back. The panel keeps its place when a line goes, and below its button it goes along
+  with the button. After a rename it shows the new name and the new folder. It ends when the item is
+  deleted here, and the one of the button when another note opens.
+
+### The open note
+
+- The pages stand on the left and their text on the right, and both scroll together. A text that is in view
+  as a whole gives the wheel to the pages, and Home and End go to the start and the end of both. The divider
+  between them stays between 20 and 80 percent, and two clicks on it bring back the half. The scroll bar of
+  the pages stands 4 points beside it. Below 1000 points one of
+  the two shows, with a switch at the foot. What a search found shows the text.
+- The head has the path, the zoom, the menu More, Save Markdown..., Info and the button that closes the
+  note. Save as PDF... stands only in More. When the name and its folder have no room beside them, Save
+  Markdown... goes there too, above it. When the title would get less than 120 points, the zoom goes there,
+  and Info last.
+  While the note opens the zoom has its room already, and it keeps it after an error, so no button moves when
+  the pages come or at Try Again. An entry of More that is off says why.
+- A page is as wide as its side, with its number below it. Until its picture is there its place has the
+  right shape and says so. A page that failed says why in its place, with Try Again. When no picture is on
+  its way, because the note is not up to date, its place stays empty.
+- In the dark look the paper has the darker `sheet`, only on the screen. What is copied, saved or shared
+  is the file as the device made it.
+- The zoom goes from 100 to 300 percent, with the buttons, with Cmd and +, - and 0, with two fingers or with
+  Cmd and the wheel. What is below the pointer stays there. While it moves the old picture is stretched, and
+  0.15 seconds after it the page is sharp. 100 percent is the width of the side, so its tooltip and
+  its name for VoiceOver are "Fit Width". In the large view it is "Whole Page".
+- Two clicks on a page, Return or Space show it alone over the whole window. The arrows go to the other
+  pages. Escape closes it, and the note goes to the page that was shown last.
+- The menu of a page has Copy Image, Save Image... and Share... It opens only where the picture of the page
+  is there.
+- What the note waits for, or that it is not up to date, stands in one line below the head. What went wrong
+  before there was anything to show stands in the middle, with Try Again.
+- The foot says which page it is.
+- The text of a page is Markdown and shows as formatted text: headings, lists with the numbers of the note,
+  tables, quotes, code, links, bold, italics, strikethrough and letters above or below their line. A checkbox
+  only shows its state. `<br>` begins a new line, also in a cell. All other HTML is plain text, a picture
+  shows its words and its address, and nothing is ever loaded.
+- A line has about 72 letters at most. In a wider side the lines stand in the middle. From line to line it
+  is 21 points. There are 24 points above a big heading, 20 above a middle one and 16 above a small one,
+  12 between paragraphs and 4 between the items of a list, so a heading belongs to what follows.
+- A table has thin lines between its rows and a stronger one below its head. Its cells wrap first. When it
+  is still too wide, it scrolls sideways in its own place, and so does a long line of code. A thin bar is
+  always there then, below the last row or in the ground of the code. The arrow keys to the left and right
+  move the first one in view.
+- Code stands on the ground of the sidebar, in a line of text too. Quotes have a line on their left.
+- A Mermaid flowchart or sequence diagram shows as a picture at the left edge of the lines, without a ground
+  or a frame of its own, and without an empty edge. Its words are 13.5 points. A wide one gets smaller, so
+  that all of it is in view, as long as its words keep 9.5 points. When that is not enough, a flowchart is
+  laid out for a narrow place, and what is still too wide has words of 11 points and scrolls sideways like a
+  table. While the side gets another width the picture is stretched, and 200 ms after that there is a sharp
+  one. The words of a message have a small ground, so that no line goes through them. A box has the ground
+  of a field, a line of 1 point in `edge` and round corners of 6. A choice, a circle and a note have `tint`,
+  a group `side`, and an arrow is 1.25 points in `muted`. The colours and links that the source asks for are
+  not used.
+- Until its picture is there, the place of a diagram is empty and as high as its source, and what is in view
+  does not move when it comes. One that cannot be drawn shows its source as code, with "This diagram cannot
+  be drawn." above it. When it only took too long, it is tried again after 30 seconds, when it comes back
+  into view.
+- A click on a diagram shows it over the whole window, and so do Return and the space bar when it has the
+  focus. The pointer is a hand there, and with the pointer or the focus on the diagram a small sign with a
+  magnifying glass stands in its upper right corner, on the ground of a field with a line in `edge`. Its
+  tooltip is "Show Large". A drag, Shift and a click, and a click that closes a menu do not open it.
+- The large view of a diagram is the one of a page, without the buttons to other pages. Its title is
+  "Diagram", and the zoom at 100 percent is "Whole Diagram": all of it is in view, but not more than twice as
+  large as in the text. It is laid out for the window, in the arrangement with the largest words, so it can
+  be another one than in the text. Its zoom has the steps of the pages. When they do not make it twice as
+  large as in the text, there are more: 400, 600, 800, 1200 percent and so on. The arrow keys scroll it. When
+  the text around the diagram changes, it stays as it is. It closes when the diagram changes or goes.
+- The menu of a diagram has "Show Large" and "Copy Source" above the entries of the text.
+- A link has a line below it and says its address in the tooltip and to VoiceOver. A click opens it in
+  the browser. Only http and https are links, everything else is plain text with its address. So is an
+  address over 2,000 bytes, one with a name before its host and one with signs that nobody sees. The tooltip
+  cuts a long address behind the host with "...".
+- What a search found has the ground of a hovered row and a strong line on its left. The found words have a
+  stronger ground and a line below them. In a table it is the row, in a list the item, in code the line. A
+  diagram gets a line of 1 point in ink around it, 4 points away, and one of 4 points on its left.
+  A click in the text takes the mark away.
+- The mouse marks text over paragraphs, lists, tables and pages, two clicks a word, three a paragraph. Shift
+  and a click goes on from there, and Cmd+A marks the whole note. A text from the right to the left is marked
+  as a whole. So is a diagram, whose copy is its source, but clicks do not mark it. A copy has the words as
+  they were written, with tabs between the cells of a table. Code in a list is copied without the indent of
+  the list.
+- The switch "Markdown" at the foot shows the Markdown as it is, and a copy then gives the Markdown. The
+  window keeps the choice.
+- A page over 1 MB shows its start and says so.
+- A note counts as seen when its text or the picture of a page was on the screen for one second, also in the
+  large view.
 
 ## Motion
 

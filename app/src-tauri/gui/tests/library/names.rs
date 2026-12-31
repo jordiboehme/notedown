@@ -48,7 +48,7 @@ fn a_column_stays_while_a_name_is_typed_in_it() {
     assert!(app.window.query_by_role(Role::Navigation).is_none());
     app.key(Key::Escape);
     app.window.run_steps(2);
-    assert!(app.window.query_by_role(Role::ListBox).is_none());
+    assert!(app.list().is_none());
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn the_keys_for_a_row_work_only_in_the_list() {
     // In the open note.
     let mut app = App::light(with_note());
     app.click_at(Pos2::new(900.0, 400.0), PointerButton::Primary);
-    assert_eq!(app.focused(), "Open note");
+    assert_eq!(app.focused(), "Text of the note");
     app.files();
     app.cmd(Key::Backspace);
     app.key(Key::F2);

@@ -17,6 +17,9 @@ impl Frame<'_> {
         let ctx = ui.ctx();
         if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
             self.window.wants = Some(Part::Search);
+            if self.has_large_view() {
+                self.end_alone();
+            }
         }
         let restores = self.window.restores.take();
         let is_dragging = self.window.dragged.is_some() || self.window.drop.drag.is_on();
@@ -39,7 +42,8 @@ impl Frame<'_> {
             typed: focused.is_some()
                 && focused == self.window.search_id
                 && !self.library.search().text.is_empty(),
-            in_note: focused == Some(self.note_id()) && list_is_there,
+            large_view: self.has_large_view(),
+            in_note: focused.is_some() && self.window.note.in_body() && list_is_there,
             note: self.library.place().note().is_some(),
             searching: self.is_searching(),
             ..On::default()
@@ -59,6 +63,7 @@ impl Frame<'_> {
                 };
                 self.end_name(End::Escape, back);
             }
+            Some(Ends::LargeView) => self.end_alone(),
             Some(Ends::SearchText | Ends::Search) => self.act(Library::end_search),
             Some(Ends::NoteFocus) => self.window.wants = Some(Part::List),
             Some(Ends::Note) => self.act(Library::close_note),
@@ -86,18 +91,24 @@ impl Frame<'_> {
             window.clicked = None;
         }
         if self.lost && nothing && window.clicked.is_none() && window.wants.is_none() {
-            window.wants = Some(Part::List);
+            // A button of the note that is off now, or gone, leaves the focus near it.
+            let in_note = window.note.has_focus() && places.note.is_some();
+            window.wants = Some(if in_note { Part::Note } else { Part::List });
         }
         // What was asked for in this frame can change which parts are there. Then the next one knows.
-        if !self.acted {
+        // The large view has a focus of its own.
+        if !self.acted && !self.has_large_view() {
             let to = match self.window.wants.take() {
                 // The list is folded, so the note is the next best place.
-                Some(Part::List) if places.list.is_none() => Some(self.note_id()),
+                Some(Part::List) if places.list.is_none() => Some(self.side_id()),
                 Some(Part::List) => Some(self.list_id()),
                 Some(Part::Tree) if places.sidebar.is_none() => Some(self.list_id()),
                 Some(Part::Tree) => Some(self.tree_id()),
                 Some(Part::Note) if places.note.is_none() => Some(self.list_id()),
-                Some(Part::Note) => Some(self.note_id()),
+                Some(Part::Note) => {
+                    let back = self.window.note.back.take();
+                    Some(back.unwrap_or_else(|| self.side_id()))
+                }
                 Some(Part::Search) => {
                     if let Some(id) = self.window.search_id {
                         widgets::select_all(ui, id, self.library.search().text);
@@ -112,6 +123,7 @@ impl Frame<'_> {
                 ctx.request_repaint();
             }
         }
+        self.window.note.look_for_focus(ctx);
         if self.acted {
             ctx.request_repaint();
             return;

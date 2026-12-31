@@ -1,5 +1,15 @@
 //! Times in words, each with the moment at which the words change. A window sleeps until then.
 
+/// Which clock showed a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clock {
+    /// The one of this Mac.
+    Mac,
+    /// The one of the Supernote. Nobody knows its time zone, so the time is said as it was shown: it is
+    /// given as if that clock was in UTC.
+    Supernote,
+}
+
 /// What macOS knows about the time zone and the region of the user. All times are in ms since 1970.
 pub trait LocalTime {
     /// A 24 hour clock: "14:02".
@@ -8,6 +18,8 @@ pub trait LocalTime {
     fn date(&self, ms: u64) -> String;
     /// The day and the month in a short form, "3 Dec", with the year when `year` is set.
     fn short_date(&self, ms: u64, year: bool) -> String;
+    /// The date with the whole name of the month: "30 December 2026".
+    fn long_date(&self, ms: u64, clock: Clock) -> String;
     /// The start of the day that is `days` after the day of `ms`; before it with a minus.
     fn midnight(&self, ms: u64, days: i32) -> u64;
 }
@@ -20,8 +32,8 @@ pub struct Said {
     pub until_ms: Option<u64>,
 }
 
-const MINUTE: u64 = 60_000;
-const HOUR: u64 = 60 * MINUTE;
+pub(crate) const MINUTE: u64 = 60_000;
+pub(crate) const HOUR: u64 = 60 * MINUTE;
 pub(crate) const DAY: u64 = 24 * HOUR;
 
 /// Two clocks that do not agree are no more apart than this.

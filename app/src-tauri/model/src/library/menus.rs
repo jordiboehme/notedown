@@ -1,7 +1,9 @@
 //! Which buttons are on, and the menus.
 
+use notedown_app_core::save_markdown::NO_TEXT;
+
 use super::Library;
-use crate::actions::{Action, Menu, MenuItem, menu, of_row};
+use crate::actions::{Action, Menu, MenuItem, TWO_NOTES, menu, of_row};
 use crate::notes_lists::List;
 use crate::paths::{is_root, takes_files};
 use crate::place::At;
@@ -46,6 +48,7 @@ impl Library {
         if self.is_shared(row) {
             return can;
         }
+        can.push(Action::Info);
         if ready && is_writable {
             can.extend([Action::Rename, Action::Delete]);
         }
@@ -82,12 +85,23 @@ impl Library {
             let delete = actions.iter().position(|one| *one == Action::Delete);
             actions.insert(delete.unwrap_or(actions.len()), Action::ShowInFolder);
         }
-        let items = menu(&actions, |action| match action {
+        let mut items = menu(&actions, |action| match action {
             // This is for the folder of the row, not for the shown one.
             Action::NewFolder | Action::AddFiles => self.is_ready() && takes_files(path),
-            Action::SaveMarkdown => self.has_text(path) && !self.is_shared(row),
+            // They say why they are off.
+            Action::SaveMarkdown | Action::SavePdf => true,
             action => can.contains(&action),
         });
+        for item in items.iter_mut().filter(|item| item.enabled) {
+            item.why_off = match item.action {
+                Action::SaveMarkdown | Action::SavePdf if self.is_shared(row) => Some(TWO_NOTES),
+                Action::SaveMarkdown if !self.has_text(path) => Some(NO_TEXT),
+                Action::SaveMarkdown => self.why_no_save(),
+                Action::SavePdf => self.why_no_pdf_of(path),
+                _ => None,
+            };
+            item.enabled = item.why_off.is_none();
+        }
         let item = Some(item);
         Some(Menu { items, item })
     }
@@ -124,7 +138,7 @@ impl Library {
             of_row(RowKind::Folder)
         };
         let items = menu(actions, |action| match action {
-            Action::Open => true,
+            Action::Open | Action::Info => true,
             Action::NewFolder | Action::AddFiles => ready && takes_files(path),
             _ => ready && is_writable,
         });

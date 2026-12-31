@@ -38,13 +38,14 @@ pub use field::{TextField, entered, labelled, text_field};
 pub(crate) use field::{forget_typing, select, select_all};
 pub use focus::name_clashes;
 pub(crate) use focus::{
-    escape, focus_is_in, focus_is_lost, forget_focus, install, keep_view, look_again, paint_ring,
-    scrolls_to,
+    escape, focus_is_in, focus_is_lost, focus_place, forget_focus, install, keep_view, look_again,
+    paint_ring, scrolls_to,
 };
 pub use note_rows::{NoteLine, note_rows};
 pub use password::{Secret, password_field};
 pub(crate) use picker::{
-    ContextMenu, MenuEntry, MenuStep, OpenedBy, keys, quiet_menu, right_click_menu, right_clicked,
+    ALL_KEYS, ContextMenu, MenuEntry, MenuStep, OpenedBy, keys, quiet_menu, right_click_menu,
+    right_click_menu_at, right_clicked,
 };
 pub use picker::{
     drop_down, icon_menu_button, menu_button, segmented, segmented_width, segmented_without,

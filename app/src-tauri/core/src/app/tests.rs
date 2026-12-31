@@ -529,6 +529,29 @@ fn a_core_that_is_only_dropped_stops_too() {
     ));
 }
 
+/// It costs Quit its time once, and the children end all the same.
+#[test]
+fn a_save_that_hangs_holds_the_end_up_once() {
+    let rig = Rig::new();
+    let target = rig.dir.path().join("Plan.pdf");
+    let Started { core, told: _told } = rig.start(&rig.config(Mode::Local));
+    running_pid(core.processes.server());
+    core.review.hang_a_save(&target);
+    core.stop_for_good();
+    assert!(gone(rig.dir.path()), "{}", left_in(rig.dir.path()));
+    let start = Instant::now();
+    drop(core);
+    let again = start.elapsed();
+    assert!(again < crate::review::pdf::QUIT_WAIT / 2, "{again:?}");
+    // One that is only dropped.
+    let rig = Rig::new();
+    let Started { core, told: _told } = rig.start(&rig.config(Mode::Local));
+    running_pid(core.processes.server());
+    core.review.hang_a_save(&target);
+    drop(core);
+    assert!(gone(rig.dir.path()), "{}", left_in(rig.dir.path()));
+}
+
 /// Senders never wait: with a sink that hangs at its first event the children start and stop.
 #[test]
 fn a_sink_that_hangs_holds_nobody_up_and_loses_nothing() {
@@ -801,13 +824,20 @@ fn pauses_told(started: Started) -> usize {
 
 const MIN: u64 = 60_000;
 
+/// Waits until the first pipeline runs and has noted its call. A child that is stopped before that
+/// is missing in the calls.
+fn first_pipeline_ran(rig: &Rig, core: &AppCore) {
+    running_pid(core.processes.pipeline());
+    assert!(wait_until(|| rig.called("pipeline --data").len() == 1));
+}
+
 #[test]
 fn a_pause_set_later_wakes_the_watch() {
     let rig = Rig::new();
     let (now, clock) = hand_clock();
     let started = rig.start_on(&rig.config(Mode::Local), clock);
     let core = &started.core;
-    running_pid(core.processes.pipeline());
+    first_pipeline_ran(&rig, core);
     watch_sleeps(core, None);
 
     core.pause_ocr(PauseChoice::OneMinute).unwrap();
@@ -949,7 +979,7 @@ fn a_pause_that_ends_during_an_import_starts_nothing_and_lets_the_watch_sleep() 
     let (now, clock) = hand_clock();
     let started = rig.start_on(&rig.config(Mode::Local), clock);
     let core = &started.core;
-    running_pid(core.processes.pipeline());
+    first_pipeline_ran(&rig, core);
     core.pause_ocr(PauseChoice::OneMinute).unwrap();
     let mut held = None;
     assert!(wait_until(|| {
@@ -978,7 +1008,7 @@ fn an_end_that_cannot_be_saved_does_not_spin() {
     let (now, clock) = hand_clock();
     let started = rig.start_on(&rig.config(Mode::Local), clock);
     let core = &started.core;
-    running_pid(core.processes.pipeline());
+    first_pipeline_ran(&rig, core);
     core.pause_ocr(PauseChoice::OneMinute).unwrap();
     assert!(wait_until(
         || core.processes.pipeline().state() == ChildState::Stopped
@@ -999,6 +1029,8 @@ fn an_end_that_cannot_be_saved_does_not_spin() {
     core.ending.pause.wake();
     watch_sleeps(core, None);
     assert_eq!(core.config.current().ocr_pause, None);
+    // The child notes its call only after it runs, and it runs only as long as the core.
+    assert!(wait_until(|| rig.called("pipeline --data").len() == 2));
     // The start, the pause, its end, and that it is cleared now.
     assert_eq!(pauses_told(started), 4);
     assert_eq!(rig.called("pipeline --data").len(), 2);

@@ -3,6 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use notedown_app_core::library::{EntryKind, Which};
+use notedown_app_core::review::pdf;
 use notedown_app_core::save_markdown;
 
 use crate::place::Change;
@@ -10,6 +11,9 @@ use crate::rows::RowKind;
 use crate::text::silent;
 
 const NO_FILE: &str = "This file is not there anymore.";
+/// Why a row of a list with two notes at its path saves nothing: it goes by the path, and that could be the
+/// other one.
+pub const TWO_NOTES: &str = "Notedown does not know yet which note this is.";
 pub(crate) const NO_FOLDER: &str = "This folder is not there anymore.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,12 +22,14 @@ pub enum Action {
     AddFiles,
     Open,
     SaveMarkdown,
+    SavePdf,
     Rename,
     Download,
     Delete,
     MarkAllSeen,
     Restore,
     ShowInFolder,
+    Info,
 }
 
 impl Action {
@@ -33,12 +39,14 @@ impl Action {
             Self::AddFiles => "Add Files...",
             Self::Open => "Open",
             Self::SaveMarkdown => save_markdown::MENU_TEXT,
+            Self::SavePdf => pdf::MENU_TEXT,
             Self::Rename => "Rename",
             Self::Download => "Download",
             Self::Delete => "Delete",
             Self::MarkAllSeen => "Mark All as Seen",
             Self::Restore => "Restore",
             Self::ShowInFolder => "Show in Folder",
+            Self::Info => "Info",
         }
     }
 }
@@ -185,6 +193,8 @@ pub struct MenuItem {
     pub action: Action,
     pub text: &'static str,
     pub enabled: bool,
+    /// Why it is off, when the user cannot see it.
+    pub why_off: Option<&'static str>,
 }
 
 /// A menu and what it is about. Its actions are for this item, whatever the list shows by the time
@@ -202,6 +212,7 @@ pub(crate) fn menu(actions: &[Action], can: impl Fn(Action) -> bool) -> Vec<Menu
         action: *action,
         text: action.text(),
         enabled: can(*action),
+        why_off: None,
     };
     actions.iter().map(item).collect()
 }
@@ -212,16 +223,24 @@ pub(crate) fn of_row(kind: RowKind) -> &'static [Action] {
         RowKind::Note => &[
             Action::Open,
             Action::SaveMarkdown,
+            Action::SavePdf,
             Action::Rename,
             Action::Download,
+            Action::Info,
             Action::Delete,
         ],
-        RowKind::File => &[Action::Rename, Action::Download, Action::Delete],
+        RowKind::File => &[
+            Action::Rename,
+            Action::Download,
+            Action::Info,
+            Action::Delete,
+        ],
         RowKind::Folder => &[
             Action::Open,
             Action::NewFolder,
             Action::AddFiles,
             Action::Rename,
+            Action::Info,
             Action::Delete,
         ],
     }

@@ -7,6 +7,21 @@ use std::path::{Path, PathBuf};
 /// any more fails the test.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
+        "note/diagrams.rs",
+        "const RESTS: f64 = 0.2",
+        "seconds, not a size",
+    ),
+    (
+        "note/diagrams.rs",
+        "const LEFT_ALONE: f64 = 30.0",
+        "seconds, not a size",
+    ),
+    (
+        "page_picture.rs",
+        "self.pixels.push(Color32::from_rgb(r, g, b));",
+        "a pixel of the page",
+    ),
+    (
         "local_time.rs",
         "const SECOND: f64 = 1000.0",
         "milliseconds, not a size",
@@ -48,6 +63,63 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "the corner of a texture, not a place in a window",
     ),
     ("icons.rs", ".max(1.0)", "a picture has at least one pixel"),
+    (
+        "diagram.rs",
+        "const MOST_PIXELS: f32 = 4_000_000.0",
+        "pixels of a picture, not a size",
+    ),
+    (
+        "diagram.rs",
+        "const NARROWER: f32 = 0.8",
+        "a share, not a size",
+    ),
+    (
+        "diagram.rs",
+        "const WHOLE: f32 = 1.0",
+        "a share, not a size",
+    ),
+    (
+        "diagram.rs",
+        "const ABOVE: f64 = 0.84",
+        "a share of the size of a font",
+    ),
+    (
+        "diagram.rs",
+        "const BELOW: f64 = 0.2",
+        "a share of the size of a font",
+    ),
+    (
+        "diagram.rs",
+        "usvg::FontFamily::Monospace",
+        "the word of an SVG, whose font comes from fonts",
+    ),
+    (
+        "diagram.rs",
+        "usvg::FontFamily::Named(name)",
+        "the word of an SVG, whose font comes from fonts",
+    ),
+    ("fonts.rs", "Size::new(1.0)", "widths as shares of the size"),
+    (
+        "note/mod.rs",
+        "const KEPT: f32 = 3.0",
+        "how many views, not a size",
+    ),
+    ("theme.rs", "const MARKED: f32 = 0.2", "a share of a colour"),
+    (
+        "note/mod.rs",
+        "const SHARE_STEP: f32 = 0.05",
+        "a share of the width of the note",
+    ),
+    (
+        "note/mod.rs",
+        "const PERCENT: f32 = 100.0",
+        "a share, not a size",
+    ),
+    (
+        "note/mod.rs",
+        "const WHOLE: f32 = 1.0",
+        "a share, not a size",
+    ),
 ];
 
 /// Functions that take sizes in points. A number with a point is found everywhere, these are for

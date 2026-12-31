@@ -82,12 +82,29 @@ pub(crate) fn right_clicked(target: &Response) -> bool {
 /// The menu that a right click on `target` opens under the pointer. `None` while nothing was chosen.
 /// Leave the menu out when it has nothing to do.
 pub(crate) fn right_click_menu(target: &Response, name: &str, entries: &[&str]) -> Option<usize> {
+    match right_click_menu_at(target, name, entries, None)? {
+        MenuStep::Chosen(entry) => Some(entry),
+        MenuStep::Stays | MenuStep::Closed => None,
+    }
+}
+
+/// The same menu, which a key opens too: `by_key` is where. `None` while it is not there.
+pub(crate) fn right_click_menu_at(
+    target: &Response,
+    name: &str,
+    entries: &[&str],
+    by_key: Option<egui::Pos2>,
+) -> Option<MenuStep> {
     let ctx = &target.ctx;
     let id = target.id.with("right click");
-    let is_new = right_clicked(target);
-    if is_new {
+    let opened = if right_clicked(target) {
         let at = ctx.input(|input| input.pointer.interact_pos());
-        ctx.data_mut(|data| data.insert_temp(id, at.unwrap_or(target.rect.center())));
+        Some((at.unwrap_or(target.rect.center()), OpenedBy::Pointer))
+    } else {
+        by_key.map(|at| (at, OpenedBy::Keys))
+    };
+    if let Some((at, _)) = opened {
+        ctx.data_mut(|data| data.insert_temp(id, at));
     } else if !Popup::is_id_open(ctx, id) {
         return None;
     }
@@ -100,10 +117,7 @@ pub(crate) fn right_click_menu(target: &Response, name: &str, entries: &[&str]) 
         name,
         entries: &entries,
     };
-    match menu.show(ctx, is_new.then_some(OpenedBy::Pointer)) {
-        MenuStep::Chosen(entry) => Some(entry),
-        MenuStep::Stays | MenuStep::Closed => None,
-    }
+    Some(menu.show(ctx, opened.map(|(_, by)| by)))
 }
 
 /// An entry of a menu.
@@ -114,6 +128,8 @@ pub(crate) struct MenuEntry<'a> {
     pub keys: Option<&'static str>,
     /// One that is off does nothing, and the keys leave it out.
     pub is_on: bool,
+    /// Why it is off, as its tooltip.
+    pub why_off: Option<&'a str>,
     /// A line parts it from the entry above it.
     pub is_apart: bool,
 }
@@ -124,6 +140,7 @@ impl<'a> MenuEntry<'a> {
             text,
             keys: None,
             is_on: true,
+            why_off: None,
             is_apart: false,
         }
     }
@@ -203,7 +220,7 @@ impl ContextMenu<'_> {
 }
 
 /// An open menu moves with the arrows itself, and Tab and Escape close it.
-const ALL_KEYS: EventFilter = EventFilter {
+pub(crate) const ALL_KEYS: EventFilter = EventFilter {
     tab: true,
     horizontal_arrows: true,
     vertical_arrows: true,
@@ -457,7 +474,12 @@ fn rows(
                     let at = Align2::RIGHT_CENTER.align_size_within_rect(line.size(), free);
                     ui.painter().galley(at.min, line, colour);
                 }
-                whole_text(response, &line, text);
+                let response = whole_text(response, &line, text);
+                if let Some(why) = one.why_off.filter(|_| !is_on) {
+                    ui.ctx()
+                        .accesskit_node_builder(ids[i], |node| node.set_description(why));
+                    response.on_hover_text(why);
+                }
             }
             let on: Vec<usize> = (0..entries.len()).filter(|i| entries[*i].is_on).collect();
             let to = match focused.and_then(|at| on.iter().position(|i| *i == at)) {

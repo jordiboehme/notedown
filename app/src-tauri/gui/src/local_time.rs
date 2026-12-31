@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use block2::RcBlock;
 use notedown_app_core::pause::local_clock;
-use notedown_app_model::time::LocalTime;
+use notedown_app_model::time::{Clock, LocalTime};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_foundation::{
     NSCalendar, NSCalendarOptions, NSCalendarUnit, NSCurrentLocaleDidChangeNotification, NSDate,
     NSDateFormatter, NSDateFormatterStyle, NSNotification, NSNotificationCenter,
-    NSSystemClockDidChangeNotification, NSSystemTimeZoneDidChangeNotification, ns_string,
+    NSSystemClockDidChangeNotification, NSSystemTimeZoneDidChangeNotification, NSTimeZone,
+    ns_string,
 };
 
 /// The time of this Mac. It follows the settings of macOS while the app runs, and any thread can ask.
@@ -28,6 +29,8 @@ struct Formats {
     date: Retained<NSDateFormatter>,
     short: Retained<NSDateFormatter>,
     short_with_year: Retained<NSDateFormatter>,
+    long: Retained<NSDateFormatter>,
+    long_of_supernote: Retained<NSDateFormatter>,
 }
 
 impl Formats {
@@ -41,10 +44,15 @@ impl Formats {
             format.setLocalizedDateFormatFromTemplate(parts);
             format
         };
+        let long = || of(ns_string!("dMMMMy"));
+        let long_of_supernote = long();
+        long_of_supernote.setTimeZone(Some(&NSTimeZone::timeZoneForSecondsFromGMT(0)));
         Self {
             date,
             short: of(ns_string!("dMMM")),
             short_with_year: of(ns_string!("dMMMy")),
+            long: long(),
+            long_of_supernote,
         }
     }
 }
@@ -119,6 +127,13 @@ impl LocalTime for MacTime {
         })
     }
 
+    fn long_date(&self, ms: u64, clock: Clock) -> String {
+        self.say(ms, |formats| match clock {
+            Clock::Mac => &formats.long,
+            Clock::Supernote => &formats.long_of_supernote,
+        })
+    }
+
     fn midnight(&self, ms: u64, days: i32) -> u64 {
         autoreleasepool(|_| midnight_in(&NSCalendar::currentCalendar(), ms, days))
     }
@@ -146,7 +161,7 @@ fn date_of(ms: u64) -> Retained<NSDate> {
 
 #[cfg(test)]
 mod tests {
-    use objc2_foundation::{NSCalendarIdentifierGregorian, NSString, NSTimeZone};
+    use objc2_foundation::{NSCalendarIdentifierGregorian, NSString};
 
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -247,6 +262,25 @@ mod tests {
         assert_ne!(mac.short_date(noon + 24 * HOUR, false), short);
         assert_ne!(mac.short_date(noon - 184 * 24 * HOUR, false), short);
         mac.short_date(u64::MAX, true);
+    }
+
+    #[test]
+    fn a_long_date_of_the_supernote_does_not_move_with_the_time_zone() {
+        let mac = MacTime::follow(|| ());
+        let day = 24 * HOUR;
+        // The first and the last ms of a day in UTC. No time zone but UTC has both on one day.
+        let start = TIMES[0] / day * day;
+        let first = mac.long_date(start, Clock::Supernote);
+        assert_eq!(mac.long_date(start + day - 1, Clock::Supernote), first);
+        assert_ne!(mac.long_date(start + day, Clock::Supernote), first);
+        // And here the day is the one of this Mac.
+        let today = mac.midnight(TIMES[0], 0);
+        let here = mac.long_date(today, Clock::Mac);
+        assert_eq!(mac.long_date(today + 22 * HOUR, Clock::Mac), here);
+        assert_ne!(mac.long_date(today - 1, Clock::Mac), here);
+        assert!(!here.contains(':'), "{here}");
+        assert!(here.chars().count() >= mac.short_date(today, true).chars().count());
+        mac.long_date(u64::MAX, Clock::Mac);
     }
 
     /// The messages are those of macOS, only nothing changed.

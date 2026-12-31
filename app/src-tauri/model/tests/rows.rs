@@ -449,6 +449,9 @@ fn rows_are_built_once() {
         fn short_date(&self, ms: u64, year: bool) -> String {
             Utc.short_date(ms, year)
         }
+        fn long_date(&self, ms: u64, clock: notedown_app_model::time::Clock) -> String {
+            Utc.long_date(ms, clock)
+        }
         fn midnight(&self, ms: u64, days: i32) -> u64 {
             Utc.midnight(ms, days)
         }

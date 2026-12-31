@@ -6,7 +6,7 @@
 mod facts;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -169,6 +169,15 @@ impl FileCore for Held {
             return Err("The folder cannot be read.".to_owned());
         }
         Ok(None)
+    }
+
+    fn save_pdf(&self, of: u64, which: &Which, target: &Path) -> Result<(), String> {
+        self.call(format!(
+            "{of}: save {} at {}",
+            said(which),
+            target.display()
+        ));
+        Err("There is not enough free space.".to_owned())
     }
 
     fn reveal(&self, _path: &str) -> Result<(), String> {
@@ -354,6 +363,40 @@ fn a_look_for_an_id_answers_its_item() {
     assert_eq!(rig.work.notice(), None);
     rig.act(|w| w.delete(&item));
     rig.expect("1: delete File INBOX/b.note").go();
+}
+
+/// A PDF takes long, so nothing waits for it. It always ends, or the note could never be saved again.
+#[test]
+fn a_note_is_saved_as_a_pdf() {
+    let mut rig = Rig::ready();
+    let plain = Item {
+        id: None,
+        kind: RowKind::Note,
+        ..item("INBOX/b.note")
+    };
+    let mut files = Vec::new();
+    let place = rig.work.ask_pdf(plain.clone(), &mut files).unwrap();
+    rig.worker.run(files);
+    let look = rig.expect("1: look up File INBOX/b.note");
+    rig.act(|w| w.save_pdf(place, "/x/b.pdf".into()));
+    let save = rig.expect("1: save File INBOX/b.note at /x/b.pdf");
+    look.go();
+    rig.step();
+    rig.act(|w| w.new_folder(&into("INBOX"), "z"));
+    rig.expect("1: new folder z in INBOX").go();
+    save.go();
+    let why = "\"b\" was not saved as a PDF. There is not enough free space.";
+    rig.until(|w| w.notice() == Some(why));
+    // Another one ends without an answer.
+    let mut library = rig.window();
+    let _ = rig.work.tell(Some(&mut library));
+    let place = rig.work.ask_pdf(plain, &mut Vec::new()).unwrap();
+    rig.act(|w| w.save_pdf(place, "/x/b.pdf".into()));
+    drop(rig.expect("1: save File INBOX/b.note at /x/b.pdf"));
+    rig.until(|w| w.notice().is_some());
+    let said = rig.work.notice().unwrap();
+    assert!(said.starts_with("\"b\" was not saved as a PDF. "), "{said}");
+    assert!(!said.contains(SECRET));
 }
 
 #[test]

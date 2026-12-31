@@ -55,13 +55,13 @@ fn keys_of(entries: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
 fn a_menu_of_the_pointer_marks_nothing_until_it_moves() {
     let mut app = App::light(at_home());
     app.right_click("Garden plan.note");
-    assert_eq!(app.menu().len(), 5);
+    assert_eq!(app.menu().len(), 7);
     assert_eq!(app.marked_entry(), None);
     // The keys are for the menu.
     assert_eq!(app.focused(), "Row");
     // Return is not for the entry that nobody marked.
     app.key(Key::Enter);
-    assert_eq!((app.menu().len(), app.note()), (5, None));
+    assert_eq!((app.menu().len(), app.note()), (7, None));
     let rename = app.entry_at("Rename").center();
     app.pointer(rename, None);
     assert_eq!(app.marked_entry().as_deref(), Some("Rename"));
@@ -215,7 +215,7 @@ fn the_keys_of_the_list_rest_while_a_menu_is_open() {
     assert!(app.files().is_empty());
     assert_eq!(app.typed(), None);
     assert_eq!(app.picked().as_deref(), Some("Seeds.pdf"));
-    assert_eq!(app.menu().len(), 3);
+    assert_eq!(app.menu().len(), 4);
 }
 
 /// A click on an entry that is off takes the focus from the menu.

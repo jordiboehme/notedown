@@ -106,6 +106,12 @@ impl Within<'_> {
         self.library.look_up_with(&session, path, kind)
     }
 
+    /// The file or folder as the server has it now.
+    pub fn entry(&self, which: &Which) -> Result<Entry, String> {
+        let session = self.session().map_err(said)?;
+        self.library.find_entry(&session, which)
+    }
+
     /// As [`Library::download`].
     pub fn download(&self, which: &Which) -> Result<Job, String> {
         let session = self.session().map_err(said)?;

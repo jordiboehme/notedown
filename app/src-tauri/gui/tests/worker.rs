@@ -7,12 +7,14 @@
 #[path = "../../model/tests/common/mod.rs"]
 mod facts;
 
+#[path = "worker/pages.rs"]
+mod pages;
 #[path = "worker/real.rs"]
 mod real;
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -20,13 +22,15 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use egui::{Context, ViewportId};
-use facts::window::{ACCOUNT, binding};
+use facts::window::{ACCOUNT, binding, note_view};
 use notedown_app_core::actions::ShownListing;
+use notedown_app_core::info::{Info, Wanted};
 use notedown_app_core::library::{
     Binding, Choice, EntryKind, Found, Job, JobKind, JobState, Key, LibraryError, LibraryEvent,
     LibraryState, Listed, RecyclePage, StateView, UploadAsk, Which,
 };
 use notedown_app_core::notes::{NotesChanged, ReadLists};
+use notedown_app_core::review::NoteView;
 use notedown_app_core::search::{ContentHit, Searches};
 use notedown_app_model::command::Command;
 use notedown_app_model::library::{Library, Memory};
@@ -37,7 +41,7 @@ use notedown_app_model::search::{Line, WAIT_MS};
 use notedown_app_model::work::Work;
 use notedown_gui::files::{FileCore, FileWorker, FindInBin};
 use notedown_gui::library::{Around, Saved, Window};
-use notedown_gui::worker::{Answer, Core, Events, LISTS, SEARCHES, THREADS, Worker};
+use notedown_gui::worker::{Answer, Core, Events, INFOS, LISTS, SEARCHES, THREADS, Worker};
 
 /// Folders that the tree and the list show without another one above them.
 const ROOTS: [&str; 6] = [
@@ -63,6 +67,8 @@ struct Call {
 /// A core whose calls wait until the test lets them go.
 struct Held {
     calls: Mutex<Sender<Call>>,
+    /// The file of each page.
+    png: Mutex<Arc<[u8]>>,
     searches: Arc<Searches>,
 }
 
@@ -165,6 +171,37 @@ impl Core for Held {
         }
         Ok(vec![hit(query)])
     }
+
+    fn open_note(&self, path: &str, stored: Option<&str>) -> Result<NoteView, String> {
+        let stored = stored.unwrap_or("nowhere");
+        self.call(format!("open {path} stored {stored}"));
+        Ok(note_view(path, &["text"; 40]))
+    }
+
+    fn close_note(&self, path: &str) {
+        self.call(format!("close {path}"));
+    }
+
+    fn note_renamed(&self, from: &str, to: &str) {
+        self.call(format!("renamed {from} to {to}"));
+    }
+
+    fn page_png(&self, path: &str, index: usize) -> Result<Arc<[u8]>, String> {
+        self.call(format!("page {index} of {path}"));
+        Ok(self.png.lock().unwrap().clone())
+    }
+
+    fn drop_page(&self, path: &str, index: usize) {
+        self.call(format!("drop {index} of {path}"));
+    }
+
+    fn info(&self, wanted: Wanted<'_>) -> Info {
+        self.call(format!("info {}", wanted.path));
+        Info {
+            size: Some(4_200),
+            ..Info::default()
+        }
+    }
 }
 
 fn is_worker() -> bool {
@@ -192,6 +229,9 @@ struct Rig {
     worker: Worker,
     events: Events,
     calls: Receiver<Call>,
+    core: Arc<Held>,
+    /// Calls that go on running.
+    keep: Vec<Call>,
     searches: Arc<Searches>,
     frames: Frames,
     now_ms: u64,
@@ -208,11 +248,12 @@ impl Rig {
         let searches = Arc::new(Searches::default());
         let core = Arc::new(Held {
             calls: Mutex::new(send),
+            png: Mutex::new(pages::png([6, 8])),
             searches: searches.clone(),
         });
         let events = Events::default();
         let (ctx, frames) = context();
-        let worker = Worker::start(core, &events, ctx, ViewportId::ROOT).unwrap();
+        let worker = Worker::start(core.clone(), &events, ctx, ViewportId::ROOT).unwrap();
         let (mut library, first) = Library::new(memory, Some(ACCOUNT), true);
         library.set_heights(Heights {
             row: 36.0,
@@ -228,6 +269,8 @@ impl Rig {
             worker,
             events,
             calls,
+            core,
+            keep: Vec::new(),
             searches,
             frames,
             now_ms: facts::NOW,
@@ -434,7 +477,7 @@ fn a_server_that_is_silent_does_not_hold_the_notes() {
         .map(|call| format!("{:?}", call.thread))
         .collect();
     assert_eq!(threads.len(), LISTS + 1);
-    const { assert!(THREADS <= 24) };
+    const { assert!(THREADS <= 34) };
 }
 
 /// Nobody waits any more for a folder that was left, so its call does not keep the next one back.
@@ -651,6 +694,66 @@ fn of_the_searches_that_wait_only_the_newest_runs() {
     rig.until(|library| !library.search().is_busy);
 }
 
+/// "Info" for the first note of the list. Its size is not known there.
+fn show_info(rig: &mut Rig) {
+    let id = rig.library.rows().id(0).unwrap();
+    rig.act(|library| library.right_click(&id));
+    let item = rig.library.row_menu().unwrap().item.unwrap();
+    rig.act(|library| library.show_info(&item, facts::NOW));
+}
+
+fn size_of_info(library: &Library) -> Option<String> {
+    let lines = library.info()?.lines(&facts::Utc).into_iter();
+    let mut sizes = lines.filter(|line| line.word == "Size");
+    sizes.next()?.value
+}
+
+/// Panels that were closed can hold all threads. Then only the newest one waits.
+#[test]
+fn of_the_panels_that_wait_only_the_newest_is_looked_up() {
+    let mut rig = Rig::ready();
+    let mut silent = Vec::new();
+    for _ in 0..INFOS {
+        show_info(&mut rig);
+        let call = rig.call();
+        assert_eq!(call.name, "info INBOX/Plan.note");
+        silent.push(call);
+    }
+    for _ in 0..3 {
+        show_info(&mut rig);
+    }
+    let mut dropped = 0;
+    while dropped < 2 {
+        for answer in rig.frames.answers(&rig.worker) {
+            assert_eq!(format!("{answer:?}"), "Answer(Info)");
+            dropped += 1;
+            rig.act(|library| answer.tell(library));
+        }
+    }
+    assert!(rig.calls.try_recv().is_err());
+    assert_eq!(size_of_info(&rig.library), None);
+    assert!(rig.library.info().is_some());
+    // The other work goes on.
+    rig.listing("INBOX").go();
+    silent.remove(0).go();
+    rig.call().go();
+    rig.until(|library| size_of_info(library).is_some());
+    assert!(rig.calls.try_recv().is_err());
+}
+
+#[test]
+fn a_panel_has_its_answer_after_a_panic() {
+    let mut rig = Rig::ready();
+    show_info(&mut rig);
+    let has_size = |library: &Library| {
+        let lines = library.info().unwrap().lines(&facts::Utc);
+        lines.iter().any(|line| line.word == "Size")
+    };
+    assert!(has_size(&rig.library));
+    rig.call().panic();
+    rig.until(|library| !has_size(library));
+}
+
 #[test]
 fn an_ended_search_has_no_number_any_more() {
     let mut rig = Rig::ready();
@@ -740,8 +843,13 @@ fn a_window_that_closes_lists_nothing_more() {
             silent.push(rig.call());
         }
     }
-    let Rig { worker, calls, .. } = rig;
-    drop(worker);
+    let Rig {
+        worker,
+        calls,
+        core,
+        ..
+    } = rig;
+    drop((worker, core));
     silent.into_iter().for_each(Call::go);
     let after = calls.recv_timeout(GUARD);
     assert!(
@@ -829,12 +937,21 @@ fn the_first_lines_come_and_a_panic_gives_their_place_back() {
     rig.act(|library| library.scrolled(0.0, 700.0));
     let id = rig.library.rows().id(0).unwrap();
     rig.act(|library| library.click(&id));
+    // The note opens on another thread, so its call can come first.
+    let mut call = rig.call();
+    while call.name != "lines INBOX/Plan.note" {
+        assert_eq!(call.name, "open INBOX/Plan.note stored INBOX/Plan.note");
+        call.go();
+        call = rig.call();
+    }
     // A panic is an answer without a text, so the card is asked again only when the note changed.
-    let call = rig.call();
-    assert_eq!(call.name, "lines INBOX/Plan.note");
     call.panic();
-    let answers = rig.frames.answers(&rig.worker);
-    assert_eq!(format!("{answers:?}"), "[Answer(Lines)]");
+    loop {
+        let answers = rig.frames.answers(&rig.worker);
+        if format!("{answers:?}").contains("Answer(Lines)") {
+            break;
+        }
+    }
 }
 
 #[test]
@@ -941,6 +1058,7 @@ fn a_closed_window_ends_its_threads_and_leaves_the_core() {
     let (send, calls) = mpsc::channel();
     let core: Arc<dyn Core> = Arc::new(Held {
         calls: Mutex::new(send),
+        png: Mutex::new(pages::png([6, 8])),
         searches: Arc::default(),
     });
     let gone = Arc::downgrade(&core);
@@ -1048,6 +1166,33 @@ impl Core for Open {
         self.call("text");
         Ok(vec![hit(query)])
     }
+
+    fn open_note(&self, path: &str, _stored: Option<&str>) -> Result<NoteView, String> {
+        self.call("open");
+        Ok(note_view(path, &["text"; 40]))
+    }
+
+    fn close_note(&self, _path: &str) {
+        self.call("close");
+    }
+
+    fn note_renamed(&self, _from: &str, _to: &str) {
+        self.call("renamed");
+    }
+
+    fn page_png(&self, _path: &str, _index: usize) -> Result<Arc<[u8]>, String> {
+        self.call("page");
+        Ok(pages::png([1404, 1872]))
+    }
+
+    fn drop_page(&self, _path: &str, _index: usize) {
+        self.call("drop");
+    }
+
+    fn info(&self, _wanted: Wanted<'_>) -> Info {
+        self.call("info");
+        Info::default()
+    }
 }
 
 /// The jobs of a core that only makes folders, and tells their names.
@@ -1119,6 +1264,10 @@ impl FileCore for NoFiles {
         _: bool,
         _: Option<bool>,
     ) -> Result<Option<UploadAsk>, String> {
+        unreachable!()
+    }
+
+    fn save_pdf(&self, _: u64, _: &Which, _: &Path) -> Result<(), String> {
         unreachable!()
     }
 
@@ -1223,6 +1372,8 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
         draw(&mut window, vec![key]);
     }
     wait_for(&mut window, "lines");
+    wait_for(&mut window, "open");
+    wait_for(&mut window, "page");
     window.act(|library| library.show(At::Folder("INBOX".to_owned())));
     wait_for(&mut window, "list");
     window.act(Library::mark_all_seen);
@@ -1232,6 +1383,12 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
     frame(&mut window);
     draw(&mut window, vec![egui::Event::Text("Seeds".to_owned())]);
     window.close(&mut work.borrow_mut(), &files);
+    let has = |name| core.calls.lock().unwrap().iter().any(|call| call.0 == name);
+    let until = std::time::Instant::now() + GUARD;
+    while !has("close") {
+        assert!(std::time::Instant::now() < until, "the note is still open");
+        std::thread::yield_now();
+    }
     assert_eq!(folders.recv_timeout(GUARD).unwrap(), "INBOX/Seeds");
     let me = std::thread::current().id();
     let calls = core.calls.lock().unwrap();

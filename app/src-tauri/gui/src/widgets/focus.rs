@@ -183,13 +183,13 @@ pub(crate) fn focus_is_lost(ctx: &Context) -> bool {
 /// Whether what has the focus was drawn inside of `place` in this pass. Asking egui for its response
 /// instead would take the focus away in the frame of a click.
 pub(crate) fn focus_is_in(ctx: &Context, place: Rect) -> bool {
-    let Some(id) = ctx.memory(|memory| memory.focused()) else {
-        return false;
-    };
-    ctx.viewport(|window| {
-        let widget = window.this_pass.widgets.get(id);
-        widget.is_some_and(|widget| place.contains(widget.rect.center()))
-    })
+    focus_place(ctx).is_some_and(|at| place.contains(at.center()))
+}
+
+/// Where the control stands that has the focus. `None` when this pass did not draw it.
+pub(crate) fn focus_place(ctx: &Context) -> Option<Rect> {
+    let id = ctx.memory(|memory| memory.focused())?;
+    ctx.viewport(|window| Some(window.this_pass.widgets.get(id)?.rect))
 }
 
 /// Forgets the focus and the open questions of this window, for one that was closed and opens again.

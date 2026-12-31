@@ -15,11 +15,13 @@ pub mod agents;
 pub mod checklist;
 pub mod general;
 pub mod hand;
+pub mod import_flow;
 pub mod model_files;
 pub mod notifications;
 pub mod ocr;
 pub mod pages;
 pub mod server;
+pub mod setup;
 pub mod supernote;
 
 use std::borrow::Cow;
@@ -30,7 +32,7 @@ use notedown_app_core::actions::{LoggedIn, ProcessLogs};
 use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
 use notedown_app_core::device_address::Addresses;
 use notedown_app_core::links::{
-    ABOUT_LINKS, DOWNLOAD_PAGE, FLATCRAFT, NOTIFICATIONS_PANE, WIFI_PANE,
+    ABOUT_LINKS, DOWNLOAD_PAGE, FLATCRAFT, NOTIFICATIONS_PANE, SETUP_LINKS, WIFI_PANE,
 };
 use notedown_app_core::login::Password;
 use notedown_app_core::notify::deliver::Authorization;
@@ -47,10 +49,12 @@ use address::Address;
 use agents::Agents;
 use general::General;
 use hand::{Hand, HandAnswer, HandAsk, HandView};
+use import_flow::{Command, Reply};
 use model_files::{ModelAnswer, ModelAsk, ModelFiles};
 use notifications::{Choice, Notifications};
 use ocr::{Ocr, OcrAnswer, OcrAsk, Queue};
 use server::{Run, Server};
+use setup::short_path;
 
 /// How a line below a title is meant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,11 +79,13 @@ pub enum Link {
     Router(Ipv4Addr),
     /// The app that writes with a plotter in the learned hand.
     FlatCraft,
+    /// How to set the server up on another machine.
+    OtherMachine,
 }
 
 impl Link {
     /// One of each kind.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Support,
         Self::GitHub,
         Self::Download,
@@ -87,6 +93,7 @@ impl Link {
         Self::WifiSettings,
         Self::Router(Ipv4Addr::new(192, 168, 1, 1)),
         Self::FlatCraft,
+        Self::OtherMachine,
     ];
 
     /// `None` for an address that no router at home has.
@@ -103,6 +110,7 @@ impl Link {
             Self::WifiSettings => "Open Wi-Fi Settings",
             Self::Router(_) => "Open Router Settings",
             Self::FlatCraft => "Get FlatCraft",
+            Self::OtherMachine => "The server on another machine",
         }
     }
 
@@ -115,6 +123,7 @@ impl Link {
             Self::WifiSettings => WIFI_PANE,
             Self::Router(ip) => return format!("http://{ip}").into(),
             Self::FlatCraft => FLATCRAFT,
+            Self::OtherMachine => SETUP_LINKS[1],
         };
         url.into()
     }
@@ -161,6 +170,8 @@ pub enum Ask {
     Model(ModelAsk),
     /// For the handwriting of the place with this number. The answer has the same one.
     Hand(u64, HandAsk),
+    /// The backup of the Supernote and its import.
+    Import(Command),
 }
 
 /// Without what is in it: an e-mail, a path.
@@ -185,6 +196,7 @@ impl std::fmt::Debug for Ask {
             Self::Ocr(ask) => ask.name(),
             Self::Model(ask) => ask.name(),
             Self::Hand(_, ask) => ask.name(),
+            Self::Import(command) => command.name(),
         };
         f.write_str(name)
     }
@@ -213,6 +225,7 @@ pub enum Answer {
     Ocr(OcrAnswer),
     Model(ModelAnswer),
     Hand(u64, HandAnswer),
+    Import(Reply),
     /// The read of this did not work. The page shows what it showed.
     NotRead,
     LogsNotRead,
@@ -243,6 +256,7 @@ impl Answer {
             Self::Ocr(answer) => answer.texts(),
             Self::Model(answer) => answer.texts(),
             Self::Hand(_, answer) => answer.texts(),
+            Self::Import(reply) => reply.texts(),
             Self::AtLogin(..)
             | Self::AtLoginSet(_, None)
             | Self::Permission(..)
@@ -277,6 +291,7 @@ impl Ask {
             Self::Ocr(ask) => Answer::Ocr(ask.lost()),
             Self::Model(ask) => Answer::Model(ask.lost()),
             Self::Hand(place, ask) => Answer::Hand(*place, ask.lost()),
+            Self::Import(command) => Answer::Import(command.lost()),
             Self::AtLogin(_)
             | Self::Permission(_)
             | Self::HasLogin(_)
@@ -558,7 +573,7 @@ impl Settings {
             Answer::Ocr(answer) => self.ocr.answer(answer),
             Answer::Model(answer) => self.model.answer(answer),
             Answer::Hand(place, answer) => return self.hand.answer(place, answer),
-            Answer::NotRead => {}
+            Answer::Import(_) | Answer::NotRead => {}
         }
         Vec::new()
     }

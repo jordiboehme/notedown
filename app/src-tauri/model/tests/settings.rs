@@ -15,6 +15,10 @@ mod common;
 mod general;
 #[path = "settings/hand.rs"]
 mod hand;
+#[path = "settings/import_flow.rs"]
+mod import_flow;
+#[path = "settings/import_random.rs"]
+mod import_random;
 #[path = "settings/model_files.rs"]
 mod model_files;
 #[path = "settings/notifications.rs"]

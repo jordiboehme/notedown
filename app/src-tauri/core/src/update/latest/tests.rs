@@ -193,3 +193,76 @@ fn the_real_address_is_the_one_of_the_released_app() {
     );
     assert_eq!(LIMIT, Duration::from_secs(30));
 }
+
+/// The version goes into a file and into the window, so it is as short as a version is.
+#[test]
+fn a_version_that_is_too_long_is_not_read() {
+    let long = |letters: usize| format!("9.0.0-{}", "a".repeat(letters));
+    let found = checked(answer("200 OK", &file(&long(1_000))));
+    assert_eq!(found, Err(NOT_READ.to_owned()));
+    let found = checked(answer("200 OK", &file(&long(20)))).unwrap();
+    assert_eq!(found.unwrap().0.version, long(20));
+}
+
+fn notes(text: &str) -> Option<String> {
+    let text = serde_json::Value::from(text);
+    let file = format!(
+        r#"{{"version":"9.0.0","notes":{text},"platforms":{{
+            "darwin-aarch64":{{"url":"{URL}","signature":""}},
+            "darwin-x86_64":{{"url":"{URL}","signature":""}}}}}}"#
+    );
+    let found = checked(answer("200 OK", &file)).unwrap();
+    found.unwrap().0.notes
+}
+
+/// The window lays all of them out at once, so there is an end.
+#[test]
+fn long_notes_are_cut() {
+    for text in [
+        "a".repeat(900_000),
+        "\u{65e5}".repeat(300_000),
+        "a\n".repeat(300_000),
+    ] {
+        let short = notes(&text).unwrap();
+        assert!(short.len() <= 21_000, "{}", short.len());
+        assert!(short.lines().count() <= 401, "{}", short.lines().count());
+        assert!(short.ends_with("..."));
+    }
+    let short = "one\n\n  - two\n";
+    assert_eq!(notes(short).as_deref(), Some(short.trim_end()));
+}
+
+/// Each new character is drawn into the picture of the font first, and 6,000 of them do not even fit.
+#[test]
+fn notes_of_thousands_of_different_characters_are_cut() {
+    let all: String = ('\u{4e00}'..'\u{6700}').collect();
+    let short = notes(&all).unwrap();
+    assert!(short.chars().count() <= 310, "{}", short.chars().count());
+    assert!(short.ends_with("..."));
+}
+
+/// Nothing in them steers the window or turns the direction of the text around.
+#[test]
+fn the_notes_are_only_text() {
+    let text = "a\u{1b}[31mb\r\n\u{202e}c\u{2066}\td\u{0}";
+    assert_eq!(notes(text).as_deref(), Some("a[31mb\nc d"));
+    assert_eq!(notes("\u{202e}\u{1b} \n"), None);
+}
+
+/// The file says where the download is, so nobody on the way may change it: an https address never leads
+/// to an http one. Nothing here leaves this Mac.
+#[test]
+fn a_check_over_https_goes_nowhere_without_it() {
+    let get = |address: &str| {
+        let server = Scripted::start(vec![answer("200 OK", "")]);
+        let url = format!("http://127.0.0.1:{}{FILE}", server.port);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = client(address).unwrap();
+        runtime.block_on(async { client.get(url).send().await.is_ok() })
+    };
+    assert!(!get(LATEST));
+    assert!(get("http://127.0.0.1:1/latest.json"));
+}

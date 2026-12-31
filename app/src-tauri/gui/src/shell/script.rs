@@ -28,8 +28,8 @@ const LIMIT: Duration = Duration::from_secs(90);
 const REST: Duration = Duration::from_secs(5);
 /// In percent of one core.
 const MOST_CPU: f64 = 1.0;
-/// What 20 openings may keep, in MB: the allocator is never at the same place twice.
-const KEPT: f64 = 10.0;
+/// What 20 openings may keep, in MB. A thread that stays with each window makes it 0.9.
+const KEPT: f64 = 0.6;
 const MB: f64 = 1_000_000.0;
 const MOMENT: Duration = Duration::from_millis(400);
 
@@ -168,6 +168,26 @@ fn memory() -> f64 {
     bytes as f64 / MB
 }
 
+/// What the app has not given back to its allocator, in MB. It says more about a leak than the memory of the
+/// app, which goes up and down by 10 MB with what the allocator and the graphics card keep for later.
+fn in_use() -> f64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Statistics {
+        blocks: std::ffi::c_uint,
+        in_use: usize,
+        most: usize,
+        allocated: usize,
+    }
+    unsafe extern "C" {
+        fn malloc_zone_statistics(zone: *mut std::ffi::c_void, to: *mut Statistics);
+    }
+    let mut now = Statistics::default();
+    // SAFETY: the struct is the `malloc_statistics_t` of malloc/malloc.h, and no zone means all of them.
+    unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut now) };
+    now.in_use as f64 / MB
+}
+
 /// Gives how often something was drawn.
 fn rest(what: &str) -> u32 {
     let draws = || FRAMES.each_ref().map(|n| n.load(Ordering::SeqCst));
@@ -274,8 +294,11 @@ fn run(socket: &std::path::Path, core: &FakeCore) {
         !has_dock_icon(mac)
     });
     wait(Duration::from_secs(10));
-    let after_one = memory();
-    println!("memory 10 s after closing: {after_one:.0} MB");
+    let after_one = in_use();
+    println!(
+        "memory 10 s after closing: {:.0} MB, {after_one:.1} MB in use",
+        memory()
+    );
 
     let mut slowest = Duration::ZERO;
     for n in 0..20 {
@@ -294,9 +317,10 @@ fn run(socket: &std::path::Path, core: &FakeCore) {
         wait(Duration::from_millis(200));
     }
     wait(Duration::from_secs(10));
-    let after_all = memory();
+    let after_all = in_use();
     println!(
-        "memory after 20 more openings: {after_all:.0} MB, slowest opening {} ms",
+        "memory after 20 more openings: {:.0} MB, {after_all:.1} MB in use, slowest opening {} ms",
+        memory(),
         slowest.as_millis()
     );
     check("20 openings keep no memory", after_all < after_one + KEPT);

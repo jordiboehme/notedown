@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, &str, &str)] = &[
     ("shell/mac.rs", "setAlphaValue(1.0)", "all of the colour"),
     ("shell/script.rs", "const MOST_CPU: f64 = 1.0", "percent"),
-    ("shell/script.rs", "const KEPT: f64 = 10.0", "memory"),
+    ("shell/script.rs", "const KEPT: f64 = 0.6", "memory"),
     ("shell/script.rs", "const MB: f64 = 1_000_000.0", "memory"),
     ("shell/script.rs", "* 100.0", "percent"),
     (

@@ -273,6 +273,9 @@ impl Mac {
             Effect::Windows => self.frame_of_hidden(),
             Effect::Front(which) => {
                 if let Some(window) = window(title(which), self.mtm) {
+                    // AppKit runs the animation of a window on a thread of its own, and that thread stays for
+                    // ever when the window is closed before it ends.
+                    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
                     if window.isMiniaturized() {
                         window.deminiaturize(None);
                     }

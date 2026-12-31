@@ -952,6 +952,8 @@ impl ImportState {
             }
             // A check with errors has its plan too.
             (JobKind::ImportDryRun, data) => {
+                // A tick is for what this one found.
+                self.replace = false;
                 self.plan = match (data, checked) {
                     (Some(ResultData::ImportDryRun(plan)), Some(checked)) => Some(Plan {
                         lines: view::plan_lines(&plan),

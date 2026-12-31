@@ -1214,6 +1214,27 @@ fn a_tick_does_not_go_over_to_the_next_check() {
     needs_it(flow);
 }
 
+/// The answer of its start got lost, so the old tick came back. The check runs all the same.
+#[test]
+fn a_tick_does_not_come_back_with_a_lost_start() {
+    let mut flow = Flow::checked(on_server(7));
+    flow.press(Press::Tick(Tick::Files, true));
+    let asks = flow.press(Press::Import);
+    let why = notedown_app_core::import_job::BACKUP_CHANGED;
+    refuse(&mut flow, &asks, why);
+    let asks = flow.press(Press::Check);
+    let asks = loses(&mut flow, &asks[0]);
+    let look = asks.iter().find_map(|ask| match ask {
+        Command::ReadJob(turn) => Some(*turn),
+        _ => None,
+    });
+    let runs = Some(JobKind::ImportDryRun);
+    flow.put(Input::Reply(Reply::Job(look.unwrap(), runs)));
+    flow.end(JobKind::ImportDryRun, on_server(8));
+    assert!(flow.row("Replace").ends_with("[Replace=false]"));
+    assert!(!flow.view().offers(Press::Import));
+}
+
 #[test]
 fn a_check_never_replaces() {
     let mut flow = Flow::again();
@@ -2392,9 +2413,11 @@ fn a_late_free_folder_does_not_replace_the_saved_one() {
         find.unwrap(),
         Some(SECOND.into()),
     )));
+    let row = flow.row("Backup folder");
+    assert!(row.contains(FOLDER.trim_start_matches("/Users/mia")));
     assert!(
-        flow.row("Backup folder")
-            .contains(FOLDER.trim_start_matches("/Users/mia"))
+        !row.contains(SECOND.trim_start_matches("/Users/mia")),
+        "{row}"
     );
 }
 

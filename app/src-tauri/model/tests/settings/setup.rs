@@ -1356,11 +1356,18 @@ fn a_picked_folder_keeps_the_blank_at_its_end() {
     let mut settings = page(saved);
     assert!(!settings.can_save(), "it is what is saved");
     settings.server.form.folder = "/Users/mia/other ".to_owned();
-    let asks = settings.save_place();
-    match &asks[..] {
-        [Ask::SetPlace(place)] => assert_eq!(place.folder, "/Users/mia/other"),
-        _ => assert!(settings.server.asks()),
-    }
+    assert_eq!(settings.server.form.place().folder, "/Users/mia/other");
+}
+
+/// It would be a new folder with a blank in its name, and the login would go.
+#[test]
+fn a_typed_blank_at_the_end_is_no_other_folder() {
+    let mut settings = page(local());
+    let folder = local().data_dir.display().to_string();
+    settings.server.form.folder = format!(" {folder} ");
+    assert!(!settings.can_save());
+    assert!(settings.save_place().is_empty());
+    assert!(!settings.server.asks());
 }
 
 /// The folder was saved, so a later save that fails does not bring the old form back.

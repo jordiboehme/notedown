@@ -22,5 +22,6 @@ pub mod state;
 pub mod told;
 mod tray;
 mod turns;
+pub mod voice_over;
 pub mod windows;
 pub mod worker;

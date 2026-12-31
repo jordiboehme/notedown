@@ -474,8 +474,9 @@ fn place(wanted: Wanted, world: &World) -> Option<Frame> {
 }
 
 fn placed(place: Option<Frame>, least: Vec2) -> ViewportBuilder {
-    // The app draws below the bar of macOS, whose three buttons stay.
+    // The app draws below the bar of macOS, whose three buttons stay. `voice_over` shows the window.
     let builder = ViewportBuilder::default()
+        .with_visible(false)
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false);

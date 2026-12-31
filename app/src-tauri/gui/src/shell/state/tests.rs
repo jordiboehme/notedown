@@ -892,6 +892,17 @@ fn the_windows_come_back_as_they_were() {
     assert_eq!(window.inner_size, Some(Vec2::new(1000.0, 700.0)));
 }
 
+/// A window that is seen before `voice_over` has it cannot be read, and can end the app.
+#[test]
+fn a_new_window_waits_for_voice_over() {
+    let mut rig = Rig::new();
+    rig.say(Message::Menu(OPEN_LIBRARY_ID.to_owned()));
+    rig.say(Message::Menu(SETTINGS_ID.to_owned()));
+    for window in rig.state.viewports() {
+        assert_eq!(window.expect("it is open").visible, Some(false));
+    }
+}
+
 #[test]
 fn sizes_that_no_window_can_have_are_not_taken() {
     let folder = tempfile::tempdir().unwrap();

@@ -15,6 +15,11 @@ name = "notedown_gui"
 name = "notedown-gui"
 path = "src/main.rs"
 
+# macOS wants the first thread of the program, which a test harness keeps for itself.
+[[test]]
+name = "voice_over"
+harness = false
+
 [features]
 # The app with made-up notes, for a scripted run. Such a build cannot start the real app: the code that
 # knows its folders, its socket and the Keychain is not in it. Never on in a release.
@@ -30,6 +35,10 @@ notedown-app-model = { path = "../model" }
 # clipboard is for Cut, Copy and Paste.
 eframe = { version = "=0.38.1", default-features = false, features = ["glow", "accesskit", "clipboard"] }
 egui = { version = "=0.38.1", default-features = false }
+# What VoiceOver reads in the library and the settings (shell/voice_over.rs): eframe 0.38.1 does it only for
+# the small window. The one that eframe has. When a new eframe does it for all, this line and the file go:
+# https://github.com/emilk/egui/pull/8810
+accesskit_macos = "=0.27.3"
 # The text part of egui. color_fonts draws the emoji of the Mac, which are pictures: without it
 # they would be boxes.
 epaint = { version = "=0.38.1", default-features = false, features = ["color_fonts"] }

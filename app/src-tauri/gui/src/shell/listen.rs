@@ -18,6 +18,7 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName}
 use super::dialogs;
 use super::inbox::{Inbox, Message, Window};
 use super::state::{LIBRARY_TITLE, SETTINGS_TITLE, SMALL_TITLE};
+use super::voice_over;
 
 /// Listens for the rest of the life of the app.
 pub fn listen(inbox: &Inbox) {
@@ -33,13 +34,18 @@ pub fn listen(inbox: &Inbox) {
     };
     let to = inbox.clone();
     observe(&windows, front, move |note| {
-        to.send(Message::InFront(window_of(note).and_then(|(_, one)| one)));
+        let window = window_of(note);
+        if let Some((window, _)) = &window {
+            voice_over::focus(window, true);
+        }
+        to.send(Message::InFront(window.and_then(|(_, one)| one)));
     });
     let to = inbox.clone();
     observe(&windows, back, move |note| {
         let Some((window, one)) = window_of(note) else {
             return;
         };
+        voice_over::focus(&window, false);
         if one.is_some() {
             to.send(Message::InFront(None));
         } else if window.title().to_string() == SMALL_TITLE {

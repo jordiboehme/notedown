@@ -35,6 +35,7 @@ use crate::rest;
 use crate::review::{self, Review, WeakReview};
 use crate::search::Searches;
 use crate::serve_info::server_toml_listen;
+use crate::starts::Starts;
 use crate::state::ConfigState;
 use crate::status::Status;
 use crate::supervisor::{ChildState, Clock};
@@ -112,6 +113,7 @@ pub struct AppCore {
     pub model: ModelControl,
     pub hand: HandJobs,
     pub jobs: ImportJobs,
+    pub(crate) starts: Starts,
     pub searches: Arc<Searches>,
     pub(crate) gate: LoginGate,
     /// For the tests only: the notifier and the poller have their own handles.
@@ -265,6 +267,7 @@ impl AppCore {
             model,
             hand,
             jobs,
+            starts: Starts::default(),
             searches: Arc::default(),
             gate: LoginGate::default(),
             #[cfg(test)]

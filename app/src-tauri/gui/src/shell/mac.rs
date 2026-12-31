@@ -297,12 +297,21 @@ impl Macos for Mac {
                     window.orderOut(None);
                 }
             }
+            Effect::GivePlace => self.has_ended(),
             Effect::GiveBackMemory => {
                 after(BEFORE_CLEANING, || {
                     std::thread::spawn(give_back_memory);
                 });
             }
             Effect::End => dialogs::soon(When::Always, end),
+            Effect::EndAfter { title, text } => {
+                // Somebody who opens the app again while the message is there gets a new one.
+                self.has_ended();
+                dialogs::soon(When::Always, move |mtm| {
+                    dialogs::tell(title, &text, mtm);
+                    end(mtm);
+                });
+            }
         }
     }
 

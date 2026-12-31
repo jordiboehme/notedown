@@ -975,7 +975,12 @@ fn the_first_start_opens_the_setup_once() {
 
 #[test]
 fn an_update_is_forgotten_when_it_is_installed() {
-    for (found, stays) in [(env!("CARGO_PKG_VERSION"), false), ("99.0.0", true)] {
+    // Also when somebody installed a newer one by hand.
+    for (found, stays) in [
+        (env!("CARGO_PKG_VERSION"), false),
+        ("0.0.1", false),
+        ("99.0.0", true),
+    ] {
         let folder = tempfile::tempdir().unwrap();
         let config = folder.path().join("config");
         std::fs::create_dir(&config).unwrap();

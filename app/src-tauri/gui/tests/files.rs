@@ -13,15 +13,16 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use egui::{Context, ViewportId};
-use facts::office::{Office, change, deleted, done, failed, into, item, upload};
+use facts::office::{Office, change, clash, deleted, done, failed, into, item, upload};
 use facts::window::{ACCOUNT, binding};
 use notedown_app_core::library::{
     Binding, Choice, EntryKind, Job, JobState, LibraryError, LibraryEvent, LibraryState,
     RecycleItem, RecyclePage, StateView, UploadAsk, Which,
 };
+use notedown_app_core::starts::{INSTALLING, Starting, Starts};
 use notedown_app_model::actions::Item;
 use notedown_app_model::file_command::{CHANGED, FileCommand};
-use notedown_app_model::jobs::{JobAction, JobLine, Tone};
+use notedown_app_model::jobs::{JobAction, JobLine, JobRow, Tone};
 use notedown_app_model::library::{Library, Memory, News};
 use notedown_app_model::place::At;
 use notedown_app_model::rows::RowKind;
@@ -54,6 +55,7 @@ struct Held {
     ended: Mutex<Job>,
     /// Where the bin has what is deleted.
     key: Mutex<Option<String>>,
+    starts: Starts,
 }
 
 /// Tells the test of a call, and waits until it may go on.
@@ -87,6 +89,10 @@ fn said(which: &Which) -> String {
 
 /// Each name begins with the binding that it is for.
 impl FileCore for Held {
+    fn may_start(&self) -> Result<Starting, String> {
+        self.starts.may()
+    }
+
     fn binding(&self) -> Binding {
         self.call("binding");
         binding(1, ACCOUNT)
@@ -224,6 +230,7 @@ impl Rig {
             bin: Mutex::default(),
             ended: Mutex::new(done(1, Some("INBOX/z"))),
             key: Mutex::default(),
+            starts: Starts::default(),
         });
         let ctx = Context::default();
         let (send, frames) = mpsc::channel();
@@ -582,6 +589,72 @@ fn the_fonts_are_there_before_the_text() {
     rig.expect("1: bin first").go();
     rig.step();
     assert!(loaded(&rig) > of_label);
+}
+
+/// While an update takes the place of the app. What only looks, and what ends something, goes on.
+#[test]
+fn nothing_new_starts_while_the_door_is_closed() {
+    let b = item("INBOX/b.note");
+    type Act = Box<dyn FnOnce(&mut Work) -> Vec<FileCommand>>;
+    let files = || vec![PathBuf::from("/tmp/a.pdf")];
+    let (one, two, three) = (b.clone(), b.clone(), b.clone());
+    let acts: [(&str, Act); 6] = [
+        ("folder", Box::new(|w| w.new_folder(&into("INBOX"), "z"))),
+        ("rename", Box::new(move |w| w.rename(&one, "n.note"))),
+        ("download", Box::new(move |w| w.download(&two))),
+        (
+            "upload",
+            Box::new(move |w| w.add_files(files(), Some(&into("INBOX")))),
+        ),
+        ("retry", Box::new(|w| w.press(3, JobAction::Retry, false))),
+        (
+            "pdf",
+            Box::new(move |w| {
+                let place = w.ask_pdf(three, &mut Vec::new()).unwrap();
+                w.save_pdf(place, "/tmp/b.pdf".into())
+            }),
+        ),
+    ];
+    for (name, act) in acts {
+        let mut rig = Rig::ready();
+        rig.hear(failed(upload(3, JobState::Failed), "no"));
+        rig.step();
+        rig.core.starts.refuse(true);
+        rig.act(act);
+        if name == "upload" {
+            // The core gives them a number, and forgets them again.
+            rig.expect("1: add 1").go();
+            let forgets = rig.call();
+            assert!(forgets.name.starts_with("cancel drop"));
+            forgets.go();
+        }
+        let told = |work: &mut Work| -> bool {
+            if work.notice().is_some_and(|text| text.contains(INSTALLING)) {
+                return true;
+            }
+            // A moment later the same button works.
+            let can_retry = |row: &JobRow| row.actions.contains(&JobAction::Retry);
+            let says = |line: &JobLine| matches!(line, JobLine::Job(row) if row.text == INSTALLING && can_retry(row));
+            work.jobs.lines().iter().any(says)
+        };
+        rig.until(told);
+        assert!(rig.calls.try_recv().is_err(), "{name}");
+        rig.core.starts.refuse(false);
+        assert!(!rig.core.starts.is_starting(), "{name}");
+    }
+    // An answer is for a job that runs already.
+    let mut rig = Rig::ready();
+    rig.core.starts.refuse(true);
+    rig.hear(clash(upload(4, JobState::Asking), true));
+    rig.step();
+    rig.act(|w| w.press(4, JobAction::Replace, false));
+    rig.expect("answer 4").go();
+    rig.hear(upload(5, JobState::Running));
+    // The end of the answer can come before it.
+    let is_there = |line: &JobLine| matches!(line, JobLine::Job(row) if row.id == 5);
+    rig.until(|w| w.jobs.lines().iter().any(is_there));
+    rig.act(|w| w.press(5, JobAction::Cancel, false));
+    rig.expect("cancel 5").go();
 }
 
 #[test]

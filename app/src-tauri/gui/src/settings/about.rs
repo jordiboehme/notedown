@@ -1,9 +1,11 @@
 use egui::{Align, Color32, ColorImage, FontId, Image, Layout, Sense, TextureOptions, Ui, Vec2};
 use notedown_app_model::settings::Link;
-use notedown_app_model::settings::about::{FOOTER, MOTTO, NAME};
+use notedown_app_model::settings::about::{FOOTER, MOTTO, NAME, QUESTION_LINE};
 
 use super::{Page, not_opened};
-use crate::widgets::{Button, Kind, State, banner, button, live_text_unseen, notes_box};
+use crate::widgets::{
+    Answer, Button, Kind, State, banner, button, live_text_unseen, notes_box, progress, question_in,
+};
 use crate::{bidi, metrics, theme};
 
 /// The icon of the app, 256 pixels wide.
@@ -33,28 +35,51 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     });
     ui.add_space(metrics::SPACE_16);
 
+    let mut answer = None;
+    let mut installs = false;
     let about = &page.settings.about;
     let update = about.update_line().unwrap_or_default();
-    live_text_unseen(ui, "Update", &update);
+    live_text_unseen(ui, "Update", &about.said());
     if about.has_failed() {
         banner(ui, State::Problem, &update);
     } else if !update.is_empty() {
         line(ui, &update, metrics::secondary(), p.ink);
     }
+    if let Some(share) = about.progress() {
+        centred(ui, "progress", |ui| {
+            progress(ui, "Download of the update", share, "");
+        });
+    }
+    if let Some(question) = about.question() {
+        let answers = [Answer::safe("Not Now"), Answer::new("Install", Kind::Main)];
+        answer = question_in(ui, &question, QUESTION_LINE, &answers).map(|one| one > 0);
+    }
     if let Some(notes) = about.notes() {
         notes_box(ui, "What is new", notes);
     }
     let mut checks = false;
-    centred(ui, "update", |ui| {
-        if about.offers_update() && button(ui, Link::Download.title(), Kind::Main).clicked() {
-            opens = Some(Link::Download);
-        }
-        let is_checking = about.is_checking();
-        ui.add_enabled_ui(is_checking || about.can_check(), |ui| {
-            let button = Button::new("Check for Updates", Kind::Plain).busy(is_checking);
-            checks = button.show(ui).clicked();
+    if about.question().is_none() {
+        centred(ui, "update", |ui| {
+            // One place with one name, so that the focus stays there.
+            let main = |name: &'static str| Button::new(name, Kind::Main).id("the way on");
+            let page = Link::Download.title();
+            if about.is_installing() {
+                main(about.install_button()).busy(true).show(ui);
+            } else if about.can_install() {
+                installs = main(about.install_button()).show(ui).clicked();
+                if about.offers_page() && button(ui, page, Kind::Plain).clicked() {
+                    opens = Some(Link::Download);
+                }
+            } else if about.offers_page() && main(page).show(ui).clicked() {
+                opens = Some(Link::Download);
+            }
+            let is_checking = about.is_checking();
+            ui.add_enabled_ui(is_checking || about.can_check(), |ui| {
+                let button = Button::new("Check for Updates", Kind::Plain).busy(is_checking);
+                checks = button.show(ui).clicked();
+            });
         });
-    });
+    }
     not_opened(ui, page);
     ui.add_space(metrics::SPACE_16);
     for text in FOOTER {
@@ -62,6 +87,14 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     }
     if checks {
         let asks = page.settings.check_update();
+        page.asks(asks);
+    }
+    if installs {
+        let asks = page.settings.install_update();
+        page.asks(asks);
+    }
+    if let Some(yes) = answer {
+        let asks = page.settings.answer_update(yes);
         page.asks(asks);
     }
     if let Some(link) = opens {

@@ -32,6 +32,7 @@ use notedown_app_core::library::{
 use notedown_app_core::notes::{NotesChanged, ReadLists};
 use notedown_app_core::review::NoteView;
 use notedown_app_core::search::{ContentHit, Searches};
+use notedown_app_core::starts::{Starting, Starts};
 use notedown_app_model::command::Command;
 use notedown_app_model::library::{Library, Memory};
 use notedown_app_model::panel::{Known, NewNotes, view};
@@ -1199,6 +1200,10 @@ impl Core for Open {
 struct NoFiles(Sender<String>);
 
 impl FileCore for NoFiles {
+    fn may_start(&self) -> Result<Starting, String> {
+        Starts::default().may()
+    }
+
     fn binding(&self) -> Binding {
         binding(1, ACCOUNT)
     }

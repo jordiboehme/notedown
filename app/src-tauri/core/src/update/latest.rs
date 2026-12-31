@@ -11,12 +11,15 @@ use super::{Checked, UpdateInfo};
 /// The file of the newest release. GitHub sends the reader on to the one of that release.
 pub const LATEST: &str =
     "https://github.com/jordiboehme/notedown/releases/latest/download/latest.json";
+/// The public key of the releases, the one of the old app too: a minisign key file in base64. An update
+/// that this key did not sign is never unpacked.
+pub const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYwNDE0N0EwNEY5QzM0REEKUldUYU5KeFBvRWRCOEJuMmJYODBmb2NKK2ZXa3hkSmRPTVozVkppMzBqVW1qTmM3Q2ZXY0gvVjQK";
 /// How long a check may take, from the first byte to the last.
 pub const LIMIT: Duration = Duration::from_secs(30);
 
 // The reasons. They end a sentence, and none has an address in it.
-const NO_ANSWER: &str = "the server did not answer";
-const TOO_SLOW: &str = "the server did not answer in time";
+pub(super) const NO_ANSWER: &str = "the server did not answer";
+pub(super) const TOO_SLOW: &str = "the server did not answer in time";
 const NOT_READ: &str = "the answer of the server was not readable";
 const NO_DOWNLOAD: &str = "the new version has no download for this Mac";
 
@@ -115,7 +118,7 @@ fn read(address: &str, limit: Duration) -> Result<Vec<u8>, String> {
 }
 
 /// Asks at `address`, and goes from https to nowhere without it.
-fn client(address: &str) -> reqwest::Result<reqwest::Client> {
+pub(super) fn client(address: &str) -> reqwest::Result<reqwest::Client> {
     let mut client = reqwest::Client::builder()
         .user_agent("Notedown")
         // Also where the server sends it.
@@ -126,13 +129,16 @@ fn client(address: &str) -> reqwest::Result<reqwest::Client> {
     client.build()
 }
 
+pub(super) fn refused(status: reqwest::StatusCode) -> String {
+    format!("the server answered with {}", status.as_u16())
+}
+
 async fn get(address: &str) -> Result<Vec<u8>, String> {
     let client = client(address).map_err(|_| NO_ANSWER)?;
     let answer = client.get(address).send().await;
     let mut answer = answer.map_err(|_| NO_ANSWER)?;
-    let status = answer.status();
-    if !status.is_success() {
-        return Err(format!("the server answered with {}", status.as_u16()));
+    if !answer.status().is_success() {
+        return Err(refused(answer.status()));
     }
     let mut text = Vec::new();
     while let Some(part) = answer.chunk().await.map_err(|_| NO_ANSWER)? {

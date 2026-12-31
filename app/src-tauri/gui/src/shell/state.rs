@@ -5,6 +5,7 @@
 //! block runs on the [`Worker`].
 
 mod address;
+mod install;
 mod save;
 mod settings;
 mod windows;
@@ -25,7 +26,7 @@ use notedown_app_core::pause::local_clock;
 use notedown_app_core::quit::QuitFlow;
 use notedown_app_core::status::Status;
 use notedown_app_core::supervisor::Clock;
-use notedown_app_core::update::UpdateState;
+use notedown_app_core::update::{UpdateState, should_show};
 use notedown_app_model::SettingsPage;
 use notedown_app_model::memory::{OpensWith, WindowMemory};
 use notedown_app_model::page_images::Png;
@@ -151,9 +152,16 @@ pub enum Effect {
     },
     Edit(Edit),
     HideAll,
+    /// All has stopped: the next app may take the place of this one, which ends soon.
+    GivePlace,
     /// A window closed: what it needed goes back to macOS.
     GiveBackMemory,
     End,
+    /// The same, after this message.
+    EndAfter {
+        title: &'static str,
+        text: String,
+    },
 }
 
 /// Without what is in it: names of notes and folders.
@@ -183,8 +191,10 @@ impl std::fmt::Debug for Effect {
             Self::Alert { .. } => "Alert",
             Self::Edit(_) => "Edit",
             Self::HideAll => "HideAll",
+            Self::GivePlace => "GivePlace",
             Self::GiveBackMemory => "GiveBackMemory",
             Self::End => "End",
+            Self::EndAfter { .. } => "EndAfter",
         })
     }
 }
@@ -347,10 +357,9 @@ impl State {
             at_login,
         } = parts;
         let mut memory = WindowMemory::read(&config);
-        // It is installed now.
-        if memory.update.as_deref() == Some(env!("CARGO_PKG_VERSION")) {
-            memory.update = None;
-        }
+        // Else it is installed now, or a newer one is.
+        let is_newer = |found: &String| should_show(found, Some(env!("CARGO_PKG_VERSION")));
+        memory.update = memory.update.filter(is_newer);
         if memory.opens_with == OpensWith::New {
             (memory.library.at, memory.library.note) = (At::New, None);
         }
@@ -436,9 +445,11 @@ impl State {
 
     pub fn handle(&mut self, message: Message, world: &World, out: &mut Vec<Effect>) {
         if self.is_quitting {
-            if matches!(message, Message::Stopped) {
-                self.has_ended = true;
-                out.push(Effect::End);
+            match message {
+                Message::Stopped => self.has_stopped(out),
+                Message::StartAgain => self.starts_again(),
+                Message::StartedAgain(answer) => self.started_again(answer, out),
+                _ => {}
             }
             return;
         }
@@ -611,7 +622,10 @@ impl State {
             // The end of this turn reads them.
             Message::Files => {}
             Message::FirstStart => self.open_settings(Some(SettingsPage::Setup), world, out),
-            Message::Stopped => {}
+            Message::Prepared(answer) => self.prepared(answer),
+            Message::Installed(answer) => self.installed(answer, out),
+            // They come only after Quit.
+            Message::Stopped | Message::StartAgain | Message::StartedAgain(_) => {}
         }
     }
 
@@ -940,17 +954,22 @@ impl State {
     /// The one way out that is not the end of the Mac. The windows go at once, and all else stops on a
     /// thread.
     fn quit(&mut self, out: &mut Vec<Effect>) {
+        let stop = self.stops(out);
+        let inbox = self.inbox.clone();
+        self.flow
+            .quit_with(stop, move || inbox.send(Message::Stopped));
+    }
+
+    /// Hides all, and gives what stops the rest. That can block.
+    fn stops(&mut self, out: &mut Vec<Effect>) -> impl FnOnce() + Send + 'static {
         self.leave();
         out.extend([Effect::HideAll, Effect::Dock(false)]);
-        let (engine, inbox) = (self.engine.clone(), self.inbox.clone());
+        let engine = self.engine.clone();
         let (file, number, memory) = (self.file.clone(), self.file.number(), self.memory.clone());
-        self.flow.quit_with(
-            move || {
-                file.write(number, &memory);
-                engine.stop_for_good();
-            },
-            move || inbox.send(Message::Stopped),
-        );
+        move || {
+            file.write(number, &memory);
+            engine.stop_for_good();
+        }
     }
 
     /// A change of a file, for the scripted run. The made-up core refuses it a moment later.

@@ -6,7 +6,8 @@
 //!
 //! - [`FileCommand::Change`], [`FileCommand::Download`], [`FileCommand::Upload`],
 //!   [`FileCommand::SavePdf`], [`FileCommand::Reveal`] and [`FileCommand::ListBin`] block, a change as
-//!   long as the Supernote syncs and a PDF for minutes. Each needs a thread at once: a change that waits for one has no row that says so.
+//!   long as the Supernote syncs and a PDF for minutes. Each needs a thread at once: a change that waits
+//!   for one has no row that says so.
 //! - The others take a short lock. Run them in the order they come.
 //!
 //! What names a file, a folder or the bin has a `generation`: the binding of the library in which the

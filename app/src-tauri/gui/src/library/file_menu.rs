@@ -181,7 +181,6 @@ impl Frame<'_> {
         }
     }
 
-    /// Does `action` with what a menu was opened for. The next entry of a menu gets its line here.
     /// "Save as PDF..." of a row and of the open note.
     pub(crate) fn ask_pdf(&mut self, item: Item) {
         let place = self.work.ask_pdf(item, &mut self.commands.files);
@@ -190,6 +189,7 @@ impl Frame<'_> {
         self.acted = true;
     }
 
+    /// Does `action` with what a menu was opened for. The next entry of a menu gets its line here.
     fn act_on(&mut self, ctx: &Context, action: Do, of: &Of, item: Option<&Item>) {
         match (action, item) {
             (Do::Restore, _) => {

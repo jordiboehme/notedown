@@ -151,6 +151,8 @@ pub type InputsFn = Arc<dyn Fn() -> Inputs + Send + Sync>;
 
 type Listener = Box<dyn Fn(&Status) + Send + Sync>;
 type MarkListener = Box<dyn Fn(SyncMark) + Send + Sync>;
+/// Hears that the Supernote uses another host.
+type HostListener = Box<dyn Fn() + Send + Sync>;
 type CheckListener = Box<dyn Fn(String, SyncCheck) + Send + Sync>;
 
 /// The status poller. Cheap to share: clones use the same state.
@@ -174,6 +176,8 @@ struct Inner {
     marks: Mutex<Option<MarkListener>>,
     /// Gets the check of the first sync (see [`Poller::on_sync_checked`]).
     checks: Mutex<Option<CheckListener>>,
+    /// Hear of another host of the Supernote (see [`Poller::on_device_host`]).
+    hosts: Mutex<Vec<HostListener>>,
     stopped: AtomicBool,
     /// Wakes [`Poller::run`]. Apart from the rest, so a [`Poller::waker`] holds nothing else.
     wake: Arc<Wake>,
@@ -216,6 +220,9 @@ struct State {
     failing_sync: Option<u64>,
     /// What the last `/account` answer in this run said of the device syncs.
     sync_seen: Option<SyncSeen>,
+    /// The host that the Supernote uses, of the last `/account` answer that was an account. It
+    /// stays while the server does not answer, such as between two runs.
+    device_host: Option<(Key, String)>,
 }
 
 /// The newest device sync of one `/account` answer, for `SyncCount::counted_at_ms`.
@@ -389,6 +396,7 @@ impl Poller {
                 listeners: Mutex::new(Vec::new()),
                 marks: Mutex::new(None),
                 checks: Mutex::new(None),
+                hosts: Mutex::default(),
                 stopped: AtomicBool::new(false),
                 wake: Arc::default(),
                 listens: Arc::default(),
@@ -509,6 +517,20 @@ impl Poller {
     /// sync goes out; the config checks again that the mark is still the login's.
     pub(crate) fn on_sync_checked(&self, cb: impl Fn(String, SyncCheck) + Send + Sync + 'static) {
         *lock(&self.inner.checks) = Some(Box::new(cb));
+    }
+
+    /// The host and the port that the Supernote used for the server in its last request.
+    pub(crate) fn device_host(&self) -> Option<String> {
+        let key = self.inner.current_key();
+        let state = lock(&self.inner.state);
+        let known = state.device_host.as_ref().filter(|(of, _)| *of == key);
+        known.map(|(_, host)| host.clone())
+    }
+
+    /// Runs `cb` whenever [`device_host`](Self::device_host) is another one than before. It runs
+    /// on a poller thread and must not block.
+    pub(crate) fn on_device_host(&self, cb: impl Fn() + Send + Sync + 'static) {
+        lock(&self.inner.hosts).push(Box::new(cb));
     }
 
     /// No poll runs.
@@ -721,9 +743,15 @@ impl Inner {
         }
         let key = Key::of(config);
         let current = self.current_key();
+        let mut other_host = false;
         {
             let now = (self.clock)();
             let mut state = lock(&self.state);
+            if let (true, AccountAnswer::Account(info)) = (current == key, &answer) {
+                let host = info.device_host().map(|h| (key.clone(), h.to_owned()));
+                other_host = state.device_host != host;
+                state.device_host = host;
+            }
             let slot = &mut state.account;
             if current == key && slot.key.as_ref() == Some(&key) {
                 // Not answering counts from the first poll of a row without an answer.
@@ -742,6 +770,11 @@ impl Inner {
                     unreachable_since_ms,
                 });
                 slot.ended_ms = Some(now);
+            }
+        }
+        if other_host {
+            for cb in lock(&self.hosts).iter() {
+                cb();
             }
         }
         self.refresh();

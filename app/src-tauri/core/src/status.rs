@@ -113,6 +113,18 @@ pub struct Device {
     pub last_sync_ms: Option<u64>,
     pub syncing: bool,
     pub online: bool,
+    /// The host and the port that it used for the server in its last request; `None` from an
+    /// older server.
+    pub host: Option<String>,
+}
+
+impl AccountInfo {
+    /// The host that the Supernote uses for the server: of the device that synced last.
+    pub(crate) fn device_host(&self) -> Option<&str> {
+        let known = self.devices.iter().filter(|d| d.bound && d.host.is_some());
+        let last = known.max_by_key(|d| (d.last_sync_ms, d.last_login_ms));
+        last.and_then(|d| d.host.as_deref())
+    }
 }
 
 /// How the server answered `GET /account`.

@@ -15,7 +15,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::config::{SyncCheck, SyncMark};
+use crate::config::{Mode, SyncCheck, SyncMark};
+use crate::device_address::{self, Addresses};
 use crate::hand::{self, HandEvent, HandJobs};
 use crate::import_job::{self, AppHost, ImportJobs, JobEvent, ServerUse};
 use crate::library::{self, Library, LibraryEvent};
@@ -33,6 +34,7 @@ use crate::processes::{Options, OutsideLook, Processes, REPROBE_EVERY};
 use crate::rest;
 use crate::review::{self, Review, WeakReview};
 use crate::search::Searches;
+use crate::serve_info::server_toml_listen;
 use crate::state::ConfigState;
 use crate::status::Status;
 use crate::supervisor::{ChildState, Clock};
@@ -78,6 +80,9 @@ pub enum Event {
     /// An OCR pause began, got another end or is over: the config says whether one holds. Also
     /// told once at the start, when a pause that ended while the app was closed is cleared.
     PauseChanged,
+    /// The address for the Supernote changed. Only after
+    /// [`look_at_address`](AppCore::look_at_address).
+    Address(Box<Addresses>),
 }
 
 /// Gets every event, one at a time, on a thread of the core. The first ones can come before
@@ -125,6 +130,8 @@ pub struct AppCore {
     library_visible: AtomicBool,
     notifier: StopNotifier,
     ending: Arc<Ending>,
+    /// Shared with the thread that looks after the address for the Supernote.
+    address: Arc<device_address::Shared>,
     /// The threads that wait for a [`Nudge`].
     nudged: [Sender<Nudge>; 2],
 }
@@ -268,6 +275,7 @@ impl AppCore {
             tell,
             library_visible: AtomicBool::new(false),
             notifier,
+            address: Arc::new(device_address::Shared::new(ending.address.clone())),
             ending,
             nudged: [changed, rebind],
         }))
@@ -303,6 +311,53 @@ impl AppCore {
         self.ending.pause.wake();
         self.poller.clock_moved();
         self.notifier.clock_moved();
+        self.address.look_again()();
+    }
+
+    /// Looks for the address under which the Supernote finds this Mac, and asks the DNS server of
+    /// the home network for a name. From the first call on the core does it by itself whenever
+    /// something changed, and tells each other result as [`Event::Address`]. A page calls it when
+    /// it opens. It never blocks.
+    pub fn look_at_address(&self) {
+        self.look_at_address_with(device_address::System);
+    }
+
+    fn look_at_address_with(&self, look: impl device_address::Look) {
+        let shared = self.address.clone();
+        if shared.begun.swap(true, Ordering::SeqCst) {
+            shared.look_again()();
+            return;
+        }
+        // Each of these can change where the server is, or where the Supernote looks for it.
+        self.config.on_change(shared.wake.waker());
+        self.processes.on_serve_info(shared.wake.waker());
+        self.poller.on_device_host(shared.wake.waker());
+        let (ending, tell) = (self.ending.clone(), self.tell.clone());
+        let (config, poller) = (self.config.reader(), self.poller.clone());
+        let processes = self.processes.clone();
+        std::thread::spawn(move || {
+            let inputs = || {
+                let config = config.current();
+                let local = config.mode != Mode::Remote;
+                device_address::Inputs {
+                    // Before the server says it, and while it does not run, its file counts.
+                    listen: local.then(|| match processes.serve_info().listen {
+                        listen if listen.is_empty() => server_toml_listen(&config.data_dir),
+                        listen => listen,
+                    }),
+                    used: poller.device_host().filter(|_| local),
+                }
+            };
+            let told = |addresses: &Addresses| {
+                let _ = tell.send(Event::Address(Box::new(addresses.clone())));
+            };
+            device_address::follow(&shared, &look, || ending.ended(), inputs, told);
+        });
+    }
+
+    /// The address as the last look found it; `None` until the first look is through.
+    pub fn address(&self) -> Option<Addresses> {
+        self.address.last()
     }
 
     /// Stops both children, the model download, the handwriting step and the setup's backup or
@@ -353,6 +408,8 @@ struct Ending {
     pause: Arc<Wake>,
     /// The sleep of [`look_outside`].
     outside: Arc<Wake>,
+    /// The sleep of [`device_address::follow`].
+    address: Arc<Wake>,
 }
 
 impl Ending {
@@ -360,6 +417,7 @@ impl Ending {
         self.ended.store(true, Ordering::SeqCst);
         self.pause.wake();
         self.outside.wake();
+        self.address.wake();
     }
 
     /// The core stops: the thread ends. To be asked after the thread cleared its wake and before

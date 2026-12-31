@@ -1239,3 +1239,93 @@ fn a_late_first_start_after_quit_starts_nothing() {
     first_start(&config, &p, &ServerUse::default());
     assert_eq!(p.states().server, ChildState::Stopped);
 }
+
+/// The server says where the Supernote looks for it, and the network where it is.
+#[test]
+fn a_lost_address_is_told_once_somebody_asked_for_it() {
+    use crate::device_address::AddressState;
+    use crate::device_address::tests::{Fake, wifi};
+
+    let rig = Rig::new();
+    let account = r#"{"slug":"jordi","userId":7,"devices":[
+        {"serial":"SN1","bound":true,"lastSyncMs":5,"host":"192.168.1.20:19072"}]}"#;
+    let server = Routed::start_with(
+        vec![(
+            "GET /rest/v1/account".to_owned(),
+            Act::Answer(answer("200 OK", account)),
+        )],
+        |_| (),
+    );
+    rig.also(&format!(
+        r#"if [ "$1" = serve ]; then
+  echo "notedown cloud server"
+  echo "listening on: 0.0.0.0:{}"
+fi"#,
+        server.port
+    ));
+    let started = rig.start(&rig.config(Mode::Local));
+    let core = &started.core;
+    assert!(wait_until(|| core.poller.device_host().is_some()));
+    assert_eq!(core.address(), None, "nobody asked yet");
+
+    let world = Fake::at(wifi("192.168.1.20"));
+    core.look_at_address_with(world.clone());
+    let address = |what: &str| {
+        started.next(what, |event| match event {
+            Event::Address(a) if !a.looking => Some(*a),
+            _ => None,
+        })
+    };
+    let first = address("address");
+    assert_eq!(first.state, AddressState::MayChange);
+    let url = format!("http://192.168.1.20:{}", server.port);
+    assert_eq!(first.best(), Some(url));
+    assert_eq!(core.address(), Some(first));
+
+    // Another address after the sleep of the Mac.
+    world.0.lock().unwrap().network = wifi("192.168.1.35");
+    core.clock_moved();
+    assert_eq!(
+        address("lost address").lost().as_deref(),
+        Some("The Supernote looks for this Mac at 192.168.1.20. It is now at 192.168.1.35.")
+    );
+
+    // A page that opens asks again, on the same thread.
+    let asked = || world.0.lock().unwrap().names_asked;
+    assert!(wait_until(|| core.ending.address.sleeps() == Some(None)));
+    let before = asked();
+    core.look_at_address_with(world.clone());
+    assert!(wait_until(|| asked() == before + 1));
+
+    // A saved change of the config is looked at too.
+    core.config
+        .set_mode(
+            Mode::Remote,
+            None,
+            Some(format!("http://127.0.0.1:{}", free_port())),
+        )
+        .unwrap();
+    started.next("empty address", |event| match event {
+        Event::Address(a) => a.ips.is_empty().then_some(()),
+        _ => None,
+    });
+}
+
+#[test]
+fn a_stop_ends_the_look_after_the_address() {
+    use crate::device_address::tests::{Fake, wifi};
+
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::NotSet));
+    let core = &started.core;
+    let world = Fake::at(wifi("192.168.1.20"));
+    core.look_at_address_with(world.clone());
+    assert!(wait_until(|| core.ending.address.sleeps() == Some(None)));
+    // Before the setup too: the port is the one of `server.toml`.
+    assert!(core.address().is_some());
+    core.stop_for_good();
+    assert!(
+        wait_until(|| Arc::strong_count(&core.ending) == 1),
+        "the thread still sleeps"
+    );
+}

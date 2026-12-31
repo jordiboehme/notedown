@@ -1041,3 +1041,34 @@ fn the_next_change_is_when_the_status_changes() {
     };
     changes_at("the pause ends before the sync is old", &both, until);
 }
+
+#[test]
+fn the_host_is_the_one_of_the_device_that_synced_last() {
+    let device = |bound, last_sync_ms, host: Option<&str>| Device {
+        bound,
+        last_sync_ms,
+        host: host.map(str::to_owned),
+        ..Device::default()
+    };
+    let info = |devices| AccountInfo {
+        devices,
+        ..AccountInfo::default()
+    };
+    let old = device(true, Some(5), Some("192.168.1.20:19072"));
+    let new = device(true, Some(9), Some("192.168.1.35:19072"));
+    let never = device(true, None, Some("192.168.1.99:19072"));
+    let gone = device(false, Some(20), Some("192.168.1.98:19072"));
+    let silent = device(true, Some(30), None);
+    let all = info(vec![never.clone(), old, new, gone, silent]);
+    assert_eq!(all.device_host(), Some("192.168.1.35:19072"));
+    // The first sync did not come yet, but the device was there.
+    assert_eq!(info(vec![never]).device_host(), Some("192.168.1.99:19072"));
+    assert_eq!(info(Vec::new()).device_host(), None);
+}
+
+#[test]
+fn the_account_of_an_older_server_has_no_host() {
+    let text = r#"{"slug":"jordi","devices":[{"serial":"SN1","bound":true}]}"#;
+    let info: AccountInfo = serde_json::from_str(text).unwrap();
+    assert_eq!(info.device_host(), None);
+}

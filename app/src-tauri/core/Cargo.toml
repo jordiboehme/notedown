@@ -13,6 +13,8 @@ publish = false
 testing = []
 
 [dependencies]
+# The addresses of this Mac and the name that the home network has for it, as `serve` finds them.
+notedown-address = { path = "../../../crates/notedown-address" }
 # Compares a found version with the one About opened for last. Already in the tree through Tauri.
 semver = "=1.0.28"
 serde = { version = "=1.0.230", features = ["derive"] }

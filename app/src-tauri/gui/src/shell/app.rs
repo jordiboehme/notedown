@@ -47,7 +47,8 @@ impl Told {
             | Event::Model(_)
             | Event::Hand(_)
             | Event::Job(_)
-            | Event::SetupRecord => return,
+            | Event::SetupRecord
+            | Event::Address(_) => return,
         };
         self.inbox.send(message);
     }

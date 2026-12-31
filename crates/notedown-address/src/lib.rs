@@ -207,6 +207,14 @@ impl Network {
         }
     }
 
+    /// Whether `name` belongs to a domain of this network.
+    pub fn has_domain_of(&self, name: &str) -> bool {
+        self.domains.iter().any(|domain| {
+            name.strip_suffix(domain.as_str())
+                .is_some_and(|host| host.ends_with('.'))
+        })
+    }
+
     /// The names that this machine may have in its networks, to be checked.
     pub fn guesses(&self) -> Vec<String> {
         let own = self.host_name.as_deref().unwrap_or_default();

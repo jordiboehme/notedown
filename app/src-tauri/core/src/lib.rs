@@ -5,6 +5,7 @@
 pub mod actions;
 pub mod app;
 pub mod config;
+pub mod device_address;
 pub mod hand;
 pub mod import_job;
 pub mod info;

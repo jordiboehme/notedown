@@ -361,3 +361,15 @@ fn the_networks_of_this_machine_can_be_read() {
         assert!(is_private(server.ip()));
     }
 }
+
+#[test]
+fn a_name_belongs_to_a_domain_as_a_whole() {
+    let network = Network {
+        domains: vec!["home.example".into()],
+        ..Network::default()
+    };
+    assert!(network.has_domain_of("mac.home.example"));
+    for other in ["home.example", "mac.myhome.example", "mac.example", ""] {
+        assert!(!network.has_domain_of(other), "{other}");
+    }
+}

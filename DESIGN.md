@@ -358,6 +358,10 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - The field of a password is empty after each try and when another page opens. After a mistake it has the
   focus again.
 - A page that waits for the status says "Looking at the status..." and nothing moves in it.
+- The address for the Supernote stands in large letters in a box and can be selected. The steps to keep it
+  are closed at first, and the line at their button says what is open. In the setup they are open. The
+  values for the router stand close together below their step, each with its copy button. An address that
+  is lost has a card on top of the page. In another network the card has the empty mark and no advice.
 
 ## Motion
 

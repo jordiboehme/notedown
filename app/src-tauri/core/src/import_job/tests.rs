@@ -1277,6 +1277,15 @@ fn only_the_backup_that_was_checked_is_imported() {
     let second = check();
     backup_made(&backup, "2026-11-17T15:05:00Z");
     assert_eq!(import(&second), refused());
+    // Even when its size and its time are the same.
+    let record = backup.join("backup.json");
+    let written = || fs::metadata(&record).unwrap().modified().unwrap();
+    let (second, before) = (check(), written());
+    backup_made(&backup, "2026-11-17T17:05:00Z");
+    let file = fs::File::options().write(true).open(&record).unwrap();
+    file.set_modified(before).unwrap();
+    assert_eq!(written(), before);
+    assert_eq!(import(&second), refused());
     fs::remove_file(backup.join("backup.json")).unwrap();
     assert_eq!(import(&second), refused());
     backup_made(&backup, "2026-11-17T15:05:00Z");
@@ -1339,8 +1348,13 @@ fn only_the_digests_that_were_checked_are_imported() {
     host.config.lock().unwrap().account = Some("else".into());
     assert_eq!(jobs.app_data(Some(&file), false, Some(&second)), refused());
     assert_eq!(jobs.app_data(None, false, Some(&nothing)), refused());
-    never_imported(dir.path(), "import-app-data");
     host.config.lock().unwrap().account = Some("me".into());
+    // It is exchanged while the server stops.
+    let own = file.clone();
+    *host.on_stop.lock().unwrap() = Some(Box::new(move || fs::write(&own, "another one").unwrap()));
+    assert_eq!(jobs.app_data(Some(&file), false, Some(&second)), refused());
+    *host.on_stop.lock().unwrap() = None;
+    never_imported(dir.path(), "import-app-data");
     assert_eq!(jobs.app_data(None, false, Some(&nothing)), Ok(()));
     wait_for(&events, is_end);
     wait_idle(&jobs);

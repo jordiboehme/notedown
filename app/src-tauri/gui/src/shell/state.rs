@@ -47,7 +47,9 @@ use crate::worker::Events;
 use crate::{fonts, metrics};
 use save::Ask;
 use settings::Search;
-pub use windows::{LIBRARY_TITLE, NOT_OPENED, SETTINGS_TITLE, SMALL_TITLE, show_windows};
+pub use windows::{
+    LIBRARY_TITLE, NOT_OPENED, SETTINGS_TITLE, SMALL_TITLE, hear_closed, show_windows,
+};
 use windows::{LibraryWindow, SettingsWindow};
 
 /// A click so soon after the small window lost the focus is the click that took it.

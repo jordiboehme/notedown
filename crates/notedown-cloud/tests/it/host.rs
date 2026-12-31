@@ -83,16 +83,17 @@ impl Server {
 async fn the_host_of_the_last_request_of_the_device_stays() {
     let s = Server::new(Config::default());
     let token = s.login("secret").await.unwrap();
+    let file = || {
+        let file = format!("accounts/jordi/devices/{SERIAL}.json");
+        std::fs::read_to_string(s.data().join(file)).unwrap()
+    };
+    assert!(!file().contains("last_host"), "as in older versions");
     assert_eq!(s.query(&token, HOST).await["success"], true);
     assert_eq!(s.host().as_deref(), Some(HOST));
     s.query(&token, "Mac.Home.Example:19072").await;
     assert_eq!(s.host().as_deref(), Some("mac.home.example:19072"));
     // Also after a restart: this is when a machine often gets another address.
-    let text = std::fs::read_to_string(
-        s.data()
-            .join(format!("accounts/jordi/devices/{SERIAL}.json")),
-    );
-    assert!(text.unwrap().contains("mac.home.example:19072"));
+    assert!(file().contains("mac.home.example:19072"));
     // The rest of the record is as it was.
     let device = s.device().unwrap();
     assert_eq!(device.token_generation, 1);

@@ -407,6 +407,19 @@ fn a_very_large_answer_is_not_read_to_its_end() {
         vec![packet]
     };
     assert_eq!(said(lies, later()), Known::Unclear);
+    // Whole and right, but no home router says so much.
+    let many = |q: &[u8]| {
+        let list: Vec<_> = (0..65).map(|_| (A, HOME.to_vec())).collect();
+        vec![answer(q, &list)]
+    };
+    assert_eq!(said(many, later()), Known::Unclear);
+    // Its begin is right, and what does not fit is cut off.
+    let padded = |q: &[u8]| {
+        let mut packet = good(q);
+        packet.resize(5000, 0);
+        vec![packet]
+    };
+    assert_eq!(said(padded, later()), Known::Unclear);
 }
 
 #[test]
@@ -430,8 +443,9 @@ fn a_server_that_never_ends_its_wrong_answers_holds_nothing_up() {
         vec![wrong; 500]
     });
     let began = Instant::now();
-    let said = dns.resolver().addresses("mac.home.example", false, soon());
-    assert!(matches!(said, Known::Silent | Known::Unclear), "{said:?}");
+    // It ends by the number of the packets, long before its time.
+    let said = dns.resolver().addresses("mac.home.example", false, later());
+    assert_eq!(said, Known::Unclear);
     assert!(began.elapsed() < Duration::from_secs(5));
 }
 

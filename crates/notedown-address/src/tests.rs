@@ -268,6 +268,9 @@ fn only_a_dns_server_in_the_home_network_is_asked() {
     ] {
         assert_eq!(server(elsewhere), None, "{elsewhere}");
     }
+    // A machine with a public address: its neighbours are strangers.
+    let ips = [host("eth0", "203.0.113.7", 24, Some(0))];
+    assert_eq!(home_server("203.0.113.1", None, &ips), None);
 }
 
 #[test]

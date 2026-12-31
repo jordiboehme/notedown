@@ -1329,3 +1329,96 @@ fn a_stop_ends_the_look_after_the_address() {
         "the thread still sleeps"
     );
 }
+
+/// Nothing but the start line of the server wakes the look here: its port is closed, so no
+/// answer comes with it.
+#[test]
+fn a_server_that_comes_up_has_its_address_at_once() {
+    use crate::device_address::tests::{Fake, wifi};
+
+    let rig = Rig::new();
+    let port = free_port();
+    rig.also(&format!(
+        r#"if [ "$1" = serve ]; then
+  while [ ! -e "$dir/go" ]; do "$dir/sleep" 0.1; done
+  echo "notedown cloud server"
+  echo "listening on: 0.0.0.0:{port}"
+fi"#
+    ));
+    let started = rig.start_asleep(&rig.config(Mode::Local), LOCAL_START);
+    let core = &started.core;
+    core.look_at_address_with(Fake::at(wifi("192.168.1.35")));
+    // `server.toml` names loopback only.
+    assert!(wait_until(|| core.address().is_some()));
+    assert_eq!(core.address().unwrap().best(), None);
+    std::fs::write(rig.path("go"), "").unwrap();
+    let url = Some(format!("http://192.168.1.35:{port}"));
+    started.next("address", |event| match event {
+        Event::Address(a) => (a.best() == url).then_some(()),
+        _ => None,
+    });
+}
+
+#[test]
+fn another_host_of_the_supernote_changes_the_address_that_is_told() {
+    use crate::device_address::AddressState;
+    use crate::device_address::tests::{Fake, wifi};
+
+    let rig = Rig::new();
+    let answers = |host: &str| {
+        let account = format!(
+            r#"{{"slug":"jordi","userId":7,"devices":[
+                {{"serial":"SN1","bound":true,"lastSyncMs":5,"host":"{host}:19072"}}]}}"#
+        );
+        (
+            "GET /rest/v1/account".to_owned(),
+            Act::Answer(answer("200 OK", &account)),
+        )
+    };
+    // Each answers once; after them the server only fails.
+    let routes = vec![answers("192.168.1.20"), answers("192.168.1.35")];
+    let server = Routed::start_with(routes, |_| ());
+    rig.also(&format!(
+        r#"if [ "$1" = serve ]; then
+  while [ ! -e "$dir/go" ]; do "$dir/sleep" 0.1; done
+  echo "notedown cloud server"
+  echo "listening on: 0.0.0.0:{}"
+fi"#,
+        server.port
+    ));
+    let started = rig.start_asleep(&rig.config(Mode::Local), LOCAL_START);
+    let core = &started.core;
+    core.look_at_address_with(Fake::at(wifi("192.168.1.35")));
+    std::fs::write(rig.path("go"), "").unwrap();
+    let state = |want: AddressState| {
+        started.next("state of the address", |event| match event {
+            Event::Address(a) => (a.used.is_some() && a.state == want).then_some(()),
+            _ => None,
+        });
+    };
+    state(AddressState::Lost);
+    assert!(wait_until(|| core.poller.asleep()));
+    // Somebody logged in again on the Supernote.
+    core.poller.poll_now();
+    state(AddressState::MayChange);
+    let host = || core.poller.device_host();
+    assert_eq!(host().as_deref(), Some("192.168.1.35:19072"));
+    // A server that fails says nothing about the Supernote.
+    assert!(wait_until(|| core.poller.asleep()));
+    let polls = server.received().len();
+    core.poller.poll_now();
+    let mut more = 0;
+    assert!(wait_until(|| {
+        more += server.received().len();
+        more > 0 && core.poller.asleep()
+    }));
+    assert_eq!(polls, 2);
+    assert_eq!(host().as_deref(), Some("192.168.1.35:19072"));
+    // It is the one of the account that was asked.
+    let other = core.config.try_update(|c| {
+        c.account = Some("kirsten".into());
+        Ok::<(), ()>(())
+    });
+    assert!(other.is_ok());
+    assert_eq!(host(), None);
+}

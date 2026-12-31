@@ -635,7 +635,13 @@ fn what_stays_silent_is_outside_for_three_looks_in_a_row() {
     let other = TestServer::start(Some(notedown_401()));
     rig.listen_on(other.port);
     let mut p = rig.processes(Path::new("/bin/sleep"));
+    // Its pipeline is there too, and what a look finds of it does not count for the server.
+    let folder = rig.data().join("pipeline");
+    std::fs::create_dir_all(&folder).unwrap();
+    let writer = std::fs::File::create(folder.join(".writer.lock")).unwrap();
+    writer.try_lock().unwrap();
     p.start_all(&rig.config());
+    assert!(is_outside(&p.pipeline().state()));
     let states = server_states(&p);
     let look = |p: &mut Processes, first, count| {
         (p.ask.first, p.ask.again) = (first, SHORT);
@@ -793,11 +799,19 @@ fn a_free_port_costs_no_wait() {
     wait_for(p.server(), |state| {
         matches!(state, ChildState::Backoff { .. })
     });
+    let states = server_states(&p);
     let start = Instant::now();
     std::fs::write(rig.dir.path().join("serve.sh"), SERVE).unwrap();
     running_pid(p.server());
     assert!(start.elapsed() < WAIT / 4, "{:?}", start.elapsed());
     assert!(!p.is_undecided());
+    // The next try may have come before the new program, so only the last two count.
+    let states = lock(&states).clone();
+    let last = states.last_chunk().unwrap();
+    assert!(
+        matches!(last, [ChildState::Starting, ChildState::Running { .. }]),
+        "{states:?}"
+    );
     p.stop_all();
 }
 

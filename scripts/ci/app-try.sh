@@ -168,9 +168,25 @@ open_app() {
 }
 
 says() { "$ui" wait "$(pid)" "$1" "${2:-10}"; }
-press() { "$ui" press "$(pid)" "$1"; }
+press() { "$ui" press "$(pid)" "$@"; }
+
+# seek <words>: turns the wheel until the words are in the window, from the top down.
+seek() {
+  local steps
+  says "$1" 2 2>/dev/null && return
+  "$ui" scroll "$(pid)" -9000
+  sleep 0.5
+  for ((steps = 0; steps < 14; steps++)); do
+    says "$1" 0.5 2>/dev/null && return
+    "$ui" scroll "$(pid)" 200
+    sleep 0.5
+  done
+  says "$1" 1
+}
+
+# fill <words> [beside|below]: the first line of stdin becomes the text of the field.
 fill() {
-  "$ui" focus "$(pid)" "$1" || return 1
+  "$ui" focus "$(pid)" "$@" || return 1
   sleep 0.3
   "$ui" key 0 cmd
   "$ui" type
@@ -285,44 +301,131 @@ first_start() {
   check "first start: no server without a place" not server_answers
 }
 
+# The icon as a person clicks it: the button is down for as long as a finger is.
+icon_clicks() {
+  part "Clicks on the icon"
+  local ms watcher
+  "$ui" key 13 cmd # the settings
+  within 5 no_window
+  for ms in 0 60 100; do
+    "$ui" watch "$(pid)" 4 >"$out/click-$ms-ms.txt" &
+    watcher=$!
+    sleep 1
+    click_icon "$ms"
+    check "a click of $ms ms opens the small window" within 2 window Notedown
+    shot "click-$ms-ms"
+    wait "$watcher"
+    check "$ms ms: it stays open" window Notedown
+    if window Notedown; then
+      click_icon "$ms"
+      check "$ms ms: a second click closes it" within 2 no_window
+      # At once after it closed.
+      click_icon "$ms"
+      check "$ms ms: a click right after that opens it" within 2 window Notedown
+      "$ui" click 300 400
+      check "$ms ms: a click beside it closes it" within 2 no_window
+      click_icon "$ms"
+      check "$ms ms: and one on the icon right after that opens it" within 2 window Notedown
+      "$ui" key 53
+      within 2 no_window
+    fi
+    sleep 1
+  done
+}
+
 this_mac() {
-  part "This Mac"
-  press Server
-  check "the page Server opens" says "Data folder" 5
-  press "This Mac"
-  printf '%s\n' "$data" | fill "Data folder"
-  shot server-form
+  part "This Mac, on the page Setup"
+  open -n "$app"
+  says "Set up" && press "Set up"
+  check "Set up opens the page" within 10 window "Notedown Settings"
+  check "the folder can be typed" says "Data folder" 10
+  printf '%s\n' "$data" | fill "Data folder" below
+  shot setup-folder
   press Save
   check "this Mac: the server answers" within 30 server_answers
-  check "this Mac: the page says so" says "Saved.*" 10
-  sleep 2
-  shot server-saved
-  tree server-saved
-  check "this Mac: the config names the folder" json_is "$support/config.json" dataDir "$data"
+  check "this Mac: the config names the folder" within 5 json_is "$support/config.json" dataDir "$data"
   check "this Mac: Start at login is on" within 5 test -s "$login_file"
   check "this Mac: macOS asks nothing" no_question
+  shot setup-server
+  tree setup-server
   close_questions
 }
 
+# made_account: the account is there, whatever way made it, so that the rest can go on.
+made_account() { [ -d "$data/accounts/mia" ]; }
+
 log_in() {
-  part "Login"
-  printf '%s\n' "$password" |
-    "$cli" cloud account --data "$data" add mia --email "$email" --password-stdin >"$out/account.txt" 2>&1
-  check "the program made the account" test -d "$data/accounts/mia"
-  press Account
-  says "E-mail" 5
-  printf '%s\n' "$email" | fill "E-mail"
-  "$ui" focus "$(pid)" "Password"
-  sleep 0.3
-  printf '%s\n' "$password" | "$ui" type
-  shot login-form
-  press "Log in"
-  check "login: the page says so" says "Logged in as*" 20
-  shot logged-in
-  tree logged-in
+  part "Account and login"
+  check "the page asks for the account" seek "Create an account"
+  press "Create an account"
+  sleep 1
+  printf '%s\n' "$email" | fill "E-mail" beside
+  printf '%s\n' "$password" | fill "Password" beside
+  printf '%s\n' "$password" | fill "Repeat the password" beside
+  shot setup-account
+  seek "Create account"
+  press "Create account"
+  check "login: the page says so" says "*Logged in as mia*" 20 || seek "*Logged in as mia*"
+  shot setup-logged-in
+  check "the account is on the disk" made_account
   check "login: the Keychain has it" security find-generic-password -s "$service" -a "local|mia"
   check "login: macOS asks nothing" no_question
   close_questions
+  check "the connection is checked" seek "*The server answers, and the login works*"
+  shot setup-connection
+  check "the OCR runs" within 10 test -n "$(pgrep -f "$cli pipeline")"
+}
+
+# back_up <name>: a backup of the made-up Supernote, until the page says what it has.
+back_up() {
+  seek "Make a backup" && press "Make a backup"
+  if says "Check the backup" 10 2>/dev/null; then press "Check the backup"; fi
+  check "$1: the backup is made and checked" seek "*Backup made today*"
+  shot "$1"
+}
+
+import() {
+  part "Import from a made-up Supernote"
+  local device="$tools/supernote" server
+  mkdir -p "$device"/{Note,MyStyle,Document,EXPORT,SCREENSHOT,INBOX}
+  /usr/bin/python3 -I "$root/scripts/ci/made-up-supernote.py" "$device" 8089 >/dev/null 2>"$out/supernote.log" &
+  server=$!
+  check "the page asks for the Supernote" seek "Supernote address"
+  printf 'http://127.0.0.1:8089\n' | fill "http://192.168.1.20:8089"
+  shot setup-address
+  back_up empty-supernote
+  check "an empty Supernote has a button of its own" seek "My Supernote is empty"
+  press "My Supernote is empty"
+  check "it asks for the digests" seek "My Supernote has no digests"
+  shot setup-digests
+  press "My Supernote has no digests"
+  check "the empty Supernote is imported" seek "*The Supernote is imported*"
+  check "the server answers after it" within 30 server_answers
+  shot setup-imported
+
+  cp "$root/tests/fixtures/notes/test2.note" "$device/Note/Two drawings.note"
+  # Its head opens the step when it is done.
+  seek "Import again" || press "*Back up and import the Supernote"
+  check "it can be done again" seek "Import again"
+  press "Import again"
+  sleep 1
+  back_up supernote-with-a-note
+  check "it says what it found" seek "*Note: 1 file*"
+  seek Import && press Import
+  check "it asks for the digests again" seek "My Supernote has no digests"
+  press "My Supernote has no digests"
+  check "the note of the Supernote is imported" seek "*The Supernote is imported*"
+  check "it is on the server" test -n "$(find "$data" -name 'Two drawings.note' | head -n 1)"
+  check "the server answers after the import" within 30 server_answers
+  check "import: macOS asks nothing" no_question
+  shot setup-done
+  tree setup-done
+  kill "$server"
+  close_questions
+  if ! made_account; then
+    printf '%s\n' "$password" |
+      "$cli" cloud account --data "$data" add mia --email "$email" --password-stdin >"$out/account.txt" 2>&1
+  fi
   close_window
   check "the settings close" within 5 no_window
 }
@@ -365,7 +468,7 @@ notes() {
   shot small-window
   tree small-window
   click_icon
-  check "a second click closes it" within 5 no_window
+  check "the click after it closes the window" within 5 no_window
 
   click_icon right
   sleep 1
@@ -382,27 +485,24 @@ notes() {
   sleep 2
   shot library
   tree library
-  press Note
+  press Note left
   check "the pushed note is in the library" says "Garden plan*" 15
-  put test2.note "Two drawings.note"
-  check "a second one comes while the library is open" says "Two drawings*" 30
+  check "so is the one of the import" says "Two drawings*" 5
+  put test1.note "Old list.note"
+  check "another one comes while the library is open" says "Old list*" 30
   shot library-notes
   tree library-notes
 
   check "the pipeline knows the note" within 60 give_text "Garden plan" "Plant the tomatoes beside the shed"
-  press New
+  press New left
   check "a note with text is new" says "Garden plan*" 15
   printf 'tomatoes\n' | fill Search
-  check "the search finds the text" says "*tomatoes*" 15
+  check "the search finds the text" says "*beside*" 15
   sleep 1
   shot search
   tree search
-  local at
-  at="$("$ui" place "$(pid)" "Garden plan*")"
-  # shellcheck disable=SC2086 # two numbers
-  "$ui" click $at
-  check "the note opens" says "Open note" 10
-  check "its page is drawn" within 30 says "Page 1*" 1
+  press "Garden plan*" left
+  check "the note opens" says "Page 1 of*" 10
   sleep 3
   shot note
   tree note
@@ -477,7 +577,7 @@ quit_and_start() {
 
 has_login() {
   open_library >/dev/null || return 1
-  press Note
+  press Note left
   says "Garden plan*" 15 || return 1
   close_window
   within 5 no_window
@@ -530,13 +630,10 @@ log_out_of_mac() {
   ended "log out"
   start_again
   open_library
-  press Note
+  press Note left
   says "Garden plan*" 15
-  local at
-  at="$("$ui" place "$(pid)" "Garden plan*")"
-  # shellcheck disable=SC2086 # two numbers
-  "$ui" click $at
-  says "Open note" 10
+  press "Garden plan*" left
+  says "Page 1 of*" 10
   press More
   says "Save as PDF..." 5
   press "Save as PDF..."
@@ -564,8 +661,8 @@ other_places() {
   ditto "$app" "$away"
   xattr -w com.apple.quarantine "0083;$(printf '%x' "$(date +%s)");Safari;$(uuidgen)" "$away"
   note "what macOS says of the marked app" "$(spctl --assess --type execute -vv "$away" 2>&1 | tr '\n' ' ' | sed "s|$HOME|~|g")"
-  open "$away" 2>"$out/open-marked.txt"
-  sleep 10
+  # It does not come back as long as macOS asks.
+  limited 20 open "$away" 2>"$out/open-marked.txt"
   shot downloads
   note "windows after the start of the marked app" "$("$ui" screen | sort -u | tr '\n' ' ')"
   note "the marked app runs" "$(runs && echo yes || echo no)"
@@ -629,8 +726,10 @@ summary() {
 
 tar -xzf "$packed/Notedown.app.tar.gz" -C "$apps" || die "could not unpack the app"
 first_start
+icon_clicks
 this_mac
 log_in
+import
 notes
 second_start
 quit_and_start

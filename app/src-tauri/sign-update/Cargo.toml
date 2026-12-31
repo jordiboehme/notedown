@@ -1,0 +1,33 @@
+[package]
+name = "notedown-sign-update"
+description = "Signs the update file of the Notedown app in a release"
+version = "0.3.1"
+edition = "2024"
+rust-version = "1.100.1"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/jordiboehme/notedown"
+publish = false
+
+# A tool of the release. Nothing depends on it, so none of this is in the app: tests/repository.rs
+# looks.
+[[bin]]
+name = "sign-update"
+path = "src/main.rs"
+
+[dependencies]
+# Signs. The crate and version in the Tauri CLI 2.13.1 that signed 0.3.1, so the format is the one
+# that released apps know. 0.10.1 and 0.11 add a second kind of signature that those apps cannot
+# read. They also overwrite the key in their own memory, which this version does not do. That is
+# fine here: the tool runs for a second on a throwaway machine of the release and ends.
+minisign = "=0.10.0"
+# Checks a signature, as the updater in the released apps does.
+minisign-verify = "=0.3.2"
+base64 = "=0.23.1"
+# A file gets its name when it is complete.
+tempfile = "=3.27.0"
+# Overwrites the key and the password in memory.
+zeroize = "=1.9.2"
+
+[dev-dependencies]
+# Installs what the tool signs, as the app does: tests/update.rs.
+notedown-app-core = { path = "../core" }

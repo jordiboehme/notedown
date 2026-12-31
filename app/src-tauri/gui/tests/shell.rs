@@ -12,7 +12,7 @@ use std::time::Duration;
 use notedown_app_model::memory::Frame;
 use notedown_gui::shell::autostart::AtLogin;
 use notedown_gui::shell::panel_place::{Area, Screen, Why, spot};
-use notedown_gui::shell::single::{First, Guard, Place, start_as_one};
+use notedown_gui::shell::single::{First, Guard, Place, is_taken, start_as_one};
 use notedown_gui::shell::start::{Build, Places, Start, fake_folder, what_to_start};
 use notedown_gui::shell::windows::Wanted;
 
@@ -528,6 +528,43 @@ fn a_second_start_hands_over_and_touches_nothing() {
     }
     assert_eq!(std::fs::metadata(&place.socket).unwrap().ino(), before);
     assert!(first.asked.try_recv().is_err());
+}
+
+/// The app that was replaced waits until the new one has the place. The look disturbs nobody: the small window
+/// of the new one does not open for it.
+#[test]
+fn somebody_can_see_whether_an_app_has_the_place() {
+    let folder = tempfile::tempdir().unwrap();
+    let place = place(folder.path());
+    assert!(!is_taken(&place), "nobody was ever there");
+    let mut first = starts_alone(&place);
+    assert!(is_taken(&place));
+    assert!(first.asked.recv_timeout(SHORT).is_err());
+    // It quits, and has the place until its end.
+    first.guard.as_mut().unwrap().quits();
+    assert!(is_taken(&place));
+    drop(first);
+    assert!(!is_taken(&place));
+    // What a crash leaves is nobody.
+    drop(UnixListener::bind(&place.socket).unwrap());
+    assert!(place.lock.exists() && place.socket.exists());
+    assert!(!is_taken(&place));
+}
+
+/// Where no file can be locked, the socket has to do.
+#[test]
+fn without_a_lock_the_socket_says_whether_an_app_is_there() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("file"), "").unwrap();
+    let place = Place {
+        socket: folder.path().join("s"),
+        lock: folder.path().join("file/app.lock"),
+    };
+    assert!(!is_taken(&place));
+    let first = starts_alone(&place);
+    assert!(is_taken(&place));
+    drop(first);
+    assert!(!is_taken(&place));
 }
 
 #[test]

@@ -301,10 +301,13 @@ impl PanelView {
 /// or before the check that runs now; the caller forgets it once it is installed.
 pub fn ready_version<'a>(state: &'a UpdateState, remembered: Option<&'a str>) -> Option<&'a str> {
     match state {
-        UpdateState::Found { version, .. } | UpdateState::InstallFailed { version, .. } => {
-            Some(version)
-        }
-        UpdateState::Installing { .. } | UpdateState::UpToDate => None,
+        UpdateState::Found { version, .. }
+        | UpdateState::InstallFailed { version, .. }
+        | UpdateState::Asks { version }
+        | UpdateState::NotWritable { version, .. } => Some(version),
+        UpdateState::Installing { .. }
+        | UpdateState::Downloading { .. }
+        | UpdateState::UpToDate => None,
         // A check that runs or got no answer says nothing new.
         UpdateState::Idle | UpdateState::Checking | UpdateState::Failed { .. } => remembered,
     }

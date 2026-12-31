@@ -13,8 +13,9 @@ publish = false
 [workspace]
 # core: everything of the app that is not UI, it knows no Tauri. model: what the
 # windows of the new app show, without a UI. gui: those windows in egui. model and gui are not in a
-# release yet. This package stays the root, so a plain cargo or tauri build leaves them out.
-members = ["core", "model", "gui"]
+# release yet. sign-update: the tool of the release that signs the update, never a part of the app.
+# This package stays the root, so a plain cargo or tauri build leaves them out.
+members = ["core", "model", "gui", "sign-update"]
 
 # Named apart from the binary (main.rs), so the two targets do not clash.
 [lib]
@@ -60,3 +61,7 @@ debug = false
 # The new app draws its test pictures itself. Without this they take three times as long.
 [profile.dev.package.notedown-gui]
 opt-level = 1
+# sign-update makes the password of a key into a key, slow on purpose. Without this a test takes
+# four seconds for each.
+[profile.dev.package.scrypt]
+opt-level = 3

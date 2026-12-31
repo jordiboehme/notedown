@@ -24,13 +24,16 @@ use notedown_app_core::pause::{OcrPause, PauseChoice, pause_for};
 use notedown_app_core::process::ChildKind;
 use notedown_app_core::review::{BlockView, NoteView, PageState, PageView};
 use notedown_app_core::search::ContentHit;
+use notedown_app_core::starts::{Starting, Starts};
 use notedown_app_core::state::is_new_server;
 use notedown_app_core::status::{
     Connection, DeviceStatus, OcrStatus, PipelineStatus, ServerStatus, Setup as Ready, Status,
     Subject,
 };
 use notedown_app_core::supervisor::{ChildState, Clock};
+use notedown_app_core::update::install::InstallError;
 use notedown_app_core::update::latest::Download;
+use notedown_app_core::update::place::NotWritable;
 use notedown_app_core::update::{Checked, UpdateInfo};
 use notedown_app_model::settings::import_flow::Run;
 use notedown_app_model::settings::setup::Found as Setups;
@@ -76,6 +79,14 @@ pub struct FakeCore {
     said: Mutex<Said>,
     /// A backup runs.
     pub works: AtomicBool,
+    /// Whether a job may start.
+    pub starts: Starts,
+    /// Somebody starts a job at the "look" whether one runs, right after it, or at the "download" of an update.
+    pub begins_at: Mutex<&'static str>,
+    /// The file of an update is there from an earlier try.
+    pub has_file: AtomicBool,
+    /// Nobody can change the app where it is.
+    pub is_fixed: AtomicBool,
     /// This is the first start of the app.
     pub is_new: AtomicBool,
 }
@@ -244,6 +255,10 @@ impl FakeCore {
                 folders: Vec::new(),
             }),
             works: AtomicBool::new(false),
+            starts: Starts::default(),
+            begins_at: Mutex::default(),
+            has_file: AtomicBool::new(false),
+            is_fixed: AtomicBool::new(false),
             is_new: AtomicBool::new(false),
         }
     }
@@ -328,6 +343,16 @@ impl FakeCore {
 
     fn at(&self, path: &str) -> Option<&NoteSummary> {
         self.notes.iter().find(|note| note.path == path)
+    }
+
+    fn begins(&self, now: &str) {
+        let wanted = *self
+            .begins_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if wanted == now && self.starts.may().is_ok() {
+            self.works.store(true, Ordering::SeqCst);
+        }
     }
 
     fn job(&self) -> Job {
@@ -507,6 +532,10 @@ impl Core for FakeCore {
 
 /// Nothing is changed here: each change says so.
 impl FileCore for FakeCore {
+    fn may_start(&self) -> Result<Starting, String> {
+        self.starts.may()
+    }
+
     fn binding(&self) -> Binding {
         Core::binding(self)
     }
@@ -589,6 +618,14 @@ impl FileCore for FakeCore {
 }
 
 impl Engine for FakeCore {
+    fn refuse_jobs(&self, refuses: bool) {
+        self.starts.refuse(refuses);
+    }
+
+    fn jobs_let_in(&self) -> u64 {
+        self.starts.let_in()
+    }
+
     fn account(&self) -> Option<String> {
         self.said().account.clone()
     }
@@ -617,7 +654,10 @@ impl Engine for FakeCore {
     }
 
     fn is_working(&self) -> bool {
-        self.works.load(Ordering::SeqCst) || self.has_job().is_some()
+        let works = self.works.load(Ordering::SeqCst) || self.starts.is_starting();
+        let works = works || self.has_job().is_some();
+        self.begins("look");
+        works
     }
 
     fn pause(&self) -> Option<OcrPause> {
@@ -870,6 +910,7 @@ impl Engine for FakeCore {
     }
 
     fn pull_model(&self) -> Result<(), String> {
+        let _start = self.starts.may()?;
         self.call("pull model", "")?;
         self.said().model.pulling = true;
         Ok(())
@@ -899,6 +940,7 @@ impl Engine for FakeCore {
     }
 
     fn start_hand(&self, job: HandJob) -> Result<(), String> {
+        let _start = self.starts.may()?;
         self.call("start hand", &format!("{job:?}"))
     }
 
@@ -969,6 +1011,35 @@ impl Engine for FakeCore {
 
     fn update_checked(&self, at_ms: u64) {
         self.said().config.last_update_check_ms = Some(at_ms);
+    }
+
+    fn prepare_update(
+        &self,
+        version: &str,
+        _: &Download,
+        progress: &dyn Fn(u64, Option<u64>),
+    ) -> Result<(), InstallError> {
+        let done = self.call("prepare update", version);
+        if self.is_fixed.load(Ordering::SeqCst) {
+            return Err(InstallError::NotWritable(NotWritable::NoRight));
+        }
+        if self.has_file.load(Ordering::SeqCst) {
+            return done.map_err(InstallError::Failed);
+        }
+        progress(12_000_000, Some(34_000_000));
+        self.begins("download");
+        done.map_err(InstallError::Failed)?;
+        progress(34_000_000, Some(34_000_000));
+        Ok(())
+    }
+
+    fn install_update(&self) -> Result<(), InstallError> {
+        self.call("install update", "")
+            .map_err(InstallError::Failed)
+    }
+
+    fn start_again(&self) -> Result<(), String> {
+        self.call("start again", "")
     }
 
     fn take_first_start(&self) -> bool {

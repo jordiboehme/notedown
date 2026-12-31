@@ -333,13 +333,13 @@ impl State {
             }
             (Asked::Image { png, .. }, false) => {
                 let target = paths.remove(0);
-                self.write(Saves::Image, target, false, move |_| {
+                self.write(Saves::Image, target, false, out, move |_| {
                     Ok(png.bytes().to_vec())
                 });
             }
             (Asked::Text { key, from_menu }, false) => {
                 let (target, key) = (paths.remove(0), key.unwrap_or_default());
-                self.write(Saves::Text, target, from_menu, move |engine| {
+                self.write(Saves::Text, target, from_menu, out, move |engine| {
                     let text = engine.markdown(&key, account.as_deref());
                     text.map(String::into_bytes)
                 });
@@ -363,9 +363,14 @@ impl State {
         what: Saves,
         target: PathBuf,
         from_menu: bool,
+        out: &mut Vec<Effect>,
         read: impl FnOnce(&dyn super::Engine) -> Result<Vec<u8>, String> + Send + 'static,
     ) {
         self.writing += 1;
+        // From here on it counts as something that runs, so no update can come in between.
+        if let Err(why) = self.engine.may_start() {
+            return self.saved(Err(why), from_menu, out);
+        }
         self.worker.run(
             move || Message::Saved(Err(NOT_SAVED.to_owned()), from_menu),
             move |engine| {

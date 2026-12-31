@@ -12,7 +12,7 @@ use objc2::MainThreadMarker;
 use super::autostart::AtLogin;
 use super::engine::Engine;
 use super::inbox::Message;
-use super::single::{First, Own, Place, WAITS, start_as_one};
+use super::single::{First, Own, WAITS, start_as_one};
 use super::start::{Build, Places, Start, what_to_start};
 use super::state::{Parts, SMALL_TITLE, State};
 use super::told::Told;
@@ -85,10 +85,7 @@ pub fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let place = Place {
-        socket: launch.places.socket.clone(),
-        lock: launch.places.config.join("app.lock"),
-    };
+    let place = launch.places.starts();
     // Before all else: the core stops the children of an earlier run, and those of an app that runs look
     // the same.
     let own = match start_as_one(&place, WAITS) {

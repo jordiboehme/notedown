@@ -27,6 +27,7 @@ use notedown_app_core::state::NEEDS_ACCOUNT;
 use notedown_app_core::supervisor::system_clock;
 use notedown_app_core::token::{KeychainStore, token_key};
 use notedown_app_core::update::Checked;
+use notedown_app_core::update::install::{InstallError, Installer, Trust};
 use notedown_app_core::update::latest::{self, Download};
 use notedown_app_model::settings::import_flow::Run;
 use notedown_app_model::settings::setup::Found;
@@ -36,6 +37,7 @@ use super::app::Launch;
 use super::autostart::AtLogin;
 use super::engine::{Engine, Saves, Shown};
 use super::inbox::Message;
+use super::single::is_taken;
 use super::start::Places;
 use super::state::NOT_OPENED;
 use super::told::Told;
@@ -45,6 +47,8 @@ const SOCKET: &str = "/tmp/io_github_jordiboehme_notedown_si.sock";
 
 /// Set at the start of the core, which does not keep them.
 static PLACES: OnceLock<Places> = OnceLock::new();
+/// Knows the path of the program from the start: after an update macOS gives another one.
+static INSTALLER: OnceLock<Installer> = OnceLock::new();
 
 pub fn launch() -> Result<Launch, String> {
     let home = std::env::home_dir().filter(|home| home.is_absolute());
@@ -60,6 +64,8 @@ pub fn launch() -> Result<Launch, String> {
         home,
     };
     let program = std::env::current_exe().map_err(|why| why.to_string())?;
+    let trust = Trust::release(env!("CARGO_PKG_VERSION"));
+    let _ = INSTALLER.set(Installer::new(program.clone(), std::env::temp_dir(), trust));
     Ok(Launch {
         at_login: AtLogin::new(&places.agents, program),
         clock: system_clock(),
@@ -97,6 +103,10 @@ fn start(places: Places, told: Told) -> Result<Arc<dyn Engine>, String> {
         clock: system_clock(),
     };
     let _ = PLACES.set(places);
+    // Without a thread the next start does it.
+    let _ = std::thread::Builder::new()
+        .name("leftovers".to_owned())
+        .spawn(|| INSTALLER.get().iter().for_each(|one| one.clean()));
     let core = AppCore::start(paths, outside, Box::new(move |event| told.tell(event)))?;
     Ok(core)
 }
@@ -116,6 +126,12 @@ pub fn share(view: &NSView, file: &Path, at: (f64, f64)) -> bool {
 fn places() -> Result<&'static Places, String> {
     // The core started, so they are set.
     PLACES.get().ok_or_else(|| "Notedown did not start.".into())
+}
+
+/// The error ends a sentence.
+fn installer() -> Result<&'static Installer, String> {
+    // The start sets it.
+    INSTALLER.get().ok_or_else(|| "it is not ready yet".into())
 }
 
 /// Whether macOS opened this folder or page.
@@ -164,6 +180,14 @@ impl Engine for AppCore {
 
     fn is_working(&self) -> bool {
         self.is_working()
+    }
+
+    fn refuse_jobs(&self, refuses: bool) {
+        self.refuse_jobs(refuses);
+    }
+
+    fn jobs_let_in(&self) -> u64 {
+        self.jobs_let_in()
     }
 
     fn pause(&self) -> Option<OcrPause> {
@@ -414,7 +438,7 @@ impl Engine for AppCore {
     }
 
     fn pull_model(&self) -> Result<(), String> {
-        self.model.pull()
+        self.pull_model()
     }
 
     fn pause_model(&self) -> ModelState {
@@ -435,7 +459,7 @@ impl Engine for AppCore {
     }
 
     fn start_hand(&self, job: HandJob) -> Result<(), String> {
-        self.hand.start(job)
+        self.start_hand(job)
     }
 
     fn stop_hand(&self) -> Result<HandInfo, String> {
@@ -474,11 +498,33 @@ impl Engine for AppCore {
         self.check_done(at_ms);
     }
 
+    fn prepare_update(
+        &self,
+        version: &str,
+        download: &Download,
+        progress: &dyn Fn(u64, Option<u64>),
+    ) -> Result<(), InstallError> {
+        installer()
+            .map_err(InstallError::Failed)?
+            .prepare(version, download, progress)
+    }
+
+    fn install_update(&self) -> Result<(), InstallError> {
+        installer().map_err(InstallError::Failed)?.install()
+    }
+
+    fn start_again(&self) -> Result<(), String> {
+        let place = places()?.starts();
+        installer()?.start_again(&|| is_taken(&place))
+    }
+
     fn take_first_start(&self) -> bool {
         self.take_first_start()
     }
 
     fn stop_for_good(&self) {
+        // First, so that a download ends at once. It waits for a swap that runs.
+        INSTALLER.get().iter().for_each(|one| one.stop());
         self.stop_for_good();
     }
 }

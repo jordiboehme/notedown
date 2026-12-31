@@ -138,25 +138,36 @@ impl Heights {
             .collect();
         // The Markdown has none, and those of the text wait for it to come back.
         if !of.raw {
+            let pages = || read.pages().iter().map(|page| page.doc(false)).enumerate();
             diagrams.begin();
-            for (number, page) in read.pages().iter().enumerate() {
-                self.add_diagrams(page.doc(false), number, of.width, diagrams);
+            for (_, doc) in pages() {
+                self.add_diagrams(doc, of.width, diagrams);
             }
-            diagrams.end();
+            diagrams.end(ui.input(|input| input.time));
+            // The same one can stand in two places, so all have to be known.
+            for (page, doc) in pages() {
+                self.put_diagrams(doc, page, diagrams);
+            }
         }
         true
     }
 
-    fn add_diagrams(&mut self, doc: &Doc, page: usize, width: f32, diagrams: &mut Diagrams) {
-        let mut has_one = false;
+    fn add_diagrams(&self, doc: &Doc, width: f32, diagrams: &mut Diagrams) {
         for (number, group) in doc.groups().iter().enumerate() {
-            let Some(source) = doc.diagram(number) else {
-                continue;
-            };
-            let first = &doc.pieces()[group.pieces.start];
-            let state = diagrams.add(source, width - self.inset(doc, first, width));
-            self.put_diagram(doc, page, number, state);
-            has_one = true;
+            if let Some(source) = doc.diagram(number) {
+                let first = &doc.pieces()[group.pieces.start];
+                diagrams.add(source, width - self.inset(doc, first, width));
+            }
+        }
+    }
+
+    fn put_diagrams(&mut self, doc: &Doc, page: usize, diagrams: &Diagrams) {
+        let mut has_one = false;
+        for number in 0..doc.groups().len() {
+            if let Some(source) = doc.diagram(number) {
+                self.put_diagram(doc, page, number, diagrams.state(source));
+                has_one = true;
+            }
         }
         if has_one {
             self.pages[page].add_up();
@@ -195,19 +206,18 @@ impl Heights {
         self.pages.get(page)?.diagrams.get(&group).copied()
     }
 
-    /// The diagrams of a page that are no source: the group, and between which places below the top of the
-    /// page it stands.
+    /// The diagrams of a page: the group, and between which places below the top of the page it stands.
     pub fn diagrams<'a>(
         &'a self,
         doc: &'a Doc,
         page: usize,
     ) -> impl Iterator<Item = (usize, f32, f32)> + 'a {
         let all = self.pages.get(page).map(|page| &page.diagrams);
-        let blocks = all.into_iter().flatten();
-        let blocks = blocks.filter(|(_, state)| **state != State::Fails);
-        blocks.map(move |(group, _)| {
-            let (top, height) = self.place(page, doc.groups()[*group].pieces.start);
-            (*group, top, top + height)
+        all.into_iter().flatten().map(move |(group, _)| {
+            let pieces = &doc.groups()[*group].pieces;
+            let (top, _) = self.place(page, pieces.start);
+            let (last, height) = self.place(page, pieces.end - 1);
+            (*group, top, last + height)
         })
     }
 

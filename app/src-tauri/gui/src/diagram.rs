@@ -44,6 +44,9 @@ pub struct Look {
     /// The pixels of a point, and the most pixels of a side that the graphics card takes.
     pub pixels: f32,
     pub limit: usize,
+    /// The width of the picture in the large view. The words are laid out for `width` there too, so that
+    /// it is the same diagram.
+    pub large: Option<f32>,
 }
 
 /// A picture on the ground of a window.
@@ -51,10 +54,60 @@ pub struct Drawn {
     pub image: ColorImage,
     /// In points. It can be wider than the room.
     pub size: Vec2,
-    /// The size with its words as large as they are in the app.
-    pub whole: Vec2,
+    pub fit: Fit,
     /// What VoiceOver says of it.
     pub words: String,
+}
+
+/// Why there is no picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// It cannot be drawn.
+    Refused,
+    /// It was stopped, or took too long. That can be the fault of a busy Mac.
+    Late,
+    /// It would be too large with this width.
+    TooLarge,
+}
+
+/// How a diagram gets its size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    /// With its words as large as they are in the app.
+    pub whole: Vec2,
+    /// The size of its smallest words then.
+    words: f32,
+}
+
+impl Fit {
+    /// The scale at which all of it is in view. Nothing gets bigger than it is.
+    fn whole(self, width: f32) -> f32 {
+        (width / self.whole.x).min(WHOLE)
+    }
+
+    /// Whether its words can be read then.
+    fn is_whole(self, width: f32) -> bool {
+        self.words * self.whole(width) >= metrics::DIAGRAM_TEXT_WHOLE
+    }
+
+    fn scale(self, width: f32) -> f32 {
+        if self.is_whole(width) {
+            self.whole(width)
+        } else {
+            (metrics::DIAGRAM_TEXT_SCROLLS / self.words).min(WHOLE)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_a_test(whole: Vec2) -> Self {
+        let words = metrics::DIAGRAM_TEXT;
+        Self { whole, words }
+    }
+
+    /// Its size in points when it has this room.
+    pub fn size(self, width: f32) -> Vec2 {
+        self.whole * self.scale(width)
+    }
 }
 
 /// Ends the drawing of a diagram from another thread.
@@ -71,28 +124,51 @@ impl Stop {
     }
 }
 
-/// `None` when it cannot be drawn, or was stopped. Do it on a worker.
-pub fn draw(ctx: &Context, source: &str, look: &Look, stop: &Stop) -> Option<Drawn> {
-    worker::attempt(|| {
-        let work = Work {
-            faces: Faces::of(ctx)?,
-            control: stop.0.clone().with_deadline(LONGEST),
-            end: Instant::now() + LONGEST,
+/// Do it on a worker.
+pub fn draw(ctx: &Context, source: &str, look: &Look, stop: &Stop) -> Result<Drawn, Why> {
+    draw_within(ctx, source, look, stop, LONGEST)
+}
+
+fn draw_within(
+    ctx: &Context,
+    source: &str,
+    look: &Look,
+    stop: &Stop,
+    longest: Duration,
+) -> Result<Drawn, Why> {
+    let work = |faces| Work {
+        faces,
+        control: stop.0.clone().with_deadline(longest),
+        end: Instant::now() + longest,
+    };
+    let drawn = worker::attempt(|| {
+        let work = work(Faces::of(ctx).ok_or(Why::Late)?);
+        let why = |work: &Work| {
+            if work.is_over() {
+                Why::Late
+            } else {
+                Why::Refused
+            }
         };
-        let (diagram, words) = accepted(source, &stop.0)?;
-        let laid = best(&diagram, look, &work)?;
+        let laid = accepted(source, &work.control)
+            .and_then(|(diagram, words)| Some((best(&diagram, look, &work)?, words)));
+        let (laid, words) = laid.ok_or_else(|| why(&work))?;
         if work.is_over() {
-            return None;
+            return Err(Why::Late);
         }
         let (image, size) = picture(&laid, look)?;
-        let whole = laid.place.size();
-        (!work.is_over()).then_some(Drawn {
+        if work.is_over() {
+            return Err(Why::Late);
+        }
+        let fit = laid.fit;
+        Ok(Drawn {
             image,
             size,
-            whole,
+            fit,
             words,
         })
-    })?
+    });
+    drawn.unwrap_or(Err(Why::Refused))
 }
 
 /// What the renderer understands of a source. When it is the same for two sources, their pictures say the
@@ -247,13 +323,13 @@ fn best(diagram: &Diagram, look: &Look, work: &Work) -> Option<Laid> {
         Laid::of(tree(&svg, work)?)
     };
     let first = for_width(look.width)?;
-    let has_room = first.fits(look.width) || look.width <= metrics::DIAGRAM_NARROW;
+    let has_room = first.fit.is_whole(look.width) || look.width <= metrics::DIAGRAM_NARROW;
     if has_room || !diagram.can_be_narrower() {
         return Some(first);
     }
     let second = for_width(metrics::DIAGRAM_NARROW);
     // It has to be worth it: the first one has more air.
-    let is_better = |second: &Laid| second.place.width() < first.place.width() * NARROWER;
+    let is_better = |second: &Laid| second.fit.whole.x < first.fit.whole.x * NARROWER;
     Some(second.filter(is_better).unwrap_or(first))
 }
 
@@ -267,31 +343,35 @@ struct Laid {
     tree: usvg::Tree,
     /// Where something is drawn. The renderer leaves an empty edge around it.
     place: Rect,
-    /// The size of its smallest words.
-    words: f32,
+    fit: Fit,
 }
 
+/// An emoji is a picture that is read again each time, and that cannot be stopped.
+const MOST_EMOJI: usize = 500;
+
 impl Laid {
-    /// `None` when there is nothing in it.
+    /// `None` when there is nothing in it, or too much.
     fn of(tree: usvg::Tree) -> Option<Self> {
         let all = Rect::from_min_size(Pos2::ZERO, vec2(tree.size().width(), tree.size().height()));
         let (mut place, mut words) = (Rect::NOTHING, f32::INFINITY);
+        let mut emoji = 0;
         let mut groups = vec![tree.root()];
         while let Some(group) = groups.pop() {
             for node in group.children() {
-                if let usvg::Node::Group(group) = node {
-                    groups.push(group);
-                    continue;
-                }
-                if let usvg::Node::Text(text) = node {
-                    let spans = text.chunks().iter().flat_map(usvg::TextChunk::spans);
-                    let sizes = spans.map(|span| span.font_size().get());
-                    let scale = text.abs_transform().get_scale().1;
-                    words = words.min(sizes.fold(f32::INFINITY, f32::min) * scale);
-                }
                 // Words can have a wide line in the colour of their ground around them.
                 let one = match node {
-                    usvg::Node::Text(text) => Some(text.abs_bounding_box()),
+                    usvg::Node::Group(group) => {
+                        groups.push(group);
+                        continue;
+                    }
+                    usvg::Node::Text(text) => {
+                        let spans = text.chunks().iter().flat_map(usvg::TextChunk::spans);
+                        let sizes = spans.map(|span| span.font_size().get());
+                        let scale = text.abs_transform().get_scale().1;
+                        words = words.min(sizes.fold(f32::INFINITY, f32::min) * scale);
+                        emoji += images(text.flattened());
+                        Some(text.abs_bounding_box())
+                    }
                     _ => node.abs_stroke_bounding_box(),
                 };
                 let Some(one) = one else {
@@ -307,26 +387,27 @@ impl Laid {
         }
         // Whole points, so that its lines stay sharp.
         let place = Rect::from_min_max(place.min.floor(), place.max.ceil());
-        (place.is_positive() && place.is_finite()).then_some(Self { tree, place, words })
+        let whole = place.size();
+        let has_size = place.is_finite() && whole.min_elem() >= metrics::DIAGRAM_MIN;
+        let fit = Fit { whole, words };
+        (has_size && emoji <= MOST_EMOJI).then_some(Self { tree, place, fit })
     }
+}
 
-    /// The scale at which all of it is in view. Nothing gets bigger than it is.
-    fn whole(&self, width: f32) -> f32 {
-        (width / self.place.width()).min(WHOLE)
-    }
-
-    /// Whether its words can be read then.
-    fn fits(&self, width: f32) -> bool {
-        self.words * self.whole(width) >= metrics::DIAGRAM_TEXT_WHOLE
-    }
-
-    fn scale(&self, width: f32) -> f32 {
-        if self.fits(width) {
-            self.whole(width)
-        } else {
-            (metrics::DIAGRAM_TEXT_SCROLLS / self.words).min(WHOLE)
+/// The pictures in a text.
+fn images(group: &usvg::Group) -> usize {
+    let mut count = 0;
+    let mut groups = vec![group];
+    while let Some(group) = groups.pop() {
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(group) => groups.push(group),
+                usvg::Node::Image(_) => count += 1,
+                _ => {}
+            }
         }
     }
+    count
 }
 
 fn svg(diagram: &Diagram, palette: &Palette, width: f32, work: &Work) -> Option<String> {
@@ -526,33 +607,34 @@ impl FontResolver for Work {
 }
 
 /// The pixels, and the size in points.
-fn picture(laid: &Laid, look: &Look) -> Option<(ColorImage, Vec2)> {
-    let natural = laid.place.size();
-    if natural.min_elem() < metrics::DIAGRAM_MIN {
-        return None;
-    }
-    let scale = laid.scale(look.width);
-    let size = natural * scale;
+fn picture(laid: &Laid, look: &Look) -> Result<(ColorImage, Vec2), Why> {
+    let whole = laid.fit.whole;
+    let size = look.large.map_or_else(
+        || laid.fit.size(look.width),
+        |width| whole * (width / whole.x),
+    );
     // A long one is less sharp, but not so much that it cannot be read.
     let sides = look.limit as f32 / size.max_elem();
     let area = (MOST_PIXELS / size.x / size.y).sqrt();
     let pixels = look.pixels.min(sides).min(area);
-    if pixels < WHOLE.min(look.pixels) {
-        return None;
+    if look.large.is_none() && pixels < WHOLE.min(look.pixels) {
+        return Err(Why::TooLarge);
     }
-    let [width, height] = [size.x, size.y].map(|side| (side * pixels).floor().max(WHOLE) as u32);
-    let mut picture = Pixmap::new(width, height)?;
+    // All of the last line, but nothing beside the room.
+    let width = (size.x * pixels).floor().max(WHOLE);
+    let scale = width / whole.x;
+    let [width, height] = [width, (whole.y * scale).ceil()].map(|side| side as u32);
+    let mut picture = Pixmap::new(width, height).ok_or(Why::TooLarge)?;
     let [r, g, b, a] = look.palette.background.to_array();
     picture.fill(resvg::tiny_skia::Color::from_rgba8(r, g, b, a));
-    // Each pixel is one of the screen, when it is as sharp as that.
-    let size = vec2(width as f32, height as f32) / pixels;
-    let scale = scale * pixels;
     let at = laid.place.min;
     let scale = Transform::from_scale(scale, scale).pre_translate(-at.x, -at.y);
     resvg::render(&laid.tree, scale, &mut picture.as_mut());
+    // Each pixel is one of the screen, when it is as sharp as that.
+    let size = vec2(width as f32, height as f32) / pixels;
     let sides = [width as usize, height as usize];
     let image = ColorImage::from_rgba_premultiplied(sides, picture.data());
-    Some((image, size))
+    Ok((image, size))
 }
 
 #[cfg(test)]

@@ -196,3 +196,32 @@ fn a_repair_keeps_what_a_source_says() {
     println!("{same} the same, {refused} refused");
     assert!(refused * 20 < same, "{refused} {same}");
 }
+
+/// The renderer ends by itself when the time is over, and does not go on for nobody.
+#[test]
+fn the_time_ends_in_each_step() {
+    let ctx = Context::default();
+    crate::theme::install(&ctx);
+    ctx.run_ui(Default::default(), |_| {})
+        .textures_delta
+        .clear();
+    let look = Look {
+        palette: &LIGHT,
+        width: 456.0,
+        pixels: 1.0,
+        limit: 16_384,
+        large: None,
+    };
+    let source = format!("sequenceDiagram\n{}", "A->>B: hello\n".repeat(1_500));
+    let time = |longest| {
+        let start = Instant::now();
+        let ended = draw_within(&ctx, &source, &look, &Stop::default(), longest);
+        (start.elapsed(), ended.err())
+    };
+    // The letters are known after this one.
+    let (all, _) = time(Duration::from_secs(60));
+    let (short, why) = time(all / 20);
+    println!("{all:?} {short:?}");
+    assert_eq!(why, Some(Why::Late));
+    assert!(short < all / 3, "{short:?} of {all:?}");
+}

@@ -1,17 +1,25 @@
-//! The pictures of the diagrams of the open note: which ones there are, and the thread that draws them.
+//! The pictures of the diagrams of the open note: which ones there are, and when they are drawn.
 //!
 //! One is drawn at a time, and only what is in view or near it. The place of a diagram keeps its height
-//! until its picture is there, and one that cannot be drawn is not tried again. All of it goes with the
-//! note.
+//! until its picture is there. When it gets another room, its picture is stretched until the room has
+//! rested. One that cannot be drawn is not tried again, but one that only came too late is, and so is one
+//! that was too large for its room. All of it goes with the note.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Arc;
+use std::time::Duration;
 
-use egui::{Context, TextureHandle, TextureOptions, Vec2, ViewportId};
+use egui::{Context, TextureHandle, TextureOptions, Vec2};
 use notedown_app_model::diagram::can_be_drawn;
 
-use crate::diagram::{self, Drawn, Look, Stop};
-use crate::{metrics, worker};
+use super::drawing::Drawing;
+use crate::diagram::{Fit, Look, Why};
+use crate::metrics;
+
+/// How long a room stays the same before a picture is made for it, in seconds.
+const RESTS: f64 = 0.2;
+/// How long one that came too late is left alone, in seconds.
+const LEFT_ALONE: f64 = 30.0;
 
 /// What stands in the place of a diagram.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,30 +38,29 @@ struct Shown {
     texture: TextureHandle,
 }
 
+/// The last time that it was not drawn.
+struct Failed {
+    why: Why,
+    look: Look,
+    at: f64,
+    /// Whether it was out of view since then.
+    was_away: bool,
+}
+
 struct One {
     state: State,
     /// What VoiceOver says of it.
     words: String,
+    /// How large it is in another room. `None` without a picture.
+    fit: Option<Fit>,
     /// Not when it is far out of view.
     shown: Option<Shown>,
+    failed: Option<Failed>,
     /// The room that it has. The same diagram can stand in two places, then it is the smaller one.
     room: f32,
-}
-
-/// Where a thread puts its picture.
-type Slot = Mutex<Option<Option<Drawn>>>;
-
-struct Drawing {
-    source: Arc<str>,
-    look: Look,
-    stop: Stop,
-    slot: Arc<Slot>,
-}
-
-impl Drop for Drawing {
-    fn drop(&mut self) {
-        self.stop.now();
-    }
+    /// The room of the text before, and since when it has this one.
+    old_room: f32,
+    since: f64,
 }
 
 /// See the module.
@@ -62,6 +69,8 @@ pub(super) struct Diagrams {
     /// By their source.
     known: HashMap<Arc<str>, One>,
     drawing: Option<Drawing>,
+    /// Whether one waits until its room has rested.
+    rests: bool,
 }
 
 /// How far a diagram is from the view, for [`Diagrams::draw`].
@@ -74,37 +83,96 @@ pub(super) enum Far {
     Near,
 }
 
+/// What to do for a diagram now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Next {
+    Nothing,
+    /// In this many seconds.
+    Later(f64),
+    Draw(Look),
+}
+
+impl One {
+    /// `look` is without the room.
+    fn next(&self, look: Look, far: Far, now: f64) -> Next {
+        let width = self.room.max(metrics::DIAGRAM_MIN);
+        let look = Look { width, ..look };
+        let is_needed = match &self.failed {
+            Some(failed) => match failed.why {
+                Why::Refused => false,
+                Why::Late => {
+                    let is_back = failed.was_away && far == Far::InView;
+                    is_back && now - failed.at >= LEFT_ALONE
+                }
+                Why::TooLarge => {
+                    let of = |look: &Look| (look.width, look.pixels, look.limit);
+                    of(&failed.look) != of(&look)
+                }
+            },
+            None => self.shown.as_ref().is_none_or(|shown| shown.look != look),
+        };
+        let left = self.since + RESTS - now;
+        // Nobody has to wait for the first picture.
+        let is_first = self.failed.is_none() && self.shown.is_none();
+        match (is_needed, left > 0.0 && !is_first) {
+            (false, _) => Next::Nothing,
+            (true, true) => Next::Later(left),
+            (true, false) => Next::Draw(look),
+        }
+    }
+}
+
 impl Diagrams {
     /// Before the text is laid out anew: a diagram that [`Self::add`] does not name then is gone.
     pub fn begin(&mut self) {
         for one in self.known.values_mut() {
+            one.old_room = one.room;
             one.room = f32::INFINITY;
         }
     }
 
     /// A diagram of the text that is laid out.
-    pub fn add(&mut self, source: &str, room: f32) -> State {
+    pub fn add(&mut self, source: &str, room: f32) {
         if let Some(one) = self.known.get_mut(source) {
             one.room = one.room.min(room);
-            return one.state;
+            return;
         }
         let state = if can_be_drawn(source) {
             State::Waits
         } else {
             State::Fails
         };
+        let failed = (state == State::Fails).then_some(Failed {
+            why: Why::Refused,
+            look: NO_LOOK,
+            at: 0.0,
+            was_away: false,
+        });
         let one = One {
             state,
             words: String::new(),
+            fit: None,
             shown: None,
+            failed,
             room,
+            old_room: room,
+            since: 0.0,
         };
         self.known.insert(source.into(), one);
-        state
     }
 
-    pub fn end(&mut self) {
+    /// Now each has its room, and [`Self::state`] is the one for it.
+    pub fn end(&mut self, now: f64) {
         self.known.retain(|_, one| one.room.is_finite());
+        for one in self.known.values_mut() {
+            if one.room == one.old_room {
+                continue;
+            }
+            one.since = now;
+            if let Some(fit) = one.fit {
+                one.state = State::Drawn(fit.size(one.room));
+            }
+        }
     }
 
     pub fn state(&self, source: &str) -> State {
@@ -121,221 +189,309 @@ impl Diagrams {
         self.known.get(source).map_or("", |one| &one.words)
     }
 
+    /// Whether one is drawn, or will be without anything that the user does.
     pub fn is_drawing(&self) -> bool {
-        self.drawing.is_some()
+        self.drawing.is_some() || self.rests
     }
 
     /// Takes what the thread has made. Gives the source when something else stands in its place now.
-    pub fn take(&mut self, ctx: &Context) -> Option<Arc<str>> {
-        let drawing = self.drawing.as_ref()?;
-        let drawn = drawing
-            .slot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()?;
+    pub fn take(&mut self, ctx: &Context, now: f64) -> Option<Arc<str>> {
+        let ended = self.drawing.as_ref()?.take()?;
         let drawing = self.drawing.take()?;
-        let source = drawing.source.clone();
         // It can be gone, or stopped because it went out of view.
-        let one = self.known.get_mut(&source)?;
-        let state = match drawn {
-            Some(drawn) => {
+        let one = self.known.get_mut(&drawing.source)?;
+        let state = match ended {
+            Ok(drawn) => {
                 let options = TextureOptions::LINEAR;
                 one.words = drawn.words;
+                one.fit = Some(drawn.fit);
+                one.failed = None;
                 one.shown = Some(Shown {
                     look: drawing.look,
                     texture: ctx.load_texture("diagram", drawn.image, options),
                 });
-                State::Drawn(drawn.size)
+                // The room can be another one since it began.
+                State::Drawn(if drawing.look.width == one.room {
+                    drawn.size
+                } else {
+                    drawn.fit.size(one.room)
+                })
             }
-            None if drawing.stop.is_stopped() => return None,
-            None => {
-                one.shown = None;
+            Err(_) if drawing.is_stopped() => return None,
+            Err(why) => {
+                (one.shown, one.fit) = (None, None);
+                one.failed = Some(Failed {
+                    why,
+                    look: drawing.look,
+                    at: now,
+                    was_away: false,
+                });
                 State::Fails
             }
         };
         let is_other = std::mem::replace(&mut one.state, state) != state;
-        is_other.then_some(source)
+        is_other.then(|| Arc::clone(&drawing.source))
     }
 
     /// Lets the pictures go that are not among `near`, and draws the next one of the others.
-    pub fn draw(&mut self, ctx: &Context, near: &[(&str, Far)], look: Look) {
-        let is_near = |source: &str, most: Far| {
-            let mut all = near.iter();
-            all.any(|(one, far)| *one == source && *far <= most)
+    pub fn draw(&mut self, ctx: &Context, near: &[(&str, Far)], look: Look, now: f64) {
+        let far = |source: &str| {
+            let all = near.iter().filter(|(one, _)| *one == source);
+            all.map(|(_, far)| *far).min()
         };
         for (source, one) in &mut self.known {
-            if one.shown.is_some() && !is_near(source, Far::Near) {
+            let far = far(source);
+            if far.is_none() {
                 one.shown = None;
             }
+            if let Some(failed) = &mut one.failed {
+                failed.was_away |= far != Some(Far::InView);
+            }
         }
+        self.rests = false;
         if let Some(drawing) = &self.drawing {
             // The thread says when it has ended, and then the next one begins.
-            if !is_near(&drawing.source, Far::Beside) {
-                drawing.stop.now();
+            if far(&drawing.source).is_none_or(|far| far > Far::Beside) {
+                drawing.stop();
             }
             return;
         }
-        let next = near.iter().filter(|(source, far)| {
-            let look = self.look(source, look);
-            *far <= Far::Beside && look.is_some()
-        });
-        let Some((source, _)) = next.min_by_key(|(_, far)| *far) else {
-            return;
-        };
-        if let Some(look) = self.look(source, look) {
-            self.start(ctx, (*source).into(), look);
+        let mut next: Option<(Far, &str, Look)> = None;
+        let mut later = f64::INFINITY;
+        for (source, far) in near.iter().filter(|(_, far)| *far <= Far::Beside) {
+            let Some(one) = self.known.get(*source) else {
+                continue;
+            };
+            match one.next(look, *far, now) {
+                Next::Draw(look) if next.is_none_or(|next| *far < next.0) => {
+                    next = Some((*far, source, look));
+                }
+                Next::Later(left) => later = later.min(left),
+                _ => {}
+            }
         }
-    }
-
-    /// The look that a diagram has to be drawn with, when it has to be.
-    fn look(&self, source: &str, look: Look) -> Option<Look> {
-        let one = self.known.get(source)?;
-        // Not each point of a side that is made wider gives a new picture.
-        let steps = (one.room / metrics::DIAGRAM_STEP).floor();
-        let look = Look {
-            width: (steps * metrics::DIAGRAM_STEP).max(metrics::DIAGRAM_STEP),
-            ..look
-        };
-        let is_there = one.shown.as_ref().is_some_and(|shown| shown.look == look);
-        (one.state != State::Fails && !is_there).then_some(look)
-    }
-
-    fn start(&mut self, ctx: &Context, source: Arc<str>, look: Look) {
-        let drawing = Drawing {
-            source: source.clone(),
-            look,
-            stop: Stop::default(),
-            slot: Arc::default(),
-        };
-        let (stop, slot) = (drawing.stop.clone(), Arc::downgrade(&drawing.slot));
-        let (it, viewport) = (ctx.clone(), ctx.viewport_id());
-        let work = move || draw(&it, viewport, &source, &look, &stop, &slot);
-        worker::quiet_panics();
-        if worker::spawn("diagram", work).is_err() {
-            // As if it had ended without a picture.
-            *drawing.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(None);
-            ctx.request_repaint();
+        if let Some((_, source, look)) = next {
+            self.drawing = Some(Drawing::start(ctx, source.into(), look));
+        } else if later.is_finite() {
+            self.rests = true;
+            ctx.request_repaint_after(Duration::from_secs_f64(later));
         }
-        self.drawing = Some(drawing);
     }
 }
 
-/// The work of the thread. Another note can still have one, which was told to stop.
-fn draw(
-    ctx: &Context,
-    viewport: ViewportId,
-    source: &str,
-    look: &Look,
-    stop: &Stop,
-    slot: &Weak<Slot>,
-) {
-    static ONE: Mutex<()> = Mutex::new(());
-    let drawn = {
-        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-        if stop.is_stopped() {
-            None
-        } else {
-            diagram::draw(ctx, source, look, stop)
-        }
-    };
-    // Without the note nobody waits for it.
-    if let Some(slot) = slot.upgrade() {
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(drawn);
-        ctx.request_repaint_of(viewport);
-    }
-}
+/// For one that was never drawn.
+const NO_LOOK: Look = Look {
+    palette: &crate::theme::LIGHT,
+    width: 0.0,
+    pixels: 0.0,
+    limit: 0,
+    large: None,
+};
 
 #[cfg(test)]
 mod tests {
+    use egui::{ColorImage, vec2};
+
     use super::*;
-    use crate::theme::{DARK, LIGHT};
+    use crate::diagram::Drawn;
+    use crate::theme::DARK;
 
     const SOURCE: &str = "graph TD\nA --> B";
     const LOOK: Look = Look {
-        palette: &LIGHT,
-        width: 0.0,
         pixels: 2.0,
         limit: 2_048,
+        ..NO_LOOK
     };
+    const ROOM: f32 = 456.0;
 
     /// One that a thread draws, which the test is.
-    fn drawing(diagrams: &mut Diagrams) -> (Stop, Arc<Slot>) {
-        diagrams.add(SOURCE, 456.0);
-        let (stop, slot) = (Stop::default(), Arc::default());
-        diagrams.drawing = Some(Drawing {
-            source: SOURCE.into(),
-            look: LOOK,
-            stop: stop.clone(),
-            slot: Arc::clone(&slot),
-        });
-        (stop, slot)
+    fn drawing(diagrams: &mut Diagrams) {
+        diagrams.add(SOURCE, ROOM);
+        let look = Look {
+            width: ROOM,
+            ..LOOK
+        };
+        diagrams.drawing = Some(Drawing::of_a_test(SOURCE, look));
+    }
+
+    fn end(diagrams: &mut Diagrams, ended: Result<Drawn, Why>, now: f64) -> Option<Arc<str>> {
+        diagrams.drawing.as_ref().unwrap().end(ended);
+        diagrams.take(&Context::default(), now)
+    }
+
+    fn drawn() -> Drawn {
+        let fit = Fit::of_a_test(vec2(400.0, 100.0));
+        Drawn {
+            image: ColorImage::filled([4, 1], DARK.ink),
+            size: fit.whole,
+            fit,
+            words: String::new(),
+        }
+    }
+
+    fn has_room(diagrams: &mut Diagrams, rooms: &[f32], now: f64) {
+        diagrams.begin();
+        for room in rooms {
+            diagrams.add(SOURCE, *room);
+        }
+        diagrams.end(now);
+    }
+
+    fn next(diagrams: &Diagrams, far: Far, now: f64) -> Next {
+        diagrams.known[SOURCE].next(LOOK, far, now)
+    }
+
+    fn width(next: Next) -> Option<f32> {
+        match next {
+            Next::Draw(look) => Some(look.width),
+            _ => None,
+        }
     }
 
     #[test]
-    fn the_work_ends_with_the_note_and_out_of_view() {
-        let mut diagrams = Diagrams::default();
-        let (stop, _slot) = drawing(&mut diagrams);
-        assert!(!stop.is_stopped());
-        drop(diagrams);
-        assert!(stop.is_stopped());
-
+    fn the_work_ends_out_of_view() {
         let (ctx, mut diagrams) = (Context::default(), Diagrams::default());
-        let (stop, slot) = drawing(&mut diagrams);
-        diagrams.draw(&ctx, &[(SOURCE, Far::Beside)], LOOK);
-        assert!(!stop.is_stopped());
-        diagrams.draw(&ctx, &[(SOURCE, Far::Near)], LOOK);
-        assert!(stop.is_stopped());
+        drawing(&mut diagrams);
+        let is_stopped = |diagrams: &Diagrams| diagrams.drawing.as_ref().unwrap().is_stopped();
+        diagrams.draw(&ctx, &[(SOURCE, Far::Beside)], LOOK, 0.0);
+        assert!(!is_stopped(&diagrams));
+        diagrams.draw(&ctx, &[(SOURCE, Far::Near)], LOOK, 0.0);
+        assert!(is_stopped(&diagrams));
         // It was only stopped, so it is drawn when it comes back.
-        *slot.lock().unwrap() = Some(None);
-        assert_eq!(diagrams.take(&ctx), None);
+        assert_eq!(end(&mut diagrams, Err(Why::Late), 0.0), None);
         assert!(!diagrams.is_drawing());
         assert_eq!(diagrams.state(SOURCE), State::Waits);
-        assert!(diagrams.look(SOURCE, LOOK).is_some());
+        assert_eq!(width(next(&diagrams, Far::Beside, 0.0)), Some(ROOM));
     }
 
     #[test]
-    fn one_that_failed_is_not_drawn_again() {
-        let (ctx, mut diagrams) = (Context::default(), Diagrams::default());
-        let (_, slot) = drawing(&mut diagrams);
-        assert_eq!(diagrams.take(&ctx), None);
-        *slot.lock().unwrap() = Some(None);
-        assert_eq!(diagrams.take(&ctx).as_deref(), Some(SOURCE));
+    fn one_that_cannot_be_drawn_is_not_tried_again() {
+        let mut diagrams = Diagrams::default();
+        drawing(&mut diagrams);
+        assert_eq!(diagrams.take(&Context::default(), 0.0), None);
+        let failed = end(&mut diagrams, Err(Why::Refused), 0.0);
+        assert_eq!(failed.as_deref(), Some(SOURCE));
         assert_eq!(diagrams.state(SOURCE), State::Fails);
         let dark = Look {
             palette: &DARK,
             ..LOOK
         };
-        assert_eq!(diagrams.look(SOURCE, dark), None);
+        diagrams.draw(&Context::default(), &[], LOOK, 1.0);
+        has_room(&mut diagrams, &[300.0], 1.0);
+        let one = &diagrams.known[SOURCE];
+        assert_eq!(one.next(dark, Far::InView, 1_000.0), Next::Nothing);
+    }
+
+    /// A busy Mac can be the reason.
+    #[test]
+    fn one_that_was_late_is_tried_when_it_comes_back() {
+        let (ctx, mut diagrams) = (Context::default(), Diagrams::default());
+        drawing(&mut diagrams);
+        end(&mut diagrams, Err(Why::Late), 10.0);
+        assert_eq!(diagrams.state(SOURCE), State::Fails);
+        // Not while somebody looks at it.
+        diagrams.draw(&ctx, &[(SOURCE, Far::InView)], LOOK, 100.0);
+        assert!(!diagrams.is_drawing());
+        diagrams.draw(&ctx, &[(SOURCE, Far::Beside)], LOOK, 100.0);
+        assert!(!diagrams.is_drawing());
+        assert_eq!(next(&diagrams, Far::InView, 39.0), Next::Nothing);
+        assert_eq!(width(next(&diagrams, Far::InView, 41.0)), Some(ROOM));
+        // Its source stays until the picture is there.
+        drawing(&mut diagrams);
+        assert_eq!(diagrams.state(SOURCE), State::Fails);
+        assert!(end(&mut diagrams, Ok(drawn()), 41.0).is_some());
+        assert_eq!(diagrams.state(SOURCE), State::Drawn(vec2(400.0, 100.0)));
+        assert_eq!(next(&diagrams, Far::InView, 100.0), Next::Nothing);
+    }
+
+    #[test]
+    fn one_that_was_too_large_is_tried_with_another_room() {
+        let mut diagrams = Diagrams::default();
+        drawing(&mut diagrams);
+        end(&mut diagrams, Err(Why::TooLarge), 0.0);
+        has_room(&mut diagrams, &[ROOM], 1.0);
+        assert_eq!(next(&diagrams, Far::InView, 100.0), Next::Nothing);
+        has_room(&mut diagrams, &[600.0], 100.0);
+        assert!(matches!(
+            next(&diagrams, Far::InView, 100.1),
+            Next::Later(_)
+        ));
+        assert_eq!(width(next(&diagrams, Far::InView, 100.3)), Some(600.0));
+    }
+
+    #[test]
+    fn after_a_failure_no_old_picture_stays() {
+        let mut diagrams = Diagrams::default();
+        for ended in [Ok(drawn()), Err(Why::Refused)] {
+            let is_there = ended.is_ok();
+            drawing(&mut diagrams);
+            end(&mut diagrams, ended, 0.0);
+            assert_eq!(diagrams.texture(SOURCE).is_some(), is_there);
+        }
+        // Another room does not bring it back.
+        has_room(&mut diagrams, &[300.0], 1.0);
+        assert_eq!(diagrams.state(SOURCE), State::Fails);
     }
 
     #[test]
     fn what_the_text_does_not_have_any_more_is_gone() {
         let mut diagrams = Diagrams::default();
-        diagrams.add(SOURCE, 456.0);
-        diagrams.add("graph TD\nold", 456.0);
-        diagrams.begin();
-        diagrams.add(SOURCE, 456.0);
-        diagrams.end();
+        diagrams.add(SOURCE, ROOM);
+        diagrams.add("graph TD\nold", ROOM);
+        has_room(&mut diagrams, &[ROOM], 0.0);
         assert_eq!(diagrams.known.len(), 1);
     }
 
-    /// A side that is dragged does not give a picture for each point.
     #[test]
-    fn the_width_goes_in_steps() {
-        let width = |rooms: &[f32]| {
-            let mut diagrams = Diagrams::default();
-            for room in rooms {
-                diagrams.add(SOURCE, *room);
-            }
-            diagrams.look(SOURCE, LOOK).unwrap().width
-        };
-        assert_eq!(width(&[456.0]), 456.0);
-        assert_eq!(width(&[455.0]), 444.0);
-        assert_eq!(width(&[445.0]), 444.0);
-        // The side with the text of a usual window loses almost nothing.
-        assert_eq!(width(&[292.0]), 288.0);
-        // The narrower place of two counts, and there is always some room.
-        assert_eq!(width(&[456.0, 300.0, 440.0]), 300.0);
-        assert_eq!(width(&[9.0]), 12.0);
+    fn what_is_in_view_is_next() {
+        let (ctx, mut diagrams) = (Context::default(), Diagrams::default());
+        let other = "graph TD\nother";
+        diagrams.add(SOURCE, ROOM);
+        diagrams.add(other, ROOM);
+        let near = [(SOURCE, Far::Beside), (other, Far::InView)];
+        diagrams.draw(&ctx, &near, LOOK, 0.0);
+        assert_eq!(&*diagrams.drawing.as_ref().unwrap().source, other);
+    }
+
+    /// A side that is dragged stretches the picture, and gives a new one when it rests.
+    #[test]
+    fn a_new_picture_waits_until_the_room_rests() {
+        let (ctx, mut diagrams) = (Context::default(), Diagrams::default());
+        drawing(&mut diagrams);
+        // The first one is needed at once.
+        has_room(&mut diagrams, &[457.0], 5.0);
+        assert_eq!(width(next(&diagrams, Far::InView, 5.0)), Some(457.0));
+        // It was begun for another room, so it is stretched from the beginning.
+        has_room(&mut diagrams, &[360.0], 5.0);
+        end(&mut diagrams, Ok(drawn()), 5.0);
+        assert_eq!(diagrams.state(SOURCE), State::Drawn(vec2(360.0, 90.0)));
+        for (now, room) in [(6.0, 350.0), (6.1, 340.0), (6.2, 320.0)] {
+            has_room(&mut diagrams, &[room], now);
+            assert_eq!(diagrams.state(SOURCE), State::Drawn(vec2(room, room / 4.0)));
+            diagrams.draw(&ctx, &[(SOURCE, Far::InView)], LOOK, now);
+            assert!(diagrams.is_drawing() && diagrams.drawing.is_none());
+        }
+        // The text can be laid out again without another room.
+        has_room(&mut diagrams, &[320.0], 6.3);
+        assert!(matches!(next(&diagrams, Far::InView, 6.39), Next::Later(_)));
+        assert_eq!(width(next(&diagrams, Far::InView, 6.41)), Some(320.0));
+        // Other colours do not wait.
+        let mut one = diagrams.known.remove(SOURCE).unwrap();
+        one.since = 0.0;
+        assert!(matches!(one.next(LOOK, Far::InView, 6.3), Next::Draw(_)));
+    }
+
+    /// The narrower place of two counts, and there is always some room.
+    #[test]
+    fn it_is_drawn_for_the_smallest_room() {
+        let mut diagrams = Diagrams::default();
+        for (rooms, right) in [
+            (&[456.0, 300.5, 440.0][..], 300.5),
+            (&[291.3], 291.3),
+            (&[9.0], 20.0),
+        ] {
+            has_room(&mut diagrams, rooms, 0.0);
+            assert_eq!(width(next(&diagrams, Far::InView, 1.0)), Some(right));
+        }
     }
 }

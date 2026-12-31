@@ -152,8 +152,6 @@ pub const DIAGRAM_GROUND: f32 = SPACE_6;
 pub const DIAGRAM_ARROW: f32 = 1.25;
 /// A second try for a diagram that is too wide: many are drawn from top to bottom then.
 pub const DIAGRAM_NARROW: f32 = 340.0;
-/// It is drawn again when the room for it changes by this much, which is a part of [`READING_W`].
-pub const DIAGRAM_STEP: f32 = 12.0;
 /// A smaller picture has nothing in it.
 pub const DIAGRAM_MIN: f32 = 20.0;
 /// The room below a diagram for the bar that scrolls it.

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use egui::{Color32, Context};
 use notedown_app_model::diagram::LONGEST as LONGEST_SOURCE;
 use notedown_app_model::markdown::parse;
-use notedown_gui::diagram::{self, Drawn, LONGEST, Look, MOST_PIXELS, Stop};
+use notedown_gui::diagram::{self, Drawn, LONGEST, Look, MOST_PIXELS, Stop, Why};
 use notedown_gui::metrics;
 use notedown_gui::theme::{self, DARK, LIGHT, Palette};
 
@@ -31,6 +31,7 @@ fn look(palette: &'static Palette, width: f32) -> Look {
         width,
         pixels: 2.0,
         limit: LIMIT,
+        large: None,
     }
 }
 
@@ -39,7 +40,7 @@ fn usual() -> Look {
 }
 
 fn draw(ctx: &Context, source: &str, look: &Look) -> Option<Drawn> {
-    diagram::draw(ctx, source, look, &Stop::default())
+    diagram::draw(ctx, source, look, &Stop::default()).ok()
 }
 
 /// The diagrams of a page with their names.
@@ -130,7 +131,7 @@ fn the_words_are_large_enough_and_never_enlarged() {
 /// The width of a picture and the size of its words.
 fn points(ctx: &Context, source: &str, width: f32) -> (f32, f32) {
     let drawn = draw(ctx, source, &look(&LIGHT, width)).unwrap();
-    let scale = drawn.size.x / drawn.whole.x;
+    let scale = drawn.size.x / drawn.fit.whole.x;
     (drawn.size.x, scale * metrics::DIAGRAM_TEXT)
 }
 
@@ -223,6 +224,45 @@ fn middles(ctx: &Context, source: &str) -> (f32, f32) {
     let words = rows(&|pixel| pixel == LIGHT.ink);
     let all = rows(&|pixel| pixel == LIGHT.field);
     (words, all)
+}
+
+/// Also when the room gives it a size that is no whole number of pixels.
+#[test]
+fn no_line_at_its_edge_is_cut() {
+    let ctx = context();
+    for width in [281.0, 287.3, 292.0, 299.9] {
+        let look = Look { width, ..usual() };
+        let drawn = draw(&ctx, "sequenceDiagram\nMia->>Door: open", &look).unwrap();
+        assert!(drawn.size.x <= width);
+        let [wide, high] = drawn.image.resolution();
+        let pixels = drawn.image.pixels();
+        let darkest = |line: [Color32; 4]| line.map(|pixel| pixel.r()).into_iter().min().unwrap();
+        let column = |x: usize| pixels[(high - 40) * wide + x];
+        let row = |y: usize| pixels[y * wide + 60];
+        let edges = [
+            darkest([0, 1, 2, 3].map(column)),
+            darkest([0, 1, 2, 3].map(|x| column(wide - 1 - x))),
+            darkest([0, 1, 2, 3].map(row)),
+            darkest([0, 1, 2, 3].map(|y| row(high - 1 - y))),
+        ];
+        // The line is there with most of its strength.
+        assert!(edges.iter().all(|edge| *edge < 200), "{width}: {edges:?}");
+    }
+}
+
+/// Each emoji is a picture of its own, and nothing can stop them once they are drawn.
+#[test]
+fn it_has_not_too_many_emoji() {
+    let ctx = context();
+    let with = |count: usize| {
+        let boxes = (0..count / 50).map(|n| format!("a{n}[\"{}\"]\n", "\u{1F33B}".repeat(50)));
+        format!("graph TD\n{}", boxes.collect::<String>())
+    };
+    assert!(draw(&ctx, &with(200), &usual()).is_some());
+    let start = Instant::now();
+    let ended = diagram::draw(&ctx, &with(4_000), &usual(), &Stop::default());
+    println!("{:?}", start.elapsed());
+    assert_eq!(ended.err(), Some(Why::Refused));
 }
 
 /// The words of a message stand on the line of somebody, and near a number.
@@ -566,7 +606,8 @@ fn a_stopped_one_ends_at_once() {
     let stop = Stop::default();
     stop.now();
     let start = Instant::now();
-    assert!(diagram::draw(&ctx, &find("19-process25"), &usual(), &stop).is_none());
+    let ended = diagram::draw(&ctx, &find("19-process25"), &usual(), &stop);
+    assert_eq!(ended.err(), Some(Why::Late));
     assert!(start.elapsed() < Duration::from_millis(500));
 }
 

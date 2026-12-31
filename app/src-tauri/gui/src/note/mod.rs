@@ -3,6 +3,7 @@
 //! one frame moves the other side in the next one, before anything of it is drawn.
 
 mod diagrams;
+mod drawing;
 mod head;
 mod large_view;
 mod layout;
@@ -271,7 +272,8 @@ impl NoteUi {
         }
         // The place comes from the frame before when the text of that one is not there any more.
         let mut top = self.anchor;
-        let drawn = self.diagrams.take(ui.ctx());
+        let now = ui.input(|input| input.time);
+        let drawn = self.diagrams.take(ui.ctx(), now);
         let are_new = self.heights.are_of(ui, of, read, &mut self.diagrams);
         if !are_new {
             top = self.top(read);
@@ -342,8 +344,10 @@ impl NoteUi {
             width: 0.0,
             pixels: ui.pixels_per_point(),
             limit: ui.input(|input| input.max_texture_side),
+            large: None,
         };
-        self.diagrams.draw(ui.ctx(), &near, look);
+        let now = ui.input(|input| input.time);
+        self.diagrams.draw(ui.ctx(), &near, look, now);
     }
 
     /// What is at the top of the text now.

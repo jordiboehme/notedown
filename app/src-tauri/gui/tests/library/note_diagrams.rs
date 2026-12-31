@@ -263,6 +263,83 @@ fn the_same_one_twice_is_drawn_once() {
     assert_eq!(app.on_the_card().len(), 1);
 }
 
+/// Each place gets the height of the picture.
+#[test]
+fn the_same_one_twice_has_its_room_twice() {
+    let source = "graph TD\na[Sow] --> b[Water] --> c[Wait]";
+    let app = app(&format!("{}\n\n{}", with(source), with(source)));
+    let (pictures, after) = (app.pictures(), app.painted("After it"));
+    assert_eq!((pictures.len(), after.len()), (2, 2));
+    for (picture, after) in pictures.iter().zip(after) {
+        let gap = after.top() - picture.bottom();
+        assert!((8.0..20.0).contains(&gap), "{picture} {after}");
+    }
+}
+
+/// The line of a quote takes a part of the room.
+#[test]
+fn one_in_a_quote_has_less_room() {
+    let source = "sequenceDiagram\nMia->>Door: open";
+    let alone = app(&with(source)).pictures()[0];
+    let quote = app(&format!(
+        "> ```mermaid\n> {}\n> ```",
+        source.replace('\n', "\n> ")
+    ));
+    let in_quote = quote.pictures()[0];
+    assert!(in_quote.left() > alone.left() + 8.0, "{in_quote} {alone}");
+    // Both end where the lines of the text end.
+    assert!(
+        (in_quote.right() - alone.right()).abs() < 1.0,
+        "{in_quote} {alone}"
+    );
+    assert_eq!(quote.diagrams()[0].1.right(), in_quote.right());
+}
+
+#[test]
+fn nothing_is_drawn_while_the_pages_are_shown() {
+    let mut app = App::noted(vec2(420.0, 600.0), noted(page_of(&with(SEEDS))));
+    for _ in 0..10 {
+        app.window.step();
+        assert!(!app.draws());
+    }
+    assert!(app.on_the_card().is_empty());
+    choose_side(&mut app, "Text");
+    app.settle();
+    assert_eq!(app.on_the_card().len(), 1);
+}
+
+/// While a side is dragged the picture is stretched, and it gets sharp when that ends.
+#[test]
+fn it_is_stretched_until_the_width_rests() {
+    let source = "sequenceDiagram\nMia->>Door: open";
+    let model = garden_with(Ok(page_of(&with(source))));
+    let mut app = App::with_frames_of(0.02, Theme::Light, WIDE, model);
+    app.state.borrow_mut().model.click("Garden plan.note");
+    app.settle();
+    let (first, card) = (app.pictures()[0], app.on_the_card());
+    let mut last = first.width();
+    for step in 1..20 {
+        app.window.set_size(WIDE - vec2(4.0 * step as f32, 0.0));
+        app.window.step();
+        assert_eq!(app.on_the_card(), card);
+        let picture = app.pictures()[0];
+        assert!(picture.width() < last, "{picture}");
+        let shape = first.width() / first.height() * picture.height() / picture.width();
+        assert!((shape - 1.0).abs() < 0.02, "{first} {picture}");
+        let gap = app.top_of("After it") - picture.bottom();
+        assert!((8.0..20.0).contains(&gap), "{gap}");
+        last = picture.width();
+    }
+    // It has not begun before 200 ms are over, and it asks for that frame only.
+    app.window.run_steps(5);
+    assert!(app.on_the_card() == card && !app.asks_again());
+    app.settle();
+    let wide = app.pictures()[0].width();
+    assert_eq!(app.on_the_card()[0][0] as f32, wide * 2.0);
+    assert!((wide - last).abs() < 1.0);
+    assert!(!app.asks_again() && !app.draws());
+}
+
 // Nothing jumps
 
 #[test]

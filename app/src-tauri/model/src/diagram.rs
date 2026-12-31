@@ -254,12 +254,11 @@ fn look(text: &str) -> usize {
     if !names_something {
         return 0;
     }
-    let line = text.find('\n').unwrap_or(text.len());
     if word == "click" {
-        return click_end(&text[..line]);
+        return click_end(text.split('\n').next().unwrap_or_default());
     }
     // In `fill:#f9f;` it ends no sign.
-    let end = text[..line].find(';').unwrap_or(line);
+    let end = text.find([';', '\n']).unwrap_or(text.len());
     // `A -- wait; style me --> B` are words on an arrow.
     let has_arrow = ["-->", "---", "==>", "===", ".->"];
     let has_arrow = has_arrow.iter().any(|arrow| text[..end].contains(arrow));
@@ -364,7 +363,16 @@ fn lines_with_labels(source: &str) -> Vec<&str> {
         let mut end = rest.find('\n').unwrap_or(rest.len());
         // Only in this line: many empty ones can follow.
         let is_comment = rest[..end].trim_start().starts_with("%%");
-        while !is_comment && open_quote(&rest[..end]) {
+        // Each quote is looked at once, also when many lines come together.
+        let (mut is_open, mut seen) = (false, 0);
+        loop {
+            for (at, _) in rest[seen..end].match_indices('"') {
+                is_open = !is_open && opens_label(&rest[..seen + at]);
+            }
+            seen = end;
+            if is_comment || !is_open {
+                break;
+            }
             let Some(closes) = rest[end..].find('"') else {
                 break;
             };
@@ -377,18 +385,10 @@ fn lines_with_labels(source: &str) -> Vec<&str> {
     all
 }
 
-/// Whether a label in quotes begins that does not end in this text. Another `"` alone is a letter.
-fn open_quote(text: &str) -> bool {
-    let mut quotes = text.match_indices('"').map(|(at, _)| at);
-    while let Some(at) = quotes.next() {
-        let before = text[..at].trim_end();
-        if before.ends_with(['[', '(', '{', '|', '>', '/', '\\', '-', '=', '.'])
-            && quotes.next().is_none()
-        {
-            return true;
-        }
-    }
-    false
+/// Whether a `"` behind this text begins a label. Another one alone is a letter.
+fn opens_label(before: &str) -> bool {
+    let signs = ['[', '(', '{', '|', '>', '/', '\\', '-', '=', '.'];
+    before.trim_end().ends_with(signs)
 }
 
 /// Without a comment, which is a whole line or stands behind a finished statement. `None` when `%%` can
@@ -588,91 +588,138 @@ fn quoted(label: &str) -> String {
     format!("\"{}\"", label.replace('"', "#quot;"))
 }
 
-/// Where the label ends that begins with `text` and is closed by `close`.
-fn label_end(text: &str, close: &str) -> Option<usize> {
-    if text.trim_start().starts_with('"') {
-        let first = text.find('"')?;
-        let ends = text[first + 1..].match_indices('"');
-        for (at, _) in ends {
-            let at = first + 1 + at + 1;
-            let spaces = text[at..].len() - text[at..].trim_start().len();
-            if text[at + spaces..].starts_with(close) {
-                return Some(at + spaces);
-            }
-        }
-    }
-    let closing = close.chars().next_back()?;
-    let opening = match closing {
-        ']' => '[',
-        ')' => '(',
-        _ => '{',
-    };
-    let is_end = |at: usize| {
-        let rest = text[at..].strip_prefix(close);
-        rest.is_some_and(|rest| {
-            let next = rest.trim_start();
-            next.is_empty()
-                || rest.starts_with('@')
-                || AFTER_A_BOX.iter().any(|after| next.starts_with(after))
-        })
-    };
-    // Brackets in a label come in pairs, or else they do not.
-    let mut open = 0_usize;
-    for (at, sign) in text.char_indices() {
-        if open == 0 && is_end(at) {
-            return Some(at);
-        }
-        if sign == opening {
-            open += 1;
-        } else if sign == closing {
-            open = open.saturating_sub(1);
-        }
-    }
-    let mut ends = text.match_indices(closing);
-    ends.find_map(|(at, _)| {
-        let at = (at + closing.len_utf8()).checked_sub(close.len())?;
-        (text.is_char_boundary(at) && is_end(at)).then_some(at)
-    })
+/// No such place in the line.
+const NOWHERE: usize = usize::MAX;
+
+/// Where the labels of a line end that one kind of bracket closes, for each place where one can begin. Read
+/// once from the end to the start: looked for from each box, a long line would take very long.
+struct Ends {
+    close: &'static str,
+    /// The next `"` with the bracket behind it.
+    quoted: Vec<usize>,
+    /// The next end outside of the pairs of brackets in the label.
+    paired: Vec<usize>,
+    /// The next end at all.
+    any: Vec<usize>,
+    /// The next bracket that closes and has none that opens it.
+    alone: Vec<usize>,
 }
 
-/// The box that a text begins with behind its name: how it opens, its label, and how it closes.
-fn shape(text: &str) -> Option<(&'static str, &str, &'static str)> {
+impl Ends {
+    fn new(line: &str, close: &'static str) -> Self {
+        let signs = line.as_bytes();
+        let nowhere = vec![NOWHERE; signs.len() + 1];
+        let mut ends = Self {
+            close,
+            quoted: nowhere.clone(),
+            paired: nowhere.clone(),
+            any: nowhere.clone(),
+            alone: nowhere,
+        };
+        let (first, last) = (close.as_bytes()[0], close.as_bytes()[close.len() - 1]);
+        // The closing brackets that nothing opened yet, for the first sign of `close` and the last.
+        let (mut firsts, mut lasts) = (Vec::new(), Vec::new());
+        for at in (0..signs.len()).rev() {
+            let sign = signs[at];
+            let is_end = signs[at..].starts_with(close.as_bytes())
+                && ends_a_label(&line[at + close.len()..]);
+            let is_quoted = sign == b'"' && line[at + 1..].trim_start().starts_with(close);
+            ends.quoted[at] = if is_quoted { at } else { ends.quoted[at + 1] };
+            ends.any[at] = if is_end { at } else { ends.any[at + 1] };
+            let behind = behind_pair(sign, at, last, &mut lasts);
+            ends.paired[at] = match behind {
+                _ if is_end => at,
+                Some(behind) => ends.paired[behind],
+                None => NOWHERE,
+            };
+            let behind = behind_pair(sign, at, first, &mut firsts);
+            ends.alone[at] = match behind {
+                _ if sign == first => at,
+                Some(behind) => ends.alone[behind],
+                None => NOWHERE,
+            };
+        }
+        ends
+    }
+
+    /// Where a text begins that is the rest of the line. Its length says it.
+    fn from(&self, text: &str) -> usize {
+        self.alone.len() - 1 - text.len()
+    }
+
+    /// Where the label ends that begins with this rest of the line, counted from there.
+    fn of(&self, text: &str) -> Option<usize> {
+        let from = self.from(text);
+        let first = text.len() - text.trim_start().len();
+        if text[first..].starts_with('"') {
+            let at = self.quoted[from + first + 1];
+            if at != NOWHERE {
+                let behind = &text[at + 1 - from..];
+                return Some(text.len() - behind.trim_start().len());
+            }
+        }
+        // Brackets in a label come in pairs, or else they do not.
+        let ends = [self.paired[from], self.any[from]];
+        let end = ends.into_iter().find(|at| *at != NOWHERE)?;
+        Some(end - from)
+    }
+
+    /// Whether the first sign and the last of a label with two brackets on each side are a pair. In
+    /// `[(a) and (b)]` they are not.
+    fn belong_together(&self, text: &str, end: usize) -> bool {
+        let from = self.from(text);
+        text.trim_start().starts_with('"') || self.alone[from] >= from + end
+    }
+}
+
+/// Where to go on behind the sign `at`, or behind the pair of brackets that it opens. `None`: nothing closes
+/// it. `closed` are the closing ones behind it, for a line that is read from its end.
+fn behind_pair(sign: u8, at: usize, closing: u8, closed: &mut Vec<usize>) -> Option<usize> {
+    let opening = match closing {
+        b']' => b'[',
+        b')' => b'(',
+        _ => b'{',
+    };
+    if sign == opening {
+        return closed.pop().map(|end| end + 1);
+    }
+    if sign == closing {
+        closed.push(at);
+    }
+    Some(at + 1)
+}
+
+/// Whether a bracket closes a label when this stands behind it.
+fn ends_a_label(rest: &str) -> bool {
+    let next = rest.trim_start();
+    next.is_empty()
+        || rest.starts_with('@')
+        || AFTER_A_BOX.iter().any(|after| next.starts_with(after))
+}
+
+/// The box that a text begins with behind its name: how it opens, its label, and how it closes. The text is
+/// the rest of a line, and `known` are the ends in this line that were already looked for.
+fn shape<'a>(
+    text: &'a str,
+    known: &mut Vec<Ends>,
+) -> Option<(&'static str, &'a str, &'static str)> {
     let mut fitting = SHAPES.iter().filter(|(open, _)| text.starts_with(open));
     fitting.find_map(|(open, close)| {
-        let inside = &text[open.len()..];
-        let end = label_end(inside, close)?;
-        let is_one = open.len() == 1 || belong_together(&inside[..end], close);
+        let at = known.iter().position(|ends| ends.close == *close);
+        let at = at.unwrap_or_else(|| {
+            known.push(Ends::new(text, close));
+            known.len() - 1
+        });
+        let (ends, inside) = (&known[at], &text[open.len()..]);
+        let end = ends.of(inside)?;
+        let is_one = open.len() == 1 || ends.belong_together(inside, end);
         is_one.then_some((*open, &inside[..end], *close))
     })
 }
 
-/// Whether the first sign and the last of a label with two brackets on each side are a pair. In
-/// `[(a) and (b)]` they are not.
-fn belong_together(label: &str, close: &str) -> bool {
-    if label.trim_start().starts_with('"') {
-        return true;
-    }
-    let (opening, closing) = match close.as_bytes()[0] {
-        b']' => ('[', ']'),
-        b')' => ('(', ')'),
-        _ => ('{', '}'),
-    };
-    let mut open = 0_usize;
-    for sign in label.chars() {
-        if sign == opening {
-            open += 1;
-        } else if sign == closing {
-            let Some(less) = open.checked_sub(1) else {
-                return false;
-            };
-            open = less;
-        }
-    }
-    true
-}
-
-/// Where the words on an arrow end, and how long the arrow behind them is.
-fn words_end(text: &str, line: &str) -> Option<(usize, usize)> {
+/// Where the words on an arrow end, and how long the arrow behind them is. `unclosed`: in so many bytes at
+/// the end of the text no such arrow is, which the next statement does not look for again.
+fn words_end(text: &str, line: &str, unclosed: &mut usize) -> Option<(usize, usize)> {
     let words = text.trim_start();
     let mut from = text.len() - words.len();
     if let Some(inside) = words.strip_prefix('"') {
@@ -699,8 +746,14 @@ fn words_end(text: &str, line: &str) -> Option<(usize, usize)> {
             (end > line.len() || line == "-.").then_some((at, end))
         }
     };
-    let mut ends = text[from..].match_indices(['-', '=', '.']);
-    ends.find_map(|(at, _)| closes(from + at))
+    let until = text.len().saturating_sub(*unclosed);
+    let ends = text[from..].match_indices(['-', '=', '.']);
+    let mut ends = ends.map(|(at, _)| from + at).take_while(|at| *at < until);
+    let found = ends.find_map(closes);
+    if found.is_none() {
+        *unclosed = (*unclosed).max(text.len() - from);
+    }
+    found
 }
 
 /// The words on an arrow in quotes. A `;` in them does not end the statement.
@@ -733,6 +786,10 @@ struct Writer {
     /// Names that are not in the source.
     new_names: Vec<String>,
     names_end: bool,
+    /// For each kind of an arrow with words: see [`words_end`]. For the line that is written now.
+    unclosed: [usize; 3],
+    /// The ends of labels in this line, see [`Ends`].
+    ends: Vec<Ends>,
 }
 
 impl Writer {
@@ -757,6 +814,8 @@ impl Writer {
     // A flowchart.
 
     fn flowchart(&mut self, line: &str) {
+        self.unclosed = [0; 3];
+        self.ends.clear();
         let mut rest = line;
         loop {
             rest = rest.trim_start_matches(|sign: char| sign == ';' || sign.is_whitespace());
@@ -765,23 +824,27 @@ impl Writer {
             }
             let word = name_of(rest);
             let after = &rest[word.len()..];
-            let end = statement_end(rest);
-            let one = rest[..end].trim_end();
+            let look = look(rest);
+            // Only where the whole statement goes with it: else the next one would look for its end again.
+            let end = || statement_end(rest);
+            let is_alone = after.trim_start().is_empty() || after.trim_start().starts_with(';');
             rest = match word {
-                _ if look(rest) > 0 => &rest[look(rest)..],
+                _ if look > 0 => &rest[look..],
                 // Only for VoiceOver on a web page.
                 "accTitle" | "accDescr" if after.trim_start().starts_with(':') => "",
-                "subgraph" if one.len() == word.len() || after.starts_with(char::is_whitespace) => {
+                "subgraph" if is_alone || after.starts_with(char::is_whitespace) => {
+                    let (one, after) = rest.split_at(end());
                     self.group(one[word.len()..].trim());
-                    &rest[end..]
+                    after
                 }
                 "graph" | "flowchart" | "direction" => {
-                    self.out.push_str(one);
-                    &rest[end..]
+                    let (one, after) = rest.split_at(end());
+                    self.out.push_str(one.trim_end());
+                    after
                 }
-                "end" if one == word => {
-                    self.out.push_str(one);
-                    &rest[end..]
+                "end" if is_alone => {
+                    self.out.push_str(word);
+                    after
                 }
                 _ => self.boxes_and_arrows(rest),
             };
@@ -799,7 +862,7 @@ impl Writer {
             self.group_names.insert(name.to_owned());
             return;
         }
-        let label = shape(after).filter(|(open, label, close)| {
+        let label = shape(after, &mut Vec::new()).filter(|(open, label, close)| {
             let len = open.len() + label.len() + close.len();
             !name.is_empty() && *open == "[" && len == after.len()
         });
@@ -909,7 +972,7 @@ impl Writer {
             }
             return Some(after);
         }
-        let (open, label, close) = shape(after)?;
+        let (open, label, close) = shape(after, &mut self.ends)?;
         self.out.push_str(written);
         let len = open.len() + label.len() + close.len();
         let mut label = label;
@@ -943,7 +1006,9 @@ impl Writer {
         let begins = first.is_some_and(|sign| sign.is_whitespace() || is_name(sign)) && !is_head;
         let can_have_words = matches!(line, "--" | "==" | "-.") && begins;
         if *has_words && can_have_words {
-            if let Some((end, len)) = words_end(rest, line) {
+            let kind = ["--", "==", "-."].iter().position(|one| *one == line);
+            let unclosed = &mut self.unclosed[kind.unwrap_or_default()];
+            if let Some((end, len)) = words_end(rest, line, unclosed) {
                 let words = words(&rest[..end]);
                 self.out.push_str(&format!(" {words} "));
                 self.out.push_str(&rest[end..end + len]);

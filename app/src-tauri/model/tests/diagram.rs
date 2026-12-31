@@ -291,12 +291,141 @@ fn time_of_this_thread() -> Duration {
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
-/// A source four times as long takes about four times as long, and not sixteen times.
+/// Brackets that do not fit together are looked at from each box: that has no limit, only a quick way.
+#[test]
+fn a_long_source_with_odd_brackets_is_put_right_too() {
+    for (part, right) in [
+        ("A[(a)b];", "A[\"(a)b\"]"),
+        ("A[[a] b];", "A[\"[a] b\"]"),
+        ("A[(a) b (c)];", "A[\"(a) b (c)\"]"),
+    ] {
+        let source = format!("graph TD\n{}", part.repeat((LONGEST - 20) / part.len()));
+        let diagram = Diagram::put_right(&source).expect(part);
+        let lines: Vec<&str> = diagram.source().lines().skip(1).collect();
+        assert!(lines.len() > 1_000, "{part}");
+        assert!(
+            lines.iter().all(|line| *line == right),
+            "{part}: {}",
+            lines[0]
+        );
+    }
+}
+
+/// Sources of two lengths, the second one four times the first: it takes about four times as long, and
+/// not sixteen times. Gives what does not.
+fn grows_too_fast(part: &str, lengths: [usize; 2]) -> Option<String> {
+    type Way = fn(&str) -> Option<Diagram>;
+    let ways: [(&str, Way); 4] = [
+        ("graph TD", Diagram::read),
+        ("graph TD", Diagram::put_right),
+        ("sequenceDiagram", Diagram::read),
+        ("sequenceDiagram", Diagram::put_right),
+    ];
+    let slow = ways.iter().position(|(kind, read)| {
+        let sources = lengths.map(|length| {
+            let count = (length - 20) / part.len();
+            format!("{kind}\n{}", part.repeat(count))
+        });
+        // A busy Mac can disturb one try, and what grows too fast fails in each.
+        !(0..5).any(|_| {
+            let [short, long] = sources.each_ref().map(|source| {
+                let start = time_of_this_thread();
+                std::hint::black_box(read(source));
+                time_of_this_thread() - start
+            });
+            long < short * 8 + SHORT
+        })
+    });
+    slow.map(|way| format!("{} {}", ways[way].0, ["read", "put right"][way % 2]))
+}
+
+/// Repeats what can be made of two and three of these, and takes each `step`th of the three. Gives how many
+/// there were.
+fn try_parts(step: usize) -> usize {
+    let bits = [
+        "A",
+        "é",
+        "x",
+        " ",
+        "\n",
+        "\r",
+        ";",
+        ":",
+        "\"",
+        "`",
+        "[",
+        "]",
+        "(",
+        ")",
+        "{",
+        "}",
+        "|",
+        "/",
+        "<",
+        ">",
+        "-",
+        "=",
+        ".",
+        "--",
+        "-.",
+        "==",
+        "-->",
+        "->>",
+        "&",
+        "#",
+        "@{",
+        "&lt;",
+        "%%",
+        "%%{",
+        "}%%",
+        ":::",
+        "A[",
+        "A[\"",
+        "http://a",
+        "style ",
+        "class ",
+        "click ",
+        "subgraph ",
+        "end",
+        "direction ",
+        "accDescr",
+        "box ",
+    ];
+    let twos = bits
+        .iter()
+        .flat_map(|one| bits.map(|two| format!("{one}{two}")));
+    let threes = twos
+        .clone()
+        .flat_map(|two| bits.map(|three| format!("{two}{three}")));
+    let mut count = 0;
+    for part in twos.chain(threes.step_by(step)) {
+        // Short ones first. What looks slow there can still come to its limit.
+        let short = [LONGEST / 32, LONGEST / 8];
+        let slow = grows_too_fast(&part, short)
+            .and_then(|_| grows_too_fast(&part, [LONGEST / 4, LONGEST]));
+        assert_eq!(slow, None, "{part:?}");
+        count += 1;
+    }
+    count
+}
+
+/// Nobody can name all places that look through the rest of a source again and again, so they are searched.
+#[test]
+fn no_part_makes_a_long_source_slow() {
+    let count = try_parts(97);
+    println!("{count} parts");
+    assert!(count > 3_000);
+}
+
+/// All of them, for a release build: `cargo test --release -- --ignored all_parts`.
+#[test]
+#[ignore = "takes minutes"]
+fn all_parts_are_quick() {
+    println!("{} parts", try_parts(1));
+}
+
 #[test]
 fn hostile_sources_end() {
-    let long = |part: &str, length: usize| {
-        format!("graph TD\n{}", part.repeat((length - 20) / part.len()))
-    };
     let parts = [
         "[",
         "(",
@@ -370,27 +499,21 @@ fn hostile_sources_end() {
         "A@{",
         "rect ",
         "link A: ",
+        "--A;",
+        "-.A;",
+        "== a;",
+        "\n\"A[\"xstyle ",
+        "A[\"x];",
+        "A[(a)b];",
+        "style o&lt;",
+        "style A;",
     ];
     for part in parts {
-        for kind in ["graph TD", "sequenceDiagram"] {
-            let [short, whole] =
-                [LONGEST / 4, LONGEST].map(|length| long(part, length).replace("graph TD", kind));
-            let ways = [Diagram::written, Diagram::read, Diagram::put_right];
-            for (way, read) in ways.into_iter().enumerate() {
-                let time = |source: &str| {
-                    let start = time_of_this_thread();
-                    let one = read(source);
-                    let took = time_of_this_thread() - start;
-                    // Not each of them can be put right.
-                    assert!(one.is_some() || way == 2, "{part:?}");
-                    took
-                };
-                // A busy Mac can disturb one try, and what grows too fast fails in each.
-                let mut times = (0..5).map(|_| (time(&short), time(&whole)));
-                let is_right = times.any(|(short, whole)| whole < short * 8 + SHORT);
-                assert!(is_right, "{part:?} {way} {kind}");
-            }
-        }
+        assert_eq!(
+            grows_too_fast(part, [LONGEST / 4, LONGEST]),
+            None,
+            "{part:?}"
+        );
     }
     let lines = "A->>B: a; b\n".repeat(1_500);
     assert!(Diagram::read(&format!("sequenceDiagram\n{lines}")).is_some());

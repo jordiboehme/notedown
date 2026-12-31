@@ -151,7 +151,10 @@ fn an_import_gets_the_last_sync_from_the_disk_while_the_server_is_off() {
     assert_eq!(core.poller.status().device.last_sync_ms, None);
     let server = core.processes.server().state();
     let calls = rig.children_called();
-    assert_eq!(core.import_run(false, false, None).unwrap_err(), BACKUP_TOO_OLD);
+    assert_eq!(
+        core.import_run(false, false, None).unwrap_err(),
+        BACKUP_TOO_OLD
+    );
     // The check after the stop of the server says the same, but starts the children again.
     assert_eq!(core.processes.server().state(), server);
     assert_eq!(rig.children_called(), calls);
@@ -223,10 +226,14 @@ fn a_blank_at_the_end_of_a_name_belongs_to_it() {
     let started = rig.start(&rig.config(Mode::Local));
     let core = &started.core;
     let folder = rig.path("Backup ");
-    core.backup_new("http://192.168.1.50:8089", &folder).unwrap();
+    core.backup_new("http://192.168.1.50:8089", &folder)
+        .unwrap();
     let saved = core.config.current().setup.backup_dir;
     assert_eq!(saved, Some(folder.clone()));
-    let new = format!("cloud backup-device http://192.168.1.50:8089 {}", folder.display());
+    let new = format!(
+        "cloud backup-device http://192.168.1.50:8089 {}",
+        folder.display()
+    );
     assert!(wait_until(|| rig.called(&new).len() == 1));
     let file = rig.path("mia.snbak ");
     std::fs::write(&file, "").unwrap();
@@ -288,7 +295,10 @@ fn the_imports_need_their_choices_and_fresh_files() {
     let started = rig.start(&config);
     let core = &started.core;
     assert_eq!(core.import_dry_run(false, false), Err(NO_BACKUP_DIR.into()));
-    assert_eq!(core.import_run(false, false, None), Err(NO_BACKUP_DIR.into()));
+    assert_eq!(
+        core.import_run(false, false, None),
+        Err(NO_BACKUP_DIR.into())
+    );
     assert_eq!(core.app_data_dry_run(false, false), Err(NO_SNBAK.into()));
     assert_eq!(core.app_data_run(false, false, None), Err(NO_SNBAK.into()));
     let relative = crate::state::expand_home(Path::new("backup")).unwrap_err();

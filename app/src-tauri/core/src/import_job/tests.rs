@@ -692,7 +692,8 @@ fn a_quit_during_the_import_does_not_restart() {
     let body = r#"echo '{"phase":"importing","done":1,"total":10}'
 exec "$S" 333"#;
     let (jobs, events) = jobs(sidecar(dir.path(), body), FakeHost::new(dir.path()));
-    jobs.import(&backup_dir(dir.path()), true, false, None).unwrap();
+    jobs.import(&backup_dir(dir.path()), true, false, None)
+        .unwrap();
     wait_for(&events, is_progress);
     jobs.quit();
     assert!(gone(dir.path()), "{}", left_in(dir.path()));
@@ -746,7 +747,10 @@ fn the_import_looks_at_the_port_when_it_holds_the_server() {
         (&host.outside, crate::status::OUTSIDE_LINE),
     ] {
         what.store(true, Ordering::SeqCst);
-        assert_eq!(jobs.import(&backup, false, false, None), Err(why.to_owned()));
+        assert_eq!(
+            jobs.import(&backup, false, false, None),
+            Err(why.to_owned())
+        );
         assert_eq!(jobs.app_data(None, false, None), Err(why.to_owned()));
         what.store(false, Ordering::SeqCst);
         assert!(!jobs.busy());
@@ -794,7 +798,8 @@ exec "$S" 335"#;
     let (jobs, events) = jobs(sidecar(dir.path(), body), FakeHost::new(dir.path()));
     assert!(jobs.use_server().is_ok());
     assert!(!jobs.holds_server());
-    jobs.import(&backup_dir(dir.path()), false, false, None).unwrap();
+    jobs.import(&backup_dir(dir.path()), false, false, None)
+        .unwrap();
     wait_for(&events, is_progress);
     assert_eq!(jobs.use_server().err(), Some(WAIT_FOR_IMPORT.to_owned()));
     assert!(jobs.holds_server());
@@ -826,7 +831,10 @@ esac"#;
             jobs.import(&backup, false, false, None),
             Err(SERVER_IN_USE.to_owned())
         );
-        assert_eq!(jobs.app_data(None, false, None), Err(SERVER_IN_USE.to_owned()));
+        assert_eq!(
+            jobs.app_data(None, false, None),
+            Err(SERVER_IN_USE.to_owned())
+        );
         assert!(!jobs.busy());
         // The steps that leave the server alone may run meanwhile.
         jobs.import_dry_run(&backup, false, false).unwrap();
@@ -1343,7 +1351,7 @@ fn only_the_digests_that_were_checked_are_imported() {
 fn a_job_is_known_until_its_end_was_told() {
     let dir = tempfile::tempdir().unwrap();
     let known: Arc<Mutex<Option<ImportJobs>>> = Arc::default();
-    let seen: Arc<Mutex<Vec<(Option<JobKind>, bool)>>> = Arc::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let (own, says) = (known.clone(), seen.clone());
     let sink = move |event: &JobEvent| {
         if is_end(event) {

@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{AppCore, Event};
-use crate::config::{AppConfig, Mode, NotificationChoices};
+use crate::config::{AppConfig, Mode, NotificationChoices, SetupChange};
 use crate::hand::HandJob;
-use crate::import_job::{self, UseGuard};
+use crate::import_job::{self, ANOTHER_RUNS, BackupFolder, Checked, UseGuard};
 use crate::info::{self, Info, Wanted};
 use crate::library::{Entry, Found, Key, LibraryError, Which};
 use crate::links::allowed_link;
@@ -29,7 +29,7 @@ use crate::quit::quit_needs_question;
 use crate::search::{self, ContentHit};
 use crate::setup;
 use crate::starts::Starting;
-use crate::state::{ConfigAnswer, ConfigState, expand_home};
+use crate::state::{ConfigAnswer, ConfigState, expand_home, file_time_ms};
 
 /// How many lines of each child's log the Server page shows.
 pub const LOG_SHOWN: usize = 30;
@@ -37,6 +37,8 @@ pub const LOG_SHOWN: usize = 30;
 pub const FIND_LIMIT: usize = 200;
 /// What the imports refuse without a backup folder in the setup record.
 pub const NO_BACKUP_DIR: &str = "Choose the backup folder first.";
+/// What a resume refuses without the address of the Supernote in the setup record.
+pub const NO_BACKUP_URL: &str = "Enter the address of the Supernote first.";
 /// What the app data imports refuse without a `.snbak` file (and without the empty choice).
 pub const NO_SNBAK: &str = "Choose the .snbak file first.";
 
@@ -146,6 +148,7 @@ impl AppCore {
     /// password and the token never come back. Then the library binds to the new login, the
     /// pipeline starts again with the account's folder and the status polls again.
     pub fn log_in(&self, email: &str, password: Password) -> Result<ConfigAnswer, String> {
+        let _start = self.may_start()?;
         self.log_in_with(email, &password)
     }
 
@@ -153,6 +156,8 @@ impl AppCore {
     /// password where the OCR needs a login of its own ([`needs_connection`]). The error is the one of
     /// the login; nothing is connected then.
     pub fn log_in_and_connect(&self, email: &str, password: Password) -> Result<LoggedIn, String> {
+        // For both: a restart between them would leave the OCR without its login.
+        let _start = self.may_start()?;
         // As it is before the login: that one makes the status new.
         let status = self.poller.status();
         let config = self.config.current();
@@ -161,7 +166,7 @@ impl AppCore {
         let connects = needs_connection(config.mode, is_connected, status.ocr.token_refused);
         let ConfigAnswer { config, keychain } = self.log_in_with(email, &password)?;
         let connected = match connects {
-            true => self.connect_pipeline(password).map(|answer| answer.config),
+            true => self.connect_with(password).map(|answer| answer.config),
             false => Ok(config.clone()),
         };
         let (config, not_connected) = match connected {
@@ -227,6 +232,7 @@ impl AppCore {
         email: &str,
         password: Password,
     ) -> Result<ConfigAnswer, String> {
+        let _start = self.may_start()?;
         let server = self.jobs.use_server()?;
         let serve_info = self.processes.serve_info();
         let answer = setup::create_and_log_in(
@@ -247,10 +253,20 @@ impl AppCore {
         answer
     }
 
+    /// Asks the server and the OCR how they are (Check again). It blocks until the status says it.
+    pub fn check(&self) -> Result<(), String> {
+        self.poller.check()
+    }
+
     /// Connects this Mac's pipeline to the server on another machine (Remote mode only) with the
     /// config's address, folder and e-mail; then the pipeline starts and the status polls again.
     /// The password goes to the sidecar over stdin only.
     pub fn connect_pipeline(&self, password: Password) -> Result<ConfigAnswer, String> {
+        let _start = self.may_start()?;
+        self.connect_with(password)
+    }
+
+    fn connect_with(&self, password: Password) -> Result<ConfigAnswer, String> {
         let server = self.jobs.use_server()?;
         setup::connect_configured(&self.sidecar, &self.config.current(), &password)?;
         drop(password);
@@ -353,6 +369,65 @@ impl AppCore {
         self.jobs.backup(url, &expand_home(dir)?, resume)
     }
 
+    /// Saves the address of the Supernote and the folder in the setup record, then makes a new backup
+    /// ([`backup_start`](Self::backup_start)). While another job runs nothing is saved: the folder of the
+    /// record belongs to that job.
+    pub fn backup_new(&self, url: &str, dir: &Path) -> Result<(), String> {
+        let _start = self.may_start()?;
+        if self.jobs.busy() {
+            return Err(ANOTHER_RUNS.to_owned());
+        }
+        self.config.set_setup_record(SetupChange {
+            backup_url: Some(Some(url.to_owned())),
+            backup_dir: Some(Some(dir.to_owned())),
+            ..SetupChange::default()
+        })?;
+        // Not by `backup_start`: the door can be closed since then, and the record is saved.
+        self.jobs.backup(url, &expand_home(dir)?, false)
+    }
+
+    /// Goes on with the backup of the setup record, which did not finish.
+    pub fn backup_resume(&self) -> Result<(), String> {
+        let url = self.config.current().setup.backup_url;
+        let url = url.ok_or_else(|| NO_BACKUP_URL.to_owned())?;
+        self.backup_start(&url, &self.backup_dir()?, true)
+    }
+
+    /// The backup folder of the setup record and what it holds.
+    pub fn backup_found(&self) -> Option<(PathBuf, BackupFolder)> {
+        let dir = self.config.current().setup.backup_dir?;
+        let holds = import_job::backup_folder_state(&dir);
+        Some((dir, holds))
+    }
+
+    /// The `.snbak` file of the setup record and when it was written, in ms since 1970. `None` when it is
+    /// gone.
+    pub fn snbak_found(&self) -> Option<(PathBuf, u64)> {
+        let file = self.config.current().setup.snbak?;
+        let written_ms = file_time_ms(&file).ok()?;
+        Some((file, written_ms))
+    }
+
+    /// Saves this `.snbak` file in the setup record. One that cannot be read is not saved.
+    pub fn use_snbak(&self, file: &Path) -> Result<(PathBuf, u64), String> {
+        let written_ms = file_time_ms(&expand_home(file)?)?;
+        let config = self.config.set_setup_record(SetupChange {
+            snbak: Some(Some(file.to_owned())),
+            ..SetupChange::default()
+        })?;
+        let file = config.setup.snbak.ok_or_else(|| NO_SNBAK.to_owned())?;
+        Ok((file, written_ms))
+    }
+
+    /// Saves that somebody saw the deletes of the first sync.
+    pub fn see_first_sync(&self) -> Result<(), String> {
+        let seen = SetupChange {
+            sync_acknowledged: Some(true),
+            ..SetupChange::default()
+        };
+        self.config.set_setup_record(seen).map(drop)
+    }
+
     /// Checks the import of the backup folder of the setup record (`cloud import --dry-run`).
     pub fn import_dry_run(&self, replace: bool, allow_empty: bool) -> Result<(), String> {
         let _start = self.may_start()?;
@@ -363,15 +438,20 @@ impl AppCore {
     /// Imports the backup folder of the setup record, with the app's server stopped (the stop
     /// can take the children's grace). A backup older than 24 hours, or not newer than the last
     /// device sync (the status or the device files on disk), is refused (design note 12; the
-    /// Setup page checks it too).
-    pub fn import_run(&self, replace: bool, allow_empty: bool) -> Result<(), String> {
+    /// Setup page checks it too). It is also refused when it is not what was `checked`.
+    pub fn import_run(
+        &self,
+        replace: bool,
+        allow_empty: bool,
+        checked: Option<&Checked>,
+    ) -> Result<(), String> {
         let _start = self.may_start()?;
         let dir = self.backup_dir()?;
         let from_status = self.poller.status().device.last_sync_ms;
         // The status knows no sync while the server is not running: the disk is read too.
         let last_sync_ms = import_job::last_device_sync(&self.config.current(), from_status);
         import_job::backup_fresh(&dir, import_job::now_ms(), last_sync_ms)?;
-        self.jobs.import(&dir, replace, allow_empty)
+        self.jobs.import(&dir, replace, allow_empty, checked)
     }
 
     /// Checks the import of the app data: the `.snbak` of the setup record, or none with `empty`.
@@ -381,15 +461,20 @@ impl AppCore {
             .app_data_dry_run(self.snbak(empty)?.as_deref(), replace)
     }
 
-    /// Imports the app data, with the app's server stopped.
-    pub fn app_data_run(&self, empty: bool, replace: bool) -> Result<(), String> {
+    /// Imports the app data, with the app's server stopped, when it is what was `checked`.
+    pub fn app_data_run(
+        &self,
+        empty: bool,
+        replace: bool,
+        checked: Option<&Checked>,
+    ) -> Result<(), String> {
         let _start = self.may_start()?;
         let snbak = self.snbak(empty)?;
         // A .snbak older than 24 hours is refused (design note 12; the Setup page checks it too).
         if let Some(path) = snbak.as_deref() {
             import_job::snbak_fresh(path, import_job::now_ms())?;
         }
-        self.jobs.app_data(snbak.as_deref(), replace)
+        self.jobs.app_data(snbak.as_deref(), replace, checked)
     }
 
     /// The backup folder of the setup record.
@@ -526,8 +611,8 @@ impl AppCore {
         }
     }
 
-    /// Whether something runs that a quit would cut off: an import or a push, the download of the
-    /// OCR model or a step of the handwriting.
+    /// Whether something runs that a quit would cut off: a backup, an import or a check of one, a new
+    /// account or a login, the download of the OCR model or a step of the handwriting.
     pub fn is_working(&self) -> bool {
         self.starts.is_starting()
             || self.jobs.busy()

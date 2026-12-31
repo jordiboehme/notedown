@@ -15,18 +15,20 @@ use notedown_app_core::update::CHECK_EVERY_MS;
 use notedown_app_model::memory::OpensWith;
 use notedown_app_model::place::At;
 use notedown_app_model::settings::hand::HandNews;
-use notedown_app_model::settings::model_files::Step;
+use notedown_app_model::settings::import_flow::Command;
+use notedown_app_model::settings::model_files::{ModelAsk, Step};
 use notedown_app_model::settings::notifications::Choice;
+use notedown_app_model::settings::ocr::OcrAsk;
 use notedown_app_model::settings::server::{Run, Where};
-use notedown_app_model::settings::{Link, Settings, Tone};
+use notedown_app_model::settings::{Ask, Link, Settings, Tone};
 
 use super::*;
 use crate::settings::Action as Asks;
 
-const HOUR: u64 = 60 * 60_000;
+pub(super) const HOUR: u64 = 60 * 60_000;
 
 impl Rig {
-    fn open_settings(&mut self, page: SettingsPage) {
+    pub(super) fn open_settings(&mut self, page: SettingsPage) {
         self.say(Message::Notice(Target::Settings(page.id().to_owned())));
         self.settles();
         self.did();
@@ -34,37 +36,40 @@ impl Rig {
     }
 
     /// Until everything that was asked has its answer.
-    fn settles(&mut self) {
+    pub(super) fn settles(&mut self) {
         self.until(|rig| rig.state.asked == 0 && !rig.state.wordings.is_running);
         self.settle();
     }
 
     /// Does what a page does with the settings.
-    fn press(&mut self, act: impl FnOnce(&mut Settings) -> Vec<notedown_app_model::settings::Ask>) {
+    pub(super) fn press(
+        &mut self,
+        act: impl FnOnce(&mut Settings) -> Vec<notedown_app_model::settings::Ask>,
+    ) {
         for ask in act(&mut self.state.pages) {
             self.say(Message::Settings(Asks::Ask(ask)));
         }
     }
 
-    fn pages(&self) -> &Settings {
+    pub(super) fn pages(&self) -> &Settings {
         &self.state.pages
     }
 
-    fn settings_frame(&mut self, closes: bool) {
+    pub(super) fn settings_frame(&mut self, closes: bool) {
         self.window_frame(settings_id(), State::draw_settings, info(closes));
     }
 
-    fn close_settings(&mut self) {
+    pub(super) fn close_settings(&mut self) {
         self.say(Message::Closed(Window::Settings));
         self.did();
     }
 
     /// What the file says after the last write.
-    fn file(&self) -> WindowMemory {
+    pub(super) fn file(&self) -> WindowMemory {
         WindowMemory::read(&self.folder.path().join("config"))
     }
 
-    fn file_says(&self, right: impl Fn(&WindowMemory) -> bool) {
+    pub(super) fn file_says(&self, right: impl Fn(&WindowMemory) -> bool) {
         let until = Instant::now() + GUARD;
         while !right(&self.file()) {
             assert!(Instant::now() < until, "the file was not written");
@@ -190,7 +195,7 @@ fn a_login_goes_to_the_core_and_its_password_nowhere_else() {
     assert!(!format!("{calls:?}").contains("korrekt"));
     rig.open_settings(SettingsPage::Account);
     assert!(rig.pages().may_write());
-    assert_eq!(rig.pages().account_rows()[0], ("Account", "mia"));
+    assert_eq!(rig.pages().account_rows()[0], ("Account", "mia".into()));
 }
 
 #[test]
@@ -609,6 +614,22 @@ fn a_server_on_another_machine_needs_no_look() {
     assert_eq!(looks(&rig), 0);
 }
 
+/// The steps of the page Setup come from the status, also from one that came before the page.
+#[test]
+fn the_setup_knows_the_status() {
+    let mut rig = Rig::new();
+    let first = |rig: &Rig| rig.pages().steps()[0].line.clone();
+    let mut status = rig.core.status();
+    for (state, line) in [
+        (ChildState::Starting, "The server is starting."),
+        (ChildState::Stopped, "The server is stopped. Press Start."),
+    ] {
+        status.server.state = Some(state);
+        rig.say(Message::Status(Box::new(status.clone())));
+        assert_eq!(first(&rig), line);
+    }
+}
+
 /// Then the small window can say that the Supernote looks at an old address.
 #[test]
 fn a_server_with_a_known_supernote_looks_once_without_a_page() {
@@ -710,7 +731,7 @@ fn show_address_opens_the_page_at_the_address() {
 
 impl Rig {
     /// Whether the settings are asked for a frame while this happens.
-    fn draws_settings(&mut self, act: impl FnOnce(&mut Self)) -> bool {
+    pub(super) fn draws_settings(&mut self, act: impl FnOnce(&mut Self)) -> bool {
         // egui asks once until the frame came.
         for _ in 0..6 {
             self.settings_frame(false);
@@ -1093,6 +1114,118 @@ fn a_question_does_not_stop_the_search_for_updates() {
     install(&mut rig);
     rests(&mut rig);
     assert_eq!(steps(&rig), ["check update", "prepare update 9.0.1"]);
+}
+
+/// All that the page Setup begins, with the call of the core that it is.
+fn jobs_of_the_setup() -> Vec<(&'static str, Ask)> {
+    use notedown_app_core::import_job::Checked;
+    use notedown_app_model::settings::import_flow::Run as Job;
+    let config = notedown_app_core::config::AppConfig::default();
+    let checked = Arc::new(Checked::backup(&config, "/x".as_ref()));
+    let import = |job| Ask::Import(Command::Run(1, job));
+    let (empty, replace, allow_empty) = (true, false, false);
+    let password = || Password::new("korrekt-pferd");
+    let email = "mia@example.com".to_owned();
+    vec![
+        (
+            "job Backup",
+            import(Job::Backup {
+                address: "http://192.168.1.50:8089".to_owned(),
+                folder: "/x".into(),
+            }),
+        ),
+        ("job Resume", import(Job::Resume)),
+        ("job Check", import(Job::Check)),
+        (
+            "job Import",
+            import(Job::Import {
+                replace,
+                allow_empty,
+                checked: checked.clone(),
+            }),
+        ),
+        (
+            "job CheckDigests",
+            import(Job::CheckDigests { empty, replace }),
+        ),
+        (
+            "job ImportDigests",
+            import(Job::ImportDigests {
+                empty,
+                replace,
+                checked,
+            }),
+        ),
+        ("pull model", Ask::Model(ModelAsk::Download)),
+        (
+            "create account",
+            Ask::CreateAccount {
+                name: "mia".to_owned(),
+                email: email.clone(),
+                password: password(),
+            },
+        ),
+        (
+            "log in",
+            Ask::LogIn {
+                email,
+                password: password(),
+            },
+        ),
+        ("connect ocr", Ask::Ocr(OcrAsk::Connect(password()))),
+    ]
+}
+
+#[test]
+fn nothing_of_the_setup_begins_while_an_update_is_installed() {
+    for (call, ask) in jobs_of_the_setup() {
+        let mut rig = Rig::new();
+        rig.open_settings(SettingsPage::Setup);
+        rig.core.starts.refuse(true);
+        rig.say(Message::Settings(Asks::Ask(ask)));
+        rests(&mut rig);
+        let calls = rig.core.calls();
+        assert!(!calls.iter().any(|one| one.starts_with(call)), "{calls:?}");
+    }
+}
+
+/// The accounts are through at once in the made-up core. The test of the real one looks at them.
+#[test]
+fn what_the_setup_began_is_asked_about() {
+    for (call, ask) in jobs_of_the_setup() {
+        let mut rig = with_update();
+        let let_in = rig.core.starts.let_in();
+        rig.say(Message::Settings(Asks::Ask(ask)));
+        rests(&mut rig);
+        let calls = rig.core.calls();
+        assert!(calls.iter().any(|one| one.starts_with(call)), "{calls:?}");
+        assert_eq!(rig.core.starts.let_in(), let_in + 1, "{call}");
+        if !call.starts_with("job") && call != "pull model" {
+            continue;
+        }
+        install(&mut rig);
+        rests(&mut rig);
+        assert!(rig.pages().about.question().is_some(), "{call}");
+        rig.did();
+        rig.say(Message::Menu(QUIT_ID.to_owned()));
+        assert_eq!(rig.did(), ["ShowPanel"], "{call}");
+        assert!(!rig.state.is_quitting);
+    }
+}
+
+/// The step says why, and the same press works a moment later.
+#[test]
+fn a_refused_account_says_that_an_update_is_installed() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Setup);
+    rig.core.starts.refuse(true);
+    let (_, ask) = jobs_of_the_setup().swap_remove(7);
+    rig.say(Message::Settings(Asks::Ask(ask)));
+    rests(&mut rig);
+    assert_eq!(
+        rig.pages().account_note(),
+        (INSTALLING.to_owned(), Tone::Bad)
+    );
 }
 
 #[test]

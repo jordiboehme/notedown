@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use notedown_app_core::actions::{LoggedIn, ProcessLogs};
 use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
 use notedown_app_core::hand::{HandInfo, HandJob, Practice, Written};
+use notedown_app_core::import_job::{BackupFolder, JobKind};
 use notedown_app_core::login::Password;
 use notedown_app_core::model::{LicenceFile, ModelState};
 use notedown_app_core::notes::{NoteSummary, ReadNew};
@@ -15,6 +16,9 @@ use notedown_app_core::process::ChildKind;
 use notedown_app_core::update::Checked;
 use notedown_app_core::update::install::InstallError;
 use notedown_app_core::update::latest::Download;
+
+use notedown_app_model::settings::import_flow::Run;
+use notedown_app_model::settings::setup::Found;
 
 use crate::files::FileCore;
 use crate::worker::Core;
@@ -68,7 +72,10 @@ pub trait Engine: Core + FileCore {
     fn read_new(&self) -> Result<ReadNew, String>;
     fn dismiss_reset(&self) -> Result<(), String>;
     fn try_again(&self, kind: ChildKind) -> Result<(), String>;
+    /// The status is asked for at once.
     fn check_again(&self);
+    /// The same, and it returns when the status has the answers.
+    fn check(&self) -> Result<(), String>;
     fn pause_ocr(&self, choice: PauseChoice) -> Result<(), String>;
     fn resume_ocr(&self) -> Result<(), String>;
     /// The note at `path`, when it has a text to save. The error is for the user.
@@ -138,6 +145,31 @@ pub trait Engine: Core + FileCore {
     /// `target` waits for the dialog, and gives nothing after Cancel.
     fn export_hand(&self, target: &dyn Fn() -> Option<PathBuf>) -> Result<Option<PathBuf>, String>;
     fn delete_hand(&self) -> Result<HandInfo, String>;
+
+    // The setup. How far a job is and how it ends comes as an event.
+    /// Makes an account on the server of this Mac and logs in with it.
+    fn create_account(
+        &self,
+        name: &str,
+        email: &str,
+        password: Password,
+    ) -> Result<LoggedIn, String>;
+    /// The home folder, and which folders on this Mac have a server or an OCR.
+    fn find_setups(&self) -> Found;
+    /// Saves that somebody saw the deletes of the first sync.
+    fn see_first_sync(&self) -> Result<(), String>;
+    fn begin_job(&self, run: &Run) -> Result<(), String>;
+    /// Stops a backup, which can go on later.
+    fn pause_backup(&self) -> Result<(), String>;
+    fn running_job(&self) -> Option<JobKind>;
+    /// The saved folder of the backup and what it holds.
+    fn backup_found(&self) -> Option<(PathBuf, BackupFolder)>;
+    /// The folder for a new backup.
+    fn free_backup_folder(&self) -> Option<PathBuf>;
+    /// The saved .snbak file and when it was written.
+    fn snbak_found(&self) -> Option<(PathBuf, u64)>;
+    /// Saves this one.
+    fn use_snbak(&self, file: &Path) -> Result<(PathBuf, u64), String>;
 
     /// Asks the server for the newest version.
     fn check_update(&self) -> Checked<Download>;

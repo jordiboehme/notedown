@@ -63,6 +63,7 @@ pub async fn set_mode(
     server_url: Option<String>,
 ) -> Result<ConfigAnswer, String> {
     act(core, move |core| {
+        let data_dir = data_dir.map(|dir| typed_dir(dir, &core.config.current().data_dir));
         core.set_mode(mode, data_dir, server_url, || {
             use tauri_plugin_autostart::ManagerExt;
             if let Err(e) = app.autolaunch().enable() {
@@ -71,6 +72,18 @@ pub async fn set_mode(
         })
     })
     .await?
+}
+
+/// The folder of the form without the blanks around it. The one of the config is not typed: a blank at its
+/// end belongs to its name.
+fn typed_dir(dir: PathBuf, saved: &Path) -> PathBuf {
+    if dir == saved {
+        return dir;
+    }
+    match dir.to_str() {
+        Some(text) => text.trim().into(),
+        None => dir,
+    }
 }
 
 /// Saves the folder view, off the main thread: the save waits for the disk.
@@ -329,7 +342,8 @@ pub fn home_dir() -> Option<String> {
 pub async fn existing_details(
     config: State<'_, ConfigState>,
 ) -> Result<Vec<ExistingFolder>, String> {
-    let dirs = setup::setup_folders(&config.current());
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let dirs = setup::setup_folders(&config.current(), home.as_deref());
     tauri::async_runtime::spawn_blocking(move || setup::existing_details(&dirs))
         .await
         .map_err(|e| e.to_string())
@@ -1016,7 +1030,10 @@ pub async fn import_run(
     replace: bool,
     allow_empty: bool,
 ) -> Result<(), String> {
-    act(core, move |core| core.import_run(replace, allow_empty)).await?
+    act(core, move |core| {
+        core.import_run(replace, allow_empty, None)
+    })
+    .await?
 }
 
 /// Checks the import of the app data: the `.snbak` of the setup record, or none with `empty`.
@@ -1036,7 +1053,7 @@ pub async fn app_data_run(
     empty: bool,
     replace: bool,
 ) -> Result<(), String> {
-    act(core, move |core| core.app_data_run(empty, replace)).await?
+    act(core, move |core| core.app_data_run(empty, replace, None)).await?
 }
 
 /// The step that runs, if any.
@@ -1083,6 +1100,22 @@ pub async fn snbak_time(path: PathBuf) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pages send the field as it is. A blank at the end would make a new folder and forget the login.
+    #[test]
+    fn a_typed_folder_loses_its_blanks() {
+        let saved = Path::new("/Users/mia/notes ");
+        let typed = |text: &str| typed_dir(text.into(), saved);
+        assert_eq!(typed(" /Users/mia/other "), Path::new("/Users/mia/other"));
+        assert_eq!(typed("/Users/mia/other"), Path::new("/Users/mia/other"));
+        // The page shows it like this, so it is not typed.
+        assert_eq!(typed("/Users/mia/notes "), saved);
+        // The command does it.
+        let source = include_str!("commands.rs");
+        let body = &source[source.find("pub async fn set_mode(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("typed_dir("));
+    }
 
     #[test]
     fn show_in_finder_makes_the_markdown_folder_first() {

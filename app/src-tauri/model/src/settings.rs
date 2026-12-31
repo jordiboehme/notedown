@@ -6,19 +6,23 @@
 //!
 //! What a page needs of the core comes out as an [`Ask`]. Each has one [`Answer`], also when it could not
 //! be done ([`Ask::lost`]). Before each answer the caller gives the newest config to [`Settings::know`].
-//! What goes on without an answer comes with [`Settings::hear_model`] and [`Hand::hear`].
+//! What goes on without an answer comes with [`Settings::know_status`], [`Settings::hear_model`],
+//! [`Settings::hear_job`] and [`Hand::hear`].
 
 pub mod about;
 pub mod account;
 pub mod address;
 pub mod agents;
+pub mod checklist;
 pub mod general;
 pub mod hand;
+pub mod import_flow;
 pub mod model_files;
 pub mod notifications;
 pub mod ocr;
 pub mod pages;
 pub mod server;
+pub mod setup;
 pub mod supernote;
 
 use std::borrow::Cow;
@@ -29,7 +33,7 @@ use notedown_app_core::actions::{LoggedIn, ProcessLogs};
 use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
 use notedown_app_core::device_address::Addresses;
 use notedown_app_core::links::{
-    ABOUT_LINKS, DOWNLOAD_PAGE, FLATCRAFT, NOTIFICATIONS_PANE, WIFI_PANE,
+    ABOUT_LINKS, DOWNLOAD_PAGE, FLATCRAFT, NOTIFICATIONS_PANE, SETUP_LINKS, WIFI_PANE,
 };
 use notedown_app_core::login::Password;
 use notedown_app_core::notify::deliver::Authorization;
@@ -44,12 +48,15 @@ use about::About;
 use account::{Account, Doing};
 use address::Address;
 use agents::Agents;
+use checklist::Seen;
 use general::General;
 use hand::{Hand, HandAnswer, HandAsk, HandView};
+use import_flow::{Command, ImportState, Reply};
 use model_files::{ModelAnswer, ModelAsk, ModelFiles};
 use notifications::{Choice, Notifications};
 use ocr::{Ocr, OcrAnswer, OcrAsk, Queue};
 use server::{Run, Server};
+use setup::{Found, Setup, short_path};
 
 /// How a line below a title is meant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,11 +81,13 @@ pub enum Link {
     Router(Ipv4Addr),
     /// The app that writes with a plotter in the learned hand.
     FlatCraft,
+    /// How to set the server up on another machine.
+    OtherMachine,
 }
 
 impl Link {
     /// One of each kind.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Support,
         Self::GitHub,
         Self::Download,
@@ -86,6 +95,7 @@ impl Link {
         Self::WifiSettings,
         Self::Router(Ipv4Addr::new(192, 168, 1, 1)),
         Self::FlatCraft,
+        Self::OtherMachine,
     ];
 
     /// `None` for an address that no router at home has.
@@ -102,6 +112,7 @@ impl Link {
             Self::WifiSettings => "Open Wi-Fi Settings",
             Self::Router(_) => "Open Router Settings",
             Self::FlatCraft => "Get FlatCraft",
+            Self::OtherMachine => "The server on another machine",
         }
     }
 
@@ -114,6 +125,7 @@ impl Link {
             Self::WifiSettings => WIFI_PANE,
             Self::Router(ip) => return format!("http://{ip}").into(),
             Self::FlatCraft => FLATCRAFT,
+            Self::OtherMachine => SETUP_LINKS[1],
         };
         url.into()
     }
@@ -147,6 +159,12 @@ pub enum Ask {
         email: String,
         password: Password,
     },
+    /// Makes an account on the server of this Mac and logs in with it.
+    CreateAccount {
+        name: String,
+        email: String,
+        password: Password,
+    },
     LogOut,
     CheckUpdate,
     /// Loads the version that was found and puts it in the place of this one.
@@ -164,6 +182,15 @@ pub enum Ask {
     Model(ModelAsk),
     /// For the handwriting of the place with this number. The answer has the same one.
     Hand(u64, HandAsk),
+    /// The backup of the Supernote and its import. Two of them are dialogs.
+    Import(Command),
+    /// The home folder, and which folders on this Mac have a server or an OCR. The answer has the same
+    /// number.
+    Find(u64),
+    /// Asks the server and the OCR at once how they are.
+    CheckAgain,
+    /// Saves that somebody saw the deletes of the first sync.
+    SeeFirstSync,
 }
 
 /// Without what is in it: an e-mail, a path.
@@ -180,6 +207,7 @@ impl std::fmt::Debug for Ask {
             Self::Logs => "Logs",
             Self::SetPlace(_) => "SetPlace",
             Self::LogIn { .. } => "LogIn",
+            Self::CreateAccount { .. } => "CreateAccount",
             Self::LogOut => "LogOut",
             Self::AnswerUpdate(yes) => return write!(f, "AnswerUpdate({yes})"),
             Self::CheckUpdate => "CheckUpdate",
@@ -190,6 +218,10 @@ impl std::fmt::Debug for Ask {
             Self::Ocr(ask) => ask.name(),
             Self::Model(ask) => ask.name(),
             Self::Hand(_, ask) => ask.name(),
+            Self::Import(command) => command.name(),
+            Self::Find(_) => "Find",
+            Self::CheckAgain => "CheckAgain",
+            Self::SeeFirstSync => "SeeFirstSync",
         };
         f.write_str(name)
     }
@@ -208,6 +240,7 @@ pub enum Answer {
     Place(Result<Option<String>, String>),
     Ran(Result<(), String>),
     LoggedIn(Result<Box<LoggedIn>, String>),
+    AccountCreated(Result<Box<LoggedIn>, String>),
     LoggedOut(Result<(), String>),
     NotOpened(Link, String),
     /// The page of a model.
@@ -218,6 +251,13 @@ pub enum Answer {
     Ocr(OcrAnswer),
     Model(ModelAnswer),
     Hand(u64, HandAnswer),
+    Import(Reply),
+    /// The folder for a new backup and the .snbak file, from their dialogs.
+    BackupFolder(PathBuf),
+    SnbakFile(PathBuf),
+    Found(u64, Found),
+    CheckedAgain(Result<(), String>),
+    FirstSyncSeen(Result<(), String>),
     /// The read of this did not work. The page shows what it showed.
     NotRead,
     LogsNotRead,
@@ -233,7 +273,10 @@ impl Answer {
             | Self::Place(Ok(Some(why)) | Err(why))
             | Self::Ran(Err(why))
             | Self::LoggedIn(Err(why))
+            | Self::AccountCreated(Err(why))
             | Self::LoggedOut(Err(why))
+            | Self::CheckedAgain(Err(why))
+            | Self::FirstSyncSeen(Err(why))
             | Self::NotOpened(_, why)
             | Self::PageNotOpened(why) => vec![why],
             Self::Logs(logs) => logs
@@ -242,12 +285,20 @@ impl Answer {
                 .chain(&logs.pipeline)
                 .map(String::as_str)
                 .collect(),
-            Self::Folder(folder) | Self::MarkdownFolder(folder) => {
-                folder.to_str().into_iter().collect()
+            Self::Folder(path)
+            | Self::MarkdownFolder(path)
+            | Self::BackupFolder(path)
+            | Self::SnbakFile(path) => path.to_str().into_iter().collect(),
+            Self::Found(_, found) => found.texts(),
+            // The parts of it stand in one line of step 2 or 3.
+            Self::LoggedIn(Ok(done)) | Self::AccountCreated(Ok(done)) => {
+                let texts = [&done.config.account, &done.keychain, &done.not_connected];
+                texts.into_iter().flatten().map(String::as_str).collect()
             }
             Self::Ocr(answer) => answer.texts(),
             Self::Model(answer) => answer.texts(),
             Self::Hand(_, answer) => answer.texts(),
+            Self::Import(reply) => reply.texts(),
             Self::AtLogin(..)
             | Self::AtLoginSet(_, None)
             | Self::Permission(..)
@@ -255,8 +306,9 @@ impl Answer {
             | Self::HasLogin(..)
             | Self::Place(Ok(None))
             | Self::Ran(Ok(()))
-            | Self::LoggedIn(Ok(_))
             | Self::LoggedOut(Ok(()))
+            | Self::CheckedAgain(Ok(()))
+            | Self::FirstSyncSeen(Ok(()))
             | Self::NotRead
             | Self::LogsNotRead => Vec::new(),
         }
@@ -276,15 +328,21 @@ impl Ask {
             Self::SetPlace(_) => Answer::Place(Err(why())),
             Self::Run(_) => Answer::Ran(Err(why())),
             Self::LogIn { .. } => Answer::LoggedIn(Err(why())),
+            Self::CreateAccount { .. } => Answer::AccountCreated(Err(why())),
             Self::LogOut => Answer::LoggedOut(Err(why())),
             Self::Open(link) => Answer::NotOpened(*link, why()),
             Self::OpenPage(_) => Answer::PageNotOpened(why()),
             Self::Ocr(ask) => Answer::Ocr(ask.lost()),
             Self::Model(ask) => Answer::Model(ask.lost()),
             Self::Hand(place, ask) => Answer::Hand(*place, ask.lost()),
+            Self::Import(command) => Answer::Import(command.lost()),
+            // As a Keychain that cannot be read.
+            Self::HasLogin(number) => Answer::HasLogin(*number, false),
+            Self::CheckAgain => Answer::CheckedAgain(Err(why())),
+            Self::SeeFirstSync => Answer::FirstSyncSeen(Err(why())),
             Self::AtLogin(_)
             | Self::Permission(_)
-            | Self::HasLogin(_)
+            | Self::Find(_)
             | Self::CheckUpdate
             | Self::InstallUpdate
             | Self::AnswerUpdate(_)
@@ -424,6 +482,10 @@ pub struct Settings {
     pub ocr: Ocr,
     pub model: ModelFiles,
     pub hand: Hand,
+    setup: Setup,
+    import: ImportState,
+    /// What the last status said, `None` until there is one for this place.
+    seen: Option<Seen>,
     /// The link that did not open, `None` for the page of a model, and why.
     not_opened: Option<(Option<Link>, String)>,
 }
@@ -443,6 +505,9 @@ impl Settings {
             ocr: Ocr::default(),
             model: ModelFiles::default(),
             hand: Hand::default(),
+            setup: Setup::default(),
+            import: ImportState::default(),
+            seen: None,
             not_opened: None,
             config,
             program,
@@ -455,6 +520,9 @@ impl Settings {
 
     /// The window opens at `page`. What somebody typed before is gone.
     pub fn open(&mut self, page: SettingsPage) -> Vec<Ask> {
+        if self.page == SettingsPage::Setup {
+            self.close_setup();
+        }
         self.page = page;
         self.not_opened = None;
         self.agents = Agents::default();
@@ -471,6 +539,7 @@ impl Settings {
             SettingsPage::Account => asks.push(Ask::HasLogin(self.account.read())),
             SettingsPage::Ocr => asks.extend(self.model.opened()),
             SettingsPage::Handwriting => asks.extend(self.hand.open()),
+            SettingsPage::Setup => asks.extend(self.open_setup()),
             _ => {}
         }
         if page != SettingsPage::Handwriting {
@@ -482,6 +551,7 @@ impl Settings {
     /// The window is gone. What runs goes on.
     pub fn closed(&mut self) {
         self.hand.close();
+        self.close_setup();
     }
 
     /// Goes to `page`. When it is there already, nothing changes.
@@ -511,15 +581,17 @@ impl Settings {
     pub fn know(&mut self, config: AppConfig) -> Vec<Ask> {
         let is_other = self.config.account != config.account;
         let is_other_place = is_other || self.config.data_dir != config.data_dir;
-        self.config = config;
+        let before = std::mem::replace(&mut self.config, config);
         self.address.make(&self.config);
         if is_other {
             self.ocr.another_account();
         }
-        match is_other_place {
+        let mut asks = match is_other_place {
             true => self.hand.another_place(),
             false => Vec::new(),
-        }
+        };
+        asks.extend(self.setup_knows(&before));
+        asks
     }
 
     /// What the last look for the address of this Mac found.
@@ -540,6 +612,14 @@ impl Settings {
     }
 
     pub fn answer(&mut self, answer: Answer, now_ms: u64) -> Vec<Ask> {
+        self.setup_hears(&answer);
+        self.setup_logged_in(&answer);
+        let asks = self.take(answer, now_ms);
+        self.decide();
+        asks
+    }
+
+    fn take(&mut self, answer: Answer, now_ms: u64) -> Vec<Ask> {
         match answer {
             Answer::AtLogin(number, on) => self.general.was_read(number, on),
             Answer::AtLoginSet(on, problem) => self.general.was_set(on, problem),
@@ -549,22 +629,33 @@ impl Settings {
             Answer::Logs(logs) => self.server.were_read(Some(&logs), now_ms),
             Answer::LogsNotRead => self.server.were_read(None, now_ms),
             Answer::Place(answer) => {
+                let is_saved = answer.is_ok();
                 self.server.was_saved(answer, &self.config);
-                return self.logs();
+                let mut asks = self.setup_saved(is_saved);
+                asks.extend(self.logs());
+                return asks;
             }
             Answer::Ran(answer) => {
                 self.server.has_run(answer);
                 return self.logs();
             }
-            Answer::LoggedIn(answer) => self.account.logged_in(answer),
+            Answer::LoggedIn(answer) | Answer::AccountCreated(answer) => {
+                self.account.logged_in(answer);
+            }
             Answer::LoggedOut(answer) => self.account.logged_out(answer),
             Answer::NotOpened(link, why) => self.not_opened = Some((Some(link), why)),
             Answer::PageNotOpened(why) => self.not_opened = Some((None, why)),
-            Answer::Folder(folder) => self.server.form.folder = folder.display().to_string(),
+            Answer::Folder(folder) => self.server.form.pick(folder.display().to_string()),
             Answer::MarkdownFolder(folder) => return self.save_markdown(folder),
             Answer::Ocr(answer) => self.ocr.answer(answer),
             Answer::Model(answer) => self.model.answer(answer),
             Answer::Hand(place, answer) => return self.hand.answer(place, answer),
+            Answer::Import(reply) => return self.import_answer(reply, now_ms),
+            Answer::BackupFolder(folder) => self.backup_chosen(folder),
+            Answer::SnbakFile(file) => return self.snbak_chosen(file, now_ms),
+            Answer::Found(number, found) => self.were_found(number, found),
+            Answer::CheckedAgain(answer) => self.was_checked(answer),
+            Answer::FirstSyncSeen(answer) => self.first_sync_seen(answer),
             Answer::NotRead => {}
         }
         Vec::new()
@@ -572,14 +663,24 @@ impl Settings {
 
     /// What is due at `now_ms`. Only while somebody can see the window.
     pub fn tick(&mut self, now_ms: u64) -> Vec<Ask> {
-        match self.next_ms(now_ms) {
+        if self.page == SettingsPage::Setup {
+            return self.tick_import(now_ms);
+        }
+        match self.logs_in(now_ms) {
             Some(0) => self.logs(),
             _ => Vec::new(),
         }
     }
 
-    /// In how many ms [`tick`](Self::tick) has something to do.
-    pub fn next_ms(&self, now_ms: u64) -> Option<u64> {
+    /// In how many ms after the last [`tick`](Self::tick) it has something to do.
+    pub fn next_ms(&self, now_ms: u64, local: &dyn LocalTime) -> Option<u64> {
+        match self.page {
+            SettingsPage::Setup => self.import.next_ms(local),
+            _ => self.logs_in(now_ms),
+        }
+    }
+
+    fn logs_in(&self, now_ms: u64) -> Option<u64> {
         let is_there = self.page == SettingsPage::Server;
         self.server.logs_in(now_ms).filter(|_| is_there)
     }
@@ -589,6 +690,11 @@ impl Settings {
             true => vec![Ask::Logs],
             false => Vec::new(),
         }
+    }
+
+    /// A program of this Mac began or ended, so it may have said why.
+    pub fn program_changed(&mut self) -> Vec<Ask> {
+        self.logs()
     }
 
     // Links.
@@ -677,6 +783,7 @@ impl Settings {
     /// The question was answered with no.
     pub fn keep_place(&mut self) {
         self.server.keep();
+        self.forget_use();
     }
 
     /// The question was answered with yes.
@@ -688,7 +795,7 @@ impl Settings {
     }
 
     pub fn choose_folder(&self) -> Vec<Ask> {
-        vec![Ask::ChooseFolder(self.server.form.folder.trim().to_owned())]
+        vec![Ask::ChooseFolder(self.server.form.place().folder)]
     }
 
     pub fn run(&mut self, run: Run) -> Vec<Ask> {
@@ -702,7 +809,7 @@ impl Settings {
     // The account.
 
     /// The names of the first rows and what they say.
-    pub fn account_rows(&self) -> [(&'static str, &str); 3] {
+    pub fn account_rows(&self) -> [(&'static str, Cow<'_, str>); 3] {
         account::rows(&self.config)
     }
 
@@ -712,7 +819,8 @@ impl Settings {
     }
 
     pub fn can_log_in(&self, has_password: bool) -> bool {
-        self.account.can_log_in(&self.config, has_password)
+        // It would go to one of two places.
+        !self.server.saves() && self.account.can_log_in(&self.config, has_password)
     }
 
     pub fn login_note(&self) -> (Cow<'_, str>, Tone) {

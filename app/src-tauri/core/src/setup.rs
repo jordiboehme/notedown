@@ -10,9 +10,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize as _;
 
-use crate::config::{AppConfig, Mode, SyncCheck, existing_setup, pipeline_server_url};
+use crate::config::{
+    AppConfig, Mode, SyncCheck, existing_setup, pipeline_server_url, without_userinfo,
+};
+use crate::import_job::{BackupFolder, backup_folder_state};
 use crate::library::Library;
 use crate::login::{self, LoginGate, Password};
+use crate::pause::local_day;
 use crate::place::log_in_to;
 use crate::process::{self, SpawnFn};
 use crate::rest::{Rest, RestError};
@@ -207,10 +211,18 @@ pub struct ExistingAccount {
 
 /// The pipeline part of a folder: the server it reads from (`[server] url` of
 /// `pipeline.toml`), when the file names one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineFolder {
     pub url: Option<String>,
+}
+
+/// Without a login in the address.
+impl std::fmt::Debug for PipelineFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let url = self.url.as_deref().map(without_userinfo);
+        f.debug_struct("PipelineFolder").field("url", &url).finish()
+    }
 }
 
 /// What each folder holds: only folders with a server or a pipeline, each path once.
@@ -273,14 +285,35 @@ fn accounts_in(dir: &Path) -> Vec<ExistingAccount> {
     accounts
 }
 
-/// The folders the setup looks in: the config's data folder, `~/notedown-data` and
-/// `~/notedown-mac` (the docs' pipeline folder).
-pub fn setup_folders(config: &AppConfig) -> Vec<PathBuf> {
-    let mut dirs = vec![config.data_dir.clone(), crate::config::default_data_dir()];
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join("notedown-mac"));
-    }
-    dirs
+/// Where the setup looks for an earlier installation: the config's folder, and `notedown-data` and
+/// `notedown-mac` in the `home` folder.
+pub fn setup_folders(config: &AppConfig, home: Option<&Path>) -> Vec<PathBuf> {
+    let usual = home.map(|home| ["notedown-data", "notedown-mac"].map(|name| home.join(name)));
+    let own = std::iter::once(config.data_dir.clone());
+    own.chain(usual.into_iter().flatten()).collect()
+}
+
+/// How many names of a backup folder are tried before one is taken without a look.
+const BACKUP_NAMES: usize = 20;
+
+/// The folder for a new backup of the Supernote: `supernote-backup-` with the local day of `now_ms` in the
+/// `home` folder, then with `-2`, `-3` and so on, the first one that is missing or empty.
+pub fn free_backup_folder(home: &Path, now_ms: u64) -> PathBuf {
+    let day = local_day(now_ms).map(|day| format!("-{day}"));
+    let base = format!("supernote-backup{}", day.unwrap_or_default());
+    let folder = |n: usize| match n {
+        0 => home.join(&base),
+        n => home.join(format!("{base}-{}", n + 1)),
+    };
+    let is_free = |folder: &PathBuf| {
+        let holds = backup_folder_state(folder);
+        matches!(holds, BackupFolder::Missing | BackupFolder::Empty)
+    };
+    let mut folders = (0..BACKUP_NAMES).map(folder);
+    // The start of the backup looks at it again.
+    folders
+        .find(is_free)
+        .unwrap_or_else(|| folder(BACKUP_NAMES))
 }
 
 /// Rust saved a sync mark or the check of the first sync: the settings window reads the
@@ -544,17 +577,16 @@ pub struct SyncState {
     pub acknowledged: bool,
 }
 
+/// The import of the login was done with the app, which took a sync mark then.
+pub fn has_own_mark(config: &AppConfig) -> bool {
+    let mark = config.setup.sync_mark.as_ref();
+    token_key(config).is_some_and(|key| mark.is_some_and(|mark| mark.key == key))
+}
+
 /// The check of the first sync, when the mark is the login's; a mark of another server or
 /// account is not this login's.
 pub fn sync_state(config: &AppConfig) -> SyncState {
-    let key = token_key(config);
-    let own = key.is_some()
-        && config
-            .setup
-            .sync_mark
-            .as_ref()
-            .is_some_and(|m| Some(&m.key) == key.as_ref());
-    if !own {
+    if !has_own_mark(config) {
         return SyncState::default();
     }
     SyncState {

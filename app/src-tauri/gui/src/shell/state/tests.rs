@@ -25,6 +25,7 @@ const NOW: u64 = 1_790_000_000_000;
 const GUARD: Duration = Duration::from_secs(10);
 
 mod settings;
+mod setup;
 
 struct Rig {
     state: State,

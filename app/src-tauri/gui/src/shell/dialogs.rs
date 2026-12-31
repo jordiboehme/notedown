@@ -56,6 +56,21 @@ pub fn ask(dialog: Dialog, window: Option<&NSWindow>, inbox: &Inbox, mtm: MainTh
             panel.setAllowsMultipleSelection(true);
             open(&panel, window, number, inbox);
         }
+        DialogKind::File { says, kind } => {
+            let panel = NSOpenPanel::openPanel(mtm);
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(false);
+            panel.setMessage(Some(&NSString::from_str(says)));
+            // A backup of a Supernote has a name without a type of its own in macOS.
+            #[allow(
+                deprecated,
+                reason = "the new way needs one more library for one ending"
+            )]
+            panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&[NSString::from_str(
+                kind,
+            )])));
+            open(&panel, window, number, inbox);
+        }
         DialogKind::Folder { from, says } => {
             let panel = NSOpenPanel::openPanel(mtm);
             panel.setCanChooseFiles(false);

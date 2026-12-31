@@ -248,6 +248,7 @@ impl State {
                 if let Some(open) = &mut self.settings
                     && !std::mem::replace(&mut open.is_seen, is_seen)
                 {
+                    self.draw_settings_again();
                     self.look_at_settings();
                 }
             }
@@ -354,6 +355,8 @@ impl State {
         let around = settings::Around {
             words: &self.words,
             opens_with: self.memory.opens_with,
+            now_ms: (self.clock)(),
+            local: &self.local,
         };
         for action in open.window.show(ui, &mut self.pages, &around) {
             self.inbox.send(Message::Settings(action));

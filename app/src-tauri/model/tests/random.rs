@@ -6,7 +6,7 @@ mod common;
 use std::collections::VecDeque;
 
 use common::window::{ACCOUNT, Window, binding, folder};
-use common::{dir, file, folder_read, listed, places};
+use common::{Random, dir, file, folder_read, listed, places};
 use notedown_app_core::library::{Entry, EntryKind, LibraryError, LibraryState, StateView};
 use notedown_app_core::notes::NotesChanged;
 use notedown_app_model::command::{Command, ListAsk};
@@ -15,17 +15,6 @@ use notedown_app_model::listings::FolderRead;
 use notedown_app_model::place::Change;
 use notedown_app_model::rows::RowId;
 use notedown_app_model::sort::Column;
-
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, most: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % most as u64) as usize
-    }
-}
 
 type Answer = Result<FolderRead, LibraryError>;
 

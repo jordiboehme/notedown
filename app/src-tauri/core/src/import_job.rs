@@ -33,8 +33,10 @@ use crate::status::OUTSIDE_LINE;
 use crate::supervisor::ChildState;
 use crate::token::token_key;
 
+mod checked;
 mod result;
 
+pub use checked::{BACKUP_CHANGED, Checked, SNBAK_CHANGED};
 pub use result::{
     AppDataResult, BackupProblem, BackupResult, ImportFolder, ImportPlan, ResultData, SkippedFile,
 };
@@ -132,6 +134,24 @@ pub struct JobResult {
     pub kind: JobKind,
     pub ok: bool,
     pub json: serde_json::Value,
+    /// What a check looked at, for the import after it. `None` for all that is no check.
+    #[serde(skip)]
+    pub checked: Option<Arc<Checked>>,
+}
+
+/// What the program is called with.
+struct Order {
+    args: Vec<String>,
+    checked: Option<Arc<Checked>>,
+}
+
+impl Order {
+    fn new(args: Vec<String>) -> Self {
+        Self {
+            args,
+            checked: None,
+        }
+    }
 }
 
 /// What a job tells the app.
@@ -643,6 +663,10 @@ impl ExitGate {
 struct Run {
     /// The running job, from its start (an import: before the server stops) to its event.
     kind: Option<JobKind>,
+    /// These ended, so the next one may start, but their end is not told yet. Each has its number.
+    tells: Vec<(u64, JobKind)>,
+    /// How many ended.
+    ended: u64,
     /// The process group of the running job, until it ended. Its leader is not reaped while
     /// this is set, so the number cannot belong to another process.
     pgid: Option<u32>,
@@ -730,7 +754,7 @@ impl ImportJobs {
         if resume {
             args.push("--resume".to_owned());
         }
-        self.inner.start(JobKind::Backup, || Ok(args))
+        self.inner.start(JobKind::Backup, || Ok(Order::new(args)))
     }
 
     /// Stops a running backup; its `.part` files stay for a resume. Returns when it is gone;
@@ -755,24 +779,42 @@ impl ImportJobs {
         allow_empty: bool,
     ) -> Result<(), String> {
         self.inner.start(JobKind::ImportDryRun, || {
-            self.import_args(backup_dir, true, replace, allow_empty)
+            let config = self.inner.host.config();
+            Ok(Order {
+                // Before the program reads the folder: what changes from now on is not checked.
+                checked: Some(Arc::new(Checked::backup(&config, backup_dir))),
+                args: import_args(&config, backup_dir, true, replace, allow_empty)?,
+            })
         })
     }
 
-    /// `cloud import` of the backup in `backup_dir`, with the server stopped.
+    /// `cloud import` of the backup in `backup_dir`, with the server stopped. It is refused when it is not
+    /// what was `checked`; the old app does not say what was.
     pub fn import(
         &self,
         backup_dir: &Path,
         replace: bool,
         allow_empty: bool,
+        checked: Option<&Checked>,
     ) -> Result<(), String> {
+        let is_same = |config: &AppConfig| {
+            checked.map_or(Ok(()), |checked| {
+                checked.or(&Checked::backup(config, backup_dir), BACKUP_CHANGED)
+            })
+        };
         self.inner.start_checked(
             JobKind::Import,
-            || self.import_args(backup_dir, false, replace, allow_empty),
+            || {
+                let config = self.inner.host.config();
+                is_same(&config)?;
+                let args = import_args(&config, backup_dir, false, replace, allow_empty)?;
+                Ok(Order::new(args))
+            },
             // The server is stopped now and no device sync can end any more: a sync that
             // ended while it stopped is on disk and is checked against the backup again.
             || {
                 let config = self.inner.host.config();
+                is_same(&config)?;
                 backup_synced_before(backup_dir, last_device_sync(&config, None))
             },
         )
@@ -781,15 +823,36 @@ impl ImportJobs {
     /// `cloud import-app-data --dry-run` of `snbak`; `None` is `--empty`.
     pub fn app_data_dry_run(&self, snbak: Option<&Path>, replace: bool) -> Result<(), String> {
         self.inner.start(JobKind::AppDataDryRun, || {
-            self.app_data_args(snbak, true, replace)
+            let config = self.inner.host.config();
+            Ok(Order {
+                checked: Some(Arc::new(Checked::snbak(&config, snbak))),
+                args: app_data_args(&config, snbak, true, replace)?,
+            })
         })
     }
 
-    /// `cloud import-app-data` of `snbak` (`None` is `--empty`), with the server stopped.
-    pub fn app_data(&self, snbak: Option<&Path>, replace: bool) -> Result<(), String> {
-        self.inner.start(JobKind::AppData, || {
-            self.app_data_args(snbak, false, replace)
-        })
+    /// `cloud import-app-data` of `snbak` (`None` is `--empty`), with the server stopped. As
+    /// [`import`](Self::import) it does only what was `checked`.
+    pub fn app_data(
+        &self,
+        snbak: Option<&Path>,
+        replace: bool,
+        checked: Option<&Checked>,
+    ) -> Result<(), String> {
+        let is_same = |config: &AppConfig| {
+            checked.map_or(Ok(()), |checked| {
+                checked.or(&Checked::snbak(config, snbak), SNBAK_CHANGED)
+            })
+        };
+        self.inner.start_checked(
+            JobKind::AppData,
+            || {
+                let config = self.inner.host.config();
+                is_same(&config)?;
+                Ok(Order::new(app_data_args(&config, snbak, false, replace)?))
+            },
+            || is_same(&self.inner.host.config()),
+        )
     }
 
     /// A job runs.
@@ -797,9 +860,10 @@ impl ImportJobs {
         lock(&self.inner.run).kind.is_some()
     }
 
-    /// The running job.
+    /// The running job, until its end was told.
     pub fn state(&self) -> Option<JobKind> {
-        lock(&self.inner.run).kind
+        let run = lock(&self.inner.run);
+        run.kind.or(run.tells.last().map(|(_, kind)| *kind))
     }
 
     /// The guard of the commands that start the children or change the login, held for the
@@ -818,64 +882,6 @@ impl ImportJobs {
     /// The lock behind [`use_server`](Self::use_server).
     pub fn server_use(&self) -> ServerUse {
         self.inner.server.clone()
-    }
-
-    /// `--data <dir> --account <slug>` of the app's own server: Local mode with an account.
-    fn data_args(&self) -> Result<Vec<String>, String> {
-        let config = self.inner.host.config();
-        if config.mode != Mode::Local {
-            return Err(IMPORT_HERE_ONLY.to_owned());
-        }
-        let account = config
-            .account_slug()
-            .ok_or_else(|| crate::setup::LOG_IN_FIRST.to_owned())?;
-        Ok(vec![
-            "--data".to_owned(),
-            text(&config.data_dir),
-            "--account".to_owned(),
-            account.to_owned(),
-        ])
-    }
-
-    fn import_args(
-        &self,
-        backup_dir: &Path,
-        dry_run: bool,
-        replace: bool,
-        allow_empty: bool,
-    ) -> Result<Vec<String>, String> {
-        let mut args = vec!["cloud".to_owned(), "import".to_owned(), text(backup_dir)];
-        args.extend(self.data_args()?);
-        for (on, flag) in [
-            (dry_run, "--dry-run"),
-            (replace, "--replace"),
-            (allow_empty, "--allow-empty"),
-        ] {
-            if on {
-                args.push(flag.to_owned());
-            }
-        }
-        Ok(args)
-    }
-
-    fn app_data_args(
-        &self,
-        snbak: Option<&Path>,
-        dry_run: bool,
-        replace: bool,
-    ) -> Result<Vec<String>, String> {
-        let mut args = vec![
-            "cloud".to_owned(),
-            "import-app-data".to_owned(),
-            snbak.map_or_else(|| "--empty".to_owned(), text),
-        ];
-        args.extend(self.data_args()?);
-        for (on, flag) in [(dry_run, "--dry-run"), (replace, "--replace")] {
-            if on {
-                args.push(flag.to_owned());
-            }
-        }
-        Ok(args)
     }
 
     /// Makes the end of a job wait between the end of its process and its reap until
@@ -906,6 +912,63 @@ impl ImportJobs {
     }
 }
 
+/// `--data <dir> --account <slug>` of the app's own server: Local mode with an account.
+fn data_args(config: &AppConfig) -> Result<Vec<String>, String> {
+    if config.mode != Mode::Local {
+        return Err(IMPORT_HERE_ONLY.to_owned());
+    }
+    let account = config
+        .account_slug()
+        .ok_or_else(|| crate::setup::LOG_IN_FIRST.to_owned())?;
+    Ok(vec![
+        "--data".to_owned(),
+        text(&config.data_dir),
+        "--account".to_owned(),
+        account.to_owned(),
+    ])
+}
+
+fn import_args(
+    config: &AppConfig,
+    backup_dir: &Path,
+    dry_run: bool,
+    replace: bool,
+    allow_empty: bool,
+) -> Result<Vec<String>, String> {
+    let mut args = vec!["cloud".to_owned(), "import".to_owned(), text(backup_dir)];
+    args.extend(data_args(config)?);
+    for (on, flag) in [
+        (dry_run, "--dry-run"),
+        (replace, "--replace"),
+        (allow_empty, "--allow-empty"),
+    ] {
+        if on {
+            args.push(flag.to_owned());
+        }
+    }
+    Ok(args)
+}
+
+fn app_data_args(
+    config: &AppConfig,
+    snbak: Option<&Path>,
+    dry_run: bool,
+    replace: bool,
+) -> Result<Vec<String>, String> {
+    let mut args = vec![
+        "cloud".to_owned(),
+        "import-app-data".to_owned(),
+        snbak.map_or_else(|| "--empty".to_owned(), text),
+    ];
+    args.extend(data_args(config)?);
+    for (on, flag) in [(dry_run, "--dry-run"), (replace, "--replace")] {
+        if on {
+            args.push(flag.to_owned());
+        }
+    }
+    Ok(args)
+}
+
 impl Inner {
     /// Starts `kind` with the arguments of `args` and `--json --exit-with-parent <pid>`. An
     /// import takes the server first (refused while a command uses it), then reads its
@@ -914,9 +977,9 @@ impl Inner {
     fn start(
         self: &Arc<Self>,
         kind: JobKind,
-        args: impl FnOnce() -> Result<Vec<String>, String>,
+        order: impl FnOnce() -> Result<Order, String>,
     ) -> Result<(), String> {
-        self.start_checked(kind, args, || Ok(()))
+        self.start_checked(kind, order, || Ok(()))
     }
 
     /// [`start`](Self::start) with a last check `after_stop`, made once the app's server is
@@ -924,7 +987,7 @@ impl Inner {
     fn start_checked(
         self: &Arc<Self>,
         kind: JobKind,
-        args: impl FnOnce() -> Result<Vec<String>, String>,
+        order: impl FnOnce() -> Result<Order, String>,
         after_stop: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let holds = kind.holds_server();
@@ -955,8 +1018,8 @@ impl Inner {
             run.stop_requested = false;
             hold
         };
-        let mut args = match args() {
-            Ok(args) => args,
+        let Order { mut args, checked } = match order() {
+            Ok(order) => order,
             Err(why) => {
                 lock(&self.run).kind = None;
                 return Err(why);
@@ -1009,7 +1072,7 @@ impl Inner {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let inner = self.clone();
-        std::thread::spawn(move || inner.follow(kind, child, stdout, stderr, hold));
+        std::thread::spawn(move || inner.follow(kind, checked, child, stdout, stderr, hold));
         Ok(())
     }
 
@@ -1042,6 +1105,7 @@ impl Inner {
     fn follow(
         self: Arc<Self>,
         kind: JobKind,
+        checked: Option<Arc<Checked>>,
         mut child: Child,
         stdout: Option<ChildStdout>,
         stderr: Option<ChildStderr>,
@@ -1117,7 +1181,12 @@ impl Inner {
                     let error = job_error_text(&lock(&errors), status);
                     object.insert("error".to_owned(), serde_json::Value::String(error));
                 }
-                JobEvent::Done(JobResult { kind, ok, json })
+                JobEvent::Done(JobResult {
+                    kind,
+                    ok,
+                    json,
+                    checked,
+                })
             }
             (Ok(status), None) => JobEvent::Failed {
                 kind,
@@ -1141,16 +1210,21 @@ impl Inner {
             self.restart(kind);
         }
         drop(hold);
-        let quitting = {
+        let (own, quitting) = {
             let mut run = lock(&self.run);
             run.kind = None;
-            run.quitting
+            run.ended += 1;
+            let own = run.ended;
+            run.tells.push((own, kind));
+            (own, run.quitting)
         };
         if !stopped || (final_read && !quitting) {
             (self.sink)(&event);
         } else if !quitting {
             (self.sink)(&JobEvent::Paused { kind });
         }
+        // The next one can have ended meanwhile.
+        lock(&self.run).tells.retain(|(number, _)| *number != own);
     }
 
     fn read_line(&self, kind: JobKind, line: &str, last: &Mutex<Option<serde_json::Value>>) {

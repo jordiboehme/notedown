@@ -11,6 +11,7 @@ use notedown_app_core::app::{AppCore, Outside, Paths};
 use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
 use notedown_app_core::hand::{HandInfo, HandJob, HandState, Practice, Written};
 use notedown_app_core::identifier;
+use notedown_app_core::import_job::{BackupFolder, JobKind, now_ms};
 use notedown_app_core::library::CHANGED;
 use notedown_app_core::login::Password;
 use notedown_app_core::model::{LicenceFile, ModelState};
@@ -21,12 +22,15 @@ use notedown_app_core::page_image::{self, write_share};
 use notedown_app_core::pause::{OcrPause, PauseChoice};
 use notedown_app_core::process::{ChildKind, sidecar_path};
 use notedown_app_core::save_markdown::{NO_TEXT, markdown_of, start_folder};
+use notedown_app_core::setup::{existing_details, free_backup_folder, setup_folders};
 use notedown_app_core::state::NEEDS_ACCOUNT;
 use notedown_app_core::supervisor::system_clock;
 use notedown_app_core::token::{KeychainStore, token_key};
 use notedown_app_core::update::Checked;
 use notedown_app_core::update::install::{InstallError, Installer, Trust};
 use notedown_app_core::update::latest::{self, Download};
+use notedown_app_model::settings::import_flow::Run;
+use notedown_app_model::settings::setup::Found;
 use objc2_app_kit::NSView;
 
 use super::app::Launch;
@@ -57,6 +61,7 @@ pub fn launch() -> Result<Launch, String> {
         downloads: home.join("Downloads"),
         socket: SOCKET.into(),
         agents: home.join("Library/LaunchAgents"),
+        home,
     };
     let program = std::env::current_exe().map_err(|why| why.to_string())?;
     let trust = Trust::release(env!("CARGO_PKG_VERSION"));
@@ -215,6 +220,82 @@ impl Engine for AppCore {
 
     fn check_again(&self) {
         self.poller.poll_now();
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.check()
+    }
+
+    fn create_account(
+        &self,
+        name: &str,
+        email: &str,
+        password: Password,
+    ) -> Result<LoggedIn, String> {
+        let made = self.create_account(name, email, password)?;
+        Ok(LoggedIn {
+            config: made.config,
+            keychain: made.keychain,
+            not_connected: None,
+        })
+    }
+
+    fn find_setups(&self) -> Found {
+        let home = places().ok().map(|places| places.home.clone());
+        let folders = setup_folders(&self.config.current(), home.as_deref());
+        Found {
+            folders: existing_details(&folders),
+            home,
+        }
+    }
+
+    fn see_first_sync(&self) -> Result<(), String> {
+        self.see_first_sync()
+    }
+
+    fn begin_job(&self, run: &Run) -> Result<(), String> {
+        match run {
+            Run::Backup { address, folder } => self.backup_new(address, folder),
+            Run::Resume => self.backup_resume(),
+            Run::Check => self.import_dry_run(false, false),
+            Run::Import {
+                replace,
+                allow_empty,
+                checked,
+            } => self.import_run(*replace, *allow_empty, Some(checked)),
+            Run::CheckDigests { empty, replace } => self.app_data_dry_run(*empty, *replace),
+            Run::ImportDigests {
+                empty,
+                replace,
+                checked,
+            } => self.app_data_run(*empty, *replace, Some(checked)),
+        }
+    }
+
+    fn pause_backup(&self) -> Result<(), String> {
+        self.jobs.pause();
+        Ok(())
+    }
+
+    fn running_job(&self) -> Option<JobKind> {
+        self.jobs.state()
+    }
+
+    fn backup_found(&self) -> Option<(PathBuf, BackupFolder)> {
+        self.backup_found()
+    }
+
+    fn free_backup_folder(&self) -> Option<PathBuf> {
+        let home = &places().ok()?.home;
+        Some(free_backup_folder(home, now_ms()))
+    }
+
+    fn snbak_found(&self) -> Option<(PathBuf, u64)> {
+        self.snbak_found()
+    }
+
+    fn use_snbak(&self, file: &Path) -> Result<(PathBuf, u64), String> {
+        self.use_snbak(file)
     }
 
     fn pause_ocr(&self, choice: PauseChoice) -> Result<(), String> {

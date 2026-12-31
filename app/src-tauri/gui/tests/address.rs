@@ -79,6 +79,8 @@ impl Shown {
             let around = Around {
                 words: &words,
                 opens_with: OpensWith::Last,
+                now_ms: NOW,
+                local: &Utc,
             };
             for action in open.show(ui, &mut own.borrow_mut(), &around) {
                 if let Action::Ask(ask) = action {

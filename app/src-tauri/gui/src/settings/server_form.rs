@@ -8,6 +8,8 @@ use notedown_app_model::settings::server::{
 use crate::widgets::{Kind, TextField, button, rule, segmented, settings_row, text_field};
 
 pub(super) struct Shown {
+    /// Another choice of where the server runs. The form still has the one before.
+    pub chosen: Option<Where>,
     /// Somebody wants to pick the folder.
     pub picks_folder: bool,
     /// Return in one of them saves.
@@ -22,7 +24,7 @@ pub(super) fn show(ui: &mut Ui, form: &mut ServerForm) -> Shown {
         let titles = Where::ALL.map(Where::title);
         segmented(ui, "Where the server runs", &mut chosen, &titles);
     });
-    form.runs = Where::ALL[chosen];
+    let chosen = Some(Where::ALL[chosen]).filter(|runs| *runs != form.runs);
     if form.runs == Where::Elsewhere {
         rule(ui);
         settings_row(ui, "Address", ADDRESS_NOTE, |ui| {
@@ -36,6 +38,7 @@ pub(super) fn show(ui: &mut Ui, form: &mut ServerForm) -> Shown {
         button(ui, "Choose...", Kind::Plain).clicked()
     });
     Shown {
+        chosen,
         picks_folder,
         fields,
     }

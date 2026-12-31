@@ -151,10 +151,127 @@ fn an_import_gets_the_last_sync_from_the_disk_while_the_server_is_off() {
     assert_eq!(core.poller.status().device.last_sync_ms, None);
     let server = core.processes.server().state();
     let calls = rig.children_called();
-    assert_eq!(core.import_run(false, false).unwrap_err(), BACKUP_TOO_OLD);
+    assert_eq!(
+        core.import_run(false, false, None).unwrap_err(),
+        BACKUP_TOO_OLD
+    );
     // The check after the stop of the server says the same, but starts the children again.
     assert_eq!(core.processes.server().state(), server);
     assert_eq!(rig.children_called(), calls);
+}
+
+#[test]
+fn a_backup_saves_its_place_and_goes_on_from_there() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    let core = &started.core;
+    let url = "http://192.168.1.50:8089";
+    assert_eq!(core.backup_found(), None);
+    assert_eq!(core.backup_resume(), Err(NO_BACKUP_URL.into()));
+    let folder = rig.path("backup");
+    core.backup_new(&format!(" {url} "), &folder).unwrap();
+    let record = || core.config.current().setup;
+    assert_eq!(record().backup_url.as_deref(), Some(url));
+    assert_eq!(record().backup_dir, Some(folder.clone()));
+    let called = |start: &str| rig.called(start);
+    let new = format!("cloud backup-device {url} {}", folder.display());
+    assert!(wait_until(|| called(&new).len() == 1));
+    assert!(wait_until(|| !core.jobs.busy()));
+    assert_eq!(
+        core.backup_found(),
+        Some((folder.clone(), BackupFolder::Missing))
+    );
+
+    std::fs::create_dir(&folder).unwrap();
+    let time = "2026-11-17T12:00:00Z".to_owned();
+    std::fs::write(
+        folder.join("backup.json"),
+        format!(r#"{{"time":"{time}","complete":false}}"#),
+    )
+    .unwrap();
+    let half = BackupFolder::Resumable { time };
+    assert_eq!(core.backup_found(), Some((folder.clone(), half)));
+    // A new one does not go into it.
+    let not_done = crate::import_job::BACKUP_NOT_DONE;
+    assert_eq!(core.backup_new(url, &folder), Err(not_done.into()));
+    core.backup_resume().unwrap();
+    let again = format!("{new} --resume");
+    assert!(wait_until(|| called(&again).len() == 1));
+}
+
+/// The import that runs reads the folder of the record.
+#[test]
+fn a_backup_that_cannot_start_does_not_move_the_folder_of_another_job() {
+    let rig = Rig::new();
+    rig.also(r#"case "$1 $2" in "cloud import") exec sleep 30 ;; esac"#);
+    let backup = rig.path("backup");
+    let mut config = rig.config(Mode::Local);
+    config.setup.backup_dir = Some(backup.clone());
+    let started = rig.start(&config);
+    let core = &started.core;
+    core.import_dry_run(false, false).unwrap();
+    let other = rig.path("other");
+    let refused = core.backup_new("http://192.168.1.50:8089", &other);
+    assert_eq!(refused, Err(ANOTHER_RUNS.into()));
+    let record = core.config.current().setup;
+    assert_eq!(record.backup_dir, Some(backup));
+    assert_eq!(record.backup_url, None);
+    core.jobs.quit();
+}
+
+/// macOS allows it, and the folder without the blank can be another one.
+#[test]
+fn a_blank_at_the_end_of_a_name_belongs_to_it() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    let core = &started.core;
+    let folder = rig.path("Backup ");
+    core.backup_new("http://192.168.1.50:8089", &folder)
+        .unwrap();
+    let saved = core.config.current().setup.backup_dir;
+    assert_eq!(saved, Some(folder.clone()));
+    let new = format!(
+        "cloud backup-device http://192.168.1.50:8089 {}",
+        folder.display()
+    );
+    assert!(wait_until(|| rig.called(&new).len() == 1));
+    let file = rig.path("mia.snbak ");
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(core.use_snbak(&file).map(|(path, _)| path), Ok(file));
+    let notes = rig.path("notes ").display().to_string();
+    let same = crate::state::expand_home(Path::new(&notes));
+    assert_eq!(same, Ok(PathBuf::from(&notes)));
+    // Before it nothing can belong to it.
+    let same = crate::state::expand_home(Path::new(&format!(" {notes}")));
+    assert_eq!(same, Ok(PathBuf::from(notes)));
+}
+
+#[test]
+fn a_snbak_file_is_saved_with_its_time() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    let core = &started.core;
+    assert_eq!(core.snbak_found(), None);
+    let file = rig.path("mia.snbak");
+    assert!(core.use_snbak(&file).is_err());
+    assert_eq!(core.config.current().setup.snbak, None);
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_795_000_000);
+    let made = std::fs::File::create(&file).unwrap();
+    made.set_modified(written).unwrap();
+    let known = (file.clone(), 1_795_000_000_000);
+    assert_eq!(core.use_snbak(&file), Ok(known.clone()));
+    assert_eq!(core.snbak_found(), Some(known));
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(core.snbak_found(), None);
+}
+
+#[test]
+fn the_deletes_of_the_first_sync_are_seen_once_and_for_all() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    assert!(!started.core.config.current().setup.sync_acknowledged);
+    started.core.see_first_sync().unwrap();
+    assert!(started.core.config.current().setup.sync_acknowledged);
 }
 
 /// `secs` since 1970 as `backup.json` writes a time.
@@ -178,9 +295,12 @@ fn the_imports_need_their_choices_and_fresh_files() {
     let started = rig.start(&config);
     let core = &started.core;
     assert_eq!(core.import_dry_run(false, false), Err(NO_BACKUP_DIR.into()));
-    assert_eq!(core.import_run(false, false), Err(NO_BACKUP_DIR.into()));
+    assert_eq!(
+        core.import_run(false, false, None),
+        Err(NO_BACKUP_DIR.into())
+    );
     assert_eq!(core.app_data_dry_run(false, false), Err(NO_SNBAK.into()));
-    assert_eq!(core.app_data_run(false, false), Err(NO_SNBAK.into()));
+    assert_eq!(core.app_data_run(false, false, None), Err(NO_SNBAK.into()));
     let relative = crate::state::expand_home(Path::new("backup")).unwrap_err();
     assert_eq!(
         core.backup_start("http://sn:8089", Path::new("backup"), false),
@@ -195,7 +315,7 @@ fn the_imports_need_their_choices_and_fresh_files() {
     config.setup.snbak = Some(old);
     let started = rig.start(&config);
     assert_eq!(
-        started.core.app_data_run(false, false),
+        started.core.app_data_run(false, false, None),
         Err(SNBAK_TOO_OLD.into())
     );
 }
@@ -996,10 +1116,19 @@ fn no_job_starts_while_an_update_is_installed() {
         core.backup_start("http://127.0.0.1:1", &folder, false),
         refused
     );
+    let before = core.config.current();
+    assert_eq!(core.backup_new("http://127.0.0.1:1", &folder), refused);
+    // Else the next one would go on with a backup that never began.
+    assert_eq!(core.config.current(), before);
+    let made = core.create_account("new", "me@example.org", password());
+    assert_eq!(made.unwrap_err(), INSTALLING);
+    let logged_in = core.log_in_and_connect("me@example.org", password());
+    assert_eq!(logged_in.unwrap_err(), INSTALLING);
+    assert_eq!(core.connect_pipeline(password()).unwrap_err(), INSTALLING);
     assert_eq!(core.import_dry_run(false, false), refused);
-    assert_eq!(core.import_run(false, false), refused);
+    assert_eq!(core.import_run(false, false, None), refused);
     assert_eq!(core.app_data_dry_run(true, false), refused);
-    assert_eq!(core.app_data_run(true, false), refused);
+    assert_eq!(core.app_data_run(true, false, None), refused);
     assert_eq!(core.pull_model(), refused);
     assert_eq!(core.start_hand(crate::hand::HandJob::Look), refused);
     assert!(core.may_start().is_err() && !core.is_working());
@@ -1009,4 +1138,68 @@ fn no_job_starts_while_an_update_is_installed() {
     let start = core.may_start().unwrap();
     assert!(core.is_working());
     drop(start);
+}
+
+/// All that the setup begins, each until its end. An update and Quit ask about it.
+#[test]
+fn each_job_of_the_setup_counts_as_running() {
+    type Begin = fn(&AppCore, &Rig) -> Result<(), String>;
+    let all: [(&str, Mode, Begin); 8] = [
+        ("cloud backup-device", Mode::Local, |core, rig| {
+            core.backup_new("http://127.0.0.1:1", &rig.path("new"))
+        }),
+        ("cloud import", Mode::Local, |core, _| {
+            core.import_dry_run(false, false)
+        }),
+        ("cloud import", Mode::Local, |core, _| {
+            core.import_run(false, false, None)
+        }),
+        ("cloud import-app-data", Mode::Local, |core, _| {
+            core.app_data_dry_run(true, false)
+        }),
+        ("cloud import-app-data", Mode::Local, |core, _| {
+            core.app_data_run(true, false, None)
+        }),
+        ("model pull", Mode::Local, |core, _| core.pull_model()),
+        ("cloud account", Mode::Local, |core, _| {
+            let made = core.create_account("new", "me@example.org", password());
+            made.map(drop)
+        }),
+        ("connect http", Mode::Remote, |core, _| {
+            core.connect_pipeline(password()).map(drop)
+        }),
+    ];
+    for (n, (call, mode, begin)) in all.into_iter().enumerate() {
+        let rig = Rig::new();
+        rig.also(
+            r#"case "$1 $2" in
+  "cloud account"|"cloud backup-device"|"cloud import"|"cloud import-app-data"|"model pull"|"connect "*)
+    exec "$dir/sleep" 351 ;;
+esac"#,
+        );
+        let backup = rig.path("backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        let time = rfc3339(now_ms() / 1000);
+        let done = format!(r#"{{"time":"{time}","complete":true}}"#);
+        std::fs::write(backup.join("backup.json"), done).unwrap();
+        let mut config = rig.config(mode);
+        config.email = Some("me@example.org".to_owned());
+        config.setup.backup_dir = Some(backup);
+        let started = rig.start(&config);
+        started.first_start_is_over();
+        let core = started.core.clone();
+        assert!(!core.is_working(), "{n} {call}");
+        let let_in = core.jobs_let_in();
+        std::thread::scope(|scope| {
+            let begins = scope.spawn(|| begin(&core, &rig));
+            let runs = wait_until(|| !rig.called(call).is_empty());
+            let works = core.is_working();
+            let was_let_in = core.jobs_let_in() > let_in;
+            kill_in(&rig.path(""));
+            let answer = begins.join().unwrap();
+            assert!(runs, "{n} {call}: {answer:?}");
+            assert!(works && was_let_in, "{n} {call}");
+        });
+        assert!(wait_until(|| !core.is_working()), "{n} {call}");
+    }
 }

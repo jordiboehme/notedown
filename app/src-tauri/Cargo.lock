@@ -3726,6 +3726,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png",
  "resvg",
+ "serde_json",
  "skrifa 0.49.0",
  "tempfile",
  "tray-icon",

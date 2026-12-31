@@ -51,6 +51,45 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 notedown-app-core = { path = "core", features = ["testing"] }
 tempfile = "=3.27.0"
 
+# A smaller app. For the program with the windows (gui), packed: 16.3 MB without all this, 14.5 with
+# the first two lines, 13.3 with the ones for single crates.
+# - No `panic = "abort"`: the workers, the Markdown reader and the events of the core catch a panic
+#   and go on.
+# - No `strip`: with the symbols a crash report of macOS names our functions on any Mac.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package]
+# What draws the diagrams and the icons: small instead of fast. No test diagram takes longer with "s".
+# Not "z": it saves another 0.5 MB, but the diagrams with many arrows take up to three times as long,
+# and the search for a good layout ends after a time (gui/src/diagram.rs), so they would look worse.
+merman = { opt-level = "s" }
+merman-core = { opt-level = "s" }
+merman-core-flow = { opt-level = "s" }
+merman-core-preprocess = { opt-level = "s" }
+merman-core-sequence = { opt-level = "s" }
+merman-layout-shoal = { opt-level = "s" }
+merman-markup = { opt-level = "s" }
+merman-model = { opt-level = "s" }
+merman-render = { opt-level = "s" }
+merman-render-core = { opt-level = "s" }
+merman-render-flow = { opt-level = "s" }
+merman-render-sequence = { opt-level = "s" }
+merman-theme-contract = { opt-level = "s" }
+granit-parser = { opt-level = "s" }
+html5ever = { opt-level = "s" }
+cssparser = { opt-level = "s" }
+quick-xml = { opt-level = "s" }
+json5 = { opt-level = "s" }
+usvg = { opt-level = "s" }
+resvg = { opt-level = "s" }
+# Pictures of kinds that the app never opens. They come with features of resvg and arboard that it needs.
+gif = { opt-level = "z" }
+image-webp = { opt-level = "z" }
+tiff = { opt-level = "z" }
+zune-jpeg = { opt-level = "z" }
+
 # Lean debug builds, as in the root workspace.
 [profile.dev]
 debug = "line-tables-only"

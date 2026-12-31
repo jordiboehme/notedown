@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::config::{AppConfig, Mode, NotificationChoices, StartView};
+use crate::import_job::Host as _;
 use crate::notify::deliver::FakeDeliver;
 use crate::notify::store::{KeyRecord, SyncCount};
 use crate::pause::{OcrPause, PauseChoice};
@@ -1087,12 +1088,40 @@ fn a_notedown_that_a_start_finds_wakes_the_look_outside() {
     let other = TestServer::start(Some(notedown_401()));
     rig.listen_on(other.port);
     core.processes.start_with(|| core.config.current());
-    assert!(core.processes.is_outside());
+    // On a busy Mac only the second question gets its answer.
+    assert!(wait_until(|| core.processes.is_outside()));
     assert!(
         wait_until(|| sleeps().flatten().is_some_and(|time| time <= REPROBE_EVERY)),
         "{:?}",
         sleeps()
     );
+}
+
+/// An import reads it from the real children.
+#[test]
+fn what_is_not_decided_yet_is_known_to_the_import() {
+    let rig = processes::tests::Rig::new();
+    let other = TestServer::slow(|question| (question > 1).then_some(Duration::ZERO));
+    rig.ask_for(Duration::from_millis(100), HANG_GUARD);
+    let (config, processes) = not_started(&rig);
+    rig.listen_on(other.port);
+    let started = Rig::new();
+    let started = started.start(&started.config(Mode::NotSet));
+    let host = AppHost {
+        config,
+        processes,
+        poller: started.core.poller.clone(),
+    };
+    assert!(!host.undecided());
+    host.start();
+    assert!(host.undecided() && !host.outside());
+    host.stop_all();
+    assert!(!host.undecided());
+    // Now it answers.
+    host.start();
+    assert!(wait_until(|| !host.undecided()));
+    assert!(host.outside());
+    host.stop_all();
 }
 
 #[test]
@@ -1103,7 +1132,8 @@ fn a_notedown_outside_the_app_is_still_noticed_when_it_ends() {
     let other = TestServer::start(Some(notedown_401()));
     rig.listen_on(other.port);
     core.processes.start_with(|| core.config.current());
-    assert!(core.processes.is_outside());
+    // On a busy Mac only the second question gets its answer.
+    assert!(wait_until(|| core.processes.is_outside()));
 
     // A look like the one of the core, which waits less.
     let ending = Ending::default();

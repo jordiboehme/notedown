@@ -3,7 +3,7 @@
 //! stop of both at once.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use crate::pidfile;
 use crate::probe::{self, ServerProbe};
 use crate::process::{self, ChildKind, Launch, SpawnFn};
 use crate::serve_info::{self, ServeInfo};
-use crate::supervisor::{ChildState, Clock, ProcessSupervisor};
+use crate::supervisor::{Ask, ChildState, Clock, ProcessSupervisor};
 
 /// How often the app looks again whether an `Outside` process is gone.
 pub const REPROBE_EVERY: Duration = Duration::from_secs(30);
@@ -48,6 +48,26 @@ impl OutsideLook {
     }
 }
 
+/// How long the app waits for the answer of what listens on the server's port. A free port takes
+/// no time.
+#[derive(Debug, Clone, Copy)]
+pub struct AskLimits {
+    /// For the first question of a start, which the start waits for.
+    pub first: Duration,
+    /// For the second one when the first got no answer in time, and for the one before each later
+    /// try. The thread of the child waits for it.
+    pub again: Duration,
+}
+
+impl Default for AskLimits {
+    fn default() -> Self {
+        Self {
+            first: Duration::from_millis(1500),
+            again: Duration::from_secs(8),
+        }
+    }
+}
+
 /// What [`Processes::new`] needs.
 pub struct Options {
     pub spawn: SpawnFn,
@@ -60,6 +80,7 @@ pub struct Options {
     pub parent: u32,
     pub server_grace: Duration,
     pub pipeline_grace: Duration,
+    pub ask: AskLimits,
 }
 
 /// The states of both children, for the webview.
@@ -78,6 +99,7 @@ pub struct Processes {
     parent: u32,
     server_grace: Duration,
     pipeline_grace: Duration,
+    ask: AskLimits,
     serve_info: Arc<Mutex<ServeInfo>>,
     /// Told when a start line changed the serve info.
     serve_listeners: ServeListeners,
@@ -85,6 +107,11 @@ pub struct Processes {
     listening: ServeListeners,
     /// Serializes start, probe and stop, so a probe never undoes a stop.
     ops: Mutex<()>,
+    /// Starts and stops that wait for `ops`. They end the question of the one that holds it: what
+    /// it finds does not count any more.
+    newer: AtomicUsize,
+    /// How many timed looks in a row got no answer from the server outside. Changed only under `ops`.
+    silent_looks: AtomicU32,
     /// Whether anybody started or stopped the children yet. Changed only under `ops`.
     touched: AtomicBool,
     /// What the pipeline was last told to do; `None` before the first start and after a stop.
@@ -93,6 +120,9 @@ pub struct Processes {
     /// The time for the plan: whether an OCR pause holds.
     clock: Clock,
 }
+
+/// So many timed looks in a row a server outside can stay silent and still counts as a Notedown.
+const SILENT_LOOKS: u32 = 3;
 
 type ServeListeners = Arc<Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>>;
 
@@ -157,10 +187,13 @@ impl Processes {
             parent: options.parent,
             server_grace: options.server_grace,
             pipeline_grace: options.pipeline_grace,
+            ask: options.ask,
             serve_info,
             serve_listeners,
             listening,
             ops: Mutex::new(()),
+            newer: AtomicUsize::new(0),
+            silent_looks: AtomicU32::new(0),
             touched: AtomicBool::new(false),
             pipeline_launch: Mutex::new(None),
             quitting: AtomicBool::new(false),
@@ -200,6 +233,20 @@ impl Processes {
         [&self.server, &self.pipeline]
             .iter()
             .any(|sup| matches!(sup.state(), ChildState::Outside { .. }))
+    }
+
+    /// Something listens on the server's port and has not said yet whether it is a Notedown. Who
+    /// also asks for [`is_outside`](Self::is_outside) does it after this.
+    pub(crate) fn is_undecided(&self) -> bool {
+        self.server.asks()
+    }
+
+    /// Takes `ops` for something that makes what runs there now out of date.
+    fn lock_for_newer(&self) -> MutexGuard<'_, ()> {
+        self.newer.fetch_add(1, Ordering::SeqCst);
+        let ops = lock(&self.ops);
+        self.newer.fetch_sub(1, Ordering::SeqCst);
+        ops
     }
 
     /// Runs `cb` after the children got a new state; it reads which. States that come quickly one
@@ -248,11 +295,13 @@ impl Processes {
     /// 1. stops both children, so the probes do not find the app's own;
     /// 2. stops what an earlier run of the app left behind (its pid files);
     /// 3. per child, probes for another Notedown: found, the child is `Outside`; else it starts.
+    ///    When what is on the server's port does not answer in time, the thread of the server asks
+    ///    once more and longer before it starts ([`is_undecided`](Self::is_undecided)).
     ///
     /// The config is read once the start holds the lock, so an older snapshot cannot win against
     /// a newer start or a stop. The app passes the live config.
     pub(crate) fn start_with(&self, read: impl FnOnce() -> AppConfig) {
-        let _ops = lock(&self.ops);
+        let _ops = self.lock_for_newer();
         self.start_locked(read);
     }
 
@@ -290,8 +339,8 @@ impl Processes {
         });
         let plan = process::plan(config, self.parent, self.now_ms());
         *lock(&self.pipeline_launch) = Some(plan.pipeline.clone());
-        self.launch(&self.server, &plan.server, config);
-        self.launch(&self.pipeline, &plan.pipeline, config);
+        self.launch(&self.server, &plan.server, config, false);
+        self.launch(&self.pipeline, &plan.pipeline, config, false);
     }
 
     /// A start, a probe or a stop is in work.
@@ -321,6 +370,16 @@ impl Processes {
     /// Probes again what is `Outside` and starts it when the other process is gone. Skipped
     /// while a start or a stop runs. The config is read inside the lock.
     pub fn reprobe_with(&self, read: impl FnOnce() -> AppConfig) {
+        self.reprobe_counting(0, read);
+    }
+
+    /// [`reprobe_with`](Self::reprobe_with) at its time. Only these looks count for
+    /// [`SILENT_LOOKS`]: the others can come many times in a few seconds.
+    pub(crate) fn timed_look_with(&self, read: impl FnOnce() -> AppConfig) {
+        self.reprobe_counting(1, read);
+    }
+
+    fn reprobe_counting(&self, count: u32, read: impl FnOnce() -> AppConfig) {
         let Ok(_ops) = self.ops.try_lock() else {
             return;
         };
@@ -336,8 +395,10 @@ impl Processes {
             if matches!(sup.state(), ChildState::Outside { .. }) {
                 if sup.kind() == ChildKind::Pipeline {
                     *lock(&self.pipeline_launch) = Some(launch.clone());
+                } else {
+                    self.silent_looks.fetch_add(count, Ordering::SeqCst);
                 }
-                self.launch(sup, launch, config);
+                self.launch(sup, launch, config, true);
             }
         }
     }
@@ -354,15 +415,16 @@ impl Processes {
             ChildKind::Server => &self.server,
             ChildKind::Pipeline => &self.pipeline,
         };
-        if !matches!(
-            sup.state(),
-            ChildState::Backoff { .. } | ChildState::Outside { .. }
-        ) {
+        let state = sup.state();
+        let was_outside = matches!(state, ChildState::Outside { .. });
+        if !was_outside && !matches!(state, ChildState::Backoff { .. }) {
             return;
         }
         // Its wait can end right now: the probe would take the app's own child for another
-        // Notedown.
-        sup.stop();
+        // Notedown. What is outside has none, and stays outside during the look.
+        if !was_outside {
+            sup.stop();
+        }
         // As in a relaunch: a Quit that came during the stop.
         if self.quitting.load(Ordering::SeqCst) {
             return;
@@ -376,7 +438,7 @@ impl Processes {
                 plan.pipeline
             }
         };
-        self.launch(sup, &launch, config);
+        self.launch(sup, &launch, config, was_outside);
     }
 
     /// Starts the pipeline again when what it is to run changed (another Markdown folder, a log
@@ -410,12 +472,12 @@ impl Processes {
         if self.quitting.load(Ordering::SeqCst) {
             return;
         }
-        self.launch(&self.pipeline, &launch, config);
+        self.launch(&self.pipeline, &launch, config, false);
     }
 
     /// Stops both children at once. They stay stopped until the next start.
     pub(crate) fn stop_all(&self) {
-        let _ops = lock(&self.ops);
+        let _ops = self.lock_for_newer();
         self.touched.store(true, Ordering::SeqCst);
         *lock(&self.pipeline_launch) = None;
         self.stop_both();
@@ -452,30 +514,76 @@ impl Processes {
 
     /// Starts the child unless another Notedown does its job. A paused pipeline looks too: the
     /// pause cannot stop the pipeline of another Notedown, so the status says that it runs
-    /// outside the app instead of "OCR paused". It never starts one.
-    fn launch(&self, sup: &ProcessSupervisor, launch: &Launch, config: &AppConfig) {
+    /// outside the app instead of "OCR paused". It never starts one. `was_outside`: until now
+    /// another Notedown did it.
+    fn launch(
+        &self,
+        sup: &ProcessSupervisor,
+        launch: &Launch,
+        config: &AppConfig,
+        was_outside: bool,
+    ) {
         let kind = sup.kind();
-        match launch {
-            Launch::Start(_) | Launch::Paused if self.found_outside(kind, config) => {
-                sup.outside(kind.name());
+        let looks = matches!(launch, Launch::Start(_) | Launch::Paused);
+        let found = looks.then(|| self.look(kind, config));
+        let stays = was_outside
+            && found == Some(Found::Undecided)
+            && self.silent_looks.load(Ordering::SeqCst) <= SILENT_LOOKS;
+        if kind == ChildKind::Server && !stays {
+            self.silent_looks.store(0, Ordering::SeqCst);
+        }
+        match (launch, found) {
+            (_, Some(Found::Notedown)) => sup.outside(kind.name()),
+            // A server that was a Notedown until now and answers too late still is one, but not for
+            // good: another program can have taken its port.
+            (_, Some(Found::Undecided)) if stays => sup.outside(kind.name()),
+            (Launch::Start(args), found) => {
+                let ask = (kind == ChildKind::Server).then(|| self.ask_again(config));
+                sup.start_asking(args.clone(), ask, found == Some(Found::Undecided));
             }
-            Launch::Start(args) => sup.start(args.clone()),
             _ => sup.launch(launch),
         }
+    }
+
+    /// The question of the server's thread, before a start that is not the first try.
+    fn ask_again(&self, config: &AppConfig) -> Ask {
+        let (data_dir, limit) = (config.data_dir.clone(), self.ask.again);
+        Arc::new(move |ended| {
+            let addr = serve_info::server_toml_addr(&data_dir);
+            probe::server_at(addr, limit, ended) == ServerProbe::Notedown
+        })
     }
 
     /// Whether another Notedown does the job of `kind`: a server answering on the port, or a
     /// pipeline holding the writer lock. Another program on the port is not Notedown; `serve`
     /// then fails to bind and says so in its backoff.
-    fn found_outside(&self, kind: ChildKind, config: &AppConfig) -> bool {
-        match kind {
+    fn look(&self, kind: ChildKind, config: &AppConfig) -> Found {
+        let is_there = match kind {
             ChildKind::Server => {
                 let addr = serve_info::server_toml_addr(&config.data_dir);
-                probe::server_at(addr) == ServerProbe::Notedown
+                let ended = || self.newer.load(Ordering::SeqCst) > 0;
+                match probe::server_at(addr, self.ask.first, &ended) {
+                    ServerProbe::Slow => return Found::Undecided,
+                    found => found == ServerProbe::Notedown,
+                }
             }
             ChildKind::Pipeline => probe::pipeline_lock(&config.data_dir),
+        };
+        if is_there {
+            Found::Notedown
+        } else {
+            Found::Nothing
         }
     }
+}
+
+/// What a look for another Notedown found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    Notedown,
+    Nothing,
+    /// Something is on the server's port and did not answer in time.
+    Undecided,
 }
 
 #[cfg(test)]

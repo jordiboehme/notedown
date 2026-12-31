@@ -30,7 +30,7 @@ use crate::page_image;
 use crate::pause_control::{self, PauseTick, PauseWatch};
 use crate::poller::{Inputs, Poller, RealSources};
 use crate::process::{self, ChildKind, SpawnFn};
-use crate::processes::{Options, OutsideLook, Processes, REPROBE_EVERY};
+use crate::processes::{AskLimits, Options, OutsideLook, Processes, REPROBE_EVERY};
 use crate::rest;
 use crate::review::{self, Review, WeakReview};
 use crate::search::Searches;
@@ -164,6 +164,7 @@ impl AppCore {
             parent: std::process::id(),
             server_grace: ChildKind::Server.grace(),
             pipeline_grace: ChildKind::Pipeline.grace(),
+            ask: AskLimits::default(),
         }));
         let model = model_control(spawn.clone(), tell.clone());
         let hand = hand_jobs(spawn.clone(), &config, tell.clone());
@@ -707,7 +708,7 @@ fn supervise(with: Supervised) {
         let _ = with.tell.send(Event::PauseChanged);
         first_start(config, processes, &with.server);
         look_outside(&with.ending, processes, REPROBE_EVERY, || {
-            processes.reprobe_with(|| config.current());
+            processes.timed_look_with(|| config.current());
         });
     });
 }

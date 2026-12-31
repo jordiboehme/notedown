@@ -3594,6 +3594,7 @@ dependencies = [
 name = "notedown-app-model"
 version = "0.3.1"
 dependencies = [
+ "libc",
  "notedown-app-core",
  "pulldown-cmark",
  "serde_json",

@@ -417,7 +417,9 @@ impl Network {
 /// the system would ask for the Local Network permission for another one (Apple's TN3179).
 ///
 /// This is the one place that decides what the home network is, and a question goes nowhere
-/// else. Which home it is nobody can see: in a cafe it is the network of the cafe. The server must have a private address (10/8, 172.16/12, 192.168/16), a link-local one
+/// else. Which home it is nobody can see: in a cafe it is the network of the cafe.
+///
+/// The server must have a private address (10/8, 172.16/12, 192.168/16), a link-local one
 /// (169.254/16, fe80::/10) or an IPv6 unique local one (fc00::/7), and it must be in the same
 /// network as a Wi-Fi, cable or other local address of this machine, so that no router, VPN or
 /// provider is between them. A company's DNS server behind a VPN is private too, but not near.

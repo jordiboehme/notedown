@@ -278,7 +278,9 @@ pub(crate) fn follow<L: Look>(
         let host = used.as_deref().map(|used| split_host(used).0);
         let names = |known: &Option<Answers>| known.as_ref().map(|k| k.names.clone());
         let is_new = known.as_ref().is_none_or(|k| k.network != network);
-        known = known.filter(|k| k.is_of(&network, &mine));
+        // With different ports nobody could say which one belongs to a name.
+        let port = notedown_address::name_port(&reached);
+        known = known.filter(|k| k.is_of(&network, &mine) && k.port == port);
         if fresh || is_new || known.is_none() {
             // The IP addresses do not wait for a DNS server. The old answers stay while the same
             // servers are asked again about the same addresses.
@@ -286,18 +288,17 @@ pub(crate) fn follow<L: Look>(
             let said = known.as_ref().and_then(|k| k.about(host.as_deref()));
             let used = used.as_deref();
             let mut first = judge(&network, reached.clone(), old, used, said, &seen);
-            // With different ports nobody could say which one belongs to a name.
-            let can_have_name = notedown_address::name_port(&reached).is_some();
             first.looking = !mine.is_empty();
             publish(first);
             known = Some(Answers {
-                names: if can_have_name {
+                names: if port.is_some() {
                     look.names(&network, &mine)
                 } else {
                     Vec::new()
                 },
                 network: network.clone(),
                 mine: mine.clone(),
+                port,
                 used: None,
             });
             if ended() {
@@ -346,6 +347,8 @@ fn remember(seen: &mut Vec<IpAddr>, network: &Network) {
 struct Answers {
     network: Network,
     mine: Vec<IpAddr>,
+    /// The port of the names, `None` when there can be no name.
+    port: Option<u16>,
     names: Vec<String>,
     /// The name that the Supernote used, and what the network says about it.
     used: Option<(String, Known<IpAddr>)>,

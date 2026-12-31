@@ -47,23 +47,32 @@ pub(crate) fn found() -> Found {
         primary("IPv4").as_deref(),
         primary("IPv6").as_deref(),
     );
-    let of_services = |list: fn(&Service) -> &Vec<String>| {
-        let one = |s: &Service| -> Vec<_> {
-            let named = |t: &String| (Some(s.interface.clone()), t.clone());
-            list(s).iter().map(named).collect()
-        };
-        services.iter().flat_map(one).collect::<Vec<_>>()
-    };
     let used = global("DNS").map(|d| texts(&d, "ServerAddresses"));
+    let (dns, domains) = dns_and_domains(&services, &used.unwrap_or_default());
     Found {
         ips: crate::interfaces(|name| {
             let routes = routes.get(name).copied().unwrap_or_default();
             (kinds.get(name).copied(), routes)
         }),
-        dns: in_use(&used.unwrap_or_default(), &of_services(|s| &s.dns)),
-        domains: of_services(|s| &s.domains),
+        dns,
+        domains,
         host_name: SCDynamicStore::local_host_name(Some(&store)).map(|n| n.to_string()),
     }
+}
+
+/// A DNS server or a domain, with its interface.
+type Named = (Option<String>, String);
+
+/// The DNS servers that may be asked ([`in_use`]) and the domains of all networks.
+fn dns_and_domains(services: &[Service], used: &[String]) -> (Vec<Named>, Vec<Named>) {
+    let all = |list: fn(&Service) -> &Vec<String>| -> Vec<Named> {
+        let one = |s: &Service| -> Vec<Named> {
+            let named = |t: &String| (Some(s.interface.clone()), t.clone());
+            list(s).iter().map(named).collect()
+        };
+        services.iter().flat_map(one).collect()
+    };
+    (in_use(used, &all(|s| &s.dns)), all(|s| &s.domains))
 }
 
 /// The DNS servers that may be asked, each with its interface: only those that this Mac uses
@@ -73,7 +82,7 @@ pub(crate) fn found() -> Found {
 /// question for the Local Network permission, and already the choice of the way to it does
 /// (Apple's TN3179). So with a DNS server of the user or of a VPN the one of the router is not
 /// asked, and this Mac has no name.
-fn in_use(used: &[String], given: &[(Option<String>, String)]) -> Vec<(Option<String>, String)> {
+fn in_use(used: &[String], given: &[Named]) -> Vec<Named> {
     let bare = |server: &str| server.split('%').next().unwrap_or_default().to_owned();
     let interface = |server: &String| {
         let mut given = given.iter();
@@ -333,6 +342,35 @@ mod tests {
         // Not the keys themselves: a failed test would print them.
         assert!(heard == want, "{} of {} keys", heard.len(), want.len());
         assert!(!keys(WATCHED[1]).is_empty(), "not even loopback");
+    }
+
+    /// With the servers of this Mac. Nobody is asked, and a failed test prints none of them.
+    #[test]
+    fn what_is_found_has_the_dns_servers_that_this_mac_uses_and_no_other() {
+        let store = open(None, std::ptr::null_mut()).unwrap();
+        let used = dictionary(&store, "State:/Network/Global/DNS")
+            .map(|d| texts(&d, "ServerAddresses"))
+            .unwrap_or_default();
+        let found: Vec<String> = found().dns.into_iter().map(|(_, server)| server).collect();
+        assert!(found == used, "{} of {}", found.len(), used.len());
+    }
+
+    #[test]
+    fn the_servers_of_a_network_count_only_when_this_mac_uses_them() {
+        let mut home = service("a", "en0", true, false);
+        home.dns = vec!["192.168.1.1".into(), "192.168.1.2".into()];
+        home.domains = vec!["home.example".into()];
+        let of_home = |text: &str| (Some("en0".to_owned()), text.to_owned());
+        let used = |servers: &[&str]| {
+            let servers: Vec<String> = servers.iter().map(|s| (*s).to_owned()).collect();
+            dns_and_domains(std::slice::from_ref(&home), &servers)
+        };
+        let domains = vec![of_home("home.example")];
+        assert_eq!(
+            used(&["192.168.1.2"]),
+            (vec![of_home("192.168.1.2")], domains.clone())
+        );
+        assert_eq!(used(&[]), (Vec::new(), domains));
     }
 
     #[test]

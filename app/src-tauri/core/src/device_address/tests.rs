@@ -748,3 +748,23 @@ fn only_the_last_addresses_at_home_are_kept() {
     assert_eq!(seen.len(), MAX_SEEN);
     assert_eq!(seen[0], ip("192.168.1.2"));
 }
+
+/// The IP addresses are the same, so only the port tells that the old name is wrong.
+#[test]
+fn a_name_does_not_stay_with_the_port_of_before() {
+    let mut network = wifi("192.168.1.20");
+    network.ips.push(host("192.168.2.5", "en5", Kind::WiFi));
+    let f = Following::new(network, &["mac.home.example"], None);
+    let listen = |at: [&str; 2]| {
+        f.sleeps();
+        let at = at.map(|a| a.parse().unwrap()).to_vec();
+        f.inputs.lock().unwrap().listen = Some(at);
+        f.shared.wake.wake();
+        f.settled()
+    };
+    assert_eq!(f.settled().names, ["mac.home.example"]);
+    let two = listen(["192.168.1.20:80", "192.168.2.5:19072"]);
+    assert_eq!(two.names, [""; 0]);
+    let one = listen(["192.168.1.20:80", "192.168.2.5:80"]);
+    assert_eq!(one.best().as_deref(), Some("http://mac.home.example:80"));
+}

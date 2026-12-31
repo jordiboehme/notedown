@@ -208,6 +208,7 @@ mod tests {
             assert_eq!(checked(header), None, "{header:?}");
         }
     }
+
     #[test]
     fn a_url_takes_a_host_and_nothing_that_ends_it() {
         for good in ["localhost:19072", "127.0.0.1", "[::1]:80", "Mac.Example"] {

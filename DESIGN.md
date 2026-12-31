@@ -342,7 +342,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 ## The settings
 
 - The window opens with 780 x 500 points and is never smaller than 640 x 480. The sidebar has the pages in
-  three groups, and the row of the open page has the stronger ground. Both sides scroll by themselves.
+  three groups, and the row of the open page has the stronger ground. Both sides scroll by themselves. A
+  page that goes on below the edge has a thin bar at its right edge, also while nobody points at it.
 - A page is one column, 640 points wide at most, that starts with its name. Only About stands in the
   middle and starts with the icon of the app.
 - One row for each setting: its name, a line that explains it, and the control at the right edge. A thin
@@ -353,6 +354,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   new place for the server and a login have a button, because they need more than one field.
 - A button that works says so ("Saving...") and keeps its place and the focus. The controls that wait for
   it are off.
+- What went wrong and belongs to no row, a check for an update for example, stands in a box with the red
+  mark.
 - What deletes the login asks first, right below its button. "Cancel" has the focus, and Escape is Cancel.
 - The field of a password is empty after each try and when another page opens. After a mistake it has the
   focus again.

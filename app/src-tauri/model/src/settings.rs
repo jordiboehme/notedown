@@ -96,8 +96,8 @@ silent!(Place);
 
 /// What the caller has to do. All of it can block but [`ChooseFolder`](Self::ChooseFolder).
 pub enum Ask {
-    /// Whether Notedown starts at login.
-    AtLogin,
+    /// Whether Notedown starts at login. The answer has the same number.
+    AtLogin(u64),
     SetAtLogin(bool),
     /// What macOS allows. The answer has the same number.
     Permission(u64),
@@ -126,7 +126,7 @@ impl std::fmt::Debug for Ask {
             Self::SetAtLogin(on) => return write!(f, "SetAtLogin({on})"),
             Self::Run(run) => return write!(f, "Run({run:?})"),
             Self::Open(link) => return write!(f, "Open({link:?})"),
-            Self::AtLogin => "AtLogin",
+            Self::AtLogin(_) => "AtLogin",
             Self::Permission(_) => "Permission",
             Self::SetNotifications(_) => "SetNotifications",
             Self::HasLogin(_) => "HasLogin",
@@ -143,7 +143,7 @@ impl std::fmt::Debug for Ask {
 
 /// What came of an [`Ask`]. The errors are for the user.
 pub enum Answer {
-    AtLogin(bool),
+    AtLogin(u64, bool),
     /// What is set after the change, and why it is not what was wanted.
     AtLoginSet(bool, Option<String>),
     Permission(u64, Authorization),
@@ -178,7 +178,7 @@ impl Ask {
             Self::LogIn { .. } => Answer::LoggedIn(Err(why())),
             Self::LogOut => Answer::LoggedOut(Err(why())),
             Self::Open(_) => Answer::NotOpened(why()),
-            Self::AtLogin
+            Self::AtLogin(_)
             | Self::Permission(_)
             | Self::HasLogin(_)
             | Self::CheckUpdate
@@ -361,7 +361,10 @@ impl Settings {
     /// The window came to the front: System Settings or the Finder can have changed something.
     pub fn front(&mut self) -> Vec<Ask> {
         match self.page {
-            SettingsPage::General if !self.general.is_busy() => vec![Ask::AtLogin],
+            SettingsPage::General => {
+                let read = self.general.read();
+                read.map(Ask::AtLogin).into_iter().collect()
+            }
             SettingsPage::Notifications => {
                 let read = self.notifications.read();
                 read.map(Ask::Permission).into_iter().collect()
@@ -377,7 +380,7 @@ impl Settings {
 
     pub fn answer(&mut self, answer: Answer, now_ms: u64) -> Vec<Ask> {
         match answer {
-            Answer::AtLogin(on) => self.general.read(on),
+            Answer::AtLogin(number, on) => self.general.was_read(number, on),
             Answer::AtLoginSet(on, problem) => self.general.was_set(on, problem),
             Answer::Permission(number, allowed) => self.notifications.was_read(number, allowed),
             Answer::Notifications(answer) => self.notifications.was_set(answer),
@@ -454,11 +457,16 @@ impl Settings {
 
     // Agents.
 
-    /// The text for the clipboard. The row says from now on that it was copied.
-    pub fn copy_mcp(&mut self) -> String {
-        self.agents.copied = true;
+    /// What an agent needs. Give it to `fonts::ensure` as the texts of [`Words`]: it has two paths.
+    pub fn mcp_config(&self) -> String {
         let folder = self.config.data_dir.display().to_string();
         agents::mcp_config(&self.program, &folder)
+    }
+
+    /// The same for the clipboard. The row says from now on that it was copied.
+    pub fn copy_mcp(&mut self) -> String {
+        self.agents.copied = true;
+        self.mcp_config()
     }
 
     pub fn path_warning(&self) -> Option<&'static str> {
@@ -473,7 +481,9 @@ impl Settings {
     }
 
     pub fn can_save(&self) -> bool {
-        self.server.can_run() && self.server.form.is_changed(&self.config)
+        // The config does not know yet of a login that runs, so there would be no question about it.
+        let is_free = self.server.can_run() && !self.account.logs_in();
+        is_free && self.server.form.is_changed(&self.config)
     }
 
     /// Saves the place in the form, or asks first when that deletes the login.
@@ -481,8 +491,7 @@ impl Settings {
         if !self.can_save() {
             return Vec::new();
         }
-        if self.server.form.deletes_login(&self.config) {
-            self.server.question(true);
+        if self.server.ask(&self.config) {
             return Vec::new();
         }
         vec![Ask::SetPlace(self.server.begin_save())]
@@ -490,7 +499,7 @@ impl Settings {
 
     /// The question was answered with no.
     pub fn keep_place(&mut self) {
-        self.server.question(false);
+        self.server.keep();
     }
 
     /// The question was answered with yes.

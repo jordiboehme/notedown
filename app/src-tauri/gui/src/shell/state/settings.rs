@@ -43,6 +43,12 @@ impl Search {
         }
     }
 
+    /// Somebody waits for the search that comes after the quiet one.
+    #[cfg(test)]
+    pub fn is_waited_for(&self) -> bool {
+        self.asked_again
+    }
+
     /// How long until the next one, unless something changes. `None` while one runs.
     pub fn next(&self, world: &World) -> Option<Duration> {
         if self.is_running {
@@ -124,11 +130,12 @@ impl State {
     fn make_words(&self, number: u64) {
         let (ctx, clock, local) = (self.ctx.clone(), self.clock.clone(), self.local.clone());
         let (status, config) = (self.status.clone(), self.config.clone());
+        let mcp = self.pages.mcp_config();
         self.worker.run(
             move || Message::Words(number, None),
             move |_| {
                 let words = Words::new(status.as_deref(), &config, clock(), &local);
-                for text in words.texts() {
+                for text in words.texts().chain([mcp.as_str()]) {
                     fonts::ensure(&ctx, text);
                 }
                 Message::Words(number, Some(Box::new(words)))
@@ -179,16 +186,26 @@ impl State {
     /// Looks for one. `asked` says that somebody waits for the answer.
     pub(super) fn search(&mut self, asked: bool) {
         if self.search.is_running {
-            self.search.asked_again |= asked;
+            if asked {
+                self.search.asked_again = true;
+                self.update_changed();
+            }
             return;
         }
         self.search.is_running = true;
         self.asked += 1;
         let (updates, clock) = (self.search.updates.clone(), self.clock.clone());
+        let ctx = self.ctx.clone();
         self.worker.run(
             || Message::Checked(None),
             move |engine| {
-                let check = || engine.check_update();
+                let check = || {
+                    let found = engine.check_update();
+                    if let Ok(Some((info, _))) = &found {
+                        fonts::ensure(&ctx, info.notes.as_deref().unwrap_or_default());
+                    }
+                    found
+                };
                 let found = match asked {
                     true => updates.check_now(check),
                     false => updates.check_quietly(check),
@@ -219,11 +236,21 @@ impl State {
         }
         if std::mem::take(&mut self.search.asked_again) {
             self.search(true);
+        } else if self.search.state == UpdateState::Checking {
+            // It got lost, so nobody else says how it ended.
+            let reason = "the search ended early".to_owned();
+            self.search.state = UpdateState::Failed { reason };
+            self.update_changed();
         }
     }
 
     pub(super) fn update_changed(&mut self) {
-        let (state, found) = (self.search.state.clone(), self.memory.update.clone());
+        let found = self.memory.update.clone();
+        let state = match self.search.asked_again {
+            // Somebody waits, also while the quiet one still runs.
+            true => UpdateState::Checking,
+            false => self.search.state.clone(),
+        };
         self.pages.update(state, found);
         self.look();
         self.ctx.request_repaint_of(settings_id());
@@ -233,7 +260,7 @@ impl State {
 /// Does what was asked for. It can block. `None` when there is nothing to say.
 fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin) -> Option<Answer> {
     Some(match ask {
-        Ask::AtLogin => Answer::AtLogin(at_login.is_on()),
+        Ask::AtLogin(number) => Answer::AtLogin(number, at_login.is_on()),
         Ask::SetAtLogin(on) => {
             let problem = at_login.set(on).err();
             Answer::AtLoginSet(at_login.is_on(), problem)

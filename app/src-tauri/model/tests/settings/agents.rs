@@ -130,3 +130,12 @@ fn the_row_says_that_it_was_copied_until_the_page_goes() {
     settings.open(SettingsPage::Agents);
     assert_eq!(settings.agents.note(), (before, Tone::Plain));
 }
+
+/// To show the config is not to copy it.
+#[test]
+fn the_page_shows_what_the_button_copies() {
+    let mut settings = open(local(), SettingsPage::Agents);
+    let shown = settings.mcp_config();
+    assert_eq!(settings.agents.note().1, Tone::Plain);
+    assert_eq!(settings.copy_mcp(), shown);
+}

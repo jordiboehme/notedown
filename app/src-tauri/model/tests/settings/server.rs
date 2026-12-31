@@ -4,7 +4,7 @@ use notedown_app_core::status::Status;
 use notedown_app_core::supervisor::ChildState;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::panel::Mark;
-use notedown_app_model::settings::server::{Run, Where};
+use notedown_app_model::settings::server::{Run, ServerForm, Where};
 use notedown_app_model::settings::{Answer, Ask, Tone, Words};
 
 use super::common::{Utc, backoff, outside, running, status};
@@ -321,4 +321,92 @@ fn the_output_steers_nothing() {
     let [server, _] = settings.server.logs();
     assert!(!server.contains(['\u{1b}', '\u{202e}']), "{server:?}");
     assert!(server.contains("tab\nback"), "{server:?}");
+}
+
+/// A save stops the server and the OCR first, which can take long.
+#[test]
+fn a_save_that_ends_on_another_page_shows_the_new_place() {
+    let new = "http://192.168.1.30";
+    for answer_comes_late in [false, true] {
+        let mut settings = page(nobody(local()));
+        settings.server.form.runs = Where::Elsewhere;
+        settings.server.form.address = new.to_owned();
+        settings.save_place();
+        settings.show(SettingsPage::About);
+        let config = AppConfig {
+            server_url: Some(new.to_owned()),
+            ..nobody(remote())
+        };
+        let is_saved = |settings: &mut Settings| {
+            settings.know(config.clone());
+            settings.answer(Answer::Place(Ok(None)), NOW);
+        };
+        if !answer_comes_late {
+            is_saved(&mut settings);
+        }
+        settings.show(SettingsPage::Server);
+        let form = &settings.server.form;
+        assert_eq!((form.runs, form.address.as_str()), (Where::Elsewhere, new));
+        if answer_comes_late {
+            is_saved(&mut settings);
+            assert_eq!(note(&settings), (SAVED, Tone::Fine));
+        }
+        let form = &settings.server.form;
+        assert_eq!((form.runs, form.address.as_str()), (Where::Elsewhere, new));
+        assert!(!settings.can_save());
+    }
+}
+
+#[test]
+fn what_is_typed_while_a_save_runs_stays() {
+    let mut settings = page(nobody(local()));
+    settings.server.form.folder = "/Users/mia/one".to_owned();
+    settings.save_place();
+    settings.server.form.folder = "/Users/mia/two".to_owned();
+    settings.know(AppConfig {
+        data_dir: "/Users/mia/one".into(),
+        ..nobody(local())
+    });
+    settings.answer(Answer::Place(Ok(None)), NOW);
+    assert_eq!(settings.server.form.folder, "/Users/mia/two");
+    assert!(settings.can_save());
+}
+
+/// The login would be gone without a question, because the config does not know it yet.
+#[test]
+fn a_new_server_waits_for_a_login_that_runs() {
+    let mut settings = open(nobody(local()), SettingsPage::Account);
+    settings.account.email = "mia@example.com".to_owned();
+    settings.log_in(notedown_app_core::login::Password::new("x"));
+    settings.show(SettingsPage::Server);
+    settings.server.form.folder = "/Users/mia/other".to_owned();
+    assert!(!settings.can_save());
+    assert_eq!(said(&settings.save_place()), NOTHING);
+    settings.answer(Answer::LoggedIn(Err("no".to_owned())), NOW);
+    assert!(settings.can_save());
+}
+
+/// Another folder on this Mac is another store of notes, so the login goes too. For the OCR of another
+/// machine the login stays.
+#[test]
+fn the_question_names_what_changes() {
+    let question = |config: AppConfig, change: fn(&mut ServerForm)| {
+        let mut settings = page(config);
+        change(&mut settings.server.form);
+        settings.save_place();
+        settings.server.question()
+    };
+    let folder = Some(("Use another folder?", "Use This Folder"));
+    let server = Some(("Use another server?", "Use This Server"));
+    let other_folder: fn(&mut ServerForm) = |form| form.folder = "/Users/mia/other".to_owned();
+    assert_eq!(question(local(), other_folder), folder);
+    assert_eq!(question(remote(), other_folder), None);
+    let elsewhere: fn(&mut ServerForm) = |form| {
+        form.runs = Where::Elsewhere;
+        form.address = "http://192.168.1.30".to_owned();
+        form.folder = "/Users/mia/other".to_owned();
+    };
+    assert_eq!(question(local(), elsewhere), server);
+    assert_eq!(question(remote(), elsewhere), server);
+    assert_eq!(question(remote(), |form| form.runs = Where::Here), server);
 }

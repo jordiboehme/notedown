@@ -52,8 +52,8 @@ pub use picker::{
 };
 pub use progress::progress;
 pub use row::{
-    Line, banner, footer, group_name, live_text, live_text_unseen, nav_row, page_title, rule,
-    settings_row,
+    Line, banner, footer, group_name, keyed_row, live_text, live_text_unseen, nav_row, page_title,
+    rule, settings_row,
 };
 pub(crate) use sheet::asks_in_page;
 pub use sheet::{Answer, SheetResponse, question, question_in, sheet};

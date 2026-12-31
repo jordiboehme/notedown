@@ -518,3 +518,200 @@ fn a_frame_of_each_page_draws() {
     let closes = |one: &Message| matches!(one, Message::Closed(Window::Settings));
     assert!(messages.iter().any(closes));
 }
+
+impl Rig {
+    /// Whether the settings are asked for a frame while this happens.
+    fn draws_settings(&mut self, act: impl FnOnce(&mut Self)) -> bool {
+        // egui asks once until the frame came.
+        for _ in 0..6 {
+            self.settings_frame(false);
+        }
+        self.frames.lock().unwrap().clear();
+        act(self);
+        let frames = std::mem::take(&mut *self.frames.lock().unwrap());
+        frames.contains(&settings_id())
+    }
+}
+
+#[test]
+fn new_words_and_each_answer_draw_a_new_frame() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Supernote);
+    let status = rig.core.status();
+    assert!(rig.draws_settings(|rig| {
+        rig.say(Message::Status(Box::new(status)));
+        rig.settles();
+    }));
+    let nothing = rig.draws_settings(|rig| rig.after(1_000));
+    assert!(!nothing, "it draws only when something is new");
+    rig.press(|pages| pages.show(SettingsPage::Server));
+    rig.settles();
+    let mut ask = rig.state.pages.run(Run::Stop);
+    // The press itself draws, and so does the answer after it.
+    rig.say(Message::Settings(Asks::Ask(ask.remove(0))));
+    assert!(rig.draws_settings(Rig::settles));
+    assert!(rig.pages().server.can_run());
+}
+
+/// The page is taken from the file again after a crash.
+#[test]
+fn a_new_page_is_in_the_file_at_once() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::General);
+    rig.press(|pages| pages.show(SettingsPage::Account));
+    rig.settings_frame(false);
+    rig.file_says(|memory| memory.settings_page == SettingsPage::Account);
+    rig.say(Message::Notice(Target::Settings("agents".to_owned())));
+    rig.file_says(|memory| memory.settings_page == SettingsPage::Agents);
+}
+
+#[test]
+fn a_save_that_ends_on_another_page_shows_the_new_server() {
+    let mut rig = Rig::new();
+    rig.core.log_in(None);
+    rig.say(Message::Bound);
+    rig.open_settings(SettingsPage::Server);
+    let form = &mut rig.state.pages.server.form;
+    form.runs = Where::Elsewhere;
+    form.address = "http://192.168.1.20:19072".to_owned();
+    rig.press(Settings::save_place);
+    rig.press(|pages| pages.show(SettingsPage::About));
+    rig.press(|pages| pages.show(SettingsPage::Server));
+    rig.settles();
+    assert_eq!(rig.pages().server.form.runs, Where::Elsewhere);
+    assert_eq!(rig.pages().server.save_note().1, Tone::Fine);
+    assert!(!rig.pages().can_save());
+}
+
+#[test]
+fn a_search_that_waits_for_the_quiet_one_shows_at_once() {
+    let mut rig = Rig::new();
+    rig.core.has_update(Ok(Some("9.0.0")));
+    rig.after(CHECK_EVERY_MS);
+    rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
+    let checking = Some("Checking for an update...");
+    assert_eq!(update_line(&rig).as_deref(), checking);
+    // Also when the quiet one found something.
+    rig.until(|rig| !rig.state.search.is_waited_for());
+    assert_eq!(update_line(&rig).as_deref(), checking);
+    rig.settles();
+    assert!(rig.pages().about.offers_update());
+}
+
+/// Its thread died, so nobody says how it ended.
+#[test]
+fn a_search_that_gets_lost_does_not_check_for_ever() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::About);
+    rig.state.asked += 1;
+    rig.say(Message::Update(UpdateState::Checking));
+    rig.say(Message::Checked(None));
+    assert!(rig.pages().about.can_check());
+    let line = "The update could not be checked: the search ended early.";
+    assert_eq!(update_line(&rig).as_deref(), Some(line));
+}
+
+/// Each message is a turn that asks for the time of the next one.
+#[test]
+fn a_busy_day_does_not_put_the_search_off() {
+    let mut rig = Rig::new();
+    for _ in 0..23 {
+        rig.after(HOUR);
+        rig.say(Message::Woke);
+        rig.settle();
+        assert_eq!(rig.state.asked, 0);
+    }
+    rig.after(HOUR);
+    assert_eq!(rig.state.asked, 1);
+    rig.settles();
+}
+
+#[test]
+fn new_starts_without_the_last_note() {
+    let mut rig = Rig::new();
+    rig.state.memory.library.note = Some("/Note/last.note".to_owned());
+    rig.state.memory.library.at = At::All;
+    rig.say(Message::Settings(Asks::OpensWith(OpensWith::New)));
+    rig.file_says(|memory| memory.library.note.is_some() && memory.opens_with == OpensWith::New);
+    let rig = rig.again();
+    assert_eq!(rig.state.memory.library.note, None);
+    assert_eq!(rig.state.memory.library.at, At::New);
+}
+
+#[test]
+fn one_dialog_at_a_time() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Server);
+    rig.press(|pages| pages.choose_folder());
+    rig.dialog();
+    rig.press(|pages| pages.choose_folder());
+    assert_eq!(rig.did(), ["Alert"]);
+}
+
+/// macOS does not know "~", and a path that is no whole one begins where macOS wants.
+#[test]
+fn the_dialog_begins_at_the_typed_folder() {
+    let whole = notedown_app_core::state::expand_home("~/notes".as_ref()).unwrap();
+    assert!(whole.is_absolute() && whole.ends_with("notes"));
+    for (typed, begins) in [
+        ("~/notes", whole),
+        ("/Users/mia/notes", PathBuf::from("/Users/mia/notes")),
+        ("notes", PathBuf::new()),
+        ("", PathBuf::new()),
+    ] {
+        let mut rig = Rig::new();
+        rig.open_settings(SettingsPage::Server);
+        rig.state.pages.server.form.folder = typed.to_owned();
+        rig.press(|pages| pages.choose_folder());
+        let DialogKind::Folder(from) = rig.dialog().what else {
+            panic!()
+        };
+        assert_eq!(from, begins, "{typed}");
+    }
+}
+
+#[test]
+fn the_window_opens_with_the_config_of_now() {
+    let mut rig = Rig::new();
+    // Nobody said it.
+    rig.core.log_in(Some("else"));
+    rig.say(Message::Notice(Target::Settings("account".to_owned())));
+    assert_eq!(rig.pages().account_rows()[0].1, "else");
+    rig.settles();
+}
+
+#[test]
+fn a_new_time_zone_makes_the_words_again() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Supernote);
+    let before = rig.state.wordings.asked;
+    rig.say(Message::TimeChanged);
+    assert!(rig.state.wordings.asked > before);
+    rig.settles();
+}
+
+/// Letters that IBM Plex does not have are looked up before a page draws them.
+#[test]
+fn the_fonts_are_there_before_the_page_draws() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::General);
+    let before = fonts::loaded(&rig.ctx).len();
+    let mut status = rig.core.status();
+    status.device.name = Some("\u{65e5}\u{672c}".to_owned());
+    rig.say(Message::Status(Box::new(status)));
+    rig.settles();
+    let words = fonts::loaded(&rig.ctx).len();
+    assert!(words > before);
+    rig.core.has_update(Ok(Some("9.0.0")));
+    rig.core.says_of_the_update("\u{0e01}\u{0e02}");
+    rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
+    rig.settles();
+    let notes = fonts::loaded(&rig.ctx).len();
+    assert!(notes > words);
+    // The page Agents shows where the program is.
+    let program = "/Users/mia/\u{0531}\u{0532}\u{10d0}\u{5d0}/notedown".to_owned();
+    rig.state.pages = Settings::new(rig.state.engine.config(), program);
+    rig.say(Message::TimeChanged);
+    rig.settles();
+    assert!(fonts::loaded(&rig.ctx).len() > notes);
+}

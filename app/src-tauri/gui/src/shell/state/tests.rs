@@ -38,6 +38,8 @@ struct Rig {
     wakes_at: Option<Instant>,
     /// The jobs with files said something.
     has_files: bool,
+    /// The windows that were asked for a frame.
+    frames: Arc<Mutex<Vec<ViewportId>>>,
     /// Where the core tells what happens in its library.
     events: Events,
     out: Vec<Effect>,
@@ -79,6 +81,9 @@ impl Rig {
         std::fs::write(&program, "").unwrap();
         let ctx = Context::default();
         crate::theme::install(&ctx);
+        let frames: Arc<Mutex<Vec<ViewportId>>> = Arc::default();
+        let asked = frames.clone();
+        ctx.set_request_repaint_callback(move |info| asked.lock().unwrap().push(info.viewport_id));
         let events = Events::default();
         let state = State::new(Parts {
             ctx: ctx.clone(),
@@ -108,6 +113,7 @@ impl Rig {
             time,
             wakes_at: None,
             has_files: false,
+            frames,
             events,
             out: Vec::new(),
             ctx,
@@ -165,7 +171,10 @@ impl Rig {
 
     /// Takes messages until `done`.
     fn until(&mut self, done: impl Fn(&Self) -> bool) {
+        let end = Instant::now() + GUARD;
         while !done(self) {
+            // One message can bring the next one, so the limit is for all of them.
+            assert!(Instant::now() < end, "it does not come to rest");
             for message in self.inbox.take() {
                 self.say(message);
             }

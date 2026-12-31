@@ -71,14 +71,15 @@ pub(super) fn import(account: Option<&ImportState>) -> &'static str {
 /// What to do on the Supernote. `urls` are the addresses of the server on this Mac.
 pub(super) fn connect(mode: Mode, urls: &[String]) -> Vec<Row> {
     let address = match urls.first().filter(|_| mode == Mode::Local) {
-        Some(url) => format!("Open Private Cloud and enter the address from step 1: {url}"),
-        None => "Open Private Cloud and enter the address of the server from step 1.".to_owned(),
+        Some(url) => format!("Open Private Cloud and enter this address: {url}"),
+        None => "Open Private Cloud and enter the address of the server.".to_owned(),
     };
     vec![
         Row::new("Ratta's cloud")
             .note("On the Supernote, log out of Ratta's cloud and choose \"Retain locally\"."),
         Row::new("Private Cloud").note(&address),
-        Row::new("Log in").note("Log in with the e-mail and the password from step 2."),
+        Row::new("Log in")
+            .note("Log in with the e-mail and the password of your Notedown account."),
         Row::new("Folders")
             .note("Select the folders Note, Document, MyStyle, EXPORT, SCREENSHOT and INBOX."),
     ]

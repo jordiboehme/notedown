@@ -3,7 +3,7 @@ use notedown_app_model::settings::Link;
 use notedown_app_model::settings::about::{FOOTER, MOTTO, NAME};
 
 use super::{Page, not_opened};
-use crate::widgets::{Button, Kind, button, live_text_unseen, notes_box};
+use crate::widgets::{Button, Kind, State, banner, button, live_text_unseen, notes_box};
 use crate::{bidi, metrics, theme};
 
 /// The icon of the app, 256 pixels wide.
@@ -36,7 +36,9 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     let about = &page.settings.about;
     let update = about.update_line().unwrap_or_default();
     live_text_unseen(ui, "Update", &update);
-    if !update.is_empty() {
+    if about.has_failed() {
+        banner(ui, State::Problem, &update);
+    } else if !update.is_empty() {
         line(ui, &update, metrics::secondary(), p.ink);
     }
     if let Some(notes) = about.notes() {

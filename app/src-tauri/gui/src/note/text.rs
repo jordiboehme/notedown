@@ -308,7 +308,7 @@ impl Side<'_> {
         let mut inner = ui.new_child(builder);
         inner.shrink_clip_rect(seen);
         // The bar is always there: a cut line alone does not say that there is more.
-        inner.spacing_mut().scroll.dormant_handle_opacity = metrics::SIDEWAYS_BAR;
+        inner.spacing_mut().scroll.dormant_handle_opacity = metrics::BAR_AT_REST;
         let mut area = ScrollArea::horizontal()
             .id_salt("sideways")
             .auto_shrink(false)

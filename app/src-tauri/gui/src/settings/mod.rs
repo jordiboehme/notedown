@@ -105,6 +105,9 @@ impl Window {
         let builder = UiBuilder::new().max_rect(place);
         ui.scope_builder(builder, |ui| {
             theme::fade_nothing(ui);
+            // The bar is always there when the page is higher than the window: a cut row alone does not
+            // say that there is more.
+            ui.spacing_mut().scroll.dormant_handle_opacity = metrics::BAR_AT_REST;
             // Each page has its own place in its scroll area.
             ScrollArea::vertical()
                 .id_salt(("page", open.id()))
@@ -121,7 +124,9 @@ impl Window {
                             ui.set_width(width);
                             ui.add_space(metrics::SETTINGS_PAD.y);
                             draw(ui, open, &mut page);
-                            ui.add_space(metrics::SETTINGS_PAD.y);
+                            // The last thing has its own room below. More would only make a page that
+                            // fits scroll a little.
+                            ui.add_space(metrics::SPACE_16);
                         });
                     });
                 });

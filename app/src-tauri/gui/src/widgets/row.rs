@@ -54,7 +54,7 @@ fn short_path(path: &str) -> Option<String> {
 /// large, the control goes below the text. Draw [`rule`] between two rows.
 ///
 /// Two rows can have the same title. Rows of a list that gets shorter and longer, accounts for
-/// example, stand in `ui.push_id(key, ..)` each, so that every row keeps its focus.
+/// example, stand in a [`keyed_row`] each, so that every row keeps its focus.
 pub fn settings_row<'a, R>(
     ui: &mut Ui,
     title: &str,
@@ -109,6 +109,13 @@ pub fn settings_row<'a, R>(
         ui.ctx()
             .request_discard("the control of a row has another size");
     }
+    no_gap(ui);
+    shown.inner
+}
+
+/// A row of a list, by its own `key`. Two of them can have the same title.
+pub fn keyed_row<R>(ui: &mut Ui, key: impl egui::AsIdSalt, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let shown = ui.push_id(key, add);
     no_gap(ui);
     shown.inner
 }

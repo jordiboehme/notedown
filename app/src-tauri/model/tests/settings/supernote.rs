@@ -129,20 +129,20 @@ fn the_steps_name_the_address_of_this_mac_when_it_is_known() {
     let wanted = ["Ratta's cloud", "Private Cloud", "Log in", "Folders"];
     assert_eq!(titles, wanted);
     let notes = steps.iter().map(|row| row.note.as_deref().unwrap());
-    let general = "Open Private Cloud and enter the address of the server from step 1.";
+    let general = "Open Private Cloud and enter the address of the server.";
     assert_eq!(
         notes.collect::<Vec<_>>(),
         [
             "On the Supernote, log out of Ratta's cloud and choose \"Retain locally\".",
             general,
-            "Log in with the e-mail and the password from step 2.",
+            "Log in with the e-mail and the password of your Notedown account.",
             "Select the folders Note, Document, MyStyle, EXPORT, SCREENSHOT and INBOX.",
         ]
     );
     let url = "http://192.168.1.10:19072";
     now.server.device_urls = vec![url.to_owned(), "http://other".to_owned()];
     let said = words(Some(&now));
-    let own = format!("Open Private Cloud and enter the address from step 1: {url}");
+    let own = format!("Open Private Cloud and enter this address: {url}");
     assert_eq!(said.connect[1].note.as_deref(), Some(own.as_str()));
     assert_eq!(said.device_urls, [url, "http://other"]);
     // On another machine nobody knows it from here.

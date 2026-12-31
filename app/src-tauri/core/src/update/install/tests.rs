@@ -582,12 +582,29 @@ fn hanging_codesign(rig: &mut Rig, first: &str, hangs: &str) {
     let asked = rig.apps.with_file_name("asked");
     let script = format!(
         "#!/bin/sh\nfor last; do :; done\ncase \"$1 $last\" in {first}*{hangs})\n\
-         echo x >> '{}'; exec /bin/sleep 25;; esac\nexec /usr/bin/codesign \"$@\"\n",
+         echo $$ >> '{}'; exec /bin/sleep 25;; esac\nexec /usr/bin/codesign \"$@\"\n",
         asked.display()
     );
     fs::write(&tool, script).unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
     rig.installer.codesign = tool;
+}
+
+/// Whether all that hung are gone, long before they end on their own.
+fn ends_soon(rig: &Rig) -> bool {
+    let asked = fs::read_to_string(rig.apps.with_file_name("asked")).unwrap();
+    let hung: Vec<i32> = asked.lines().map(|one| one.parse().unwrap()).collect();
+    assert!(!hung.is_empty());
+    // SAFETY: the signal 0 only asks whether the process is there.
+    let runs = |process: &i32| unsafe { libc::kill(*process, 0) } == 0;
+    let until = Instant::now() + Duration::from_secs(5);
+    while hung.iter().any(runs) {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
 }
 
 const HANGS: [(&str, &str, &str); 3] = [
@@ -609,6 +626,7 @@ fn a_look_of_macos_that_hangs_has_an_end() {
         assert!(begins.elapsed() < Duration::from_secs(15), "{what}");
         assert!(said.contains("too long"), "{what}: {said}");
         assert!(said.contains("restart your Mac"), "{what}: {said}");
+        assert!(ends_soon(&rig), "{what}: it goes on");
         assert_eq!(rig.everything(), before, "{what}");
         rig.installer.stop();
         assert_eq!(rig.beside(), ["Notedown.app"], "{what}");
@@ -833,6 +851,24 @@ fn the_only_app_is_never_deleted() {
     fs::remove_file(own_folder(&rig).join(PLACE)).unwrap();
     fs::rename(rig.apps.with_file_name("moved"), &rig.apps).unwrap();
     another(&rig).clean();
+    assert_eq!(everything(&old), before);
+}
+
+/// The place is empty, and what lies there is not Notedown.
+#[test]
+fn an_old_app_that_is_not_ours_stays_where_it_is() {
+    let (rig, _) = loses_its_app(false);
+    rig.installer.stop();
+    let old = own_folder(&rig).join(super::OLD);
+    fs::remove_dir_all(&old).unwrap();
+    let other = Made {
+        id: "io.github.example.other",
+        ..Made::version(OLD)
+    };
+    other.at(&old);
+    let before = everything(&old);
+    another(&rig).clean();
+    assert!(!rig.app().exists());
     assert_eq!(everything(&old), before);
 }
 

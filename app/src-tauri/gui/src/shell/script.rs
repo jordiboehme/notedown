@@ -36,6 +36,8 @@ const REST: Duration = Duration::from_secs(5);
 const MOST_CPU: f64 = 1.0;
 /// What 20 openings may keep, in MB. A thread that stays with each window makes it 0.9.
 const KEPT: f64 = 0.6;
+/// An opening takes about 50 ms, also on a busy Mac.
+const SLOWEST: Duration = Duration::from_millis(250);
 const MB: f64 = 1_000_000.0;
 const MOMENT: Duration = Duration::from_millis(400);
 
@@ -236,8 +238,10 @@ fn has_dock_icon(mac: &Mac) -> bool {
     app.activationPolicy() == NSApplicationActivationPolicy::Regular
 }
 
+/// For macOS a window in the Dock is not visible, but it is there.
 fn is_open(mac: &Mac, title: &str) -> bool {
-    mac::window(title, mac.mtm()).is_some_and(|window| window.isVisible())
+    mac::window(title, mac.mtm())
+        .is_some_and(|window| window.isVisible() || window.isMiniaturized())
 }
 
 fn close(title: &'static str) {
@@ -308,15 +312,13 @@ fn run(socket: &Path, core: &FakeCore) {
     close(SETTINGS_TITLE);
     soon("and close", |mac| !is_open(mac, SETTINGS_TITLE));
     check("the Dock icon stays", on_main(has_dock_icon));
-    on_main(|mac| {
-        if let Some(window) = mac::window(LIBRARY_TITLE, mac.mtm()) {
-            window.miniaturize(None);
-        }
-    });
-    wait(Duration::from_secs(1));
+    library_to_dock();
     // egui cannot take back a frame that was ordered for later while somebody could see the window.
     let is_still = rest("library in the Dock") == 0 || rest("library in the Dock, once more") == 0;
     check("no draws", is_still);
+    // The animation of macOS is in it.
+    time("library out of the Dock", || menu(OPEN_LIBRARY_ID));
+    library_to_dock();
     close_library();
     soon("the Dock icon goes with the last window", |mac| {
         !has_dock_icon(mac)
@@ -353,6 +355,7 @@ fn run(socket: &Path, core: &FakeCore) {
         slowest.as_millis()
     );
     check("20 openings keep no memory", after_all < after_one + KEPT);
+    check("each opening is fast", slowest < SLOWEST);
 
     send_event(Sent::Reopen);
     soon("a click in the Dock shows the small window", |mac| {
@@ -430,6 +433,15 @@ fn says_result() {
 
 fn send_event(event: Sent) {
     on_main(move |_| send_to_self(event));
+}
+
+fn library_to_dock() {
+    on_main(|mac| {
+        if let Some(window) = mac::window(LIBRARY_TITLE, mac.mtm()) {
+            window.miniaturize(None);
+        }
+    });
+    wait(Duration::from_secs(1));
 }
 
 fn close_library() {

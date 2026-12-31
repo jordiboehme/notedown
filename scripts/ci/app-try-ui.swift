@@ -246,17 +246,37 @@ func click(_ at: CGPoint, right: Bool, ms: UInt32 = 80) {
     post(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left))
     usleep(100_000)
     for kind in kinds {
-        CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: button)?
-            .post(tap: .cghidEventTap)
+        let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: button)
+        event?.flags = []
+        event?.setIntegerValueField(.mouseEventClickState, value: 1)
+        event?.post(tap: .cghidEventTap)
         usleep(ms * 1000)
     }
 }
 
-func key(_ code: CGKeyCode, _ flags: CGEventFlags) {
-    for isDown in [true, false] {
+let modifiers: [(name: String, code: CGKeyCode, flag: CGEventFlags)] = [
+    ("cmd", 55, .maskCommand), ("shift", 56, .maskShift), ("alt", 58, .maskAlternate),
+]
+
+/// Presses a key as a hand does, with the modifiers down before it and up after it. One that stays down
+/// makes the next click on the menu bar icon move it, and the next letters a shortcut.
+func key(_ code: CGKeyCode, _ held: [String]) {
+    func press(_ code: CGKeyCode, _ isDown: Bool, _ flags: CGEventFlags) {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: isDown)
         event?.flags = flags
         post(event)
+    }
+    let held = modifiers.filter { held.contains($0.name) }
+    var flags: CGEventFlags = []
+    for one in held {
+        flags.insert(one.flag)
+        press(one.code, true, flags)
+    }
+    press(code, true, flags)
+    press(code, false, flags)
+    for one in held.reversed() {
+        flags.remove(one.flag)
+        press(one.code, false, flags)
     }
 }
 
@@ -265,6 +285,7 @@ func type(_ text: String) {
         let units = Array(String(letter).utf16)
         for isDown in [true, false] {
             let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: isDown)
+            event?.flags = []
             event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
             post(event)
         }
@@ -381,9 +402,7 @@ case "type":
     guard let line = readLine() else { fail("nothing to type", 2) }
     type(line)
 case "key":
-    let names: [String: CGEventFlags] = ["cmd": .maskCommand, "shift": .maskShift, "alt": .maskAlternate]
-    let flags = arguments.count > 1 ? argument(1).split(separator: ",").compactMap { names[String($0)] } : []
-    key(CGKeyCode(number(0)), CGEventFlags(flags))
+    key(CGKeyCode(number(0)), arguments.count > 1 ? argument(1).split(separator: ",").map(String.init) : [])
 case "click":
     let ms = arguments.last.flatMap { arguments.count > 2 ? UInt32($0) : nil } ?? 80
     click(CGPoint(x: number(0), y: number(1)), right: arguments.contains("right"), ms: ms)

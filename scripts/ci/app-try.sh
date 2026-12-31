@@ -223,6 +223,21 @@ close_questions() {
   done
 }
 
+# allow_network <when>: macOS asks once whether the app may use the local network, and that is the only
+# question that may come.
+allow_network() {
+  local asks
+  asks="$(pgrep -x UserNotificationCenter)"
+  if [ -n "$asks" ] && "$ui" wait "$asks" "Allow*find devices on local networks*" 10; then
+    note "$1: macOS asks for the local network" "Allow is pressed"
+    shot question-of-macos
+    "$ui" press "$asks" Allow
+    sleep 1
+  fi
+  check "$1: macOS asks nothing else" no_question
+  close_questions
+}
+
 server_answers() {
   local code
   code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "$address/rest/v1/")"
@@ -305,8 +320,8 @@ first_start() {
 icon_clicks() {
   part "Clicks on the icon"
   local ms watcher
-  "$ui" key 13 cmd # the settings
-  within 5 no_window
+  close_window
+  check "Cmd+W closes the settings" within 5 no_window
   for ms in 0 60 100; do
     "$ui" watch "$(pid)" 4 >"$out/click-$ms-ms.txt" &
     watcher=$!
@@ -345,10 +360,10 @@ this_mac() {
   check "this Mac: the server answers" within 30 server_answers
   check "this Mac: the config names the folder" within 5 json_is "$support/config.json" dataDir "$data"
   check "this Mac: Start at login is on" within 5 test -s "$login_file"
-  check "this Mac: macOS asks nothing" no_question
+  sleep 3
+  allow_network "this Mac"
   shot setup-server
   tree setup-server
-  close_questions
 }
 
 # made_account: the account is there, whatever way made it, so that the rest can go on.
@@ -360,6 +375,7 @@ log_in() {
   press "Create an account"
   sleep 1
   printf '%s\n' "$email" | fill "E-mail" beside
+  seek "Repeat the password"
   printf '%s\n' "$password" | fill "Password" beside
   printf '%s\n' "$password" | fill "Repeat the password" beside
   shot setup-account
@@ -417,11 +433,10 @@ import() {
   check "the note of the Supernote is imported" seek "*The Supernote is imported*"
   check "it is on the server" test -n "$(find "$data" -name 'Two drawings.note' | head -n 1)"
   check "the server answers after the import" within 30 server_answers
-  check "import: macOS asks nothing" no_question
+  allow_network import
   shot setup-done
   tree setup-done
   kill "$server"
-  close_questions
   if ! made_account; then
     printf '%s\n' "$password" |
       "$cli" cloud account --data "$data" add mia --email "$email" --password-stdin >"$out/account.txt" 2>&1

@@ -82,6 +82,9 @@ fn build() -> Result<(Menu, MenuItem, Submenu), Error> {
         &[
             &PredefinedMenuItem::minimize(None),
             &PredefinedMenuItem::maximize(Some("Zoom")),
+            &line(),
+            // The key stands in the File menu.
+            &item(CLOSE_ID, "Close Window", None),
         ],
     )?;
     let menu = Menu::with_items(&[&app, &file, &edit, &view, &window])?;

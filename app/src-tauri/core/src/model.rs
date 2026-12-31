@@ -242,6 +242,12 @@ impl ModelControl {
         self.inner.state()
     }
 
+    /// Whether a download runs. It asks no file, so the thread of the windows may call it. The events do
+    /// not say it: a pause has none.
+    pub fn is_pulling(&self) -> bool {
+        lock(&self.inner.run).busy
+    }
+
     /// Starts the download. Refused while one runs and after Quit.
     pub fn pull(&self) -> Result<(), String> {
         let mut run = lock(&self.inner.run);

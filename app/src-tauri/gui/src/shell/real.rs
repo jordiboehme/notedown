@@ -106,7 +106,7 @@ impl Engine for AppCore {
     }
 
     fn is_working(&self) -> bool {
-        self.jobs.busy()
+        self.jobs.busy() || self.model.is_pulling()
     }
 
     fn pause(&self) -> Option<OcrPause> {

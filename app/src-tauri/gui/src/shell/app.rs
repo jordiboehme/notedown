@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use egui::{Ui, ViewportBuilder, ViewportCommand};
 use notedown_app_core::app::Event;
 use notedown_app_core::library::LibraryEvent;
-use notedown_app_core::model::ModelEvent;
 use notedown_app_core::supervisor::Clock;
 use objc2::MainThreadMarker;
 
@@ -42,10 +41,13 @@ impl Told {
                 self.events.notes(changed);
                 Message::NotesChanged
             }
-            Event::Model(event) => Message::Downloading(matches!(event, ModelEvent::Progress(_))),
             Event::PauseChanged => Message::PauseChanged,
             // Of the settings, which have no pages yet.
-            Event::Process { .. } | Event::Hand(_) | Event::Job(_) | Event::SetupRecord => return,
+            Event::Process { .. }
+            | Event::Model(_)
+            | Event::Hand(_)
+            | Event::Job(_)
+            | Event::SetupRecord => return,
         };
         self.inbox.send(message);
     }

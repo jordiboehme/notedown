@@ -40,8 +40,6 @@ pub enum Message {
     Bound,
     NotesChanged,
     PauseChanged,
-    /// The model is loaded from the internet.
-    Downloading(bool),
 
     // macOS.
     /// The mouse button went down on the icon.

@@ -837,12 +837,8 @@ fn while_something_runs_quit_asks_first() {
 }
 
 #[test]
-fn a_download_of_the_model_and_a_save_make_quit_ask() {
+fn a_save_makes_quit_ask() {
     let mut rig = Rig::new();
-    assert!(!rig.state.is_busy());
-    rig.say(Message::Downloading(true));
-    assert!(rig.state.is_busy());
-    rig.say(Message::Downloading(false));
     assert!(!rig.state.is_busy());
     rig.open_library();
     rig.say(rig.page(PageAction::Save));

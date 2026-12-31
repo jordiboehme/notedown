@@ -259,7 +259,6 @@ pub struct State {
     writing: usize,
     can_save: bool,
     save_item: bool,
-    is_downloading: bool,
 
     quit_asked: bool,
     flow: Arc<QuitFlow>,
@@ -350,7 +349,6 @@ impl State {
             writing: 0,
             can_save: false,
             save_item: false,
-            is_downloading: false,
             quit_asked: false,
             flow: Arc::new(QuitFlow::new()),
             is_quitting: false,
@@ -392,7 +390,6 @@ impl State {
             Message::Bound => self.bound(),
             Message::NotesChanged => self.read_notes(),
             Message::PauseChanged => out.push(self.icon_menu(world.now_ms)),
-            Message::Downloading(is_on) => self.is_downloading = is_on,
 
             Message::IconDown(now) => {
                 self.small.open_at_down = Some(self.is_or_was_open(now));
@@ -798,7 +795,7 @@ impl State {
 
     /// Whether something would be cut off by Quit.
     fn is_busy(&self) -> bool {
-        self.work.is_busy() || self.writing > 0 || self.is_downloading || self.engine.is_working()
+        self.work.is_busy() || self.writing > 0 || self.engine.is_working()
     }
 
     fn ask_quit(&mut self, world: &World, out: &mut Vec<Effect>) {

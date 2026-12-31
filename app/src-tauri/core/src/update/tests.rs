@@ -377,3 +377,102 @@ fn a_quiet_check_keeps_a_failed_install_that_came_while_it_ran() {
         }
     );
 }
+
+fn installs() -> (Updates<Fake>, Arc<Mutex<Vec<UpdateState>>>) {
+    let (updates, told) = updates();
+    updates.check_now(|| found("0.2.0")).unwrap();
+    updates.start_install().unwrap();
+    told.lock().unwrap().clear();
+    (updates, told)
+}
+
+fn loads(done: u64, total: Option<u64>) -> UpdateState {
+    UpdateState::Downloading {
+        version: "0.2.0".into(),
+        done,
+        total,
+    }
+}
+
+fn installing() -> UpdateState {
+    UpdateState::Installing {
+        version: "0.2.0".into(),
+    }
+}
+
+#[test]
+fn a_download_says_how_far_it_is_and_ends_as_an_install() {
+    let (updates, told) = installs();
+    updates.downloading(1, Some(3));
+    updates.downloading(2, Some(3));
+    updates.downloading(3, Some(3));
+    let wanted = [loads(1, Some(3)), loads(2, Some(3)), installing()];
+    assert_eq!(*told.lock().unwrap(), wanted);
+    updates.downloading(4, None);
+    assert_eq!(updates.state(), loads(4, None));
+    // The late word of a download that failed.
+    updates.install_failed("x");
+    updates.downloading(5, None);
+    assert!(matches!(updates.state(), UpdateState::InstallFailed { .. }));
+}
+
+#[test]
+fn a_question_keeps_the_update_until_its_answer() {
+    let (updates, _) = installs();
+    let asks = UpdateState::Asks {
+        version: "0.2.0".into(),
+    };
+    updates.ask();
+    assert_eq!(updates.state(), asks);
+    // Not now: as before the button.
+    updates.not_now();
+    let (info, _) = found("0.2.0").unwrap().unwrap();
+    let ready = UpdateState::Found {
+        version: info.version,
+        notes: info.notes,
+    };
+    assert_eq!(updates.state(), ready);
+    assert!(!updates.go_on(), "there is no question any more");
+    assert_eq!(updates.state(), ready);
+    updates.start_install().unwrap();
+    updates.ask();
+    assert!(updates.go_on());
+    assert_eq!(updates.state(), installing());
+    assert!(!updates.go_on(), "a second click");
+    updates.not_now();
+    assert_eq!(updates.state(), installing(), "too late");
+}
+
+#[test]
+fn nothing_else_begins_while_an_update_loads_or_asks() {
+    for asks in [false, true] {
+        let (updates, _) = installs();
+        match asks {
+            true => updates.ask(),
+            false => updates.downloading(1, None),
+        }
+        let state = updates.state();
+        assert!(updates.is_installing(), "{state:?}");
+        assert!(updates.start_install().is_none(), "{state:?}");
+        assert!(updates.check_now(|| panic!("a check")).is_err());
+        assert!(updates.check_quietly(|| panic!("a check")).is_err());
+        assert_eq!(updates.state(), state);
+    }
+}
+
+#[test]
+fn an_app_that_cannot_be_changed_has_its_own_state() {
+    let (updates, _) = installs();
+    updates.not_writable("no right");
+    let wanted = UpdateState::NotWritable {
+        version: "0.2.0".into(),
+        reason: "no right".into(),
+    };
+    assert_eq!(updates.state(), wanted);
+    assert!(!updates.is_installing());
+    // It can be tried again, and it goes when the release is taken back.
+    assert!(updates.start_install().is_some());
+    updates.not_writable("no right");
+    assert_eq!(updates.check_quietly(|| Ok(None)), Ok(None));
+    assert_eq!(updates.state(), UpdateState::Idle);
+}

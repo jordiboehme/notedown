@@ -34,6 +34,13 @@ sha2 = "=0.11.3"
 zeroize = "=1.9.2"
 # Reads the `listen` port from the server's `server.toml`.
 toml = "=1.2.3"
+# The update of the app (update/install.rs): the signature of the download, and its .tar.gz. No xattr
+# in tar: the archive never sets attributes of a file.
+minisign-verify = "=0.3.2"
+tar = { version = "=0.4.47", default-features = false }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+# The folder of an update, with a name of its own that nobody else can take.
+tempfile = "=3.27.0"
 # Names the user types (a new folder, a rename, a restore) are sent in NFC, as the server keeps them.
 unicode-normalization = "=0.1.26"
 # Uploads stream a file as the body of one PUT on a runtime of the upload's own thread, so a
@@ -62,6 +69,3 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSImage", "NSSharingService", "NSResponder", "NSView"] }
 # The UserNotifications framework.
 objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger"] }
-
-[dev-dependencies]
-tempfile = "=3.27.0"

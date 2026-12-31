@@ -1,11 +1,21 @@
 //! The self-updater. Rust checks GitHub's `latest.json` at start and then once a day. The About page
 //! shows the version and the notes of a found update and asks. The Tauri app opens its settings there
-//! once per version, the new app only says it in the small window. The install downloads and installs
-//! the update (the plugin checks its signature), then the restart stops the server and the pipeline
-//! before the new version starts ([`crate::quit::QuitFlow::restart_with`]). The tray item "Check for
+//! once per version, the new app only says it in the small window. The new app installs the update itself
+//! ([`install`]), the Tauri app through a plugin. Then the restart stops the server and the pipeline before
+//! the new version starts ([`crate::quit::QuitFlow::restart_with`]). The tray item "Check for
 //! Updates..." and the About page check at once.
 
+mod archive;
+mod download;
+pub mod install;
 pub mod latest;
+pub mod place;
+mod verify;
+
+#[cfg(test)]
+mod made_up;
+#[cfg(test)]
+mod test_key;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -46,14 +56,48 @@ pub enum UpdateState {
     Failed {
         reason: String,
     },
+    /// The file of the update comes. `total` is not known when the server does not say it.
+    Downloading {
+        version: String,
+        done: u64,
+        total: Option<u64>,
+    },
+    /// The update is ready, and a job runs that the restart would cut off.
+    Asks {
+        version: String,
+    },
     Installing {
         version: String,
+    },
+    /// The app is where it cannot be replaced. The user can download the new version and put it there.
+    NotWritable {
+        version: String,
+        reason: String,
     },
     /// The download or the install failed; the running version stays.
     InstallFailed {
         version: String,
         reason: String,
     },
+}
+
+impl UpdateState {
+    /// From the press on Install until the restart or the end of the try. Nothing else begins then.
+    pub fn is_installing(&self) -> bool {
+        matches!(
+            self,
+            Self::Downloading { .. } | Self::Asks { .. } | Self::Installing { .. }
+        )
+    }
+}
+
+impl UpdateInfo {
+    fn found(&self) -> UpdateState {
+        UpdateState::Found {
+            version: self.version.clone(),
+            notes: self.notes.clone(),
+        }
+    }
 }
 
 /// Whether the automatic check is due: never checked, 24 hours since the last check, or a
@@ -85,8 +129,8 @@ pub type Checked<P> = Result<Option<(UpdateInfo, P)>, String>;
 /// Hears every new [`UpdateState`].
 pub type Listener = Arc<dyn Fn(&UpdateState) + Send + Sync>;
 
-/// The updater's state and the update found last. `P` is the plugin's update handle (a fake
-/// in tests). One per app.
+/// The updater's state and the update found last. `P` is what the install needs: a
+/// [`latest::Download`], or the update handle of the plugin. One per app.
 pub struct Updates<P> {
     inner: Mutex<Inner<P>>,
     listener: Listener,
@@ -152,7 +196,7 @@ impl<P: Clone> Updates<P> {
         let mut busy = None;
         let mut started = None;
         self.tell(|inner| {
-            if matches!(inner.state, UpdateState::Installing { .. }) {
+            if inner.state.is_installing() {
                 busy = Some("Notedown is installing an update");
                 return None;
             }
@@ -186,10 +230,7 @@ impl<P: Clone> Updates<P> {
             }
             let next = match answer {
                 Ok(Some((info, handle))) => {
-                    let state = UpdateState::Found {
-                        version: info.version.clone(),
-                        notes: info.notes.clone(),
-                    };
+                    let state = info.found();
                     inner.found = Some((info, handle));
                     state
                 }
@@ -199,9 +240,12 @@ impl<P: Clone> Updates<P> {
                         (_, false) => UpdateState::UpToDate,
                         // An update shown before is gone (a release taken back): no
                         // Install button for it, also after a failed install.
-                        (UpdateState::Found { .. } | UpdateState::InstallFailed { .. }, true) => {
-                            UpdateState::Idle
-                        }
+                        (
+                            UpdateState::Found { .. }
+                            | UpdateState::InstallFailed { .. }
+                            | UpdateState::NotWritable { .. },
+                            true,
+                        ) => UpdateState::Idle,
                         (_, true) => return None,
                     }
                 }
@@ -217,7 +261,7 @@ impl<P: Clone> Updates<P> {
     /// An install runs (between [`start_install`](Self::start_install) and the restart or
     /// [`install_failed`](Self::install_failed)).
     pub fn is_installing(&self) -> bool {
-        matches!(self.lock().state, UpdateState::Installing { .. })
+        self.lock().state.is_installing()
     }
 
     /// The found update for the install, now Installing. `None` when nothing was found, and
@@ -225,7 +269,7 @@ impl<P: Clone> Updates<P> {
     pub fn start_install(&self) -> Option<(UpdateInfo, P)> {
         let mut taken = None;
         self.tell(|inner| {
-            if matches!(inner.state, UpdateState::Installing { .. }) {
+            if inner.state.is_installing() {
                 return None;
             }
             let (info, handle) = inner.found.clone()?;
@@ -238,14 +282,83 @@ impl<P: Clone> Updates<P> {
         taken
     }
 
+    /// How far the download of a running install is. The end of it is no download any more.
+    pub fn downloading(&self, done: u64, total: Option<u64>) {
+        self.tell(|inner| {
+            let version = match &inner.state {
+                UpdateState::Installing { version } | UpdateState::Downloading { version, .. } => {
+                    version.clone()
+                }
+                _ => return None,
+            };
+            inner.state = match total == Some(done) {
+                true => UpdateState::Installing { version },
+                false => UpdateState::Downloading {
+                    version,
+                    done,
+                    total,
+                },
+            };
+            Some(inner.state.clone())
+        });
+    }
+
+    /// The update is ready, and the user has to say whether the restart may cut off what runs.
+    pub fn ask(&self) {
+        self.tell(|inner| {
+            if !inner.state.is_installing() {
+                return None;
+            }
+            let version = inner.found.as_ref()?.0.version.clone();
+            inner.state = UpdateState::Asks { version };
+            Some(inner.state.clone())
+        });
+    }
+
+    /// The question of [`ask`](Self::ask) was answered with yes. False when there is none.
+    pub fn go_on(&self) -> bool {
+        self.answer(|info| UpdateState::Installing {
+            version: info.version.clone(),
+        })
+    }
+
+    /// It was answered with no: the update stays found.
+    pub fn not_now(&self) {
+        self.answer(UpdateInfo::found);
+    }
+
+    fn answer(&self, next: impl FnOnce(&UpdateInfo) -> UpdateState) -> bool {
+        let mut asked = false;
+        self.tell(|inner| {
+            if !matches!(inner.state, UpdateState::Asks { .. }) {
+                return None;
+            }
+            inner.state = next(&inner.found.as_ref()?.0);
+            asked = true;
+            Some(inner.state.clone())
+        });
+        asked
+    }
+
+    /// The app is where it cannot be replaced. The update stays found.
+    pub fn not_writable(&self, reason: &str) {
+        self.ends(|version| UpdateState::NotWritable {
+            version,
+            reason: reason.to_owned(),
+        });
+    }
+
     /// The install failed: the update stays found for another try.
     pub fn install_failed(&self, reason: &str) {
+        self.ends(|version| UpdateState::InstallFailed {
+            version,
+            reason: reason.to_owned(),
+        });
+    }
+
+    fn ends(&self, how: impl FnOnce(String) -> UpdateState) {
         self.tell(|inner| {
-            let version = inner.found.as_ref()?.0.version.clone();
-            inner.state = UpdateState::InstallFailed {
-                version,
-                reason: reason.to_owned(),
-            };
+            inner.state = how(inner.found.as_ref()?.0.version.clone());
             Some(inner.state.clone())
         });
     }

@@ -158,6 +158,7 @@ pub fn fixture() -> Fixture {
             token_generation: 1,
             last_login_ms: 1_791_322_352_199,
             last_sync_ms: None,
+            last_host: None,
         };
         write(
             &acc.join(format!("devices/{serial}.json")),

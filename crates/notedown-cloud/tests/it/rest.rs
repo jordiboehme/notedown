@@ -582,6 +582,14 @@ fn the_account_lists_its_devices() {
     assert_eq!(list[0]["online"], false);
     assert!(list[0]["lastSyncMs"].is_null(), "{me}");
     assert!(list[0]["lastLoginMs"].as_u64().unwrap() > 0, "{me}");
+    assert!(list[0]["host"].is_null(), "loopback is no host: {me}");
+    notedown_cloud::auth::Devices::new(&s.data)
+        .update("jordi", SERIAL, |d| {
+            d.last_host = Some("192.168.1.20:19072".into());
+        })
+        .unwrap();
+    let (_, me) = s.get(Some(&token), "/account");
+    assert_eq!(me["devices"][0]["host"], "192.168.1.20:19072", "{me}");
     d.ok(
         "/api/file/2/files/synchronous/start",
         json!({"equipmentNo": SERIAL}),

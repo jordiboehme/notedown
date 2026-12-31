@@ -18,6 +18,7 @@ pub mod library;
 pub mod listings;
 pub mod markdown;
 mod marks;
+pub mod memory;
 pub mod names;
 pub mod note;
 pub mod note_scroll;
@@ -55,4 +56,40 @@ pub enum SettingsPage {
     Account,
     Setup,
     About,
+}
+
+impl SettingsPage {
+    pub const ALL: [Self; 10] = [
+        Self::General,
+        Self::Notifications,
+        Self::Supernote,
+        Self::Agents,
+        Self::Ocr,
+        Self::Handwriting,
+        Self::Server,
+        Self::Account,
+        Self::Setup,
+        Self::About,
+    ];
+
+    /// The name in the messages of the core and in a file. These are the names of the released app, and
+    /// its notices on the screen have them too.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Notifications => "notifications",
+            Self::Supernote => "supernote",
+            Self::Agents => "agents",
+            Self::Ocr => "ocr",
+            Self::Handwriting => "handwriting",
+            Self::Server => "server",
+            Self::Account => "account",
+            Self::Setup => "setup",
+            Self::About => "about",
+        }
+    }
+
+    pub fn of_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|page| page.id() == id)
+    }
 }

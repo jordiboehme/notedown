@@ -18,3 +18,8 @@ unicode-normalization = "=0.1.26"
 unicode-segmentation = "=1.14.0"
 # Reads the Markdown of a page, with the place of each element in it. Without its HTML writer.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
+# The file with what the windows remember. Read value by value, so that a bad one takes no other with it.
+serde_json = "=1.0.157"
+
+[dev-dependencies]
+tempfile = "=3.27.0"

@@ -3140,6 +3140,8 @@ version = "0.3.1"
 dependencies = [
  "notedown-app-core",
  "pulldown-cmark",
+ "serde_json",
+ "tempfile",
  "unicode-normalization",
  "unicode-segmentation",
 ]

@@ -228,7 +228,7 @@ close_questions() {
 allow_network() {
   local asks
   asks="$(pgrep -x UserNotificationCenter)"
-  if [ -n "$asks" ] && "$ui" wait "$asks" "Allow*find devices on local networks*" 10; then
+  if [ -n "$asks" ] && "$ui" wait "$asks" "*devices on local networks*" 10; then
     note "$1: macOS asks for the local network" "Allow is pressed"
     shot question-of-macos
     "$ui" press "$asks" Allow

@@ -69,3 +69,8 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSImage", "NSSharingService", "NSResponder", "NSView"] }
 # The UserNotifications framework.
 objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger"] }
+
+[dev-dependencies]
+# Signs the made-up updates of the tests, as sign-update signs a release. It is not in the app:
+# sign-update/tests/repository.rs looks.
+minisign = "=0.10.0"

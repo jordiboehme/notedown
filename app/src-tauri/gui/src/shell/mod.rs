@@ -20,5 +20,6 @@ pub mod single;
 pub mod start;
 pub mod state;
 mod tray;
+mod turns;
 pub mod windows;
 pub mod worker;

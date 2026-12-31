@@ -139,6 +139,13 @@ impl Inbox {
         messages.push_back(message);
     }
 
+    /// Gives back what [`take`](Self::take) gave, before all that came since.
+    pub fn put_back(&self, mut old: VecDeque<Message>) {
+        let mut messages = self.messages.lock().unwrap_or_else(PoisonError::into_inner);
+        old.append(&mut messages);
+        *messages = old;
+    }
+
     /// All that came since the last time.
     pub fn take(&self) -> VecDeque<Message> {
         // Before the messages: one that comes now wakes again.

@@ -34,6 +34,7 @@ use super::state::{
     Effect, LIBRARY_TITLE, SETTINGS_TITLE, SMALL_TITLE, State, World, library_id, lock, settings_id,
 };
 use super::tray::{Tray, area};
+use super::turns::{Macos, Turns};
 
 /// After a window closed, its last frame and its threads need a moment.
 const BEFORE_CLEANING: Duration = Duration::from_millis(500);
@@ -41,6 +42,7 @@ const BEFORE_CLEANING: Duration = Duration::from_millis(500);
 pub struct Mac {
     ctx: Context,
     state: Arc<Mutex<State>>,
+    turns: Turns,
     inbox: Inbox,
     clock: Clock,
     mtm: MainThreadMarker,
@@ -58,9 +60,6 @@ pub struct Mac {
     keys: RefCell<Vec<(ViewportId, Event)>>,
     /// The next frame of the small window needs one more after it.
     again: Cell<bool>,
-    /// The time for which a wake is ordered.
-    wakes_at: Cell<Option<Instant>>,
-    is_busy: Cell<bool>,
     _events: Retained<AppleEvents>,
 }
 
@@ -122,6 +121,7 @@ pub fn start(
         _events: AppleEvents::take(mtm, inbox.clone(), || dialogs::soon(end)),
         ctx,
         state: state.clone(),
+        turns: Turns::new(state.clone(), inbox.clone()),
         inbox: inbox.clone(),
         clock: clock.clone(),
         mtm,
@@ -133,8 +133,6 @@ pub fn start(
         clicks: RefCell::default(),
         keys: RefCell::default(),
         again: Cell::default(),
-        wakes_at: Cell::default(),
-        is_busy: Cell::default(),
     };
     let first = lock(&state).map(|mut state| state.start(clock()));
     for effect in first.into_iter().flatten() {
@@ -174,65 +172,10 @@ pub fn on_icon(event: &TrayIconEvent, inbox: &Inbox) {
 
 /// Reads what came, and does what follows from it.
 pub fn pump() {
-    with(Mac::pump);
+    with(|mac| mac.turns.turn(mac));
 }
 
-impl Mac {
-    fn pump(&self) {
-        // Something that is done here can call back.
-        if self.is_busy.replace(true) {
-            return;
-        }
-        let mut wake = None;
-        loop {
-            let messages = self.inbox.take();
-            let is_last = messages.is_empty();
-            let world = self.world();
-            let mut effects = Vec::new();
-            {
-                // A frame is being drawn: its end brings the next turn.
-                let Some(mut state) = lock(&self.state) else {
-                    for message in messages {
-                        self.inbox.put(message);
-                    }
-                    DispatchQueue::main().exec_async(pump);
-                    break;
-                };
-                for message in messages {
-                    state.handle(message, &world, &mut effects);
-                }
-                state.tick(&world, &mut effects);
-                wake = state.next_wake(&world).map(|after| world.now + after);
-            }
-            if is_last && effects.is_empty() {
-                break;
-            }
-            for effect in effects {
-                self.does(effect);
-            }
-        }
-        self.is_busy.set(false);
-        if let Some(at) = wake {
-            self.wake_at(at);
-        }
-    }
-
-    fn wake_at(&self, at: Instant) {
-        if self.wakes_at.get().is_some_and(|other| other <= at) {
-            return;
-        }
-        self.wakes_at.set(Some(at));
-        after(at.saturating_duration_since(Instant::now()), move || {
-            with(|mac| {
-                // Another one was ordered since, for a time before this one.
-                if mac.wakes_at.get() == Some(at) {
-                    mac.wakes_at.set(None);
-                    mac.pump();
-                }
-            });
-        });
-    }
-
+impl Macos for Mac {
     fn world(&self) -> World {
         let screens = NSScreen::screens(self.mtm);
         let mouse = NSEvent::mouseLocation();
@@ -355,6 +298,18 @@ impl Mac {
         }
     }
 
+    fn turn_soon(&self) {
+        DispatchQueue::main().exec_async(pump);
+    }
+
+    fn ring_at(&self, at: Instant) {
+        after(at.saturating_duration_since(Instant::now()), move || {
+            with(|mac| mac.turns.rings(at, mac));
+        });
+    }
+}
+
+impl Mac {
     // The small window.
 
     fn show_small(&self, at: Area, app: &NSApplication) {

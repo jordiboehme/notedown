@@ -1,0 +1,358 @@
+//! The pictures of diagrams: all that people usually write is drawn, and what wants to harm ends.
+//! `DIAGRAMS=<folder>` with `--ignored` writes them all there, for somebody to look at.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use egui::{Color32, Context};
+use notedown_app_model::diagram::LONGEST as LONGEST_SOURCE;
+use notedown_app_model::markdown::parse;
+use notedown_gui::diagram::{self, Drawn, LONGEST, Look, MOST_PIXELS, Stop};
+use notedown_gui::metrics;
+use notedown_gui::theme::{self, DARK, LIGHT, Palette};
+
+const USUAL: &str = include_str!("data/diagrams-usual.md");
+const FORMS: &str = include_str!("data/diagrams-forms.md");
+const LIMIT: usize = 16_384;
+
+fn context() -> Context {
+    let ctx = Context::default();
+    theme::install(&ctx);
+    // The fonts are there after the first frame.
+    ctx.run_ui(Default::default(), |_| {})
+        .textures_delta
+        .clear();
+    ctx
+}
+
+fn look(palette: &'static Palette, width: f32) -> Look {
+    Look {
+        palette,
+        width,
+        pixels: 2.0,
+        limit: LIMIT,
+    }
+}
+
+fn usual() -> Look {
+    look(&LIGHT, metrics::READING_W)
+}
+
+fn draw(ctx: &Context, source: &str, look: &Look) -> Option<Drawn> {
+    diagram::draw(ctx, source, look, &Stop::default())
+}
+
+/// The diagrams of a page with their names.
+fn diagrams(page: &str) -> Vec<(String, String)> {
+    let doc = parse(page);
+    let text = |piece: usize| doc.text()[doc.pieces()[piece].text.clone()].to_owned();
+    let groups = doc.groups().iter().enumerate();
+    groups
+        .map(|(at, group)| {
+            let source = doc.diagram(at).expect("a diagram").to_owned();
+            (text(group.pieces.start - 1), source)
+        })
+        .collect()
+}
+
+fn find(name: &str) -> String {
+    let all = diagrams(USUAL).into_iter().chain(diagrams(FORMS));
+    let mut all = all.filter(|(one, _)| one.contains(name));
+    all.next().expect("a diagram with this name").1
+}
+
+fn count(drawn: &Drawn, colour: Color32) -> usize {
+    let pixels = drawn.image.pixels().iter();
+    pixels.filter(|pixel| **pixel == colour).count()
+}
+
+#[test]
+fn usual_diagrams_are_drawn_in_both_looks() {
+    let ctx = context();
+    for (at, (name, source)) in diagrams(USUAL).into_iter().enumerate() {
+        // Both looks and both widths, but not all four for each.
+        let (one, other) = if at % 2 == 0 {
+            (&LIGHT, &DARK)
+        } else {
+            (&DARK, &LIGHT)
+        };
+        for look in [look(one, metrics::READING_W), look(other, 300.0)] {
+            let drawn = draw(&ctx, &source, &look);
+            let drawn = drawn.unwrap_or_else(|| panic!("{name} at {}", look.width));
+            let p = look.palette;
+            assert_eq!(drawn.image.pixels()[0], p.background, "{name}");
+            for colour in [p.ink, p.muted] {
+                assert!(count(&drawn, colour) > 20, "{name}: {colour:?}");
+            }
+            // The points are the ones of the picture.
+            let [width, height] = drawn.image.resolution().map(|side| side as f32);
+            let pixels = width / drawn.size.x;
+            assert!((height / drawn.size.y - pixels).abs() < 0.02, "{name}");
+            assert!(pixels > 1.9, "{name}: {pixels}");
+        }
+    }
+}
+
+#[test]
+fn what_the_reader_writes_is_drawn() {
+    let ctx = context();
+    let mut refused = Vec::new();
+    for (name, source) in diagrams(FORMS) {
+        if draw(&ctx, &source, &usual()).is_none() {
+            refused.push(name);
+        }
+    }
+    // A name with a space is no name in Mermaid.
+    assert_eq!(refused, ["strict 25-space-id"]);
+}
+
+#[test]
+fn the_words_are_large_enough_and_never_enlarged() {
+    let ctx = context();
+    let small = draw(&ctx, "graph TD\nA", &usual()).unwrap();
+    assert!(
+        small.size.x < 220.0 && small.size.y < 80.0,
+        "{}",
+        small.size
+    );
+    // A wide one gets smaller first. In less room it is wider than that.
+    let source = find("26-sequence");
+    let [wide, narrow] = [2_000.0, 300.0].map(|width| {
+        let look = look(&LIGHT, width);
+        draw(&ctx, &source, &look).unwrap().size
+    });
+    assert!(narrow.x > 300.0 && narrow.x < wide.x, "{narrow} {wide}");
+    let scale = narrow.x / wide.x;
+    let least = metrics::DIAGRAM_TEXT_MIN / metrics::DIAGRAM_TEXT;
+    assert!(scale >= least - 0.01, "{scale}");
+}
+
+/// Boxes from left to right get a second try from top to bottom.
+#[test]
+fn a_long_line_of_boxes_fits() {
+    let ctx = context();
+    let drawn = draw(&ctx, &find("20-lr12"), &usual()).unwrap();
+    assert!(drawn.size.x <= metrics::READING_W + 0.5, "{}", drawn.size);
+    assert!(drawn.size.y > drawn.size.x, "{}", drawn.size);
+}
+
+#[test]
+fn voiceover_hears_the_boxes() {
+    let ctx = context();
+    let drawn = draw(
+        &ctx,
+        "graph LR\nA[Seeds] -->|soon| B[Garden (new)]",
+        &usual(),
+    );
+    assert_eq!(drawn.unwrap().words, "Seeds, Garden (new)");
+}
+
+#[test]
+fn the_colours_of_the_source_and_its_settings_are_not_used() {
+    let ctx = context();
+    let plain = "graph TD\nA[Now] --> B[Next]";
+    let own = "%%{init: {\"theme\": \"forest\", \"themeVariables\": {\"fontSize\": \"90px\"}}}%%\ngraph TD\nA[Now]:::red --> B[Next]\nstyle A fill:#f9f,stroke:#333\nclassDef red fill:#ff0000\nclick A \"https://example.com\"";
+    let [plain, own] = [plain, own].map(|source| draw(&ctx, source, &usual()).unwrap());
+    assert!(plain.image == own.image);
+}
+
+#[test]
+fn letters_of_other_scripts_and_emoji_are_drawn() {
+    let ctx = context();
+    let picture = |label: &str| {
+        let source = format!("graph TD\nA[{label}]");
+        draw(&ctx, &source, &usual()).unwrap()
+    };
+    // Two letters without a font would be the same box.
+    assert!(picture("朝").image != picture("昼").image);
+    let is_colour = |pixel: &&Color32| pixel.g() > pixel.r().saturating_add(40);
+    let emoji = picture("🌱");
+    let green = emoji.image.pixels().iter().filter(is_colour).count();
+    assert!(green > 50, "{green}");
+    // The box is wide enough for its words.
+    let long = picture("朝ごはんを食べる前に種を植える").size;
+    assert!(
+        long.x > picture("朝").size.x + 20.0 || long.y > 70.0,
+        "{long}"
+    );
+}
+
+#[test]
+fn nothing_in_a_source_loads_a_picture() {
+    let ctx = context();
+    // One red pixel. With a picture in the box there would be red.
+    const RED: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    for source in [
+        format!("graph TD\nA@{{ img: \"{RED}\", label: \"a\", w: 90, h: 90 }}"),
+        format!("graph TD\nA[\"<img src='{RED}' width='90'/> a\"]"),
+        format!("graph TD\nA[\"</text></svg><image href='{RED}' width='90' height='90'/>\"]"),
+        format!("sequenceDiagram\nA->>B: <img src='{RED}'/>"),
+    ] {
+        let Some(drawn) = draw(&ctx, &source, &usual()) else {
+            continue;
+        };
+        let is_red = |pixel: &&Color32| pixel.r() > 200 && pixel.g() < 60;
+        assert_eq!(drawn.image.pixels().iter().filter(is_red).count(), 0);
+    }
+}
+
+#[test]
+fn what_has_no_picture_is_refused() {
+    let ctx = context();
+    let word = format!("graph TD\nA[{}]", "a".repeat(9_000));
+    for (what, source) in [
+        ("nothing", ""),
+        ("an empty one", "graph TD"),
+        ("another kind", "mindmap\n  a\n    b"),
+        ("broken", "graph TD\nA[a --> B{b"),
+        ("prose", "graph TD\nBuy bread and milk, then go home."),
+        ("a word that is too wide", word.as_str()),
+    ] {
+        assert!(draw(&ctx, source, &usual()).is_none(), "{what}");
+    }
+}
+
+#[test]
+fn a_picture_has_a_limit() {
+    let ctx = context();
+    let boxes = |count: usize| {
+        let lines = (0..count).map(|i| format!("a{i}[Box {i}] --> a{}\n", i + 1));
+        format!("graph TD\n{}", lines.collect::<String>())
+    };
+    // It is less sharp then, but complete.
+    let drawn = draw(&ctx, &boxes(60), &usual()).unwrap();
+    let [width, height] = drawn.image.resolution().map(|side| side as f32);
+    assert!(drawn.size.y > 3_000.0 && width * height <= MOST_PIXELS);
+    let small = Look {
+        limit: 2_048,
+        ..usual()
+    };
+    let drawn = draw(&ctx, &boxes(20), &small).unwrap();
+    assert!(drawn.image.resolution()[1] <= 2_048);
+    // Without a pixel for each point nobody could read it.
+    assert!(draw(&ctx, &boxes(200), &small).is_none());
+}
+
+#[test]
+fn a_stopped_one_ends_at_once() {
+    let ctx = context();
+    let stop = Stop::default();
+    stop.now();
+    let start = Instant::now();
+    assert!(diagram::draw(&ctx, &find("19-process25"), &usual(), &stop).is_none());
+    assert!(start.elapsed() < Duration::from_millis(500));
+}
+
+fn hostile() -> Vec<(&'static str, String)> {
+    let flow = |lines: String| format!("graph TD\n{lines}");
+    let numbers =
+        |count: usize, line: &dyn Fn(usize) -> String| -> String { (0..count).map(line).collect() };
+    let mut seed = 1_usize;
+    let mut next = |most: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % most
+    };
+    let random = |count: usize, next: &mut dyn FnMut(usize) -> usize| {
+        let lines = (0..count * 2).map(|_| format!("a{} --> a{}\n", next(count), next(count)));
+        lines.collect::<String>()
+    };
+    let all = [
+        (
+            "a long label",
+            flow(format!("A[{}]", "word ".repeat(4_000))),
+        ),
+        (
+            "a long chain",
+            flow(numbers(900, &|i| format!("a{i} --> a{}\n", i + 1))),
+        ),
+        (
+            "a circle",
+            flow(numbers(900, &|i| format!("a{i} --> a{}\n", (i + 1) % 900))),
+        ),
+        ("random arrows", flow(random(500, &mut next))),
+        (
+            "each to each",
+            flow(numbers(1_600, &|i| format!("a{}-->a{}\n", i / 40, i % 40))),
+        ),
+        ("many with &", {
+            let side = |name: &str| numbers(150, &|i| format!("{name}{i} & "));
+            flow(format!("{}x --> {}y", side("a"), side("b")))
+        }),
+        ("groups in groups", {
+            flow(format!(
+                "{}A\n{}",
+                numbers(900, &|i| format!("subgraph s{i}\n")),
+                "end\n".repeat(900)
+            ))
+        }),
+        ("messages", {
+            format!("sequenceDiagram\n{}", "A->>B: hello\n".repeat(1_500))
+        }),
+        ("blocks in blocks", {
+            format!(
+                "sequenceDiagram\n{}A->>B: a\n{}",
+                "loop x\n".repeat(1_500),
+                "end\n".repeat(1_500)
+            )
+        }),
+        ("many who take part", {
+            let lines = numbers(600, &|i| format!("participant p{i} as Someone {i}\n"));
+            format!("sequenceDiagram\n{lines}")
+        }),
+        (
+            "marks on a letter",
+            flow(format!("A[a{}]", "\u{301}".repeat(9_000))),
+        ),
+        ("letters of all fonts", {
+            let signs = ('\u{4e00}'..).take(6_000).collect::<String>();
+            flow(format!("A[{signs}]"))
+        }),
+        ("brackets", flow("[".repeat(19_000))),
+    ];
+    all.into()
+}
+
+/// In a thread as the window has it.
+#[test]
+fn hostile_sources_end() {
+    let ctx = context();
+    for (what, source) in hostile() {
+        assert!(source.len() <= LONGEST_SOURCE, "{what}: {}", source.len());
+        let start = Instant::now();
+        let ctx = ctx.clone();
+        let one = std::thread::spawn(move || draw(&ctx, &source, &usual()).map(|one| one.size));
+        let size = one.join().unwrap_or_else(|_| panic!("{what}"));
+        let took = start.elapsed();
+        println!("{what}: {size:?} in {took:?}");
+        // The last step cannot be stopped, and a test build is slow.
+        assert!(took < LONGEST * 3, "{what}: {took:?}");
+    }
+}
+
+#[test]
+#[ignore = "to look at them, or to measure with --release"]
+fn all_pictures() {
+    let ctx = context();
+    let folder = std::env::var("DIAGRAMS").expect("DIAGRAMS says where to");
+    for (name, source) in diagrams(USUAL).into_iter().chain(diagrams(FORMS)) {
+        for (palette, ending) in [(&LIGHT, "light"), (&DARK, "dark")] {
+            let start = Instant::now();
+            let Some(drawn) = draw(&ctx, &source, &look(palette, metrics::READING_W)) else {
+                println!("{name}: refused");
+                continue;
+            };
+            println!("{name} {ending}: {} in {:.1?}", drawn.size, start.elapsed());
+            let [width, height] = drawn.image.resolution().map(|side| side as u32);
+            let bytes = drawn
+                .image
+                .pixels()
+                .iter()
+                .flat_map(|pixel| pixel.to_array());
+            let picture = image::RgbaImage::from_raw(width, height, bytes.collect()).unwrap();
+            let file = format!("{}-{ending}.png", name.replace(' ', "-"));
+            picture.save(Path::new(&folder).join(file)).unwrap();
+        }
+    }
+}

@@ -37,6 +37,8 @@ exceptions = [
 # The Tauri tree has many crates in two versions (syn, hashbrown, getrandom and more); there is
 # nothing to choose there.
 multiple-versions = "allow"
+# The layout that merman can also use, with the licence EPL-2.0. No feature may bring it in.
+deny = [{ crate = "merman-layout-elk", reason = "EPL-2.0, see merman in gui/Cargo.toml" }]
 
 [advisories]
 # No advisory is ignored. When one has to be, list it here with the reason and when it goes.

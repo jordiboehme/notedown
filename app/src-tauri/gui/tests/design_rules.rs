@@ -54,6 +54,42 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     ("icons.rs", ".max(1.0)", "a picture has at least one pixel"),
     (
+        "diagram.rs",
+        "const MOST_PIXELS: f32 = 4_000_000.0",
+        "pixels of a picture, not a size",
+    ),
+    (
+        "diagram.rs",
+        "const NARROWER: f32 = 0.8",
+        "a share, not a size",
+    ),
+    (
+        "diagram.rs",
+        "const WHOLE: f32 = 1.0",
+        "a share, not a size",
+    ),
+    (
+        "diagram.rs",
+        "const ABOVE: f64 = 0.84",
+        "a share of the size of a font",
+    ),
+    (
+        "diagram.rs",
+        "const BELOW: f64 = 0.2",
+        "a share of the size of a font",
+    ),
+    (
+        "diagram.rs",
+        "usvg::FontFamily::Monospace",
+        "the word of an SVG, whose font comes from fonts",
+    ),
+    (
+        "diagram.rs",
+        "usvg::FontFamily::Named(name)",
+        "the word of an SVG, whose font comes from fonts",
+    ),
+    ("fonts.rs", "Size::new(1.0)", "widths as shares of the size"),
+    (
         "note/mod.rs",
         "const SHARE_STEP: f32 = 0.05",
         "a share of the width of the note",

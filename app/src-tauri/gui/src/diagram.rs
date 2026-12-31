@@ -1,0 +1,366 @@
+//! Makes the picture of a diagram from its source, on a worker.
+//!
+//! The source comes from the OCR, so nothing in it is trusted. It has limits for its length, for the time,
+//! for the SVG and for the picture, and a panic on the way is one more diagram that cannot be drawn. The
+//! picture has the colours and the fonts of the app and a their ground. Nothing in it is loaded: no
+//! picture, no font and no address.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use egui::{Color32, ColorImage, Context, Vec2, vec2};
+use merman::svg::{
+    LayoutAdaptation, LayoutOptions, LineTextMeasurer, LineTextMetrics, RenderResourcePolicy,
+    TextStyle,
+};
+use merman::theme::{Appearance, ThemeCompiler, ThemeSelection};
+use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgEnvironment, SvgRequest};
+use notedown_app_model::diagram::Diagram;
+use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::usvg::{self, Font, FontData, FontKey, FontResolver, ImageHrefResolver};
+
+use crate::fonts::{self, Faces};
+use crate::theme::Palette;
+use crate::{metrics, worker};
+
+/// How long a diagram can take.
+pub const LONGEST: Duration = Duration::from_secs(3);
+/// The most of the SVG, in bytes, and of the picture, in pixels.
+const MOST_SVG: usize = 1 << 20;
+pub const MOST_PIXELS: f32 = 4_000_000.0;
+
+/// What a picture is for. Another one needs another picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub palette: &'static Palette,
+    /// The room for it in points.
+    pub width: f32,
+    /// The pixels of a point, and the most pixels of a side that the graphics card takes.
+    pub pixels: f32,
+    pub limit: usize,
+}
+
+/// A picture on the ground of a window.
+pub struct Drawn {
+    pub image: ColorImage,
+    /// In points. It can be wider than the room.
+    pub size: Vec2,
+    /// What VoiceOver says of it.
+    pub words: String,
+}
+
+/// Ends the drawing of a diagram from another thread.
+#[derive(Clone, Default)]
+pub struct Stop(OperationControl);
+
+impl Stop {
+    pub fn now(&self) {
+        self.0.cancel();
+    }
+}
+
+/// `None` when it cannot be drawn, or was stopped. Do it on a worker.
+pub fn draw(ctx: &Context, source: &str, look: &Look, stop: &Stop) -> Option<Drawn> {
+    worker::attempt(|| {
+        let work = Work {
+            faces: Faces::of(ctx)?,
+            control: stop.0.clone().with_deadline(LONGEST),
+            end: Instant::now() + LONGEST,
+        };
+        let diagram = Diagram::read(source)?;
+        let tree = best(&diagram, look, &work)?;
+        if work.is_over() {
+            return None;
+        }
+        let (image, size) = picture(&tree, look)?;
+        let words = diagram.labels().join(", ");
+        (!work.is_over()).then_some(Drawn { image, size, words })
+    })?
+}
+
+/// What each step of a drawing needs.
+#[derive(Clone)]
+struct Work {
+    faces: Faces,
+    control: OperationControl,
+    end: Instant,
+}
+
+impl Work {
+    fn is_over(&self) -> bool {
+        self.control.is_cancelled() || Instant::now() > self.end
+    }
+
+    /// The face of the Mac that has a letter. To look for one takes time, so it ends with the work.
+    fn face_with(&self, c: char) -> Option<usize> {
+        if self.is_over() {
+            return None;
+        }
+        self.faces.with(c)
+    }
+}
+
+/// Lays the diagram out for the room that there is. When its words would get too small, it is tried once
+/// more for a narrow one: many are drawn from top to bottom then.
+fn best(diagram: &Diagram, look: &Look, work: &Work) -> Option<usvg::Tree> {
+    let for_width = |width: f32| {
+        let svg = svg(diagram.source(), look.palette, width, work)?;
+        tree(&svg, work)
+    };
+    let first = for_width(look.width)?;
+    if fits(&first, look.width) || look.width <= metrics::DIAGRAM_NARROW {
+        return Some(first);
+    }
+    let second = for_width(metrics::DIAGRAM_NARROW);
+    // It has to be worth it: the first one has more air.
+    let is_better = |second: &usvg::Tree| second.size().width() < first.size().width() * NARROWER;
+    Some(second.filter(is_better).unwrap_or(first))
+}
+
+/// How much narrower the second layout has to be.
+const NARROWER: f32 = 0.8;
+
+fn fits(tree: &usvg::Tree, width: f32) -> bool {
+    tree.size().width() * least_scale(tree) <= width
+}
+
+/// The scale at which the smallest words are as small as they may be. Nothing gets bigger than it is.
+fn least_scale(tree: &usvg::Tree) -> f32 {
+    fn smallest(group: &usvg::Group) -> f32 {
+        let sizes = group.children().iter().map(|node| match node {
+            usvg::Node::Group(group) => smallest(group),
+            usvg::Node::Text(text) => {
+                let spans = text.chunks().iter().flat_map(usvg::TextChunk::spans);
+                let sizes = spans.map(|span| span.font_size().get());
+                sizes.fold(f32::INFINITY, f32::min) * text.abs_transform().get_scale().1
+            }
+            _ => f32::INFINITY,
+        });
+        sizes.fold(f32::INFINITY, f32::min)
+    }
+    (metrics::DIAGRAM_TEXT_MIN / smallest(tree.root())).min(WHOLE)
+}
+
+const WHOLE: f32 = 1.0;
+
+fn svg(source: &str, palette: &Palette, width: f32, work: &Work) -> Option<String> {
+    let environment = SvgEnvironment::deterministic()
+        .with_resource_policy(RenderResourcePolicy::interactive())
+        .with_line_text_measurer(Widths::new(work.clone()));
+    let layout = LayoutOptions::headless_svg_defaults()
+        .with_container_size(width.into(), width.into())
+        .with_adaptation_if_supported(LayoutAdaptation::FitWidth)
+        .with_fold_wide_ranks(true);
+    let request = SvgRequest {
+        environment,
+        layout,
+        ..SvgRequest::default()
+    };
+    let mut request = request.with_native_theme(theme(palette)?);
+    // Without one it makes a name from the source.
+    request.options.diagram_id = Some("d".to_owned());
+    let request = RenderRequest::svg(source, work.control.clone(), request);
+    // What it says is a part of the source, so nobody reads it.
+    let Ok(RenderOutput::Svg(Some(svg))) = Renderer::new().render(request) else {
+        return None;
+    };
+    let svg = svg.into_parts().0;
+    if svg.len() > MOST_SVG {
+        return None;
+    }
+    let lower = format!("dy=\"{}\"", metrics::DIAGRAM_TEXT);
+    let right = metrics::DIAGRAM_TEXT - metrics::DIAGRAM_TEXT_LOW;
+    Some(svg.replace(&lower, &format!("dy=\"{right}\"")))
+}
+
+fn hex(colour: Color32) -> String {
+    let [r, g, b, _] = colour.to_array();
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// The look of `DESIGN.md` in the words of the renderer.
+fn theme(p: &Palette) -> Option<ThemeSelection> {
+    let [ground, ink, muted, tint, edge, field, side] = [
+        p.background,
+        p.ink,
+        p.muted,
+        p.tint,
+        p.edge,
+        p.field,
+        p.side,
+    ]
+    .map(hex);
+    // It wants to know which one it is, and has a look of its own for the rest.
+    let (name, appearance) = if std::ptr::eq(p, &raw const crate::theme::DARK) {
+        ("dark", Appearance::Dark)
+    } else {
+        ("light", Appearance::Light)
+    };
+    let (text, radius) = (metrics::DIAGRAM_TEXT, metrics::RADIUS);
+    let (line, arrow) = (metrics::LINE, metrics::DIAGRAM_ARROW);
+    let theme = format!(
+        r#"{{
+            "schema_version": 2,
+            "extends": "studio",
+            "typography": {{
+                "sans": ["IBM Plex Sans", "sans-serif"],
+                "mono": ["IBM Plex Mono", "monospace"],
+                "base_size_px": {text},
+                "title_weight": 600,
+                "label_weight": 400
+            }},
+            "form": {{
+                "density": "balanced",
+                "radius": {radius},
+                "container_radius": {radius},
+                "stroke_width": {line},
+                "connector_width": {arrow},
+                "elevation": "flat"
+            }},
+            "appearances": {{ "{name}": {{
+                "seed": {{
+                    "canvas": "{ground}",
+                    "surface": "{field}",
+                    "ink": "{ink}",
+                    "accent": "{ink}",
+                    "callout": "{tint}"
+                }},
+                "roles": {{
+                    "surface.emphasis": "{tint}",
+                    "surface.container": "{side}",
+                    "stroke.border": "{edge}",
+                    "stroke.connector": "{muted}",
+                    "stroke.guide": "{edge}",
+                    "text.primary": "{ink}",
+                    "text.muted": "{muted}",
+                    "text.title": "{ink}",
+                    "text.callout": "{ink}"
+                }},
+                "data": {{
+                    "ink": ["{ink}", "{muted}", "{edge}", "{muted}"],
+                    "fill": ["{tint}", "{field}", "{side}", "{tint}"],
+                    "fill_ink": "{ink}"
+                }}
+            }} }}
+        }}"#
+    );
+    let compiled = ThemeCompiler::new().compile_json(theme.as_bytes(), Some(appearance));
+    compiled.ok().map(ThemeSelection::compiled)
+}
+
+/// How wide words are. The renderer makes the boxes for them.
+struct Widths {
+    work: Work,
+    /// For a size of one point, by the face that is asked first.
+    known: Mutex<HashMap<(usize, char), f32>>,
+}
+
+impl Widths {
+    fn new(work: Work) -> Self {
+        Self {
+            work,
+            known: Mutex::default(),
+        }
+    }
+
+    fn of(&self, face: usize, c: char) -> f32 {
+        if c.is_control() || fonts::is_unseen(c) {
+            return 0.0;
+        }
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        *known.entry((face, c)).or_insert_with(|| {
+            let faces = &self.work.faces;
+            let own = faces.width(face, c);
+            let mac = || faces.width(self.work.face_with(c)?, c);
+            own.or_else(mac).unwrap_or_default()
+        })
+    }
+}
+
+/// How far IBM Plex goes above and below its line.
+const ABOVE: f64 = 0.84;
+const BELOW: f64 = 0.2;
+
+impl LineTextMeasurer for Widths {
+    fn measure_line(&self, text: &str, style: &TextStyle) -> Option<LineTextMetrics> {
+        let weight = style.font_weight.as_deref();
+        let face = Faces::sans(weight.and_then(|weight| weight.parse().ok()).unwrap_or(400));
+        let width: f32 = text.chars().map(|c| self.of(face, c)).sum();
+        let size = style.font_size;
+        Some(LineTextMetrics::new(
+            f64::from(width) * size,
+            size * ABOVE,
+            size * BELOW,
+        ))
+    }
+}
+
+/// The SVG with its words as outlines.
+fn tree(svg: &str, work: &Work) -> Option<usvg::Tree> {
+    let options = usvg::Options {
+        font_family: "IBM Plex Sans".to_owned(),
+        ..usvg::Options::default()
+    };
+    let resolvers = usvg::Resolvers {
+        image_href: ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font: work,
+    };
+    usvg::Tree::from_str(svg, &options, &resolvers).ok()
+}
+
+impl FontResolver for Work {
+    fn select_font(&self, font: &Font) -> Option<FontKey> {
+        let is_mono = |family: &usvg::FontFamily| match family {
+            usvg::FontFamily::Monospace => true,
+            usvg::FontFamily::Named(name) => name.contains("Mono"),
+            _ => false,
+        };
+        let face = if font.families().first().is_some_and(is_mono) {
+            Faces::mono()
+        } else {
+            Faces::sans(font.weight())
+        };
+        Some(FontKey(face as u64))
+    }
+
+    fn select_fallback(&self, c: char, _: &Font, used: &[FontKey]) -> Option<FontKey> {
+        let face = FontKey(self.face_with(c)? as u64);
+        (!used.contains(&face)).then_some(face)
+    }
+
+    fn load(&self, face: FontKey) -> Option<FontData> {
+        let (data, index) = self.faces.file(usize::try_from(face.0).ok()?)?;
+        Some(FontData { data, index })
+    }
+}
+
+/// The pixels, and the size in points.
+fn picture(tree: &usvg::Tree, look: &Look) -> Option<(ColorImage, Vec2)> {
+    let natural = vec2(tree.size().width(), tree.size().height());
+    if natural.min_elem() < metrics::DIAGRAM_MIN {
+        return None;
+    }
+    let scale = (look.width / natural.x).clamp(least_scale(tree), WHOLE);
+    let size = natural * scale;
+    // A long one is less sharp, but not so much that it cannot be read.
+    let sides = look.limit as f32 / size.max_elem();
+    let area = (MOST_PIXELS / size.x / size.y).sqrt();
+    let pixels = look.pixels.min(sides).min(area);
+    if pixels < WHOLE.min(look.pixels) {
+        return None;
+    }
+    let [width, height] = [size.x, size.y].map(|side| (side * pixels).floor().max(WHOLE) as u32);
+    let mut picture = Pixmap::new(width, height)?;
+    let [r, g, b, a] = look.palette.background.to_array();
+    picture.fill(resvg::tiny_skia::Color::from_rgba8(r, g, b, a));
+    let scale = scale * pixels;
+    let scale = Transform::from_scale(scale, scale);
+    resvg::render(tree, scale, &mut picture.as_mut());
+    let sides = [width as usize, height as usize];
+    let image = ColorImage::from_rgba_premultiplied(sides, picture.data());
+    Some((image, size))
+}

@@ -4,14 +4,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use egui::accesskit::Role;
 use egui::{
-    CornerRadius, EventFilter, Id, Key, Painter, Pos2, Rect, ScrollArea, Sense, Shape, Stroke,
-    StrokeKind, Ui, UiBuilder, WidgetInfo, vec2,
+    Align2, CornerRadius, EventFilter, Id, Key, Painter, Pos2, Rect, Response, ScrollArea, Sense,
+    Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, vec2,
 };
 use notedown_app_core::hand;
 use notedown_app_model::settings::hand::ink_box;
 
 use crate::widgets::{self, focus_ring};
-use crate::{metrics, theme};
+use crate::{bidi, metrics, theme};
 
 /// Two points that are nearer than this are one: they would have no direction.
 const SAME_PLACE: f32 = 0.01;
@@ -32,15 +32,11 @@ pub(super) fn ink(ui: &mut Ui, id: &str, name: &str, strokes: &[hand::Stroke], l
         true => (metrics::INK_SCROLLS_H, Sense::focusable_noninteractive()),
         false => (metrics::INK_H, Sense::hover()),
     };
-    let (rect, response) = widgets::place(ui, id, vec2(all, paper), sense);
+    let (rect, response) = sheet(ui, id, vec2(all, paper), sense);
     if !name.is_empty() {
         response.widget_info(|| WidgetInfo::labeled(Role::Image, true, name));
     }
     let p = theme::palette(ui);
-    let radius = CornerRadius::same(metrics::RADIUS);
-    let edge = Stroke::new(metrics::LINE, p.rule);
-    ui.painter()
-        .rect(rect, radius, p.sheet, edge, StrokeKind::Inside);
     focus_ring(ui, &response, rect, metrics::RADIUS);
 
     // At the left of the paper and in the middle of its height.
@@ -81,6 +77,28 @@ pub(super) fn ink(ui: &mut Ui, id: &str, name: &str, strokes: &[hand::Stroke], l
             ui.scroll_with_delta_animation(vec2(-by, 0.0), egui::style::ScrollAnimation::none());
         }
     });
+}
+
+/// The paper of a line whose ink is not there yet, with a quiet `text`.
+pub(super) fn no_ink(ui: &mut Ui, id: &str, text: &str) {
+    let size = vec2(ui.available_width(), metrics::INK_H);
+    let (rect, response) = sheet(ui, id, size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let inner = rect.shrink2(metrics::INK_PAD);
+    let colour = theme::palette(ui).muted_on_sheet();
+    let line = bidi::one_line(ui, text, metrics::secondary(), colour, inner.width());
+    let at = Align2::LEFT_CENTER.align_size_within_rect(line.size(), inner);
+    ui.painter().galley(at.min, line, colour);
+}
+
+fn sheet(ui: &mut Ui, id: &str, size: Vec2, sense: Sense) -> (Rect, Response) {
+    let (rect, response) = widgets::place(ui, id, size, sense);
+    let p = theme::palette(ui);
+    let radius = CornerRadius::same(metrics::RADIUS);
+    let edge = Stroke::new(metrics::LINE, p.rule);
+    ui.painter()
+        .rect(rect, radius, p.sheet, edge, StrokeKind::Inside);
+    (rect, response)
 }
 
 /// Whether this is other ink than the last time.

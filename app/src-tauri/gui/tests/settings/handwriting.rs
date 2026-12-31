@@ -3,7 +3,7 @@
 #[path = "../common/handwriting.rs"]
 mod made_up;
 
-use egui::{Color32, Rect};
+use egui::{Color32, Event, Modifiers, PointerButton, Rect};
 use notedown_app_core::hand::{
     HandInfo, HandJob, HandLine, HandLook, Learned, RunningJob, Stroke, Written,
 };
@@ -120,7 +120,7 @@ fn sentences() -> Vec<String> {
 /// What the core answers when all is there.
 pub fn well(ask: &HandAsk) -> HandAnswer {
     match ask {
-        HandAsk::Read(number) => HandAnswer::Read(*number, Ok(learned())),
+        HandAsk::Read { number, .. } => HandAnswer::Read(*number, Ok(learned())),
         HandAsk::Write { number, text, .. } => HandAnswer::Written(*number, Ok(written(text))),
         HandAsk::Practise(number, _) => HandAnswer::Practice(*number, Ok(sentences())),
         HandAsk::Save { .. } => HandAnswer::Saved(Ok(())),
@@ -140,7 +140,7 @@ fn answer_all(settings: &mut Settings, asks: Vec<Ask>, info: &HandInfo) {
             panic!("the page asks for something else")
         };
         let answer = match ask {
-            HandAsk::Read(number) => HandAnswer::Read(*number, Ok(info.clone())),
+            HandAsk::Read { number, .. } => HandAnswer::Read(*number, Ok(info.clone())),
             ask => well(ask),
         };
         asks.extend(settings.answer(Answer::Hand(*place, answer), NOW));
@@ -158,7 +158,7 @@ fn page(info: &HandInfo) -> Settings {
 fn unread(config: &AppConfig, why: &str) -> Settings {
     let mut settings = Settings::new(config.clone(), PROGRAM.to_owned());
     let asks = settings.open(SettingsPage::Handwriting);
-    let [Ask::Hand(place, HandAsk::Read(number))] = asks[..] else {
+    let [Ask::Hand(place, HandAsk::Read { number, .. })] = asks[..] else {
         panic!()
     };
     let answer = HandAnswer::Read(number, Err(why.to_owned()));
@@ -286,6 +286,7 @@ fn pictures_of_the_lines() {
         &[
             ("hand-lines", 1000.0, &|| page(&few())),
             ("hand-enough", 900.0, &|| page(&enough())),
+            ("hand-loads", 500.0, &|| loads().1),
             ("hand-practice", 1120.0, &|| {
                 let mut settings = page(&few());
                 let asks = settings.hand.practise();
@@ -537,6 +538,221 @@ fn skip_goes_round_and_saves_nothing() {
     assert_eq!(rig.names(), [""; 0]);
 }
 
+/// A press counts so many seconds after the line has come. The mouse can stay down for as long as the
+/// frames of a test take.
+fn waits(rig: &Rig, seconds: f64) {
+    rig.0.window.ctx.options_mut(|all| {
+        all.input_options.max_double_click_delay = seconds;
+        all.input_options.max_click_duration = f64::INFINITY;
+    });
+}
+
+/// The mouse goes down or up in the middle of this button.
+fn mouse(rig: &mut Rig, button: &str, pressed: bool) {
+    let button = rig.0.window.get_by_role_and_label(Role::Button, button);
+    let pos = button.rect().center();
+    rig.0.window.event(Event::PointerMoved(pos));
+    rig.0.window.event(Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
+    rig.0.window.run();
+}
+
+fn click(rig: &mut Rig, button: &str) {
+    mouse(rig, button, true);
+    mouse(rig, button, false);
+}
+
+/// The second click of a double click comes on a line that nobody has read.
+#[test]
+fn a_second_click_does_nothing_on_a_line_that_has_just_come() {
+    let mut rig = Rig::new(&few());
+    waits(&rig, 1000.0);
+    // The line was there when the page opened.
+    click(&mut rig, "Right");
+    assert_eq!(rig.names(), ["SaveLine"]);
+    rig.answer(HandAnswer::Saved(Ok(())));
+    assert!(rig.shows("1 of 2"));
+    for button in ["Right", "Leave Out", "Skip", "Undo"] {
+        click(&mut rig, button);
+        assert!(rig.names().is_empty() && rig.shows("1 of 2"), "{button}");
+    }
+    // It has been there for a while now.
+    waits(&rig, 0.1);
+    click(&mut rig, "Leave Out");
+    assert_eq!(rig.names(), ["SaveLine"]);
+}
+
+/// Another line can come while the button of the mouse is down.
+#[test]
+fn an_answer_is_for_the_line_that_was_there_when_the_mouse_went_down() {
+    for button in ["Right", "Leave Out", "Skip"] {
+        let mut rig = Rig::new(&running(HandJob::Look, 0.9, few()));
+        waits(&rig, 0.0);
+        mouse(&mut rig, button, true);
+        let mut info = few();
+        info.look.as_mut().unwrap().ask.remove(0);
+        rig.hear(HandNews::Done {
+            job: HandJob::Look,
+            info,
+            learned: None,
+        });
+        assert!(rig.draft() == TEXTS[1]);
+        mouse(&mut rig, button, false);
+        assert!(
+            rig.names().is_empty() && rig.draft() == TEXTS[1],
+            "{button}"
+        );
+        click(&mut rig, button);
+        let is_heard = !rig.names().is_empty() || rig.draft() == TEXTS[2];
+        assert!(is_heard, "{button}");
+    }
+}
+
+/// Down again without an up is what macOS sends for a held key.
+#[test]
+fn a_held_return_answers_once() {
+    let mut rig = Rig::new(&few());
+    waits(&rig, 0.0);
+    let down = |rig: &mut Rig| {
+        rig.0.window.key_down(Key::Enter);
+        rig.0.window.run();
+    };
+    rig.0.tab_to("Skip");
+    for _ in 0..3 {
+        down(&mut rig);
+        assert!(rig.draft() == TEXTS[1]);
+    }
+    rig.0.window.key_up(Key::Enter);
+    rig.0.tab_to("Leave Out");
+    down(&mut rig);
+    assert_eq!(rig.names(), ["SaveLine"]);
+    rig.answer(HandAnswer::Saved(Ok(())));
+    down(&mut rig);
+    assert_eq!(rig.names(), [""; 0]);
+    rig.0.window.key_up(Key::Enter);
+    down(&mut rig);
+    assert_eq!(rig.names(), ["SaveLine"]);
+}
+
+#[test]
+fn a_line_without_its_ink_cannot_be_answered() {
+    let mut info = few();
+    let look = info.look.as_mut().unwrap();
+    look.ask[1].strokes.clear();
+    let mut rig = Rig::new(&info);
+    assert!(rig.0.has("Right") && rig.0.has("Leave Out"));
+    rig.0.click("Skip");
+    assert_eq!(rig.names(), ["ReadHand"]);
+    assert!(!rig.0.has("Right") && !rig.0.has("Leave Out") && rig.0.has("Skip"));
+}
+
+/// The page on its second line, whose ink is still being read. The answer is in `asked`.
+fn loads() -> (HandInfo, Settings, Vec<Ask>) {
+    let mut info = few();
+    info.look.as_mut().unwrap().ask[1].strokes.clear();
+    let mut settings = page(&info);
+    let asks = settings.hand.skip();
+    (info, settings, asks)
+}
+
+#[test]
+fn a_line_whose_ink_still_comes_says_so() {
+    let (_, settings, asks) = loads();
+    let mut rig = Rig(Shown::new(
+        Theme::Light,
+        SETTINGS_SIZE,
+        settings,
+        None,
+        &config(),
+    ));
+    let text = "Loading the line...";
+    let paper = rig.0.place(text);
+    let field = rig.0.window.get_by_role_and_label(Role::TextInput, FIELD);
+    assert!(paper.bottom() < field.rect().top());
+    // VoiceOver hears it when it takes long, and then nothing moves any more.
+    let hears = |rig: &Rig| read_out(&rig.0).iter().any(|said| said == text);
+    assert!(!hears(&rig));
+    let rest = next_frame(&rig.0);
+    assert!(rest > std::time::Duration::ZERO && rest <= std::time::Duration::from_secs(1));
+    rig.0.window.run_steps(5);
+    assert!(hears(&rig));
+    assert_eq!(next_frame(&rig.0), std::time::Duration::MAX);
+    answer_all(&mut rig.0.settings.borrow_mut(), asks, &few());
+    rig.0.window.run();
+    assert!(!hears(&rig) && !rig.shows(text));
+    assert!(rig.0.has("Right"));
+}
+
+/// Nobody knows a line before its ink is there.
+#[test]
+fn a_press_counts_a_while_after_the_ink_has_come() {
+    let (_, settings, asks) = loads();
+    let mut rig = Rig(Shown::new(
+        Theme::Light,
+        whole(1500.0),
+        settings,
+        None,
+        &config(),
+    ));
+    waits(&rig, 1000.0);
+    answer_all(&mut rig.0.settings.borrow_mut(), asks, &few());
+    rig.0.window.run();
+    click(&mut rig, "Leave Out");
+    assert_eq!(rig.names(), [""; 0]);
+    waits(&rig, 0.1);
+    click(&mut rig, "Leave Out");
+    assert_eq!(rig.names(), ["SaveLine"]);
+}
+
+/// They would hear nothing: one thing after the other.
+#[test]
+fn stop_is_off_while_the_models_are_swapped_or_exported() {
+    for button in ["Use the One Before", "Export..."] {
+        let mut rig = Rig::new(&running(HandJob::Look, 0.1, learned()));
+        assert!(rig.0.has("Stop"));
+        rig.0.click(button);
+        assert_eq!(rig.names().len(), 1);
+        assert!(!rig.0.has("Stop"), "{button}");
+    }
+}
+
+/// The download has ended, and a learning runs. The button for lines comes first, but it is off.
+#[test]
+fn the_focus_goes_past_a_button_that_is_off() {
+    let mut rig = Rig::new(&running(HandJob::Pull, 0.9, no_base()));
+    rig.0.tab_to("Stop");
+    rig.hear(HandNews::Done {
+        job: HandJob::Pull,
+        info: running(HandJob::Learn, 0.1, enough()),
+        learned: None,
+    });
+    assert!(!rig.0.has("Look for Lines"));
+    rig.has_focus("Stop");
+}
+
+/// All of the line is in view without scrolling, also while more good lines are needed.
+#[test]
+fn the_line_is_in_view_when_the_page_opens() {
+    for size in [SETTINGS_SIZE, SETTINGS_MIN] {
+        let rig = Rig::sized(size, &few());
+        assert!(rig.shows("27\u{a0}more good lines") && rig.shows("2\u{a0}pages wait"));
+        let window = &rig.0.window;
+        let mut places = vec![ink(&rig, 0)];
+        places.push(window.get_by_role_and_label(Role::TextInput, FIELD).rect());
+        for button in ["Undo", "Skip", "Leave Out", "Right"] {
+            places.push(window.get_by_role_and_label(Role::Button, button).rect());
+        }
+        for place in places {
+            let is_seen = place.top() >= 0.0 && place.bottom() <= size.y - 8.0;
+            assert!(is_seen, "{size:?}: {place:?}");
+        }
+    }
+}
+
 #[test]
 fn a_step_starts_stops_and_the_focus_goes_with_it() {
     let mut rig = Rig::new(&no_lines());
@@ -613,6 +829,40 @@ fn an_own_text_is_forgotten_with_the_page() {
     rig.0.tab_to(OWN);
     cmd(&mut rig.0.window, Key::Z);
     assert!(rig.0.settings.borrow().hand.own_text.is_empty());
+}
+
+/// Neither a delete nor another account leaves what somebody typed, also not for an undo.
+#[test]
+fn an_own_text_is_forgotten_with_the_handwriting() {
+    let delete = |settings: &mut Settings| {
+        settings.hand.ask_delete();
+        settings.hand.delete()
+    };
+    let other = |settings: &mut Settings| {
+        settings.know(AppConfig {
+            account: Some("ole".to_owned()),
+            ..config()
+        })
+    };
+    for (name, act) in [
+        ("delete", &delete as &dyn Fn(&mut Settings) -> Vec<Ask>),
+        ("account", &other),
+    ] {
+        let mut rig = Rig::new(&learned());
+        type_twice(&mut rig, OWN);
+        rig.names();
+        let mut asks = act(&mut rig.0.settings.borrow_mut());
+        asks.retain(|ask| matches!(ask, Ask::Hand(..)));
+        answer_all(&mut rig.0.settings.borrow_mut(), asks, &learned());
+        // The handwriting is learned again.
+        let asks = rig.0.settings.borrow_mut().hand.open();
+        answer_all(&mut rig.0.settings.borrow_mut(), asks, &learned());
+        rig.0.window.run();
+        rig.0.tab_to(OWN);
+        assert!(rig.0.settings.borrow().hand.own_text.is_empty(), "{name}");
+        cmd(&mut rig.0.window, Key::Z);
+        assert!(rig.0.settings.borrow().hand.own_text.is_empty(), "{name}");
+    }
 }
 
 /// The base model is loaded: its part of the page goes, and the look is next.
@@ -882,6 +1132,16 @@ fn the_result_exports_links_and_goes_back() {
     assert!(rig.shows(&format!("Saved to {path}")));
     rig.0.click("Get FlatCraft");
     assert_eq!(rig.names(), ["Open(FlatCraft)"]);
+    let why = "The browser did not open.";
+    rig.0
+        .answer(Answer::NotOpened(Link::FlatCraft, why.to_owned()));
+    let row = rig.0.place("Write with a plotter");
+    let mut all = rig.0.window.query_all_by(|node| {
+        node.label().as_deref() == Some(why) || node.value().as_deref() == Some(why)
+    });
+    assert!(all.any(|node| node.rect().width() > 50.0 && node.rect().top() > row.bottom()));
+    drop(all);
+    assert!(read_out(&rig.0).iter().any(|text| text == why));
     rig.0.tab_to("Use the One Before");
     rig.press(Key::Enter);
     assert_eq!(rig.names(), ["Swap"]);
@@ -990,6 +1250,21 @@ fn voiceover_hears_one_text_of_the_page() {
     let mut rig = Rig::new(&few());
     let counts = "23\u{a0}good lines, 3 to look at, 3 left out";
     assert_eq!(read_out(&rig.0), [counts]);
+    // Where the next line is, after each answer.
+    waits(&rig, 0.0);
+    for (button, place) in [
+        ("Skip", "2 of 3"),
+        ("Right", "2 of 2"),
+        ("Undo", "2 of 3"),
+        ("Leave Out", "2 of 2"),
+    ] {
+        rig.0.click(button);
+        let asks = rig.asked();
+        for (at, ask) in asks {
+            rig.0.answer(Answer::Hand(at, well(&ask)));
+        }
+        assert_eq!(read_out(&rig.0), [place], "{button}");
+    }
     let asks = rig.0.settings.borrow_mut().hand.leave_out();
     let Some(Ask::Hand(place, _)) = asks.first() else {
         panic!()

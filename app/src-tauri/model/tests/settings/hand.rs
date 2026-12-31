@@ -121,7 +121,7 @@ struct Rig {
 
 fn told(ask: &HandAsk) -> (&'static str, String) {
     match ask {
-        HandAsk::Read(_) => ("read", String::new()),
+        HandAsk::Read { .. } => ("read", String::new()),
         HandAsk::Start(job) => ("start", format!("{job:?}")),
         HandAsk::Stop => ("stop", String::new()),
         HandAsk::Save {
@@ -187,7 +187,18 @@ impl Rig {
 
     fn answer(&mut self, place: u64, ask: &HandAsk) {
         let answer = match ask {
-            HandAsk::Read(number) => HandAnswer::Read(*number, self.status.clone()),
+            HandAsk::Read { number, from } => {
+                let mut status = self.status.clone();
+                if let Ok(HandInfo {
+                    look: Some(look), ..
+                }) = &mut status
+                {
+                    let mut lines = look.ask.iter();
+                    let shown = lines.position(|line| Some(&line.id) == from.as_ref());
+                    look.keep_ink(shown.unwrap_or(0));
+                }
+                HandAnswer::Read(*number, status)
+            }
             HandAsk::Start(job) => HandAnswer::Started(*job, self.started.clone()),
             HandAsk::Stop => HandAnswer::Stopped(self.after.clone()),
             HandAsk::Save { .. } => HandAnswer::Saved(self.saved.clone()),
@@ -430,15 +441,16 @@ fn each_step_shows_after_the_one_before() {
 fn with_too_few_lines_learn_is_off_and_says_why() {
     let few = |good| looked(HandLook { good, ..look() });
     let shown = view(Some(&few(23)), &ui());
-    let missing = "You need 27\u{a0}more good lines. Go through the lines to look at, or copy some \
-                   practice sentences.";
-    assert_eq!(shown.missing.as_deref(), Some(missing));
+    // The lines are next, so it is short and they stay in view.
+    assert!(shown.missing.is_none());
+    let missing = "You need 27\u{a0}more good lines.";
+    assert_eq!(shown.below_lines.as_deref(), Some(missing));
     let note = "Learning needs 50 good lines. You have 23.";
     assert_eq!(shown.learn_note, note);
     assert!(shown.learn && !shown.can_learn && shown.can_start);
     assert!(!view(Some(&few(49)), &ui()).can_learn);
     let enough = view(Some(&few(50)), &ui());
-    assert!(enough.can_learn && enough.missing.is_none());
+    assert!(enough.can_learn && enough.missing.is_none() && enough.below_lines.is_none());
 }
 
 const TAKES: &str = "This takes about 10 minutes. You can use your Mac meanwhile.";
@@ -530,23 +542,20 @@ fn the_texts_count_in_singular_and_plural() {
     let counts = "1\u{a0}good line, 0 to look at, 0 left out";
     assert_eq!(one.counts.as_deref(), Some(counts));
     let missing = |good, ask| {
-        shown(HandLook {
+        let shown = shown(HandLook {
             good,
             ask,
+            waiting: 1,
             ..look()
-        })
-        .missing
-        .unwrap()
+        });
+        (shown.missing, shown.below_lines)
     };
-    assert_eq!(
-        missing(49, vec![line(1)]),
-        "You need 1\u{a0}more good line. Go through the lines to look at, or copy some practice \
-         sentences."
-    );
-    assert_eq!(
-        missing(48, Vec::new()),
-        "You need 2\u{a0}more good lines. Copy some practice sentences."
-    );
+    let waiting = "1\u{a0}page waits for its text. Look again later.";
+    let both = format!("You need 1\u{a0}more good line. {waiting}");
+    assert_eq!(missing(49, vec![line(1)]), (None, Some(both)));
+    let row = "You need 2\u{a0}more good lines. Copy some practice sentences.";
+    let two = (Some(row.to_owned()), Some(waiting.to_owned()));
+    assert_eq!(missing(48, Vec::new()), two);
     let not_used = |unreadable, landscape, waiting| {
         shown(HandLook {
             unreadable,
@@ -554,7 +563,7 @@ fn the_texts_count_in_singular_and_plural() {
             waiting,
             ..look()
         })
-        .not_used
+        .below_lines
     };
     assert_eq!(not_used(0, 0, 0), None);
     assert_eq!(
@@ -608,7 +617,7 @@ fn undo_shows_the_line_with_the_text_that_was_read() {
     assert!(!rig.page.hand.can_undo());
     rig.hand(hand::Hand::undo);
     assert!(rig.asked.is_empty());
-    rig.page.hand.skip();
+    rig.hand(hand::Hand::skip);
     rig.right("wrong");
     assert!(rig.page.hand.can_undo());
     rig.hand(hand::Hand::undo);
@@ -626,12 +635,12 @@ fn undo_shows_the_line_with_the_text_that_was_read() {
 fn skip_sends_nothing_and_begins_again_after_the_last_line() {
     let mut rig = Rig::open(state());
     for next in ["made up line 2", "made up line 3", "made up line 1"] {
-        rig.page.hand.skip();
+        rig.hand(hand::Hand::skip);
         assert_eq!(rig.draft(), next);
     }
     // After an answer for the last line the first one comes.
-    rig.page.hand.skip();
-    rig.page.hand.skip();
+    rig.hand(hand::Hand::skip);
+    rig.hand(hand::Hand::skip);
     rig.right("x");
     assert_eq!((rig.page.hand.at(), rig.draft()), (0, "made up line 1"));
 }
@@ -644,7 +653,7 @@ fn one_answer_is_saved_at_a_time() {
     assert!(rig.page.hand.is_saving());
     rig.hand(hand::Hand::right);
     rig.hand(hand::Hand::leave_out);
-    rig.page.hand.skip();
+    rig.hand(hand::Hand::skip);
     assert_eq!(rig.count("save"), 1);
     assert_eq!(rig.page.hand.at(), 0);
     rig.go();
@@ -710,6 +719,16 @@ fn a_step_shows_its_progress_and_the_state_after_it() {
     assert_eq!(rig.draft(), "made up line 1");
     // The event brought the state.
     assert_eq!(rig.asked, ["start Look"]);
+}
+
+/// Two steps never run together. A late word of the one before does not change the bar.
+#[test]
+fn the_progress_of_another_step_changes_nothing() {
+    let mut rig = Rig::open(state());
+    rig.start(HandJob::Look);
+    rig.progress(HandJob::Look, 0.2);
+    rig.progress(HandJob::Pull, 0.9);
+    assert_eq!(rig.running(), Some((HandJob::Look, 0.2)));
 }
 
 #[test]
@@ -1409,7 +1428,342 @@ fn a_step_that_ends_without_the_page_keeps_no_ink() {
     assert_eq!(rig.problems(), [(HandPlace::Look, "No.")]);
 }
 
+// The ink that is there: of the line that shows and of the next ones.
+
+fn many(lines: u64) -> HandInfo {
+    looked(HandLook {
+        ask: (1..=lines).map(line).collect(),
+        ..look()
+    })
+}
+
+/// Whether the line that shows has its ink.
+fn is_seen(rig: &Rig) -> bool {
+    let line = rig.page.hand.line().expect("a line");
+    !line.strokes.is_empty()
+}
+
+fn inked(rig: &Rig) -> usize {
+    let lines = rig.page.hand.lines().iter();
+    lines.filter(|line| !line.strokes.is_empty()).count()
+}
+
+#[test]
+fn the_ink_of_the_next_lines_is_read_before_they_show() {
+    let mut rig = Rig::open(many(100));
+    assert_eq!(inked(&rig), 21);
+    for _ in 0..10 {
+        rig.hand(hand::Hand::skip);
+    }
+    assert_eq!(rig.count("read"), 0);
+    rig.slow = vec!["read"];
+    rig.hand(hand::Hand::skip);
+    assert_eq!(rig.count("read"), 1);
+    // Nobody waits for it: there are ten more.
+    for _ in 0..9 {
+        rig.hand(hand::Hand::skip);
+        assert!(is_seen(&rig));
+    }
+    assert_eq!(rig.count("read"), 1);
+    rig.page.hand.draft = "typed".to_owned();
+    rig.go();
+    assert_eq!((rig.page.hand.at(), rig.draft()), (20, "typed"));
+    assert!(is_seen(&rig));
+    // It began at the line of its start, and that is still enough.
+    assert_eq!((rig.count("read"), inked(&rig)), (1, 12));
+    rig.hand(hand::Hand::skip);
+    rig.hand(hand::Hand::skip);
+    assert_eq!((rig.count("read"), inked(&rig)), (2, 21));
+}
+
+#[test]
+fn every_line_is_seen_twice_around_and_only_a_few_have_ink() {
+    let mut rig = Rig::open(many(100));
+    for n in 1..=200 {
+        rig.hand(hand::Hand::skip);
+        assert_eq!(rig.page.hand.at(), n % 100);
+        assert!(is_seen(&rig), "{n}");
+        assert!(inked(&rig) <= 21, "{n}");
+    }
+    assert_eq!(rig.count("read"), 200 / 11);
+}
+
+#[test]
+fn the_ink_comes_in_time_for_answers_too() {
+    let mut rig = Rig::open(many(100));
+    for n in 1..100 {
+        // With the answer the core does not ask for the line any more.
+        let Ok(HandInfo {
+            look: Some(look), ..
+        }) = &mut rig.status
+        else {
+            panic!()
+        };
+        look.ask.remove(0);
+        look.good += 1;
+        rig.right("x");
+        assert!(is_seen(&rig), "{n}");
+    }
+    assert_eq!(rig.good(), (564 + 99, 240));
+    assert!(rig.count("read") < 20);
+}
+
+/// Each answer makes the read that runs too old. Somebody who is fast would never get the next ink.
+#[test]
+fn a_read_that_is_too_old_still_gives_its_ink() {
+    let mut rig = Rig::open(many(100));
+    rig.slow = vec!["read"];
+    for _ in 0..11 {
+        rig.hand(hand::Hand::skip);
+    }
+    rig.right("x");
+    assert_eq!(rig.count("read"), 2);
+    let good = rig.good();
+    let (place, old) = rig.waits.remove(0);
+    rig.answer(place, &old);
+    assert_eq!(
+        (rig.good(), rig.ids().len()),
+        (good, 99),
+        "only its ink counts"
+    );
+    for _ in 0..19 {
+        rig.hand(hand::Hand::skip);
+        assert!(is_seen(&rig));
+    }
+}
+
+#[test]
+fn a_line_without_its_ink_has_no_answer_yet() {
+    let mut rig = Rig::open(many(100));
+    rig.slow = vec!["read"];
+    for _ in 0..21 {
+        assert!(rig.page.hand.can_leave_out() && rig.page.hand.can_say_right());
+        rig.hand(hand::Hand::skip);
+    }
+    assert!(!is_seen(&rig));
+    assert!(!rig.page.hand.can_leave_out() && !rig.page.hand.can_say_right());
+    rig.hand(hand::Hand::leave_out);
+    rig.right("x");
+    assert_eq!(rig.count("save"), 0);
+    assert!(rig.page.hand.can_skip());
+    rig.go();
+    assert!(is_seen(&rig));
+    assert!(rig.page.hand.can_leave_out() && rig.page.hand.can_say_right());
+}
+
+/// The state at the end of a step has the ink of the first lines only.
+#[test]
+fn a_state_after_a_step_keeps_the_ink_that_shows() {
+    let mut rig = Rig::open(many(100));
+    for _ in 0..50 {
+        rig.hand(hand::Hand::skip);
+    }
+    rig.start(HandJob::Pull);
+    let mut info = many(100);
+    if let Some(look) = &mut info.look {
+        look.keep_ink(0);
+    }
+    rig.slow = vec!["read"];
+    rig.done(HandJob::Pull, info, None);
+    assert_eq!(rig.page.hand.at(), 50);
+    assert!(is_seen(&rig));
+    rig.hand(hand::Hand::skip);
+    assert!(is_seen(&rig));
+}
+
+/// The ink of the read is for the line of its start. Somebody who went on needs more.
+#[test]
+fn who_goes_on_during_a_read_gets_the_ink_for_the_new_place() {
+    let mut rig = Rig::open(many(100));
+    rig.slow = vec!["read"];
+    for _ in 0..30 {
+        rig.hand(hand::Hand::skip);
+    }
+    assert_eq!((rig.count("read"), is_seen(&rig)), (1, false));
+    rig.go();
+    assert_eq!((rig.count("read"), inked(&rig)), (2, 21));
+    assert!(is_seen(&rig));
+}
+
+/// The state of the step makes the read that runs too old, and that one can fail.
+#[test]
+fn the_end_of_a_step_reads_the_ink_that_is_missing() {
+    let mut rig = Rig::open(many(100));
+    rig.start(HandJob::Pull);
+    rig.slow = vec!["read"];
+    for _ in 0..30 {
+        rig.hand(hand::Hand::skip);
+    }
+    rig.waits.clear();
+    let mut info = many(100);
+    if let Some(look) = &mut info.look {
+        look.keep_ink(0);
+    }
+    rig.done(HandJob::Pull, info, None);
+    assert_eq!(rig.count("read"), 2);
+    rig.go();
+    assert!(is_seen(&rig));
+}
+
+#[test]
+fn a_line_loads_as_long_as_its_ink_is_read() {
+    let mut rig = Rig::open(many(100));
+    rig.slow = vec!["read", "start"];
+    for _ in 0..21 {
+        assert!(!rig.page.hand.is_loading());
+        rig.hand(hand::Hand::skip);
+    }
+    assert!(rig.page.hand.is_loading());
+    // The step begins, and the read is made again after that.
+    rig.start(HandJob::Pull);
+    assert!(rig.page.hand.is_loading());
+    rig.go();
+    assert!(!rig.page.hand.is_loading());
+    // Nothing comes after an error, only its "Retry".
+    rig.slow = vec!["read"];
+    for _ in 0..21 {
+        rig.hand(hand::Hand::skip);
+    }
+    assert!(rig.page.hand.is_loading());
+    rig.status = no("The state could not be read.");
+    rig.go();
+    assert!(!is_seen(&rig) && !rig.page.hand.is_loading());
+}
+
+/// The program gives no such line. If it does, the page does not ask for it without an end.
+#[test]
+fn lines_without_ink_are_not_read_again_and_again() {
+    let empty = |n| HandLine {
+        strokes: Vec::new(),
+        ..line(n)
+    };
+    let mut rig = Rig::open(looked(HandLook {
+        ask: (1..=30).map(empty).collect(),
+        ..look()
+    }));
+    assert_eq!(rig.count("read"), 0);
+    rig.hand(hand::Hand::skip);
+    assert!(rig.count("read") <= 2);
+}
+
+#[test]
+fn the_answers_that_can_be_taken_back_keep_their_ink_up_to_a_limit() {
+    let long = |n| HandLine {
+        strokes: vec![Stroke(vec![[n as f32, 0.0]; 2_400])],
+        ..line(n)
+    };
+    let state = looked(HandLook {
+        ask: (1..=100).map(long).collect(),
+        ..look()
+    });
+    let mut rig = Rig::open(state.clone());
+    for _ in 0..99 {
+        let Ok(HandInfo {
+            look: Some(look), ..
+        }) = &mut rig.status
+        else {
+            panic!()
+        };
+        look.ask.remove(0);
+        rig.right("x");
+    }
+    // With the lines that show it is less than 1.3 MB.
+    assert!(points(&rig) <= 100_000 + 21 * 2_400, "{}", points(&rig));
+    rig.asked.clear();
+    rig.slow = vec!["read"];
+    for _ in 0..41 {
+        rig.hand(hand::Hand::undo);
+        assert!(is_seen(&rig));
+    }
+    assert_eq!(rig.count("read"), 0, "their ink is still there");
+    rig.hand(hand::Hand::undo);
+    assert!(!is_seen(&rig));
+    rig.status = Ok(state);
+    rig.go();
+    assert!(is_seen(&rig), "the core has it again");
+}
+
 // What VoiceOver says, and what nobody hears.
+
+/// The place of the next line is news, also when a model is in use.
+#[test]
+fn voiceover_hears_the_place_after_each_answer() {
+    for info in [state(), with_model()] {
+        let mut rig = Rig::open(info);
+        let said = |rig: &Rig| rig.page.hand_said();
+        rig.hand(hand::Hand::skip);
+        assert_eq!(said(&rig), "2 of 3");
+        rig.hand(hand::Hand::skip);
+        assert_eq!(said(&rig), "3 of 3");
+        rig.right("x");
+        assert_eq!(said(&rig), "1 of 2");
+        rig.hand(hand::Hand::leave_out);
+        assert_eq!(said(&rig), "1 of 1");
+        rig.hand(hand::Hand::undo);
+        assert_eq!(said(&rig), "1 of 2");
+        rig.right("x");
+        rig.right("x");
+        assert_eq!(said(&rig), hand::ALL_SEEN);
+        rig.hand(hand::Hand::undo);
+        assert_eq!(said(&rig), "1 of 1");
+        // Else the page would begin with it.
+        rig.page.open(SettingsPage::General);
+        rig.run(|page| page.open(SettingsPage::Handwriting));
+        assert!(!said(&rig).contains(" of 1"));
+    }
+}
+
+/// An error of another place was heard before the answer.
+#[test]
+fn the_newest_word_is_said() {
+    let mut rig = Rig::open(with_model());
+    let said = |rig: &Rig| rig.page.hand_said();
+    rig.exported = no("No file.");
+    rig.hand(hand::Hand::export);
+    rig.right("x");
+    assert_eq!(said(&rig), "1 of 2");
+    rig.status = Ok(HandInfo {
+        look: answered().look,
+        ..with_model()
+    });
+    rig.saved = no("The disk is full.");
+    rig.right("x");
+    assert_eq!(said(&rig), "The disk is full.");
+    rig.saved = Ok(());
+    rig.right("x");
+    assert_eq!(said(&rig), "1 of 1");
+    rig.exported = Ok(None);
+    rig.hand(hand::Hand::export);
+    rig.right("x");
+    rig.status = no("The state could not be read.");
+    rig.hand(hand::Hand::open);
+    let old = "The state could not be read. This page shows what was read before.";
+    assert_eq!(said(&rig), old);
+}
+
+/// A stop does nothing while the models are swapped or the dialog of the export is open.
+#[test]
+fn stop_waits_for_the_swap_and_the_export() {
+    for (name, act) in [
+        ("swap", hand::Hand::swap as fn(&mut hand::Hand) -> Vec<Ask>),
+        ("export", hand::Hand::export),
+    ] {
+        let mut rig = Rig::open(with_both());
+        rig.start(HandJob::Look);
+        assert!(rig.page.hand.can_stop());
+        rig.after = Ok(HandInfo {
+            running: runs(HandJob::Look, 0.0),
+            ..with_both()
+        });
+        rig.slow = vec![name];
+        rig.hand(act);
+        assert!(!rig.page.hand.can_stop());
+        rig.hand(hand::Hand::stop);
+        assert_eq!(rig.count("stop"), 0);
+        rig.go();
+        assert!(rig.page.hand.can_stop());
+    }
+}
 
 #[test]
 fn voiceover_hears_the_most_important() {
@@ -1417,9 +1771,8 @@ fn voiceover_hears_the_most_important() {
     let said = |rig: &Rig| rig.page.hand_said();
     let counts = "564\u{a0}good lines, 3 to look at, 240 left out";
     assert_eq!(said(&rig), counts);
-    // After an answer the place of the next line is said.
     rig.right("x");
-    assert_eq!(said(&rig), "");
+    assert_eq!(said(&rig), "1 of 2");
     rig.start(HandJob::Learn);
     rig.done(HandJob::Learn, with_model(), Some(learned()));
     assert_eq!(said(&rig), "46 of 80 test words can be read");

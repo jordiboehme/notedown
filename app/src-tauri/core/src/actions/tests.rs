@@ -505,7 +505,10 @@ fn a_log_out_forgets_the_token_ends_the_hand_job_and_starts_the_pipeline_again()
     let started = rig.start(&config);
     let core = &started.core;
     running_pid(core.processes.pipeline());
+    assert!(!core.is_working());
     core.hand.start(crate::hand::HandJob::Look).unwrap();
+    // A quit asks first.
+    assert!(core.is_working());
     let looks = || crate::test_procs::runs_in(rig.path("").as_path(), "sleep 333");
     assert!(wait_until(looks), "the look does not run");
 
@@ -515,6 +518,7 @@ fn a_log_out_forgets_the_token_ends_the_hand_job_and_starts_the_pipeline_again()
     assert_eq!(rig.tokens.get(&key).unwrap(), None);
     assert!(!core.has_login().unwrap());
     assert!(wait_until(|| !looks()), "the look runs on");
+    assert!(!core.is_working());
     pipeline_called(&rig, |call| !call.contains("--markdown-dir"));
     drop(hold_the_server(core));
 }
@@ -874,6 +878,10 @@ fn the_small_answers_read_the_config_and_keep_what_they_save() {
     assert_eq!(info.sidecar, rig.path("notedown").display().to_string());
     assert!(core.may_open(crate::links::ABOUT_LINKS[0]));
     assert!(!core.may_open("https://example.org"));
+    let page = crate::links::ABOUT_LINKS[0];
+    assert_eq!(core.open_own(page, str::to_owned).as_deref(), Some(page));
+    let other = core.open_own("https://example.org", |_| panic!("it was opened"));
+    assert!(other.is_none());
     core.check_done(42);
     assert_eq!(core.config.current().last_update_check_ms, Some(42));
     assert!(core.take_first_start());

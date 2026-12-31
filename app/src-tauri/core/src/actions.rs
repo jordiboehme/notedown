@@ -578,10 +578,21 @@ impl AppCore {
         }
     }
 
+    /// Whether something runs that a quit would cut off: an import or a push, the download of the
+    /// OCR model or a step of the handwriting.
+    pub fn is_working(&self) -> bool {
+        self.jobs.busy() || self.model.is_pulling() || self.hand.is_running()
+    }
+
     /// Whether the browser may open `url`: one of the About links, the setup's links, FlatCraft's
     /// website or a model's page on Hugging Face (the licences of the OCR page).
     pub fn may_open(&self, url: &str) -> bool {
         allowed_link(url, &self.model.model_pages())
+    }
+
+    /// What `open` says of `url`. `None` when the browser may not open it, then it is not called.
+    pub fn open_own<T>(&self, url: &str, open: impl FnOnce(&str) -> T) -> Option<T> {
+        self.may_open(url).then(|| open(url))
     }
 
     /// Saves when the updater last got an answer.

@@ -1313,6 +1313,7 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
     let work = RefCell::new(Work::new(Some(ACCOUNT)));
     let status = facts::status();
     let known = Known {
+        address: None,
         status: Some(&status),
         update: None,
         notes: &NewNotes::read(&facts::all_read(&[]), |_| None),

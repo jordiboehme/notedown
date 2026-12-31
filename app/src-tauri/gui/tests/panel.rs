@@ -15,6 +15,7 @@ use egui::{Color32, Event, Key, Modifiers, Pos2, Rect, Theme, Ui, UiBuilder, vec
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use egui_kittest::{Harness, SnapshotResults};
 use facts::{MINUTE, NOW, Utc, agent, all_read, note};
+use notedown_app_core::device_address::Addresses;
 use notedown_app_core::notes::{NoteSummary, SOME_NOT_READ};
 use notedown_app_core::process::ChildKind;
 use notedown_app_core::status::{InWork, RESET_NOTE, Status};
@@ -34,6 +35,7 @@ struct Facts {
     quit_asked: bool,
     running: Vec<Action>,
     failed: Option<Failed>,
+    address: Option<Addresses>,
 }
 
 impl Facts {
@@ -47,12 +49,14 @@ impl Facts {
             quit_asked: false,
             running: Vec::new(),
             failed: None,
+            address: None,
         }
     }
 
     fn view(&self) -> PanelView {
         let known = Known {
             status: self.status.as_ref(),
+            address: self.address.as_ref(),
             update: self.update,
             notes: &self.notes,
             quit_asked: self.quit_asked,
@@ -261,6 +265,13 @@ fn picture_as_it_opens() {
 #[test]
 fn picture_a_problem() {
     picture("problem", &Facts::new(facts::unreachable), false);
+}
+
+#[test]
+fn picture_a_lost_address() {
+    let mut facts = Facts::new(|_| {});
+    facts.address = Some(facts::address::lost("192.168.1.20", true));
+    picture("lost-address", &facts, false);
 }
 
 #[test]

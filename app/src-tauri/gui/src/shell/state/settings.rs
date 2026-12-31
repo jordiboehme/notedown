@@ -124,10 +124,12 @@ impl State {
     fn make_words(&self, number: u64) {
         let (ctx, clock, local) = (self.ctx.clone(), self.clock.clone(), self.local.clone());
         let (status, config) = (self.status.clone(), self.config.clone());
+        let address = self.address.clone();
         self.worker.run(
             move || Message::Words(number, None),
             move |_| {
-                let words = Words::new(status.as_deref(), &config, clock(), &local);
+                let words = Words::new(status.as_deref(), &config, clock(), &local)
+                    .at_address(address.as_deref(), &config);
                 for text in words.texts() {
                     fonts::ensure(&ctx, text);
                 }
@@ -264,7 +266,7 @@ fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin) -> Option<Answer> {
         Ask::LogOut => Answer::LoggedOut(engine.log_out()),
         Ask::Open(link) => match (engine.open_link(link.url()), link) {
             (Ok(()), _) => return None,
-            (Err(_), Link::NotificationSettings) => {
+            (Err(_), Link::NotificationSettings | Link::WifiSettings) => {
                 Answer::NotOpened("System Settings did not open.".to_owned())
             }
             (Err(why), _) => Answer::NotOpened(why),

@@ -15,6 +15,15 @@ use crate::{metrics, theme};
 ///
 /// Long lines go on in the next line. Copied, they are one line again. A long text scrolls.
 pub fn code_box(ui: &mut Ui, name: &str, text: &str) -> Response {
+    copy_box(ui, name, "Copy", text, metrics::mono())
+}
+
+/// One address in large letters, to type it off the screen. `copy` is the name of its button.
+pub fn address_box(ui: &mut Ui, name: &str, copy: &str, text: &str) -> Response {
+    copy_box(ui, name, copy, text, metrics::mono_large())
+}
+
+fn copy_box(ui: &mut Ui, name: &str, copies: &str, text: &str, font: FontId) -> Response {
     let p = theme::palette(ui);
     let id = id_of(ui, name);
     let frame = Frame::new()
@@ -31,7 +40,7 @@ pub fn code_box(ui: &mut Ui, name: &str, text: &str) -> Response {
                 .max_width(all - button)
                 .max_height(metrics::CODE_MAX_H)
                 .auto_shrink([false, true])
-                .show(ui, |ui| read(ui, id, name, text, metrics::mono()));
+                .show(ui, |ui| read(ui, id, name, text, font));
             // The button stays in its corner while the text scrolls.
             let corner = pos2(
                 ui.max_rect().right() - metrics::CONTROL,
@@ -40,7 +49,7 @@ pub fn code_box(ui: &mut Ui, name: &str, text: &str) -> Response {
             let place = egui::Rect::from_min_size(corner, egui::Vec2::splat(metrics::CONTROL));
             // Of this box: a window can have two.
             let builder = UiBuilder::new().id_salt(id).max_rect(place);
-            ui.scope_builder(builder, |ui| copy(ui, id, text));
+            ui.scope_builder(builder, |ui| copy(ui, id, copies, text));
             area.inner
         });
     focus_ring(ui, &frame.inner, frame.response.rect, metrics::RADIUS);
@@ -91,8 +100,14 @@ fn read(ui: &mut Ui, id: egui::Id, name: &str, text: &str, font: FontId) -> Resp
     response
 }
 
+/// A button that copies `text`. `name` says what it is.
+pub fn copy_button(ui: &mut Ui, name: &str, text: &str) {
+    let id = id_of(ui, name);
+    ui.push_id(id, |ui| copy(ui, id, name, text));
+}
+
 /// The button says for a moment that it worked. That is the only frame it asks for.
-fn copy(ui: &mut Ui, code: egui::Id, text: &str) {
+fn copy(ui: &mut Ui, code: egui::Id, name: &str, text: &str) {
     let id = code.with("copied");
     let now = ui.input(|input| input.time);
     let until: f64 = ui.data(|data| data.get_temp(id)).unwrap_or(0.0);
@@ -100,7 +115,7 @@ fn copy(ui: &mut Ui, code: egui::Id, text: &str) {
     let (icon, name) = if copied {
         (Icon::Check, "Copied")
     } else {
-        (Icon::Copy, "Copy")
+        (Icon::Copy, name)
     };
     let response = Button::new(name, Kind::Plain)
         .id("copy")

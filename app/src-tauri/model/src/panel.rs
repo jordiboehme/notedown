@@ -5,6 +5,7 @@
 //! whatever came from outside.
 
 use notedown_app_core::config::Mode;
+use notedown_app_core::device_address::Addresses;
 use notedown_app_core::notes::ReadNew;
 use notedown_app_core::process::ChildKind;
 use notedown_app_core::status::{Attention, Connection, Status};
@@ -13,6 +14,7 @@ use notedown_app_core::update::UpdateState;
 
 use crate::SettingsPage;
 use crate::paths::{folder_label, short_folder_label};
+use crate::settings::address::lost_at_home;
 use crate::text::{ERROR, Handwriting, NAME, count, grouped, notes_reason, one_line};
 use crate::time::{DAY, LocalTime, Times};
 
@@ -153,6 +155,8 @@ fn beside(text: &str) -> String {
 pub struct Known<'a> {
     /// `None` until the first status is there.
     pub status: Option<&'a Status>,
+    /// What the last look for the address of this Mac found.
+    pub address: Option<&'a Addresses>,
     /// The version of [`ready_version`].
     pub update: Option<&'a str>,
     /// The answer of the newest read for the account of now. Reads run on a worker and can overtake
@@ -331,6 +335,7 @@ pub fn view(known: &Known<'_>, now_ms: u64, local: &dyn LocalTime) -> PanelView 
             return view;
         }
         view.entries.extend(problems(status, &mut times));
+        lost_address(&mut view.entries, status, known.address);
         view.entries.extend(notes_not_read(known.notes));
         view.entries.extend(lines(status));
         presses(&mut view.entries, known);
@@ -440,6 +445,21 @@ fn problems(status: &Status, times: &mut Times<'_>) -> Vec<Entry> {
     let there = |problem: &&Attention| status.attention.contains(*problem);
     let ranked = RANKS.iter().filter(there);
     ranked.map(|p| problem(*p, status, times)).collect()
+}
+
+/// The Supernote looks for this Mac where it is not any more. Without the login or the server nobody has
+/// to know it yet, and it can be the reason for what stands below it.
+fn lost_address(entries: &mut Vec<Entry>, status: &Status, known: Option<&Addresses>) {
+    let runs = matches!(status.server.state, Some(ChildState::Running { .. }));
+    let Some(sentence) = known.filter(|_| runs).and_then(lost_at_home) else {
+        return;
+    };
+    let first = ["reset", "token refused", "server stopped", "server silent"];
+    let at = entries.iter().take_while(|entry| first.contains(&entry.id));
+    let at = at.count();
+    let entry = Entry::of_words("lost address", Mark::Problem, &sentence);
+    let page = Action::OpenSettings(Some(SettingsPage::Supernote));
+    entries.insert(at, entry.button("Show Address", page));
 }
 
 fn problem(problem: Attention, status: &Status, times: &mut Times<'_>) -> Entry {

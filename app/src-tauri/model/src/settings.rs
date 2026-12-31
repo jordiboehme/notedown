@@ -9,6 +9,7 @@
 
 pub mod about;
 pub mod account;
+pub mod address;
 pub mod agents;
 pub mod general;
 pub mod notifications;
@@ -21,7 +22,8 @@ use std::path::PathBuf;
 
 use notedown_app_core::actions::{LoggedIn, ProcessLogs};
 use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
-use notedown_app_core::links::{ABOUT_LINKS, DOWNLOAD_PAGE, NOTIFICATIONS_PANE};
+use notedown_app_core::device_address::Addresses;
+use notedown_app_core::links::{ABOUT_LINKS, DOWNLOAD_PAGE, NOTIFICATIONS_PANE, WIFI_PANE};
 use notedown_app_core::login::Password;
 use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::status::Status;
@@ -33,6 +35,7 @@ use crate::text::{NAME, one_line, silent};
 use crate::time::{LocalTime, Times};
 use about::About;
 use account::{Account, Doing};
+use address::Address;
 use agents::Agents;
 use general::General;
 use notifications::{Choice, Notifications};
@@ -55,14 +58,17 @@ pub enum Link {
     Download,
     /// What macOS allows Notedown to show.
     NotificationSettings,
+    /// The networks, each with its private address.
+    WifiSettings,
 }
 
 impl Link {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Support,
         Self::GitHub,
         Self::Download,
         Self::NotificationSettings,
+        Self::WifiSettings,
     ];
 
     pub fn title(self) -> &'static str {
@@ -71,6 +77,7 @@ impl Link {
             Self::GitHub => "GitHub",
             Self::Download => "Update",
             Self::NotificationSettings => "Open System Settings",
+            Self::WifiSettings => "Open Wi-Fi Settings",
         }
     }
 
@@ -80,6 +87,7 @@ impl Link {
             Self::GitHub => ABOUT_LINKS[1],
             Self::Download => DOWNLOAD_PAGE,
             Self::NotificationSettings => NOTIFICATIONS_PANE,
+            Self::WifiSettings => WIFI_PANE,
         }
     }
 }
@@ -240,8 +248,6 @@ pub struct Words {
     pub import: &'static str,
     /// What to do on the device.
     pub connect: Vec<Row>,
-    /// The addresses of the server on this Mac.
-    pub device_urls: Vec<String>,
     pub agents: Vec<Row>,
     /// The server and the OCR. Empty until it is known where the server runs.
     pub programs: Vec<Row>,
@@ -272,7 +278,6 @@ impl Words {
             supernote: supernote::rows(status, &mut times),
             import: supernote::import(status.and_then(|status| status.account.as_ref())),
             connect: supernote::connect(config.mode, &urls),
-            device_urls: urls,
             agents: agents::rows(status, &mut times),
             programs: server::rows(status, config.mode),
             something_runs: status.is_some_and(server::something_runs),
@@ -291,8 +296,7 @@ impl Words {
             let more = [&row.note, &row.value].into_iter().flatten();
             std::iter::once(&row.title).chain(more)
         });
-        let others = self.device_urls.iter().chain(&self.config);
-        rows.chain(others).map(String::as_str)
+        rows.chain(&self.config).map(String::as_str)
     }
 }
 
@@ -307,6 +311,7 @@ pub struct Settings {
     pub agents: Agents,
     pub server: Server,
     pub account: Account,
+    pub address: Address,
     pub about: About,
     not_opened: Option<String>,
 }
@@ -321,6 +326,7 @@ impl Settings {
             agents: Agents::default(),
             server: Server::new(&config),
             account: Account::new(&config),
+            address: Address::new(&config),
             about: About::default(),
             not_opened: None,
             config,
@@ -341,6 +347,7 @@ impl Settings {
         self.notifications.opened();
         self.server.opened(&self.config);
         self.account.opened(&self.config);
+        self.address.is_open = false;
         let mut asks = self.front();
         match page {
             SettingsPage::Server => asks.extend(self.logs()),
@@ -373,6 +380,17 @@ impl Settings {
     /// The config is another one now, or the same.
     pub fn know(&mut self, config: AppConfig) {
         self.config = config;
+        self.address.make(&self.config);
+    }
+
+    /// What the last look for the address of this Mac found.
+    pub fn know_address(&mut self, known: Addresses) {
+        self.address.is(known, &self.config);
+    }
+
+    /// The open page shows the address of this Mac, so somebody has to look for it.
+    pub fn needs_address(&self) -> bool {
+        address::is_on(self.page, self.config.mode)
     }
 
     pub fn answer(&mut self, answer: Answer, now_ms: u64) -> Vec<Ask> {
@@ -466,6 +484,11 @@ impl Settings {
     }
 
     // The server.
+
+    /// Somebody said where it runs.
+    pub fn has_place(&self) -> bool {
+        self.config.mode != Mode::NotSet
+    }
 
     /// It runs on this Mac.
     pub fn is_local(&self) -> bool {

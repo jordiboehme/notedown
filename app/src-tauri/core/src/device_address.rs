@@ -33,6 +33,8 @@ pub struct Addresses {
     pub state: AddressState,
     /// The names are being looked up: a name can still come.
     pub looking: bool,
+    /// The name that this Mac gives itself, as the router may show it in its list.
+    pub host_name: Option<String>,
 }
 
 /// One IP address of this Mac with the port of the server.
@@ -400,6 +402,7 @@ fn judge(
             .into_iter()
             .map(|r| Address::new(r, network))
             .collect(),
+        host_name: network.host_name.clone(),
         ..Addresses::default()
     };
     // Only where the Supernote can be too, an address can be the wrong one.

@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use notedown_app_core::config::Mode;
+use notedown_app_core::device_address::Addresses;
 use notedown_app_core::process::ChildKind::{Pipeline, Server};
 use notedown_app_core::status::{Attention, Connection, InWork, RESET_NOTE, Status};
 use notedown_app_core::supervisor::ChildState;
@@ -18,6 +19,7 @@ use notedown_app_model::time::LocalTime;
 fn known<'a>(status: &'a Status, notes: &'a NewNotes) -> Known<'a> {
     Known {
         status: Some(status),
+        address: None,
         update: None,
         notes,
         quit_asked: false,
@@ -1124,4 +1126,50 @@ fn no_long_dashes() {
         assert!(!words.contains(['\u{2013}', '\u{2014}']), "{words}");
     }
     assert_eq!(Utc.midnight(NOW, 0), 20_800 * DAY);
+}
+
+fn with_address(known_address: &Addresses, change: impl FnOnce(&mut Status)) -> PanelView {
+    let mut status = status();
+    change(&mut status);
+    let notes = NewNotes::default();
+    let known = Known {
+        address: Some(known_address),
+        ..known(&status, &notes)
+    };
+    view(&known, NOW, &Utc)
+}
+
+#[test]
+fn a_lost_address_is_a_problem_with_a_way_to_its_page() {
+    let lost = address::lost("192.168.1.20", true);
+    let v = with_address(&lost, |_| {});
+    let entry = &v.entries[0];
+    assert_eq!(entry.mark, Mark::Problem);
+    assert_eq!(
+        entry.title,
+        "The Supernote looks for this Mac at 192.168.1.20"
+    );
+    assert_eq!(entry.text.as_deref(), Some("It is now at 192.168.1.35."));
+    assert_eq!(actions(&v), [Action::OpenSettings(Some(Page::Supernote))]);
+    assert!(v.synced.is_some() && v.live.contains("192.168.1.20"));
+    // It can be the reason for an old sync. A server that is silent comes first.
+    let ids = |change: &[Attention]| {
+        let v = with_address(&lost, |s| s.attention = change.to_vec());
+        v.entries.iter().map(|entry| entry.id).collect::<Vec<_>>()
+    };
+    let old = Attention::OldSync;
+    assert_eq!(ids(&[old]), ["lost address", "old sync"]);
+    let silent = Attention::ServerUnreachable;
+    assert_eq!(ids(&[old, silent])[..2], ["server silent", "lost address"]);
+}
+
+#[test]
+fn an_address_that_nobody_has_to_change_says_nothing() {
+    let all_well = with(|_| {});
+    let away = address::lost("192.168.7.20", false);
+    assert_eq!(with_address(&away, |_| {}), all_well);
+    assert_eq!(with_address(&address::wifi(), |_| {}), all_well);
+    let stopped = |s: &mut Status| s.server.state = Some(ChildState::Stopped);
+    let lost = address::lost("192.168.1.20", true);
+    assert_eq!(with_address(&lost, stopped), with(stopped));
 }

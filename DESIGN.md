@@ -72,6 +72,7 @@ IBM Plex Sans for everything, IBM Plex Mono for code, commands and paths to copy
 | `raised` | Regular | 10 | A letter above or below its line in a note |
 | `heading` | SemiBold | 16 | A heading in a note |
 | `mono` | Mono | 13 | Code and commands |
+| `mono_large` | Mono | 20 | An address to type off the screen |
 
 Letters that IBM Plex does not have, like Japanese or Hebrew, come from the fonts of the Mac. They are
 loaded when a text needs them. Emoji come from there too. You only see a box

@@ -42,11 +42,12 @@ impl Told {
                 Message::NotesChanged
             }
             Event::PauseChanged => Message::PauseChanged,
+            Event::Address(address) => Message::Address(address),
             Event::SetupRecord => Message::ConfigChanged,
             // The status that follows says it for the page Server.
             Event::Process { .. } => return,
             // Of pages that are not made yet.
-            Event::Model(_) | Event::Hand(_) | Event::Job(_) | Event::Address(_) => return,
+            Event::Model(_) | Event::Hand(_) | Event::Job(_) => return,
         };
         self.inbox.send(message);
     }
@@ -91,6 +92,7 @@ fn launch(start: Start) -> Result<Launch, String> {
         script: script.then(|| core.clone()),
         engine: Box::new(move |told| {
             told.tell(Event::Status(Box::new(core.status())));
+            told.tell(Event::Address(Box::new(core.address())));
             Ok(core)
         }),
         places,

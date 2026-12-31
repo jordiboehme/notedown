@@ -4,6 +4,8 @@
 mod about;
 #[path = "settings/account.rs"]
 mod account;
+#[path = "settings/address.rs"]
+mod address;
 #[path = "settings/agents.rs"]
 mod agents;
 mod common;

@@ -60,7 +60,7 @@ fn nobody(config: AppConfig) -> AppConfig {
 /// All is well, and there is something on every page.
 fn well() -> Status {
     let mut now = status();
-    now.server.device_urls = vec!["http://192.168.1.10:19072".to_owned()];
+    now.server.device_urls = vec!["http://192.168.1.20:19072".to_owned()];
     now.account = Some(ImportState {
         imported: Some(true),
         app_data_imported: Some(true),
@@ -171,6 +171,7 @@ impl Shown {
 /// The settings, open at `page` with the answers of a Mac where all is well.
 fn open(config: &AppConfig, page: SettingsPage) -> Settings {
     let mut settings = Settings::new(config.clone(), PROGRAM.to_owned());
+    settings.know_address(facts::address::wifi());
     let asks = settings.open(page);
     for ask in asks {
         settings.answer(well_done(&ask, config), NOW);
@@ -570,7 +571,15 @@ fn every_control_has_a_name_and_a_stop_for_tab() {
                 "Something needs attention",
             ],
         ),
-        (SettingsPage::Supernote, vec!["Open Setup"]),
+        (
+            SettingsPage::Supernote,
+            vec![
+                "Open Setup",
+                "Address for the Supernote",
+                "Copy address",
+                "Show Steps",
+            ],
+        ),
         (SettingsPage::Agents, vec!["Copy MCP config"]),
         (
             SettingsPage::Server,
@@ -580,6 +589,9 @@ fn every_control_has_a_name_and_a_stop_for_tab() {
                 "Choose...",
                 "Stop",
                 "Start",
+                "Address for the Supernote",
+                "Copy address",
+                "Show Steps",
                 "Last output, Server",
                 "Copy",
                 "Last output, OCR",

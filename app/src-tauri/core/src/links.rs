@@ -24,8 +24,12 @@ pub const FLATCRAFT: &str = "https://flatcraft.diy/";
 pub const NOTIFICATIONS_PANE: &str =
     "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
+/// The Wi-Fi pane of System Settings, with the private address of each network. This is the bundle id
+/// of the pane, which allows this kind of link in its Info.plist (`allowsXAppleSystemPreferencesURLScheme`).
+pub const WIFI_PANE: &str = "x-apple.systempreferences:com.apple.wifi-settings-extension";
+
 /// Whether `open_link` opens `url`: an About or setup link, the download page, FlatCraft's website, the
-/// Notifications pane, or one of `model_pages`, the pages of the models the licences named (only
+/// Notifications pane, the Wi-Fi pane, or one of `model_pages`, the pages of the models the licences named (only
 /// when it is a model page on Hugging Face).
 pub fn allowed_link(url: &str, model_pages: &[String]) -> bool {
     ABOUT_LINKS.contains(&url)
@@ -33,6 +37,7 @@ pub fn allowed_link(url: &str, model_pages: &[String]) -> bool {
         || url == DOWNLOAD_PAGE
         || url == FLATCRAFT
         || url == NOTIFICATIONS_PANE
+        || url == WIFI_PANE
         || (model_page(url) && model_pages.iter().any(|page| page == url))
 }
 

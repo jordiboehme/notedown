@@ -7,6 +7,7 @@
 
 mod about;
 mod account;
+pub mod address;
 mod agents;
 mod general;
 mod notifications;

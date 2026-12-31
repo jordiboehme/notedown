@@ -33,7 +33,7 @@ use egui::{
 };
 
 pub use button::{Button, Kind, button, icon_button, link};
-pub use code_box::{code_box, notes_box};
+pub use code_box::{address_box, code_box, copy_button, notes_box};
 pub use field::{TextField, entered, labelled, text_field};
 pub(crate) use field::{forget_typing, select, select_all};
 pub use focus::name_clashes;

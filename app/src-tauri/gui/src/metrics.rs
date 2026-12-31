@@ -341,8 +341,13 @@ pub fn mono() -> FontId {
     fonts::mono(13.0)
 }
 
+/// An address that somebody types off the screen.
+pub fn mono_large() -> FontId {
+    fonts::mono(20.0)
+}
+
 /// Every text style, for the tests and for [`crate::fonts`].
-pub fn text_styles() -> [FontId; 14] {
+pub fn text_styles() -> [FontId; 15] {
     [
         body(),
         body_medium(),
@@ -358,5 +363,6 @@ pub fn text_styles() -> [FontId; 14] {
         raised(),
         heading(),
         mono(),
+        mono_large(),
     ]
 }

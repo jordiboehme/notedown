@@ -4,6 +4,7 @@
 //! in this order. It calls nothing of macOS itself, so all of it can be tested without a window. What can
 //! block runs on the [`Worker`].
 
+mod address;
 mod save;
 mod settings;
 mod windows;
@@ -14,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use egui::{Context, Pos2, ViewportId};
 use notedown_app_core::config::AppConfig;
+use notedown_app_core::device_address::Addresses;
 use notedown_app_core::menu_model::{
     CHECK_UPDATES_ID, OPEN_LIBRARY_ID, QUIT_ID, RESUME_OCR_ID, SETTINGS_ID, TrayEntry,
-    TrayIconKind, pause_choice, tray_entries, tray_icon_for,
+    pause_choice, tray_entries,
 };
 use notedown_app_core::notify::{LibraryAt, Target};
 use notedown_app_core::pause::local_clock;
@@ -252,6 +254,10 @@ pub struct State {
 
     account: Option<String>,
     status: Option<Arc<Status>>,
+    /// Where this Mac is for the Supernote, and whether a page showed it in the last turn.
+    address: Option<Arc<Addresses>>,
+    shows_address: bool,
+    follows_address: bool,
     has_dot: bool,
     notes: Arc<NewNotes>,
     reads: Rounds,
@@ -376,6 +382,9 @@ impl State {
             memory,
             account,
             status: None,
+            address: None,
+            shows_address: false,
+            follows_address: false,
             has_dot: false,
             notes,
             reads: Rounds::default(),
@@ -427,14 +436,12 @@ impl State {
         }
         match message {
             Message::Status(status) => {
-                let has_dot = tray_icon_for(&status.attention) == TrayIconKind::Attention;
                 self.status = Some(Arc::new(*status));
-                if std::mem::replace(&mut self.has_dot, has_dot) != has_dot {
-                    out.push(Effect::Icon(has_dot));
-                }
+                self.dot(out);
                 self.look_if_seen();
                 self.look_at_settings();
             }
+            Message::Address(address) => self.has_address(*address, out),
             Message::Bound => self.bound(world.now_ms),
             Message::ConfigChanged => self.config_changed(),
             Message::NotesChanged => self.read_notes(),
@@ -485,6 +492,8 @@ impl State {
                 self.in_front = window;
                 self.was_in_front = window.or(self.was_in_front);
                 if window == Some(Window::Settings) && self.settings.is_some() {
+                    // System Settings can have changed something.
+                    self.shows_address = false;
                     let asks = self.pages.front();
                     self.do_asks(asks, out);
                 }
@@ -604,6 +613,7 @@ impl State {
             self.look();
         }
         self.tick_settings(world, out);
+        self.needs_address();
     }
 
     /// How long nothing has to be done, when nothing happens. `None` is for ever.
@@ -651,12 +661,13 @@ impl State {
         let (status, notes) = (self.status.clone(), self.notes.clone());
         let (running, failed) = (self.running.clone(), self.failed.clone());
         let (state, quit_asked) = (self.search.state.clone(), self.quit_asked);
-        let update = self.memory.update.clone();
+        let (update, address) = (self.memory.update.clone(), self.address.clone());
         self.worker.run(
             move || Message::View(number, None),
             move |_| {
                 let known = Known {
                     status: status.as_deref(),
+                    address: address.as_deref(),
                     update: ready_version(&state, update.as_deref()),
                     notes: &notes,
                     quit_asked,
@@ -991,6 +1002,7 @@ pub fn settings_id() -> ViewportId {
 fn nothing_known(notes: &NewNotes) -> Known<'_> {
     Known {
         status: None,
+        address: None,
         update: None,
         notes,
         quit_asked: false,

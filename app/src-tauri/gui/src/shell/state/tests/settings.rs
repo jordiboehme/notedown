@@ -2,9 +2,11 @@
 //! version, which goes on without the window.
 
 use notedown_app_core::config::Mode;
+use notedown_app_core::device_address::{Addresses, Found, Used};
 use notedown_app_core::login::Password;
 use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::state::NEEDS_ADDRESS;
+use notedown_app_core::supervisor::ChildState;
 use notedown_app_core::update::CHECK_EVERY_MS;
 use notedown_app_model::memory::OpensWith;
 use notedown_app_model::place::At;
@@ -517,4 +519,151 @@ fn a_frame_of_each_page_draws() {
     let messages = rig.inbox.take();
     let closes = |one: &Message| matches!(one, Message::Closed(Window::Settings));
     assert!(messages.iter().any(closes));
+}
+
+// The address for the Supernote.
+
+fn looks(rig: &Rig) -> usize {
+    let calls = rig.core.calls();
+    calls
+        .iter()
+        .filter(|call| *call == "look at address")
+        .count()
+}
+
+/// The address of a Mac that got another one at home.
+fn lost_address(rig: &Rig) -> Box<Addresses> {
+    let mut address = rig.core.address();
+    address.names.clear();
+    address.used = Some(Used {
+        host: "192.168.1.10".to_owned(),
+        port: Some(19072),
+        found: Found::Gone,
+        same_network: true,
+    });
+    Box::new(address)
+}
+
+#[test]
+fn nobody_looks_for_the_address_before_a_page_shows_it() {
+    let mut rig = Rig::new();
+    rig.after(60_000);
+    rig.open_small();
+    rig.say(Message::Menu(SETTINGS_ID.to_owned()));
+    rig.settles();
+    rig.settings_frame(false);
+    assert_eq!(looks(&rig), 0);
+    // The page changes in a frame, and nothing else happens.
+    rig.state.pages.show(SettingsPage::Supernote);
+    rig.settings_frame(false);
+    assert_eq!(looks(&rig), 1);
+    rig.settings_frame(false);
+    rig.after(60_000);
+    assert_eq!(looks(&rig), 0, "it is not asked again while it stays");
+    // Somebody was in System Settings.
+    rig.say(Message::InFront(Some(Window::Settings)));
+    assert_eq!(looks(&rig), 1);
+    rig.say(Message::Seen(Window::Settings, false));
+    rig.say(Message::InFront(None));
+    assert_eq!(looks(&rig), 0);
+    rig.say(Message::Seen(Window::Settings, true));
+    assert_eq!(looks(&rig), 1);
+}
+
+#[test]
+fn a_server_on_another_machine_needs_no_look() {
+    let mut rig = Rig::new();
+    rig.core
+        .set_place(
+            Mode::Remote,
+            "/",
+            Some("http://192.168.1.20:19072".into()),
+            &|| {},
+        )
+        .unwrap();
+    rig.say(Message::ConfigChanged);
+    rig.say(Message::Notice(Target::Settings("server".to_owned())));
+    rig.settles();
+    rig.settings_frame(false);
+    assert_eq!(looks(&rig), 0);
+}
+
+/// Then the small window can say that the Supernote looks at an old address.
+#[test]
+fn a_server_with_a_known_supernote_looks_once_without_a_page() {
+    let mut rig = Rig::new();
+    let mut status = rig.core.status();
+    let said = |status: &Status| Message::Status(Box::new(status.clone()));
+    let runs = ChildState::Running {
+        pid: 7,
+        since_ms: 1,
+    };
+    let device = status.device.name.take();
+    status.device.last_sync_ms = None;
+    status.server.state = Some(runs.clone());
+    rig.say(said(&status));
+    assert_eq!(looks(&rig), 0, "no Supernote yet");
+    status.device.name = device.or(Some("Nomad".to_owned()));
+    status.server.state = Some(ChildState::Stopped);
+    rig.say(said(&status));
+    assert_eq!(looks(&rig), 0, "no server");
+    status.server.state = Some(runs);
+    rig.say(said(&status));
+    assert_eq!(looks(&rig), 1);
+    rig.say(said(&status));
+    rig.after(60_000);
+    assert_eq!(looks(&rig), 0, "the core goes on by itself");
+}
+
+#[test]
+fn an_address_wakes_only_a_window_that_shows_it() {
+    let mut rig = Rig::new();
+    let address = Box::new(rig.core.address());
+    let timer = rig.wakes_at;
+    rig.say(Message::Address(address.clone()));
+    assert!(!rig.state.views.is_running && !rig.state.wordings.is_running);
+    assert_eq!(rig.wakes_at, timer);
+    rig.open_settings(SettingsPage::Supernote);
+    // It was there before the window, and its page and steps have it.
+    let part = rig.pages().address.part();
+    let url = "http://garden-mac.fritz.box:19072";
+    assert_eq!(part.url.as_deref(), Some(url));
+    let step = |rig: &Rig| rig.state.words.connect[1].note.clone().unwrap();
+    assert!(step(&rig).ends_with(url));
+    rig.say(Message::Address(lost_address(&rig)));
+    rig.settles();
+    assert!(rig.pages().address.part().alert.is_some());
+    assert!(step(&rig).ends_with("http://192.168.1.20:19072"));
+}
+
+#[test]
+fn a_lost_address_is_in_the_small_window_and_has_the_dot() {
+    let mut rig = Rig::new();
+    let mut status = rig.core.status();
+    status.attention.clear();
+    status.server.state = Some(ChildState::Running {
+        pid: 7,
+        since_ms: 1,
+    });
+    rig.say(Message::Status(Box::new(status.clone())));
+    rig.open_small();
+    let has_line = |rig: &Rig| {
+        rig.state
+            .view
+            .entries
+            .iter()
+            .any(|one| one.id == "lost address")
+    };
+    assert!(!has_line(&rig));
+    rig.say(Message::Address(lost_address(&rig)));
+    rig.settle();
+    assert!(has_line(&rig));
+    assert!(rig.did().contains(&"Icon with a dot".to_owned()));
+    // Another status does not take it away.
+    rig.say(Message::Status(Box::new(status)));
+    assert!(!rig.did().contains(&"Icon".to_owned()));
+    rig.say(Message::Address(Box::new(rig.core.address())));
+    rig.settle();
+    assert!(!has_line(&rig));
+    assert!(rig.did().contains(&"Icon".to_owned()));
 }

@@ -351,6 +351,8 @@ impl State {
         if std::mem::take(&mut open.is_new) {
             when_painted(ui, &self.inbox, Message::Painted, Window::Settings);
         }
+        // Another page can have the address.
+        self.needs_address();
     }
 
     pub(super) fn library_asks(&mut self, action: Action, world: &World, out: &mut Vec<Effect>) {

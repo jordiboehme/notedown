@@ -240,6 +240,13 @@ fn voiceover_gets_the_boxes_in_their_order() {
 }
 
 #[test]
+fn only_a_flowchart_can_be_narrower() {
+    let can = |source: &str| Diagram::read(source).unwrap().can_be_narrower();
+    assert!(can("graph LR\nA --> B") && can("%% one\nflowchart TD\nA"));
+    assert!(!can("sequenceDiagram\nA->>B: c"));
+}
+
+#[test]
 fn a_source_stays_out_of_debug() {
     let one = Diagram::read("graph TD\nA[secret]").unwrap();
     assert!(!format!("{one:?}").contains("secret"));

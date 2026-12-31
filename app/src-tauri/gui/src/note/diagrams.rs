@@ -330,10 +330,12 @@ mod tests {
             diagrams.look(SOURCE, LOOK).unwrap().width
         };
         assert_eq!(width(&[456.0]), 456.0);
-        assert_eq!(width(&[455.0]), 418.0);
-        assert_eq!(width(&[419.0]), 418.0);
+        assert_eq!(width(&[455.0]), 444.0);
+        assert_eq!(width(&[445.0]), 444.0);
+        // The side with the text of a usual window loses almost nothing.
+        assert_eq!(width(&[292.0]), 288.0);
         // The narrower place of two counts, and there is always some room.
-        assert_eq!(width(&[456.0, 300.0, 440.0]), 266.0);
-        assert_eq!(width(&[9.0]), 38.0);
+        assert_eq!(width(&[456.0, 300.0, 440.0]), 300.0);
+        assert_eq!(width(&[9.0]), 12.0);
     }
 }

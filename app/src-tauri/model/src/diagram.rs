@@ -67,6 +67,7 @@ const ARROWS: [&str; 10] = [
 
 /// See the module.
 pub struct Diagram {
+    kind: Kind,
     source: String,
     labels: Vec<String>,
 }
@@ -120,6 +121,7 @@ impl Diagram {
         }
         let boxes = writer.boxes.into_iter();
         Some(Self {
+            kind,
             source: writer.out,
             labels: boxes.map(|(name, label)| label.unwrap_or(name)).collect(),
         })
@@ -128,6 +130,11 @@ impl Diagram {
     /// As the renderer takes it.
     pub fn source(&self) -> &str {
         &self.source
+    }
+
+    /// Whether it can be laid out for less room. A sequence is always as wide as those who take part.
+    pub fn can_be_narrower(&self) -> bool {
+        self.kind == Kind::Flowchart
     }
 
     /// The words of the boxes, of the groups and of those who take part, each once and in the order of

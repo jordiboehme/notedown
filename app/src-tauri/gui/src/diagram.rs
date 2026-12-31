@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use egui::{Color32, ColorImage, Context, Vec2, vec2};
+use egui::{Color32, ColorImage, Context, Pos2, Rect, Vec2, vec2};
 use merman::svg::{
     LayoutAdaptation, LayoutOptions, LineTextMeasurer, LineTextMetrics, RenderResourcePolicy,
     TextStyle,
@@ -46,6 +46,8 @@ pub struct Drawn {
     pub image: ColorImage,
     /// In points. It can be wider than the room.
     pub size: Vec2,
+    /// The size with its words as large as they are in the app.
+    pub whole: Vec2,
     /// What VoiceOver says of it.
     pub words: String,
 }
@@ -73,13 +75,19 @@ pub fn draw(ctx: &Context, source: &str, look: &Look, stop: &Stop) -> Option<Dra
             end: Instant::now() + LONGEST,
         };
         let diagram = Diagram::read(source)?;
-        let tree = best(&diagram, look, &work)?;
+        let laid = best(&diagram, look, &work)?;
         if work.is_over() {
             return None;
         }
-        let (image, size) = picture(&tree, look)?;
+        let (image, size) = picture(&laid, look)?;
         let words = diagram.labels().join(", ");
-        (!work.is_over()).then_some(Drawn { image, size, words })
+        let whole = laid.place.size();
+        (!work.is_over()).then_some(Drawn {
+            image,
+            size,
+            whole,
+            words,
+        })
     })?
 }
 
@@ -107,46 +115,88 @@ impl Work {
 
 /// Lays the diagram out for the room that there is. When its words would get too small, it is tried once
 /// more for a narrow one: many are drawn from top to bottom then.
-fn best(diagram: &Diagram, look: &Look, work: &Work) -> Option<usvg::Tree> {
+fn best(diagram: &Diagram, look: &Look, work: &Work) -> Option<Laid> {
     let for_width = |width: f32| {
         let svg = svg(diagram.source(), look.palette, width, work)?;
-        tree(&svg, work)
+        Laid::of(tree(&svg, work)?)
     };
     let first = for_width(look.width)?;
-    if fits(&first, look.width) || look.width <= metrics::DIAGRAM_NARROW {
+    let has_room = first.fits(look.width) || look.width <= metrics::DIAGRAM_NARROW;
+    if has_room || !diagram.can_be_narrower() {
         return Some(first);
     }
     let second = for_width(metrics::DIAGRAM_NARROW);
     // It has to be worth it: the first one has more air.
-    let is_better = |second: &usvg::Tree| second.size().width() < first.size().width() * NARROWER;
+    let is_better = |second: &Laid| second.place.width() < first.place.width() * NARROWER;
     Some(second.filter(is_better).unwrap_or(first))
 }
 
 /// How much narrower the second layout has to be.
 const NARROWER: f32 = 0.8;
 
-fn fits(tree: &usvg::Tree, width: f32) -> bool {
-    tree.size().width() * least_scale(tree) <= width
-}
-
-/// The scale at which the smallest words are as small as they may be. Nothing gets bigger than it is.
-fn least_scale(tree: &usvg::Tree) -> f32 {
-    fn smallest(group: &usvg::Group) -> f32 {
-        let sizes = group.children().iter().map(|node| match node {
-            usvg::Node::Group(group) => smallest(group),
-            usvg::Node::Text(text) => {
-                let spans = text.chunks().iter().flat_map(usvg::TextChunk::spans);
-                let sizes = spans.map(|span| span.font_size().get());
-                sizes.fold(f32::INFINITY, f32::min) * text.abs_transform().get_scale().1
-            }
-            _ => f32::INFINITY,
-        });
-        sizes.fold(f32::INFINITY, f32::min)
-    }
-    (metrics::DIAGRAM_TEXT_MIN / smallest(tree.root())).min(WHOLE)
-}
-
 const WHOLE: f32 = 1.0;
+
+/// A diagram that is laid out.
+struct Laid {
+    tree: usvg::Tree,
+    /// Where something is drawn. The renderer leaves an empty edge around it.
+    place: Rect,
+    /// The size of its smallest words.
+    words: f32,
+}
+
+impl Laid {
+    /// `None` when there is nothing in it.
+    fn of(tree: usvg::Tree) -> Option<Self> {
+        let all = Rect::from_min_size(Pos2::ZERO, vec2(tree.size().width(), tree.size().height()));
+        let (mut place, mut words) = (Rect::NOTHING, f32::INFINITY);
+        let mut groups = vec![tree.root()];
+        while let Some(group) = groups.pop() {
+            for node in group.children() {
+                if let usvg::Node::Group(group) = node {
+                    groups.push(group);
+                    continue;
+                }
+                if let usvg::Node::Text(text) = node {
+                    let spans = text.chunks().iter().flat_map(usvg::TextChunk::spans);
+                    let sizes = spans.map(|span| span.font_size().get());
+                    let scale = text.abs_transform().get_scale().1;
+                    words = words.min(sizes.fold(f32::INFINITY, f32::min) * scale);
+                }
+                let Some(one) = node.abs_stroke_bounding_box() else {
+                    continue;
+                };
+                let (min, max) = ((one.left(), one.top()), (one.right(), one.bottom()));
+                let one = Rect::from_min_max(min.into(), max.into());
+                // Not the ground of all of it.
+                if !one.contains_rect(all) {
+                    place |= one;
+                }
+            }
+        }
+        // Whole points, so that its lines stay sharp.
+        let place = Rect::from_min_max(place.min.floor(), place.max.ceil());
+        (place.is_positive() && place.is_finite()).then_some(Self { tree, place, words })
+    }
+
+    /// The scale at which all of it is in view. Nothing gets bigger than it is.
+    fn whole(&self, width: f32) -> f32 {
+        (width / self.place.width()).min(WHOLE)
+    }
+
+    /// Whether its words can be read then.
+    fn fits(&self, width: f32) -> bool {
+        self.words * self.whole(width) >= metrics::DIAGRAM_TEXT_WHOLE
+    }
+
+    fn scale(&self, width: f32) -> f32 {
+        if self.fits(width) {
+            self.whole(width)
+        } else {
+            (metrics::DIAGRAM_TEXT_SCROLLS / self.words).min(WHOLE)
+        }
+    }
+}
 
 fn svg(source: &str, palette: &Palette, width: f32, work: &Work) -> Option<String> {
     let environment = SvgEnvironment::deterministic()
@@ -343,12 +393,12 @@ impl FontResolver for Work {
 }
 
 /// The pixels, and the size in points.
-fn picture(tree: &usvg::Tree, look: &Look) -> Option<(ColorImage, Vec2)> {
-    let natural = vec2(tree.size().width(), tree.size().height());
+fn picture(laid: &Laid, look: &Look) -> Option<(ColorImage, Vec2)> {
+    let natural = laid.place.size();
     if natural.min_elem() < metrics::DIAGRAM_MIN {
         return None;
     }
-    let scale = (look.width / natural.x).clamp(least_scale(tree), WHOLE);
+    let scale = laid.scale(look.width);
     let size = natural * scale;
     // A long one is less sharp, but not so much that it cannot be read.
     let sides = look.limit as f32 / size.max_elem();
@@ -364,8 +414,9 @@ fn picture(tree: &usvg::Tree, look: &Look) -> Option<(ColorImage, Vec2)> {
     // Each pixel is one of the screen, when it is as sharp as that.
     let size = vec2(width as f32, height as f32) / pixels;
     let scale = scale * pixels;
-    let scale = Transform::from_scale(scale, scale);
-    resvg::render(tree, scale, &mut picture.as_mut());
+    let at = laid.place.min;
+    let scale = Transform::from_scale(scale, scale).pre_translate(-at.x, -at.y);
+    resvg::render(&laid.tree, scale, &mut picture.as_mut());
     let sides = [width as usize, height as usize];
     let image = ColorImage::from_rgba_premultiplied(sides, picture.data());
     Some((image, size))

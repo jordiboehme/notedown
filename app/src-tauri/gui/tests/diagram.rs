@@ -123,8 +123,62 @@ fn the_words_are_large_enough_and_never_enlarged() {
     });
     assert!(narrow.x > 300.0 && narrow.x < wide.x, "{narrow} {wide}");
     let scale = narrow.x / wide.x;
-    let least = metrics::DIAGRAM_TEXT_MIN / metrics::DIAGRAM_TEXT;
+    let least = metrics::DIAGRAM_TEXT_SCROLLS / metrics::DIAGRAM_TEXT;
     assert!(scale >= least - 0.01, "{scale}");
+}
+
+/// The width of a picture and the size of its words.
+fn points(ctx: &Context, source: &str, width: f32) -> (f32, f32) {
+    let drawn = draw(ctx, source, &look(&LIGHT, width)).unwrap();
+    let scale = drawn.size.x / drawn.whole.x;
+    (drawn.size.x, scale * metrics::DIAGRAM_TEXT)
+}
+
+#[test]
+fn it_is_whole_as_long_as_its_words_can_be_read() {
+    let ctx = context();
+    let source = "sequenceDiagram\nMia->>Door: open\nDoor->>Lamp: on";
+    let (all, _) = points(&ctx, source, 4_000.0);
+    let at = |size: f32| points(&ctx, source, all * size / metrics::DIAGRAM_TEXT);
+    let (width, size) = at(9.7);
+    assert!(width <= all * 9.7 / metrics::DIAGRAM_TEXT + 0.5, "{width}");
+    assert!((9.4..9.8).contains(&size), "{size}");
+    // With less it scrolls, and then the words need not be as small as that.
+    let (width, size) = at(9.3);
+    assert!(width > all * 9.3 / metrics::DIAGRAM_TEXT + 20.0, "{width}");
+    assert!((10.9..11.1).contains(&size), "{size}");
+}
+
+/// The side with the text of a usual window has 292 points.
+#[test]
+fn a_usual_small_one_fits_beside_the_pages() {
+    let ctx = context();
+    let source = "graph TD\nA([Morning]) --> B{Rain today?}\nB -->|yes| C[Read a book]\nB -->|no| D[Water the beds]";
+    let (width, size) = points(&ctx, source, 292.0);
+    assert!(width <= 292.0 && size >= 9.4, "{width} {size}");
+}
+
+#[test]
+fn there_is_no_empty_edge() {
+    let ctx = context();
+    for name in ["01-", "26-sequence", "20-lr12"] {
+        let drawn = draw(&ctx, &find(name), &usual()).unwrap();
+        let [width, height] = drawn.image.resolution();
+        let pixels = drawn.image.pixels();
+        let is_drawn = |x: usize, y: usize| pixels[y * width + x] != LIGHT.background;
+        let column = |x: usize| (0..height).any(|y| is_drawn(x, y));
+        let row = |y: usize| (0..width).any(|x| is_drawn(x, y));
+        // Two points at most.
+        let edges = [
+            (0..4).any(column),
+            (width - 4..width).any(column),
+            (0..4).any(row),
+            (height - 4..height).any(row),
+        ];
+        assert_eq!(edges, [true; 4], "{name}");
+        // And nothing is cut: a box has the round corners of its line.
+        assert_eq!(pixels[0], LIGHT.background, "{name}");
+    }
 }
 
 /// Boxes from left to right get a second try from top to bottom.
@@ -198,9 +252,10 @@ fn letters_of_other_scripts_and_emoji_are_drawn() {
     assert!(green > 50, "{green}");
     // The box is wide enough for its words.
     let long = picture("朝ごはんを食べる前に種を植える").size;
+    let short = picture("朝").size;
     assert!(
-        long.x > picture("朝").size.x + 20.0 || long.y > 70.0,
-        "{long}"
+        long.x > short.x + 20.0 || long.y > short.y + 10.0,
+        "{long} {short}"
     );
 }
 

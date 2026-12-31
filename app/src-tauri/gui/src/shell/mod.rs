@@ -17,6 +17,8 @@ mod real;
 #[cfg(feature = "fake")]
 mod script;
 pub mod single;
+#[cfg(feature = "fake")]
+mod spoken;
 pub mod start;
 pub mod state;
 pub mod told;

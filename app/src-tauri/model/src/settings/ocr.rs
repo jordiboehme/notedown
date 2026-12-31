@@ -18,7 +18,7 @@ use crate::time::{Times, alone};
 
 const LOOKING: &str = "Looking at the status...";
 /// Instead of the text of the pipeline, which names a command of the terminal: the page can connect again.
-const REFUSED: &str = "The server no longer accepts the OCR's login.";
+pub(super) const REFUSED: &str = "The server no longer accepts the OCR's login.";
 const RECONNECT: &str = "The server no longer accepts the OCR's login. This happens after a password \
                          change. Enter the password to connect again.";
 const CONNECTED: &str = "The OCR on this Mac is connected to the server.";

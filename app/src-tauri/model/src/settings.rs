@@ -12,6 +12,7 @@ pub mod about;
 pub mod account;
 pub mod address;
 pub mod agents;
+pub mod checklist;
 pub mod general;
 pub mod hand;
 pub mod model_files;

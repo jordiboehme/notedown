@@ -8,6 +8,8 @@ mod account;
 mod address;
 #[path = "settings/agents.rs"]
 mod agents;
+#[path = "settings/checklist.rs"]
+mod checklist;
 mod common;
 #[path = "settings/general.rs"]
 mod general;

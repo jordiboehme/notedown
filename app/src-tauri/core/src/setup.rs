@@ -544,17 +544,16 @@ pub struct SyncState {
     pub acknowledged: bool,
 }
 
+/// The import of the login was done with the app, which took a sync mark then.
+pub fn has_own_mark(config: &AppConfig) -> bool {
+    let mark = config.setup.sync_mark.as_ref();
+    token_key(config).is_some_and(|key| mark.is_some_and(|mark| mark.key == key))
+}
+
 /// The check of the first sync, when the mark is the login's; a mark of another server or
 /// account is not this login's.
 pub fn sync_state(config: &AppConfig) -> SyncState {
-    let key = token_key(config);
-    let own = key.is_some()
-        && config
-            .setup
-            .sync_mark
-            .as_ref()
-            .is_some_and(|m| Some(&m.key) == key.as_ref());
-    if !own {
+    if !has_own_mark(config) {
         return SyncState::default();
     }
     SyncState {

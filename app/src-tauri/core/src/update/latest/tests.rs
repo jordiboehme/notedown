@@ -107,7 +107,8 @@ fn an_answer_that_is_no_release_says_so() {
 
 #[test]
 fn an_answer_that_is_too_long_is_not_read() {
-    let long = file(&"4".repeat(MOST));
+    // All of it would be a release.
+    let long = file("0.4.0") + &" ".repeat(MOST);
     let found = checked(answer("200 OK", &long));
     assert_eq!(found, Err(NOT_READ.to_owned()));
 }

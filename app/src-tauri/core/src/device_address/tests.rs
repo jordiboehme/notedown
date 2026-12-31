@@ -680,3 +680,71 @@ fn a_home_address_is_known_after_the_network_is_gone() {
     f.change(|w| w.network = wifi("192.168.1.20"));
     assert_eq!(f.settled().used.unwrap().found, Found::Here);
 }
+
+/// The address of a VPN, or of virtual machines, was never one at home.
+#[test]
+fn an_address_that_was_not_at_home_is_unknown_after_it_is_gone() {
+    for (at, name, kind) in [
+        ("10.8.0.2", "utun4", Kind::Vpn),
+        ("172.17.0.1", "docker0", Kind::Container),
+        ("192.168.56.1", "en9", Kind::Cable),
+    ] {
+        let mut both = wifi("192.168.1.20");
+        both.ips.push(host(at, name, kind));
+        let used = format!("{at}:19072");
+        let f = Following::new(both, &[], Some(&used));
+        assert_eq!(f.settled().used.unwrap().found, Found::Here, "{at}");
+        f.sleeps();
+        f.change(|w| w.network = wifi("192.168.1.20"));
+        let a = f.settled();
+        assert_eq!(a.state, AddressState::MayChange, "{at}");
+        assert_eq!(a.used.unwrap().found, Found::Unknown, "{at}");
+    }
+}
+
+/// Only the same servers can be expected to say the same again.
+#[test]
+fn old_names_do_not_stay_with_other_dns_servers_or_domains() {
+    let f = Following::new(wifi("192.168.1.35"), &["mac.home.example"], None);
+    f.settled();
+    f.sleeps();
+    let first_after = |change: &dyn Fn(&mut Network)| {
+        f.change(|w| change(&mut w.network));
+        let first = f.next();
+        assert!(first.looking);
+        assert_eq!(f.settled().names, ["mac.home.example"]);
+        f.sleeps();
+        first.names
+    };
+    let server = |n: &mut Network| n.servers = vec!["192.168.1.2:53".parse().unwrap()];
+    assert!(first_after(&server).is_empty());
+    let domain = |n: &mut Network| n.domains = vec!["other.example".into()];
+    assert!(first_after(&domain).is_empty());
+    // A VPN that comes up is a change too, but the names of home stay in sight.
+    let vpn = |n: &mut Network| n.ips.push(host("10.8.0.2", "utun4", Kind::Vpn));
+    assert_eq!(first_after(&vpn), ["mac.home.example"]);
+    assert_eq!(f.asked(), 4);
+}
+
+#[test]
+fn what_is_known_of_one_name_says_nothing_about_another() {
+    let used = Some("mac.home.example:19072");
+    let f = Following::new(wifi("192.168.1.35"), &[], used);
+    assert_eq!(f.settled().state, AddressState::Lost);
+    f.sleeps();
+    f.inputs.lock().unwrap().used = Some("other.home.example:19072".into());
+    f.shared.look_again()();
+    let first = f.next();
+    assert!(first.looking);
+    assert_eq!(first.used.unwrap().found, Found::Unknown);
+}
+
+#[test]
+fn only_the_last_addresses_at_home_are_kept() {
+    let mut seen = Vec::new();
+    for i in 0..=MAX_SEEN {
+        remember(&mut seen, &wifi(&format!("192.168.1.{}", i + 1)));
+    }
+    assert_eq!(seen.len(), MAX_SEEN);
+    assert_eq!(seen[0], ip("192.168.1.2"));
+}

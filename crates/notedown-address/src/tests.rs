@@ -411,3 +411,15 @@ fn a_name_belongs_to_a_domain_as_a_whole() {
         assert!(!network.has_domain_of(other), "{other}");
     }
 }
+
+#[test]
+fn a_default_route_belongs_to_one_interface() {
+    let network = network(vec![
+        host("en0", "192.168.1.20", 24, None),
+        host("en0", "fd00::20", 64, Some(0)),
+        host("vboxnet0", "192.168.56.1", 24, None),
+    ]);
+    assert!(network.has_default_route("en0"));
+    assert!(!network.has_default_route("vboxnet0"));
+    assert!(!network.has_default_route("en7"));
+}

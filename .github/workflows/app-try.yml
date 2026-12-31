@@ -1,0 +1,88 @@
+name: App try
+
+# Runs the packed Mac app for real, on a clean Mac of GitHub with a Keychain of
+# its own and made-up notes (scripts/ci/app-try.sh). The app is signed ad hoc.
+# No secret, nothing is published: what comes out is a table in the summary and
+# an artifact with screenshots and logs.
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [ci/app-try]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-try-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build
+    timeout-minutes: 90
+    runs-on: macos-latest
+    env:
+      TARGET: aarch64-apple-darwin
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          bash scripts/ci/retry.sh 3 rustup toolchain install
+          rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            app/src-tauri -> target
+          shared-key: app-try
+
+      # As release.yml builds it: default features, so with OCR.
+      - name: Build notedown
+        run: cargo build --release --locked --target "$TARGET" -p notedown
+
+      - name: Build the app
+        working-directory: app/src-tauri
+        run: cargo build --release --locked --target "$TARGET" -p notedown-gui
+
+      # The notices of a release take cargo-about and are tested there.
+      - name: Pack the app
+        run: |
+          set -euo pipefail
+          printf 'Placeholder of a CI build.\n' >"$RUNNER_TEMP/notices.txt"
+          bash scripts/macos-app.sh app "app/src-tauri/target/$TARGET/release/notedown-gui" \
+            "target/$TARGET/release/notedown" "$RUNNER_TEMP/notices.txt" "$RUNNER_TEMP/made"
+          bash scripts/macos-app.sh dmg "$RUNNER_TEMP/made/Notedown.app" "$RUNNER_TEMP/packed/Notedown.dmg"
+          bash scripts/macos-app.sh pack "$RUNNER_TEMP/made/Notedown.app" "$RUNNER_TEMP/packed/Notedown.app.tar.gz"
+          ls -l "$RUNNER_TEMP/packed"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: ${{ runner.temp }}/packed
+          if-no-files-found: error
+          retention-days: 3
+
+  machine:
+    name: machine
+    timeout-minutes: 10
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: What this Mac allows
+        run: bash scripts/ci/app-try.sh machine "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: machine
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 3

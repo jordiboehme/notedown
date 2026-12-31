@@ -1,6 +1,6 @@
-use egui::Ui;
-use notedown_app_model::settings::Tone;
-use notedown_app_model::settings::server::{QUESTION_LINE, RUN_NOTE, Run};
+use egui::{Response, Ui};
+use notedown_app_model::settings::server::{QUESTION_LINE, RUN_NOTE, Run, Where};
+use notedown_app_model::settings::{Settings, Tone};
 
 use super::{Page, address, line, part, row, rows, says, server_form};
 use crate::metrics;
@@ -8,7 +8,7 @@ use crate::widgets::{Answer, Button, Kind, code_box, footer, question_in, rule, 
 
 pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     address::alert(ui, page.settings.address.part());
-    place(ui, page);
+    place(ui, page, |settings, runs| settings.server.form.runs = runs);
     if !page.words.programs.is_empty() {
         part(ui, "State");
         rows(ui, &page.words.programs, row);
@@ -30,8 +30,17 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     }
 }
 
-fn place(ui: &mut Ui, page: &mut Page<'_>) {
+/// The form for the place with its button and its question. `chooses` takes another choice of where the server
+/// runs. Gives the fields.
+pub(super) fn place(
+    ui: &mut Ui,
+    page: &mut Page<'_>,
+    chooses: impl FnOnce(&mut Settings, Where),
+) -> Vec<Response> {
     let shown = server_form::show(ui, &mut page.settings.server.form);
+    if let Some(runs) = shown.chosen {
+        chooses(page.settings, runs);
+    }
     if shown.picks_folder {
         let asks = page.settings.choose_folder();
         page.asks(asks);
@@ -44,7 +53,7 @@ fn place(ui: &mut Ui, page: &mut Page<'_>) {
     let pressed = settings_row(ui, "Save", line(note), |ui| {
         ui.add_enabled_ui(can_save || saves, |ui| {
             let text = if saves { "Saving..." } else { "Save" };
-            let mut save = Button::new(text, Kind::Main).id("Save").busy(saves);
+            let mut save = Button::new(text, page.main).id("Save").busy(saves);
             for field in &shown.fields {
                 save = save.on_return(field);
             }
@@ -67,6 +76,7 @@ fn place(ui: &mut Ui, page: &mut Page<'_>) {
             None => {}
         }
     }
+    shown.fields
 }
 
 fn run(ui: &mut Ui, page: &mut Page<'_>) {

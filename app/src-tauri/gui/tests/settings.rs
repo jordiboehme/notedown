@@ -7,6 +7,8 @@ mod facts;
 mod handwriting;
 #[path = "settings/ocr.rs"]
 mod ocr;
+#[path = "settings/setup.rs"]
+mod setup;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

@@ -39,6 +39,11 @@ impl Secret {
         self.0.text.is_empty()
     }
 
+    /// Whether both fields have the same.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.0.text == other.0.text
+    }
+
     /// Gives the password to the core and leaves an empty field. The text itself moves, no copy
     /// stays here.
     pub fn take(&mut self) -> Password {

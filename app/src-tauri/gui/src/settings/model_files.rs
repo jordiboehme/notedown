@@ -70,7 +70,10 @@ fn licences(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
         }
     }
     page.asks(asks);
-    not_opened(ui, page);
+    // Another link of the page has its own place for that.
+    if page.settings.failed_link().is_none() {
+        not_opened(ui, page);
+    }
     ui.add_space(metrics::SPACE_16);
     retry
 }
@@ -90,11 +93,12 @@ fn status(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
     let removes = model.is_busy_with() == Some(Question::Remove);
     let can_remove = model.can_delete(Question::Remove);
     let mut pressed = None;
+    let main = page.main;
     // The button that starts and the one that pauses take turns, so they are one control for the focus.
     const ID: &str = "Download";
     let shown = settings_row(ui, "Status", line(note), |ui| {
         let mut download = |ui: &mut Ui| {
-            let start = |ui: &mut Ui| Button::new("Download", Kind::Main).id(ID).show(ui);
+            let start = |ui: &mut Ui| Button::new("Download", main).id(ID).show(ui);
             let button = ui.add_enabled_ui(can_download, start).inner;
             if button.clicked() {
                 pressed = Some(Press::Download);

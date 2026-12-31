@@ -43,15 +43,24 @@ impl Stays {
         }
         self.scrolled = scrolled;
         let is_other = before != self.edges;
+        let changes = is_other || self.moved;
         match (self.field, field) {
-            (Some(was), Some(is)) if was.0 == is.0 && (is_other || self.moved) => {
+            (Some(was), Some(is)) if was.0 == is.0 && changes => {
                 // By its own step, whose title can be a little below the top of the view.
                 let at = step_at(&self.edges, is.1).unwrap_or_default();
                 self.held = Some((at, is.1 - was.1 - self.edges[at * 2]));
             }
-            _ => self.field = field.map(|(id, place)| (id, place - scrolled)),
+            _ => {
+                let below = field.map(|(id, place)| (id, place - scrolled));
+                // One above the view does not hold the page.
+                self.field = below.filter(|(_, below)| *below >= 0.0);
+            }
         }
         self.moved = is_other;
+        if !changes {
+            // Whoever scrolls gets where they want.
+            return None;
+        }
         let (step, below) = self.held?;
         let (top, end) = (self.edges[step * 2], self.edges[step * 2 + 1]);
         // It closed, so what somebody saw of it is gone.
@@ -186,6 +195,32 @@ mod tests {
         stays.next(page([50.0; 3]), 0.0, FAR, None, at(170.0));
         let other = Some((Id::unique("other"), 230.0));
         assert_eq!(stays.next(longer(), 0.0, FAR, None, other), None);
+    }
+
+    /// Only a change of the page moves it, not the way of somebody who scrolls over the end of a step.
+    #[test]
+    fn scrolling_is_never_pulled_back() {
+        let mut stays = Stays::default();
+        let field = Some((Id::unique("field"), 170.0));
+        stays.next(page([50.0; 3]), 0.0, FAR, None, field);
+        for scrolled in [140.0, 190.0, 249.0, 120.0, 0.0] {
+            let to = stays.next(page([50.0; 3]), scrolled, FAR, None, field);
+            assert_eq!(to, None, "{scrolled}");
+        }
+        // The field is out of view, so what is in view stays.
+        let mut stays = Stays::default();
+        let tall = |first| page([first, 50.0, 900.0]);
+        stays.next(tall(50.0), 0.0, FAR, None, field);
+        stays.next(tall(50.0), 0.0, FAR, None, field);
+        stays.next(tall(50.0), 400.0, FAR, None, field);
+        let to = stays.next(
+            tall(90.0),
+            400.0,
+            FAR,
+            None,
+            field.map(|(id, _)| (id, 210.0)),
+        );
+        assert_eq!(to, Some(440.0));
     }
 
     #[test]

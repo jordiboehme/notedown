@@ -38,6 +38,7 @@ use notedown_app_model::file_command::FileCommand;
 use notedown_app_model::library::{Instead, Library};
 use notedown_app_model::markdown::Address;
 use notedown_app_model::panel::PanelView;
+use notedown_app_model::pdfs::PdfPlace;
 use notedown_app_model::rows::Heights;
 use notedown_app_model::search::Line;
 use notedown_app_model::time::LocalTime;
@@ -77,7 +78,7 @@ pub struct Commands {
     pub app: Vec<Action>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Action {
     /// Without a page the settings open where they were.
     OpenSettings(Option<SettingsPage>),
@@ -87,8 +88,9 @@ pub enum Action {
     AddFiles(FolderAt),
     /// Asks where the text of this note goes. Say [`Work::look_up`] was done for it already.
     SaveMarkdown(Item),
-    /// Asks where the PDF of this note goes: see `Work::save_pdf`, then `AppCore::save_pdf`.
-    SavePdf(Item),
+    /// Asks where the PDF of a note goes, with the file name of this. Give both to [`Work::save_pdf`], or
+    /// drop this after Cancel.
+    SavePdf(PdfPlace),
     /// Something from the menu of a page.
     Page(PageDo),
     /// Opens a link of a note in the browser. An [`Address`] is always one of the web.

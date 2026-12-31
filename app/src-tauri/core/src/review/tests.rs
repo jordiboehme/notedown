@@ -63,7 +63,8 @@ fn bytes_of(body: &[u8]) -> Act {
 }
 
 /// The fake `notedown`: every call goes to `calls`. `render <file> --info ...` prints the
-/// file `info` of the test folder (the pages of the note). `render <file> ... --page N --out D`
+/// file `info` of the test folder (the pages of the note), fails with what is in `fail-info`, or runs
+/// this test's own sleep of the length in `slow-info`. `render <file> ... --page N --out D`
 /// writes a PNG `D/Plan-page-00N.png` that holds the page and the note's bytes, and prints its
 /// path. With `--pdf` in the place of `--page` that is `D/Plan.pdf`, or it prints what is in
 /// `prints`. With `fork` it forks this test's own sleep without a break (each round starts one
@@ -82,7 +83,11 @@ S="{s}"
 echo "$*" >> "{d}/calls"
 [ "$1" = render ] || exit 2
 for a in "$@"; do
-  if [ "$a" = --info ]; then cat "{d}/info"; exit 0; fi
+  if [ "$a" = --info ]; then
+    if [ -f "{d}/fail-info" ]; then cat "{d}/fail-info" >&2; exit 1; fi
+    if [ -f "{d}/slow-info" ]; then exec "$S" "$(cat "{d}/slow-info")"; fi
+    cat "{d}/info"; exit 0
+  fi
 done
 file="$2"
 page=""

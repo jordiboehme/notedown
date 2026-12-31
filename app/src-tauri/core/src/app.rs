@@ -321,9 +321,9 @@ impl AppCore {
         self.ending.end();
         // Quitting the children makes statuses that look like problems: no notice for them.
         self.notifier.stop();
-        // Kills the running renders; it does not wait.
-        self.review.quit();
         std::thread::scope(|s| {
+            // Kills the running renders, and gives the saves as a PDF a moment to clean up.
+            s.spawn(|| self.review.quit());
             s.spawn(|| self.model.quit());
             s.spawn(|| self.hand.quit());
             // An import that Quit ends does not start the server again.
@@ -533,13 +533,8 @@ fn library_for(
                 notes.wake();
             }
             // It waits for no call and no render, and never takes the library's locks.
-            if let LibraryEvent::Relist { leave, binding } = &event
-                && let Some(review) = leaving.get()
-            {
-                if *leave {
-                    review.close_all();
-                }
-                review.bound_for(binding.account.as_deref());
+            if let Some(review) = leaving.get() {
+                review.heard(&event);
             }
             let _ = tell.send(Event::Library(event));
         }),

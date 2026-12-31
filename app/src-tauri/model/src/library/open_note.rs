@@ -191,7 +191,7 @@ impl Library {
     pub fn note_to_save(&self) -> Option<Item> {
         let has_text = |note: &&Note| note.text().is_some_and(|read| read.has_text());
         self.note.as_ref().filter(has_text)?;
-        self.open_item().filter(|_| !self.is_saving)
+        self.open_item().filter(|_| self.why_no_save().is_none())
     }
 
     /// The note that "Save as PDF..." is for, or `None` when that is off. More and the File menu both
@@ -222,7 +222,7 @@ impl Library {
 
     /// Why nothing can be saved: the dialog of another save is open.
     pub(super) fn why_no_save(&self) -> Option<&'static str> {
-        self.is_saving.then_some(SAVE_OPEN)
+        (self.is_saving || self.asks_pdf).then_some(SAVE_OPEN)
     }
 
     /// The same for the note at `path`. Its pages are on the server, and it needs no text.
@@ -235,6 +235,11 @@ impl Library {
             return Some(state.unwrap_or(NOT_READY));
         }
         self.why_no_save()
+    }
+
+    /// Whether the dialog for the place of a PDF is open, see `Work::tell`.
+    pub(crate) fn asks_pdf(&mut self, asks: bool) {
+        self.asks_pdf = asks;
     }
 
     /// The notes that are saved as a PDF now, see `Work::tell`.
@@ -257,7 +262,8 @@ impl Library {
         })
     }
 
-    /// A save began or ended. The app says it.
+    /// The dialog for the text of a note opened or closed. The app says it. For a PDF
+    /// `Work::ask_pdf` does it.
     pub fn saves(&mut self, is_on: bool) {
         self.is_saving = is_on;
     }

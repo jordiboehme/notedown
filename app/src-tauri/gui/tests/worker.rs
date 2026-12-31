@@ -14,7 +14,7 @@ mod real;
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -1264,6 +1264,10 @@ impl FileCore for NoFiles {
         _: bool,
         _: Option<bool>,
     ) -> Result<Option<UploadAsk>, String> {
+        unreachable!()
+    }
+
+    fn save_pdf(&self, _: u64, _: &Which, _: &Path) -> Result<(), String> {
         unreachable!()
     }
 

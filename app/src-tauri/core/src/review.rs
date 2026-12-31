@@ -56,7 +56,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use md5::{Digest as _, Md5};
@@ -404,10 +404,15 @@ struct Inner {
     runs: Mutex<Runs>,
     /// Signals a free run, a new waiter or a stop.
     runs_changed: Condvar,
+    /// Signals that a save is out of the table.
+    save_ended: Condvar,
     /// One PDF is made at a time. A stop ends all of them, so nobody waits here for long after it.
     pdf_turn: Mutex<()>,
     /// Orders the requests: the newest waits least.
     next_order: AtomicU64,
+    /// How long each run could take, by the kind of the run (for tests).
+    #[cfg(test)]
+    limits: Mutex<Vec<(String, Duration)>>,
 }
 
 /// At most [`RUNS_AT_ONCE`] renders run; of the ones that wait, the newest request goes first.
@@ -420,6 +425,8 @@ struct Runs {
 #[derive(Default)]
 struct Table {
     quitting: bool,
+    /// So long Quit waits for the saves, also when it comes twice.
+    quit_until: Option<Instant>,
     /// How often each review was closed, and how often all of them were.
     closes: HashMap<String, u64>,
     all_closes: u64,
@@ -482,7 +489,7 @@ impl Table {
     fn used(&self) -> impl Iterator<Item = &str> {
         let jobs = self.jobs.keys().map(|(md5, _)| md5);
         let opens = self.opens.values().flatten().map(|(md5, _)| md5);
-        let saves = self.saves.iter().map(|save| &save.md5);
+        let saves = self.saves.iter().filter_map(|save| save.md5.as_ref());
         jobs.chain(opens).chain(saves).map(String::as_str)
     }
 }
@@ -558,6 +565,16 @@ pub fn title_of(path: &str) -> String {
     name.strip_suffix(".note").unwrap_or(name).to_owned()
 }
 
+/// Why the cache did not take a file.
+fn no_cache(why: &io::Error) -> String {
+    let is_full = matches!(
+        why.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    );
+    let text = if is_full { pdf::NO_SPACE } else { NO_CACHE };
+    text.to_owned()
+}
+
 /// Marks a cache file as used, for the trim's "oldest first".
 fn touch(path: &Path) {
     use std::os::unix::fs::OpenOptionsExt;
@@ -622,7 +639,7 @@ enum Stop {
     Rest(RestError),
     Changed,
     NotWhole,
-    Disk,
+    Disk(io::Error),
 }
 
 /// Reads the answer of `GET /files/{id}` into `file`, counting the bytes.
@@ -657,7 +674,7 @@ async fn fetch(
         if at.saturating_add(len) > size {
             return Err(Stop::NotWhole);
         }
-        file.write_all(&chunk).map_err(|_| Stop::Disk)?;
+        file.write_all(&chunk).map_err(Stop::Disk)?;
         at += len;
         count.store(at, Ordering::SeqCst);
     }
@@ -695,8 +712,11 @@ impl Review {
                 next_job: AtomicU64::new(0),
                 runs: Mutex::new(Runs::default()),
                 runs_changed: Condvar::new(),
+                save_ended: Condvar::new(),
                 pdf_turn: Mutex::new(()),
                 next_order: AtomicU64::new(0),
+                #[cfg(test)]
+                limits: Mutex::default(),
             }),
         }
     }
@@ -952,11 +972,15 @@ impl Review {
         self.inner.wake_runs();
     }
 
-    /// Quit: every render is killed and nothing starts after it. It does not wait.
+    /// Quit: every render is killed and nothing starts after it. It waits only for the saves as a PDF
+    /// that were stopped, and at most [`pdf::QUIT_WAIT`] after the first call: what they have half done
+    /// beside a file of the user goes, or the file is whole.
     pub fn quit(&self) {
         {
             let mut table = lock(&self.inner.table);
             table.quitting = true;
+            let until = || Instant::now() + pdf::QUIT_WAIT;
+            table.quit_until.get_or_insert_with(until);
             for slot in table.jobs.values() {
                 let mut state = lock(&slot.state);
                 stop(&mut state, QUITTING);
@@ -970,6 +994,16 @@ impl Review {
             }
         }
         self.inner.wake_runs();
+        let table = lock(&self.inner.table);
+        let until = table.quit_until.unwrap_or_else(Instant::now);
+        let left = until.saturating_duration_since(Instant::now());
+        let _ = self
+            .inner
+            .save_ended
+            .wait_timeout_while(table, left, |table| {
+                // One that still waits for the server has no file, and gets none any more.
+                table.saves.iter().any(|save| save.md5.is_some())
+            });
     }
 
     /// A handle that does not keep the review alive, for the callback of the review's own library:
@@ -1238,8 +1272,8 @@ impl Inner {
             .clone()
             .filter(|m| is_md5(m))
             .ok_or_else(|| NO_MD5.to_owned())?;
-        if let Some(pages) = lock(&self.infos).get(&md5) {
-            return Ok(pages.clone());
+        if let Some(pages) = self.known_pages(&md5) {
+            return Ok(pages);
         }
         if !self.cache.is_absolute() {
             return Err(NO_CACHE.to_owned());
@@ -1269,37 +1303,35 @@ impl Inner {
         self.count_pages(&note, md5, &slot)
     }
 
-    /// The pages of the cached file `note` with `md5`, counted by `render --info` once a run.
+    /// The pages of the file with `md5` when they were counted in this run.
+    fn known_pages(&self, md5: &str) -> Option<Arc<Vec<FilePage>>> {
+        lock(&self.infos).get(md5).cloned()
+    }
+
+    /// The pages of the cached file `note` with `md5`, counted by `render --info` and kept.
     fn count_pages(
         &self,
         note: &Path,
         md5: String,
-        slot: &Slot,
+        slot: &Arc<Slot>,
     ) -> Result<Arc<Vec<FilePage>>, String> {
-        if let Some(why) = lock(&slot.state).stopped {
-            return Err(why.to_owned());
-        }
-        if let Some(pages) = lock(&self.infos).get(&md5) {
-            return Ok(pages.clone());
-        }
         let args = vec![
             "render".to_owned(),
             note.display().to_string(),
             "--info".to_owned(),
             "--allow-unknown-version".to_owned(),
         ];
-        let output = process::run_bounded(&self.spawn, &args, INFO_TIMEOUT)?;
-        if let Some(why) = lock(&slot.state).stopped {
-            return Err(why.to_owned());
-        }
-        if !output.status.success() {
-            return Err(format!(
-                "{NOT_READ} {}",
-                process::error_text(&output.stderr, output.status)
-            ));
-        }
-        let info: FileInfo = String::from_utf8_lossy(&output.stdout)
-            .lines()
+        let lines = self
+            .run_program(&args, slot, INFO_TIMEOUT)
+            .map_err(|why| match why {
+                NotRun::Stopped(why) => why.to_owned(),
+                NotRun::NoStart(e) => no_start(&e),
+                NotRun::Late => format!("{NOT_READ} It took too long."),
+                NotRun::Failed(said) => format!("{NOT_READ} {said}"),
+                NotRun::Lost => NOT_READ.to_owned(),
+            })?;
+        let info: FileInfo = lines
+            .iter()
             .rev()
             .find(|l| !l.trim().is_empty())
             .and_then(|l| serde_json::from_str(l).ok())
@@ -1363,11 +1395,11 @@ impl Inner {
     /// A new empty folder for what a render of the note with `md5` writes. It goes with the guard.
     fn temp_folder(&self, md5: &str) -> Result<(PathBuf, Leftover), String> {
         let pages = self.cache.join("pages");
-        fs::create_dir_all(&pages).map_err(|_| NO_CACHE.to_owned())?;
+        fs::create_dir_all(&pages).map_err(|e| no_cache(&e))?;
         let job = self.next_job.fetch_add(1, Ordering::SeqCst) + 1;
         let tmp = pages.join(format!("{md5}.tmp-{job}"));
         let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir(&tmp).map_err(|_| NO_CACHE.to_owned())?;
+        fs::create_dir(&tmp).map_err(|e| no_cache(&e))?;
         let guard = Leftover::folder(&tmp);
         Ok((tmp, guard))
     }
@@ -1380,6 +1412,8 @@ impl Inner {
         slot: &Arc<Slot>,
         limit: Duration,
     ) -> Result<Vec<String>, NotRun> {
+        #[cfg(test)]
+        lock(&self.limits).push((args[2].clone(), limit));
         let mut command = (self.spawn)(args);
         command
             .process_group(0)
@@ -1536,10 +1570,10 @@ impl Inner {
             }
             Err(_) => {}
         }
-        fs::create_dir_all(notes).map_err(|_| NO_CACHE.to_owned())?;
+        fs::create_dir_all(notes).map_err(|e| no_cache(&e))?;
         let job = self.next_job.fetch_add(1, Ordering::SeqCst) + 1;
         let part = notes.join(format!(".{md5}.{job}.part"));
-        let mut out = create_new(&part).map_err(|_| NO_CACHE.to_owned())?;
+        let mut out = create_new(&part).map_err(|e| no_cache(&e))?;
         let mut leftover = Leftover::file(&part);
         let session = self.library.session().map_err(|e| e.to_string())?;
         let stopped = || session.is_cancelled() || lock(&slot.state).stopped.is_some();
@@ -1566,7 +1600,7 @@ impl Inner {
             }
             Watched::Done(Err(Stop::Changed)) => Err(CHANGED.to_owned()),
             Watched::Done(Err(Stop::NotWhole)) => Err(NOT_WHOLE.to_owned()),
-            Watched::Done(Err(Stop::Disk)) => Err(NO_CACHE.to_owned()),
+            Watched::Done(Err(Stop::Disk(e))) => Err(no_cache(&e)),
             Watched::Done(Ok(())) => {
                 self.library.settle(&session, &Ok::<(), RestError>(()));
                 match md5_of(&mut out) {
@@ -1574,7 +1608,7 @@ impl Inner {
                     Ok(_) => return Err(NOT_WHOLE.to_owned()),
                     Err(_) => return Err(NO_CACHE.to_owned()),
                 }
-                fs::rename(&part, file).map_err(|_| NO_CACHE.to_owned())?;
+                fs::rename(&part, file).map_err(|e| no_cache(&e))?;
                 leftover.keep();
                 lock(&self.table).verified.insert(md5.to_owned());
                 Ok(file.to_owned())

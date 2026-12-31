@@ -18,10 +18,12 @@
 //! Of the changes of one thing, or of a folder above it, one runs at a time. The next ones wait here,
 //! with a row.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 use notedown_app_core::library::{self as core, Ask, Job, JobState, LibraryError, LibraryEvent};
+use notedown_app_core::page_image::SAVE_OPEN;
+use notedown_app_core::review::{pdf::file_name, title_of};
 
 use crate::actions::{FolderAt, Item};
 use crate::bin::{Bin, BinPage, Question};
@@ -29,12 +31,12 @@ use crate::command::{Binding, Command, Run};
 use crate::drag::file_target;
 use crate::file_command::{
     BinAsk, CHANGED, ChangeAsk, Doing, DownloadAsk, Ended, EntryAsk, FileCommand, Files, GONE,
-    LookAsk, PressAsk, RevealAsk, SendAsk, Sent,
+    LookAsk, PdfAsk, PressAsk, RevealAsk, SendAsk, Sent,
 };
 use crate::jobs::{AskChoice, InBin, JobAction, Jobs, Press, Waiting};
 use crate::library::{Library, Named};
 use crate::paths::note_title;
-use crate::pdfs::{PdfSave, SAVES};
+use crate::pdfs::{Pdf, PdfPlace, SAVES};
 use crate::place::Change;
 use crate::text::{ERROR, one_line, silent};
 
@@ -105,9 +107,14 @@ pub struct Work {
     /// Those that wait for one that runs or that waits longer.
     waiting: Vec<Queued>,
     downloads: Vec<Loading>,
-    /// The notes that are saved as a PDF now.
-    pdfs: Vec<PdfSave>,
+    /// The notes that are saved as a PDF now, and the one whose dialog is open.
+    pdfs: Vec<Pdf>,
     notice: Option<String>,
+    /// The notes that were not saved as a PDF. A window says one after the other, because each has to be
+    /// tried again.
+    unsaved: VecDeque<String>,
+    /// What the window was told last while `unsaved` was in use.
+    said: Option<String>,
     /// What the window does not know yet.
     news: Vec<News>,
     /// The bin that the window has.
@@ -159,6 +166,8 @@ impl Work {
             downloads: Vec::new(),
             pdfs: Vec::new(),
             notice: None,
+            unsaved: VecDeque::new(),
+            said: None,
             news: Vec::new(),
             told_bin: None,
         }
@@ -190,6 +199,10 @@ impl Work {
             self.leave();
             return Vec::new();
         }
+        // A note whose dialog is open is saved in the new binding. The core says what comes of the others.
+        for one in self.pdfs.iter_mut().filter(|one| one.dialog.is_some()) {
+            one.item.goes_on_in(self.generation);
+        }
         self.jobs.relist(self.generation);
         self.bin.relist(self.generation);
         let is_late = |one: &mut Queued| one.asked.generation < binding.generation;
@@ -210,6 +223,8 @@ impl Work {
         self.bin.leave(since);
         self.news.clear();
         self.notice = None;
+        self.unsaved.clear();
+        self.said = None;
         self.bin_moves();
     }
 
@@ -263,7 +278,8 @@ impl Work {
 
     /// What went wrong and has no row, until a window takes it.
     pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+        let first = || self.unsaved.front().map(String::as_str);
+        self.notice.as_deref().or_else(first)
     }
 
     fn say(&mut self, why: &str) {
@@ -302,10 +318,11 @@ impl Work {
             }
         }
         // After the names: there can be no other frame soon.
-        if let Some(why) = self.notice.take() {
-            library.say(why);
-        }
-        library.saves_pdfs(self.pdfs.iter().map(|one| one.item.path.as_str()));
+        self.says(library);
+        self.pdfs.retain(|one| !one.is_cancelled());
+        let (asks, runs): (Vec<_>, Vec<_>) = self.pdfs.iter().partition(|one| one.dialog.is_some());
+        library.asks_pdf(!asks.is_empty());
+        library.saves_pdfs(runs.iter().map(|one| one.item.path.as_str()));
         let is_shown = library.shows_bin();
         if !is_shown || library.take_bin_again() {
             self.bin.is_old();
@@ -324,6 +341,22 @@ impl Work {
             told.files.extend(self.bin.more().map(FileCommand::ListBin));
         }
         told
+    }
+
+    /// What went wrong. One more note that was not saved waits until the user closed the one before.
+    fn says(&mut self, library: &mut Library) {
+        if let Some(why) = self.notice.take() {
+            self.said = (!self.unsaved.is_empty()).then(|| why.clone());
+            library.say(why);
+            return;
+        }
+        if self.said.is_some() && library.notice() == self.said.as_deref() {
+            return;
+        }
+        self.said = self.unsaved.pop_front();
+        if let Some(why) = &self.said {
+            library.say(why.clone());
+        }
     }
 
     // Changes.
@@ -634,40 +667,73 @@ impl Work {
         self.failed(ask.item.generation, answer.map(|_| ()))
     }
 
-    /// A note goes into a PDF. Say it before the dialog asks for the place, and then
-    /// [`Work::pdf_saved`] in any case, also after Cancel. `None` when it is not to be saved now; the
-    /// window says why.
-    pub fn save_pdf(&mut self, item: &Item) -> Option<PdfSave> {
+    /// A note goes into a PDF: the question for the place. `None` when it is not to be saved now, and the
+    /// window says why. Run the `files` before the dialog opens.
+    pub fn ask_pdf(&mut self, mut item: Item, files: &mut Vec<FileCommand>) -> Option<PdfPlace> {
         if !self.is_in_time(item.generation) {
             return None;
         }
-        if item.is_gone() {
-            self.say(item.gone());
-            return None;
-        }
-        if self.pdfs.iter().any(|one| one.item.path == item.path) {
-            self.say(SAVES);
-            return None;
-        }
-        let save = PdfSave {
-            run: Run::next(),
-            item: item.clone(),
+        self.pdfs.retain(|one| !one.is_cancelled());
+        let is_same = |one: &Pdf| one.item.path == item.path;
+        let why = if item.is_gone() {
+            Some(item.gone())
+        } else if self.pdfs.iter().any(|one| one.dialog.is_some()) {
+            Some(SAVE_OPEN)
+        } else {
+            self.pdfs.iter().any(is_same).then_some(SAVES)
         };
-        self.pdfs.push(save.clone());
-        Some(save)
+        if let Some(why) = why {
+            self.say(why);
+            return None;
+        }
+        // The dialog can take long, and another note can come to this path.
+        files.extend(self.look_up(&mut item));
+        let run = Run::next();
+        let (place, open) = PdfPlace::new(run, file_name(&title_of(&item.path)));
+        self.pdfs.push(Pdf {
+            run,
+            item,
+            dialog: Some(open),
+        });
+        Some(place)
     }
 
-    /// The end of a save: `Ok` also after Cancel, else the reason of the core.
-    pub fn pdf_saved(&mut self, save: PdfSave, answer: Result<(), String>) {
-        // One of another account is not there any more, and its end says nothing.
-        let Some(at) = self.pdfs.iter().position(|one| one.run == save.run) else {
-            return;
+    /// The user picked the file `target` for it.
+    #[must_use = "run them"]
+    pub fn save_pdf(&mut self, place: PdfPlace, target: PathBuf) -> Vec<FileCommand> {
+        let Some(at) = self.pdfs.iter().position(|one| one.run == place.run) else {
+            // Another account came.
+            self.say(CHANGED);
+            return Vec::new();
         };
-        let item = self.pdfs.remove(at).item;
-        if let Err(why) = answer {
-            let title = note_title(&item.path);
-            self.say(&format!("\"{title}\" was not saved as a PDF. {why}"));
+        let one = &mut self.pdfs[at];
+        if one.item.is_gone() {
+            let gone = one.item.gone();
+            self.pdfs.remove(at);
+            self.say(gone);
+            return Vec::new();
         }
+        one.dialog = None;
+        vec![FileCommand::SavePdf(PdfAsk {
+            run: one.run,
+            item: one.item.clone(),
+            target,
+        })]
+    }
+
+    /// The answer to [`FileCommand::SavePdf`].
+    #[must_use = "run them"]
+    pub fn pdf_saved(&mut self, ask: PdfAsk, answer: Result<(), String>) -> Vec<FileCommand> {
+        // One of another account is not there any more, and its end says nothing.
+        if let Some(at) = self.pdfs.iter().position(|one| one.run == ask.run) {
+            let item = self.pdfs.remove(at).item;
+            if let Err(why) = answer {
+                let title = note_title(&item.path);
+                let said = format!("\"{title}\" was not saved as a PDF. {why}");
+                self.unsaved.push_back(one_line(&said, ERROR));
+            }
+        }
+        Vec::new()
     }
 
     /// Files from a drop or from the dialog for the folder `over`. `None` when none is below them.

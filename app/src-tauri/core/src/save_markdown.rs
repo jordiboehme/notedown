@@ -4,6 +4,7 @@
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -152,12 +153,14 @@ pub fn markdown_of(spawn: &SpawnFn, config: &AppConfig, key: &str) -> Result<Str
 
 /// Writes `text` to `path`: into a temp file in the same folder, then renamed over `path`, so
 /// the file is never half written. The temp file is removed when that fails. The folder is
-/// synced after the rename, so the new name survives a crash too.
+/// synced after the rename, so the new name survives a crash too. A link at `path` stays, and the
+/// file behind it is written.
 pub fn write_atomically(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
-    write_with_mode(path, text.as_ref(), 0o666)
+    write_with_mode(&behind_link(path), text.as_ref(), 0o666)
 }
 
-/// [`write_atomically`] for a file that only its owner may read (mode 0600).
+/// [`write_atomically`] for a file that only its owner may read (mode 0600). A link
+/// there is replaced and not followed, so a private file never ends up where the link leads.
 pub fn write_private_atomically(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
     write_with_mode(path, bytes.as_ref(), 0o600)
 }
@@ -175,34 +178,92 @@ pub(crate) fn fill_atomically(
     fill: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = path.parent().unwrap_or(Path::new("."));
-    // A fixed temp name: the user's name may be near the 255 bytes a name can have, and the
-    // temp file must fit as well.
-    let temp = dir.join(format!(
-        ".notedown-save.{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = (|| {
-        let mut file = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&temp)?;
-        fill(&mut file)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temp, path)
-    })();
+    let next = || NEXT.fetch_add(1, Ordering::Relaxed);
+    let (temp, mut file) = hidden_file(folder_of(path), mode, next)?;
+    let written = fill(&mut file)
+        .and_then(|()| sync(&file))
+        .and_then(|()| std::fs::rename(&temp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&temp);
         return written;
     }
-    // The file is saved; a folder that cannot be synced does not undo that.
-    if let Ok(folder) = File::open(dir) {
+    sync_folder_of(path);
+    Ok(())
+}
+
+/// Brings a file to the disk.
+pub(crate) fn sync(file: &File) -> io::Result<()> {
+    let less = || loop {
+        // SAFETY: the descriptor is open as long as `file` is.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let why = io::Error::last_os_error();
+        if why.kind() != io::ErrorKind::Interrupted {
+            return Err(why);
+        }
+    };
+    sync_with(|| file.sync_all(), less)
+}
+
+/// `full` also empties the cache of the drive. Some volumes, such as those of some network servers, do
+/// not have it, and some have no sync at all: then the file is written all the same.
+fn sync_with(
+    full: impl FnOnce() -> io::Result<()>,
+    less: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let is_unknown = |why: &io::Error| {
+        let codes = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::EINVAL];
+        why.raw_os_error().is_some_and(|code| codes.contains(&code))
+    };
+    match full() {
+        Err(why) if is_unknown(&why) => less().or_else(|why| match is_unknown(&why) {
+            true => Ok(()),
+            false => Err(why),
+        }),
+        done => done,
+    }
+}
+
+/// The new name in `dir` survives a crash too. The file is saved: a folder that cannot be synced does not
+/// undo that.
+pub(crate) fn sync_folder_of(path: &Path) {
+    if let Ok(folder) = File::open(folder_of(path)) {
         let _ = folder.sync_all();
     }
-    Ok(())
+}
+
+fn folder_of(path: &Path) -> &Path {
+    path.parent().unwrap_or(Path::new("."))
+}
+
+/// Where a file that the user picked is written: a link stays, and the file behind it is the one. A link
+/// that leads nowhere is replaced.
+pub(crate) fn behind_link(path: &Path) -> PathBuf {
+    let behind = path.is_symlink().then(|| path.canonicalize().ok());
+    behind.flatten().unwrap_or_else(|| path.to_owned())
+}
+
+/// A new hidden file in `dir`, with its path. A name that a process of before left is not taken.
+fn hidden_file(
+    dir: &Path,
+    mode: u32,
+    mut next: impl FnMut() -> u64,
+) -> io::Result<(PathBuf, File)> {
+    loop {
+        // A fixed name: the user's name may be near the 255 bytes a name can have, and the temp file
+        // must fit as well.
+        let path = dir.join(format!(
+            ".notedown-save.{}.{}.tmp",
+            std::process::id(),
+            next()
+        ));
+        let mut options = File::options();
+        match options.write(true).create_new(true).mode(mode).open(&path) {
+            Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {}
+            made => return made.map(|file| (path, file)),
+        }
+    }
 }
 
 /// Where a save comes from, which says what a path the index does not know means.
@@ -331,6 +392,86 @@ mod tests {
         write_atomically(&path, "# Plan 2\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Plan 2\n");
         assert_eq!(entries(dir.path()), ["Plan.md"]);
+    }
+
+    /// Some network servers do not know the sync of macOS, and some know none.
+    #[test]
+    fn a_volume_without_a_sync_still_gets_its_file() {
+        let fails = |code| move || Err(io::Error::from_raw_os_error(code));
+        let less = std::cell::Cell::new(0);
+        let works = || {
+            less.set(less.get() + 1);
+            Ok(())
+        };
+        for unknown in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::EINVAL] {
+            less.set(0);
+            sync_with(fails(unknown), works).unwrap();
+            assert_eq!(less.get(), 1, "{unknown}");
+            sync_with(fails(unknown), fails(libc::EINVAL)).unwrap();
+            // The less one can find a real fault too.
+            let full = sync_with(fails(unknown), fails(libc::ENOSPC)).unwrap_err();
+            assert_eq!(full.raw_os_error(), Some(libc::ENOSPC));
+        }
+        less.set(0);
+        let broken = sync_with(fails(libc::EIO), works).unwrap_err();
+        assert_eq!((broken.raw_os_error(), less.get()), (Some(libc::EIO), 0));
+        sync_with(|| Ok(()), works).unwrap();
+        assert_eq!(less.get(), 0);
+    }
+
+    /// Another process with the same number left it.
+    #[test]
+    fn a_leftover_does_not_end_the_next_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut left = Vec::new();
+        for wanted in 0..3 {
+            let mut numbers = 0..;
+            let (path, _) = hidden_file(dir.path(), 0o600, || numbers.next().unwrap()).unwrap();
+            let name = format!(".notedown-save.{}.{wanted}.tmp", std::process::id());
+            assert_eq!(path, dir.path().join(&name));
+            left.push(name);
+        }
+        assert_eq!(entries(dir.path()), left);
+        let gone = dir.path().join("gone");
+        let why = hidden_file(&gone, 0o600, || 0).unwrap_err();
+        assert_eq!(why.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// The file behind it is the one that the user means.
+    #[test]
+    fn a_link_stays_and_its_file_is_written() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("Plan.md"), "old").unwrap();
+        let link = dir.path().join("Plan.md");
+        symlink("real/Plan.md", &link).unwrap();
+        write_atomically(&link, "new").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(real.join("Plan.md")).unwrap(),
+            "new"
+        );
+        assert_eq!(entries(&real), ["Plan.md"]);
+        // One that leads nowhere is replaced.
+        std::fs::remove_file(real.join("Plan.md")).unwrap();
+        write_atomically(&link, "again").unwrap();
+        assert!(!link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "again");
+    }
+
+    #[test]
+    fn a_private_file_does_not_go_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        std::fs::write(&other, "old").unwrap();
+        let link = dir.path().join("private");
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        write_private_atomically(&link, "new").unwrap();
+        assert!(!link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "old");
     }
 
     #[test]

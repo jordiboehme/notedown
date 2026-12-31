@@ -135,6 +135,8 @@ pub struct Library {
     note_is_hidden: bool,
     /// The dialog of a save is open.
     is_saving: bool,
+    /// The dialog for the place of a PDF is open.
+    asks_pdf: bool,
     /// The paths of the notes that are saved as a PDF.
     pdfs: Vec<String>,
     sorts: Sorts,
@@ -188,6 +190,7 @@ impl Library {
             seen: SeenTimer::default(),
             note_is_hidden: false,
             is_saving: false,
+            asks_pdf: false,
             pdfs: Vec::new(),
             sorts: memory.sorts,
             loads_all: false,

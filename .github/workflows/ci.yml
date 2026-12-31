@@ -786,7 +786,7 @@ jobs:
 
       - name: cargo test
         if: ${{ needs.changes.outputs.tested != 'true' }}
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
         working-directory: app/src-tauri
 
   # Static checks of the workflows. actionlint catches expression, type and

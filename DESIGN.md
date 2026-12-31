@@ -382,6 +382,16 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - An answer counts only for what was on the screen when the press began. The second click of a double click
   does nothing on a line that has just come.
 - The licence of a model stands above its download, and there is no download before the licence is there.
+- The setup is one page with seven steps. The title of a step has its state as a word at the right and as a
+  mark with a line below it. The step that is next has a larger title, its controls are open, and only it has
+  a main button. A step that waits shows only its title, in the quiet colour. A done step is as quiet, and a
+  press on its title opens its controls. A step that works or has a mistake is always open.
+- The setup opens with the next step at the top of the view. After that the page never moves by itself: when
+  a step above gets longer or shorter, what somebody reads stays where it is.
+- When a step is done, the focus goes to the first control of the next one. VoiceOver reads out each new
+  state once, and never the progress of a job.
+- A list with more than eight lines gets a box that scrolls by itself, also with the keys. Mistakes stand
+  above what is only left out.
 
 ## Motion
 

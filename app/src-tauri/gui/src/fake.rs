@@ -23,6 +23,7 @@ use notedown_app_core::pause::{OcrPause, PauseChoice, pause_for};
 use notedown_app_core::process::ChildKind;
 use notedown_app_core::review::{BlockView, NoteView, PageState, PageView};
 use notedown_app_core::search::ContentHit;
+use notedown_app_core::starts::{Starting, Starts};
 use notedown_app_core::state::is_new_server;
 use notedown_app_core::status::{
     Connection, DeviceStatus, OcrStatus, PipelineStatus, ServerStatus, Setup, Status,
@@ -71,6 +72,8 @@ pub struct FakeCore {
     said: Mutex<Said>,
     /// A backup runs.
     pub works: AtomicBool,
+    /// Whether a job may start.
+    pub starts: Starts,
     /// Nobody can change the app where it is.
     pub is_fixed: AtomicBool,
     /// This is the first start of the app.
@@ -187,6 +190,7 @@ impl FakeCore {
                 folders: Vec::new(),
             }),
             works: AtomicBool::new(false),
+            starts: Starts::default(),
             is_fixed: AtomicBool::new(false),
             is_new: AtomicBool::new(false),
         }
@@ -502,6 +506,10 @@ impl Core for FakeCore {
 
 /// Nothing is changed here: each change says so.
 impl FileCore for FakeCore {
+    fn may_start(&self) -> Result<Starting, String> {
+        self.starts.may()
+    }
+
     fn binding(&self) -> Binding {
         Core::binding(self)
     }
@@ -584,6 +592,10 @@ impl FileCore for FakeCore {
 }
 
 impl Engine for FakeCore {
+    fn refuse_jobs(&self, refuses: bool) {
+        self.starts.refuse(refuses);
+    }
+
     fn account(&self) -> Option<String> {
         self.said().account.clone()
     }
@@ -612,7 +624,7 @@ impl Engine for FakeCore {
     }
 
     fn is_working(&self) -> bool {
-        self.works.load(Ordering::SeqCst)
+        self.works.load(Ordering::SeqCst) || self.starts.is_starting()
     }
 
     fn pause(&self) -> Option<OcrPause> {
@@ -815,6 +827,7 @@ impl Engine for FakeCore {
     }
 
     fn pull_model(&self) -> Result<(), String> {
+        let _start = self.starts.may()?;
         self.call("pull model", "")?;
         self.said().model.pulling = true;
         Ok(())
@@ -844,6 +857,7 @@ impl Engine for FakeCore {
     }
 
     fn start_hand(&self, job: HandJob) -> Result<(), String> {
+        let _start = self.starts.may()?;
         self.call("start hand", &format!("{job:?}"))
     }
 

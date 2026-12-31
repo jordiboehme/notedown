@@ -297,6 +297,7 @@ impl Macos for Mac {
                     window.orderOut(None);
                 }
             }
+            Effect::GivePlace => self.has_ended(),
             Effect::GiveBackMemory => {
                 after(BEFORE_CLEANING, || {
                     std::thread::spawn(give_back_memory);

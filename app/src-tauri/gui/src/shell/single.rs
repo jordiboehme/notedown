@@ -48,6 +48,17 @@ pub enum First {
     Runs,
 }
 
+/// Whether an app has the place now. It hears nothing of this. A start at the same moment tries the lock
+/// again a little later.
+pub fn is_taken(place: &Place) -> bool {
+    match File::open(&place.lock).map(|file| file.try_lock()) {
+        Ok(Ok(())) => false,
+        Ok(Err(TryLockError::WouldBlock)) => true,
+        // Without a file to lock the socket has to do.
+        Ok(Err(TryLockError::Error(_))) | Err(_) => id_of(&place.socket).is_some(),
+    }
+}
+
 /// The place of the only app.
 pub struct Own {
     socket: Option<(PathBuf, UnixListener)>,

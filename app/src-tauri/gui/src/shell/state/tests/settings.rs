@@ -8,6 +8,7 @@ use notedown_app_core::library::CHANGED;
 use notedown_app_core::login::Password;
 use notedown_app_core::model::{ModelEvent, Progress};
 use notedown_app_core::notify::deliver::Authorization;
+use notedown_app_core::starts::INSTALLING;
 use notedown_app_core::state::NEEDS_ADDRESS;
 use notedown_app_core::supervisor::ChildState;
 use notedown_app_core::update::CHECK_EVERY_MS;
@@ -858,6 +859,15 @@ fn steps(rig: &Rig) -> Vec<String> {
     calls
 }
 
+/// After a yes all is looked at again: the question can have waited for days.
+const AFTER_A_YES: [&str; 5] = [
+    "prepare update 9.0.0",
+    "prepare update 9.0.0",
+    "install update",
+    "stop",
+    "start again",
+];
+
 const WHOLE: [&str; 4] = [
     "prepare update 9.0.0",
     "install update",
@@ -873,8 +883,24 @@ fn an_update_is_installed_and_the_app_starts_again() {
     install(&mut rig);
     rig.until(|rig| rig.state.has_ended);
     // The windows and the socket go first, then the programs, and the new one starts at the very end.
-    assert_eq!(rig.did(), ["HideAll", "Dock off", "End"]);
+    assert_eq!(rig.did(), ["HideAll", "Dock off", "GivePlace", "End"]);
     assert_eq!(steps(&rig), WHOLE);
+}
+
+/// The new app waits for the place of the old one, so that one gives it away before it waits for the new one.
+#[test]
+fn the_place_is_free_before_the_new_app_starts() {
+    let mut rig = with_update();
+    install(&mut rig);
+    let is_free = |rig: &Rig| {
+        let mut out = rig.out.iter();
+        out.any(|one| matches!(one, Effect::GivePlace))
+    };
+    rig.until(is_free);
+    assert_eq!(steps(&rig), WHOLE[..3]);
+    assert!(!rig.state.has_ended);
+    rig.until(|rig| rig.state.has_ended);
+    assert_eq!(steps(&rig), WHOLE[3..]);
 }
 
 #[test]
@@ -910,8 +936,122 @@ fn a_running_job_is_asked_about_before_the_swap() {
     install(&mut rig);
     rests(&mut rig);
     rig.press(|pages| pages.answer_update(true));
+    // It still runs, and that is no second question.
     rig.until(|rig| rig.state.has_ended);
-    assert_eq!(steps(&rig), WHOLE);
+    assert_eq!(steps(&rig), AFTER_A_YES);
+}
+
+/// A click that comes late, or twice.
+#[test]
+fn an_answer_without_a_question_does_nothing() {
+    let mut rig = with_update();
+    for yes in [true, false] {
+        rig.press(|pages| pages.answer_update(yes));
+        rests(&mut rig);
+        assert!(steps(&rig).is_empty());
+        assert!(rig.pages().about.can_install() && !rig.state.is_quitting);
+    }
+}
+
+/// Whether a new job would start now.
+fn is_open(rig: &Rig) -> bool {
+    rig.core.starts.may().is_ok()
+}
+
+/// From the moment on when nobody is asked any more: what starts then would be cut off.
+#[test]
+fn no_new_job_starts_while_an_update_is_installed() {
+    let mut rig = with_update();
+    rig.open_library();
+    // A dialog that is open is no job yet.
+    rig.say(rig.page(PageAction::Save));
+    let dialog = rig.dialog();
+    install(&mut rig);
+    assert!(is_open(&rig), "a download can take a while");
+    // The swap runs, and nobody took its answer yet.
+    rig.until(|rig| !is_open(rig));
+    assert!(!rig.state.is_quitting);
+    let target = rig.folder.path().join("page.png");
+    rig.say(Message::Picked(dialog.number, vec![target.clone()]));
+    assert_eq!(rig.notice(), Some(INSTALLING));
+    assert!(!target.exists() && !rig.state.is_busy());
+}
+
+#[test]
+fn after_a_failure_new_jobs_start_again() {
+    for (call, asks) in [
+        ("prepare update", false),
+        ("install update", false),
+        ("install update", true),
+    ] {
+        let mut rig = with_update();
+        rig.core.fails(call, "no");
+        rig.core.works.store(asks, Ordering::SeqCst);
+        install(&mut rig);
+        rests(&mut rig);
+        assert!(is_open(&rig), "{call}: also while it asks");
+        if asks {
+            rig.press(|pages| pages.answer_update(true));
+            assert!(!is_open(&rig), "from the yes on");
+            rests(&mut rig);
+            assert!(is_open(&rig));
+            // The yes was for this try.
+            install(&mut rig);
+            rests(&mut rig);
+            assert!(rig.pages().about.question().is_some());
+        }
+    }
+    for lost in [Message::Prepared(None), Message::Installed(None)] {
+        let mut rig = with_update();
+        assert!(rig.state.search.updates.start_install().is_some());
+        rig.core.starts.refuse(true);
+        rig.state.asked += 1;
+        rig.say(lost);
+        assert!(is_open(&rig));
+    }
+}
+
+/// It was let in just before the door closed, and the core does not know it yet.
+#[test]
+fn a_job_that_is_just_starting_is_asked_about() {
+    let mut rig = with_update();
+    let start = rig.core.starts.may().unwrap();
+    install(&mut rig);
+    rests(&mut rig);
+    assert!(rig.pages().about.question().is_some());
+    drop(start);
+    assert!(is_open(&rig));
+}
+
+/// Nobody may see the question for days.
+#[test]
+fn a_question_does_not_stop_the_search_for_updates() {
+    let mut rig = with_update();
+    rig.core.works.store(true, Ordering::SeqCst);
+    install(&mut rig);
+    rests(&mut rig);
+    steps(&rig);
+    // The same version: the question stays.
+    rig.after(CHECK_EVERY_MS);
+    rests(&mut rig);
+    assert_eq!(steps(&rig), ["check update"]);
+    let question = rig.pages().about.question();
+    assert_eq!(question.as_deref(), Some("Install Notedown 9.0.0 now?"));
+    // The menu can do it at any time.
+    rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
+    rests(&mut rig);
+    assert_eq!(steps(&rig), ["check update"]);
+    assert_eq!(rig.pages().about.question(), question);
+    // A newer one: the question would install the old one.
+    rig.core.has_update(Ok(Some("9.0.1")));
+    rig.after(CHECK_EVERY_MS);
+    rests(&mut rig);
+    assert!(rig.pages().about.question().is_none() && rig.pages().about.can_install());
+    let line = "Notedown 9.0.1 is ready. Install it now? Notedown starts again after the update.";
+    assert_eq!(update_line(&rig).as_deref(), Some(line));
+    install(&mut rig);
+    rests(&mut rig);
+    assert_eq!(steps(&rig), ["check update", "prepare update 9.0.1"]);
 }
 
 #[test]
@@ -994,14 +1134,12 @@ fn a_remembered_version_that_is_not_there_any_more_installs_nothing() {
 #[test]
 fn a_search_during_an_install_changes_nothing() {
     let mut rig = with_update();
-    rig.core.works.store(true, Ordering::SeqCst);
-    install(&mut rig);
+    assert!(rig.state.search.updates.start_install().is_some());
     rests(&mut rig);
-    rig.state.search(true);
-    rig.after(CHECK_EVERY_MS);
+    rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
     rests(&mut rig);
-    assert!(rig.pages().about.question().is_some());
-    assert_eq!(steps(&rig), ["prepare update 9.0.0"]);
+    assert!(rig.pages().about.is_installing());
+    assert!(steps(&rig).is_empty());
 }
 
 /// Its thread died.

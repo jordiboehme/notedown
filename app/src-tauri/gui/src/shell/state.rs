@@ -152,6 +152,8 @@ pub enum Effect {
     },
     Edit(Edit),
     HideAll,
+    /// All has stopped: the next app may take the place of this one, which ends soon.
+    GivePlace,
     /// A window closed: what it needed goes back to macOS.
     GiveBackMemory,
     End,
@@ -189,6 +191,7 @@ impl std::fmt::Debug for Effect {
             Self::Alert { .. } => "Alert",
             Self::Edit(_) => "Edit",
             Self::HideAll => "HideAll",
+            Self::GivePlace => "GivePlace",
             Self::GiveBackMemory => "GiveBackMemory",
             Self::End => "End",
             Self::EndAfter { .. } => "EndAfter",
@@ -443,10 +446,8 @@ impl State {
     pub fn handle(&mut self, message: Message, world: &World, out: &mut Vec<Effect>) {
         if self.is_quitting {
             match message {
-                Message::Stopped => {
-                    self.has_ended = true;
-                    out.push(Effect::End);
-                }
+                Message::Stopped => self.has_stopped(out),
+                Message::StartAgain => self.starts_again(),
                 Message::StartedAgain(answer) => self.started_again(answer, out),
                 _ => {}
             }
@@ -624,7 +625,7 @@ impl State {
             Message::Prepared(answer) => self.prepared(answer),
             Message::Installed(answer) => self.installed(answer, out),
             // They come only after Quit.
-            Message::Stopped | Message::StartedAgain(_) => {}
+            Message::Stopped | Message::StartAgain | Message::StartedAgain(_) => {}
         }
     }
 

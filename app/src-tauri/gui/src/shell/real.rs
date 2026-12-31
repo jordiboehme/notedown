@@ -33,6 +33,7 @@ use super::app::Launch;
 use super::autostart::AtLogin;
 use super::engine::{Engine, Saves, Shown};
 use super::inbox::Message;
+use super::single::is_taken;
 use super::start::Places;
 use super::state::NOT_OPENED;
 use super::told::Told;
@@ -174,6 +175,10 @@ impl Engine for AppCore {
 
     fn is_working(&self) -> bool {
         self.is_working()
+    }
+
+    fn refuse_jobs(&self, refuses: bool) {
+        self.refuse_jobs(refuses);
     }
 
     fn pause(&self) -> Option<OcrPause> {
@@ -348,7 +353,7 @@ impl Engine for AppCore {
     }
 
     fn pull_model(&self) -> Result<(), String> {
-        self.model.pull()
+        self.pull_model()
     }
 
     fn pause_model(&self) -> ModelState {
@@ -369,7 +374,7 @@ impl Engine for AppCore {
     }
 
     fn start_hand(&self, job: HandJob) -> Result<(), String> {
-        self.hand.start(job)
+        self.start_hand(job)
     }
 
     fn stop_hand(&self) -> Result<HandInfo, String> {
@@ -424,7 +429,8 @@ impl Engine for AppCore {
     }
 
     fn start_again(&self) -> Result<(), String> {
-        installer()?.start_again(&|| false)
+        let place = places()?.starts();
+        installer()?.start_again(&|| is_taken(&place))
     }
 
     fn take_first_start(&self) -> bool {

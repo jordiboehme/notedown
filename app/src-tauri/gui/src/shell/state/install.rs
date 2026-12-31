@@ -3,7 +3,9 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
+use notedown_app_core::update::UpdateInfo;
 use notedown_app_core::update::install::InstallError;
+use notedown_app_core::update::latest::Download;
 
 use super::super::inbox::Message;
 use super::{Effect, State};
@@ -17,7 +19,7 @@ impl State {
     /// Loads the version that was found. When only its name is known, from an earlier run, a search comes
     /// first.
     pub(super) fn install_update(&mut self) {
-        if self.search.updates.is_installing() {
+        if self.search.updates.state().is_under_way() {
             return;
         }
         // A search that runs can still find another one.
@@ -27,6 +29,10 @@ impl State {
             self.search.then_installs = true;
             return self.search(true);
         };
+        self.prepare(info, download);
+    }
+
+    fn prepare(&mut self, info: UpdateInfo, download: Download) {
         self.asked += 1;
         let updates = self.search.updates.clone();
         self.worker.run(
@@ -42,8 +48,16 @@ impl State {
     pub(super) fn prepared(&mut self, answer: Option<Result<(), InstallError>>) {
         self.asked -= 1;
         match answer {
-            Some(Ok(())) if self.is_busy() => self.search.updates.ask(),
-            Some(Ok(())) => self.swap(),
+            Some(Ok(())) => {
+                // First the door and then the look: what started between the two would be cut off, and nobody
+                // was asked.
+                self.engine.refuse_jobs(true);
+                if self.search.is_agreed || !self.is_busy() {
+                    return self.swap();
+                }
+                self.engine.refuse_jobs(false);
+                self.search.updates.ask();
+            }
             Some(Err(why)) => self.not_installed(why),
             None => self.not_installed(InstallError::Failed(LOST.to_owned())),
         }
@@ -51,9 +65,13 @@ impl State {
 
     pub(super) fn answer_update(&mut self, yes: bool) {
         if !yes {
-            self.search.updates.not_now();
-        } else if self.search.updates.go_on().is_some() {
-            self.swap();
+            return self.search.updates.not_now();
+        }
+        if let Some((info, download)) = self.search.updates.go_on() {
+            self.engine.refuse_jobs(true);
+            self.search.is_agreed = true;
+            // The question can have waited for days, and macOS removes old files.
+            self.prepare(info, download);
         }
     }
 
@@ -79,7 +97,9 @@ impl State {
         }
     }
 
-    fn not_installed(&self, why: InstallError) {
+    fn not_installed(&mut self, why: InstallError) {
+        self.search.is_agreed = false;
+        self.engine.refuse_jobs(false);
         let updates = &self.search.updates;
         match why {
             InstallError::NotWritable(why) => updates.not_writable(&why.to_string()),
@@ -90,11 +110,31 @@ impl State {
 
     /// As Quit, and then the new app starts.
     fn start_again(&mut self, out: &mut Vec<Effect>) {
+        self.search.restarts = true;
         let stop = self.stops(out);
-        let (engine, inbox) = (self.engine.clone(), self.inbox.clone());
-        self.flow.restart_with(stop, move || {
-            inbox.send(Message::StartedAgain(engine.start_again()));
-        });
+        let inbox = self.inbox.clone();
+        self.flow
+            .restart_with(stop, move || inbox.send(Message::Stopped));
+    }
+
+    /// All of this app has stopped. The new one waits for the place, so it is free before the start.
+    pub(super) fn has_stopped(&mut self, out: &mut Vec<Effect>) {
+        if self.search.restarts {
+            out.push(Effect::GivePlace);
+            // It is read after the effects of this turn.
+            self.inbox.send(Message::StartAgain);
+        } else {
+            self.has_ended = true;
+            out.push(Effect::End);
+        }
+    }
+
+    /// Starts the new app and waits until it has the place.
+    pub(super) fn starts_again(&self) {
+        self.worker.run(
+            || Message::StartedAgain(Err("the start ended early".to_owned())),
+            |engine| Message::StartedAgain(engine.start_again()),
+        );
     }
 
     pub(super) fn started_again(&mut self, answer: Result<(), String>, out: &mut Vec<Effect>) {

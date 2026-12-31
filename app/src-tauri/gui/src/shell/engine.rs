@@ -52,6 +52,8 @@ pub trait Engine: Core + FileCore {
     fn look_at_address(&self);
     /// A backup, an import, the download of the model or a step of the handwriting runs.
     fn is_working(&self) -> bool;
+    /// Refuses new jobs from now on, or no more. Those that run go on.
+    fn refuse_jobs(&self, refuses: bool);
     fn pause(&self) -> Option<OcrPause>;
     fn config(&self) -> AppConfig;
     /// The path of the program that an agent starts.
@@ -149,7 +151,8 @@ pub trait Engine: Core + FileCore {
     ) -> Result<(), InstallError>;
     /// Puts it in the place of this app.
     fn install_update(&self) -> Result<(), InstallError>;
-    /// Starts the new app, after [`stop_for_good`](Self::stop_for_good). The error ends a sentence.
+    /// Starts the new app, after [`stop_for_good`](Self::stop_for_good) and after this one gave its place away.
+    /// Waits until the new one is up. The error ends a sentence.
     fn start_again(&self) -> Result<(), String>;
     /// Whether this is the first start, which opens the setup. Once.
     fn take_first_start(&self) -> bool;

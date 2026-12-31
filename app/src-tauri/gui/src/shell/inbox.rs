@@ -128,6 +128,8 @@ pub enum Message {
     FirstStart,
     /// All has ended. Now the app may go.
     Stopped,
+    /// The place of this app is free, for the new one after an update.
+    StartAgain,
     /// The same after an update. The error says why the new version did not start.
     StartedAgain(Result<(), String>),
 }

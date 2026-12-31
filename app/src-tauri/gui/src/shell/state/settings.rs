@@ -30,6 +30,10 @@ pub(super) struct Search {
     pub is_running: bool,
     /// What it finds is installed right after it.
     pub then_installs: bool,
+    /// Somebody said yes to the end of what runs, for the install that is on its way.
+    pub is_agreed: bool,
+    /// The new app starts when all of this one has stopped.
+    pub restarts: bool,
     /// Somebody waits for the one that runs.
     is_asked: bool,
     /// Somebody asked for one while a quiet one ran.
@@ -50,6 +54,8 @@ impl Search {
             ready: None,
             is_running: false,
             then_installs: false,
+            is_agreed: false,
+            restarts: false,
             is_asked: false,
             asked_again: false,
             answered_ms,
@@ -225,7 +231,8 @@ impl State {
             return;
         }
         if self.search.is_running {
-            if asked {
+            // An open question says already that there is a new version.
+            if asked && !self.search.updates.state().is_under_way() {
                 self.search.asked_again = true;
                 self.update_changed();
             }

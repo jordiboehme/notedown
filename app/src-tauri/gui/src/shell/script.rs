@@ -111,12 +111,15 @@ fn soon(what: &str, is_so: impl Fn(&Mac) -> bool + Send + Copy + 'static) {
 
 fn click_icon() {
     on_main(|mac| {
-        let Ok(rect) = mac.tray.icon().rect().ok_or(()) else {
+        let Some(icon) = mac.tray.as_ref().map(|tray| tray.icon()) else {
+            return;
+        };
+        let Some(rect) = icon.rect() else {
             return;
         };
         for button_state in [MouseButtonState::Down, MouseButtonState::Up] {
             let event = TrayIconEvent::Click {
-                id: mac.tray.icon().id().clone(),
+                id: icon.id().clone(),
                 position: rect.position,
                 rect,
                 button: MouseButton::Left,
@@ -214,7 +217,8 @@ fn run(socket: &std::path::Path, core: &FakeCore) {
     let (place, screens, icon) = on_main(|mac| {
         let screens = NSScreen::screens(mac.mtm());
         let screens: Vec<_> = screens.iter().map(|one| area(one.visibleFrame())).collect();
-        (area(mac.small().frame()), screens, mac.tray.area(mac.mtm()))
+        let icon = mac.tray.as_ref().and_then(|tray| tray.area(mac.mtm()));
+        (area(mac.small().frame()), screens, icon)
     });
     println!("small window {place:?}, icon {icon:?}");
     let is_inside = screens.iter().any(|screen| {

@@ -44,7 +44,8 @@ pub struct Mac {
     inbox: Inbox,
     clock: Clock,
     mtm: MainThreadMarker,
-    pub tray: Tray,
+    /// `None` when macOS gave no icon. A second start still shows the small window.
+    pub tray: Option<Tray>,
     menu: AppMenu,
     /// The small window, for macOS and for eframe.
     small: Retained<NSWindow>,
@@ -79,7 +80,7 @@ pub fn inbox() -> Inbox {
 /// What has to be there before the state is.
 pub struct Before {
     pub mtm: MainThreadMarker,
-    pub tray: Tray,
+    pub tray: Option<Tray>,
     pub menu: AppMenu,
 }
 
@@ -87,11 +88,13 @@ impl Before {
     /// The icon and the menu. The error is for the user.
     pub fn new(mtm: MainThreadMarker) -> Result<Self, String> {
         let tray = Tray::new(mtm, || {
-            with(|mac| mac.tray.draw(mac.mtm));
+            with(|mac| mac.tray.iter().for_each(|tray| tray.draw(mac.mtm)));
         });
         Ok(Self {
             mtm,
-            tray: tray.map_err(|why| why.to_string())?,
+            tray: tray
+                .inspect_err(|why| eprintln!("notedown: no menu bar icon: {why}"))
+                .ok(),
             menu: AppMenu::new().map_err(|why| why.to_string())?,
         })
     }
@@ -243,7 +246,7 @@ impl Mac {
                     visible: area(screen.visibleFrame()),
                 })
                 .collect(),
-            icon: self.tray.area(self.mtm),
+            icon: self.tray.as_ref().and_then(|tray| tray.area(self.mtm)),
             mouse: (mouse.x, mouse.y),
         }
     }
@@ -285,8 +288,16 @@ impl Mac {
                     window.performClose(None);
                 }
             }
-            Effect::Icon(has_dot) => self.tray.set_dot(has_dot, self.mtm),
-            Effect::IconMenu(entries) => self.tray.set_menu(&entries),
+            Effect::Icon(has_dot) => {
+                if let Some(tray) = &self.tray {
+                    tray.set_dot(has_dot, self.mtm);
+                }
+            }
+            Effect::IconMenu(entries) => {
+                if let Some(tray) = &self.tray {
+                    tray.set_menu(&entries);
+                }
+            }
             Effect::SaveItem(can_save) => self.menu.can_save(can_save),
             Effect::PauseMenu(at) => {
                 if let Some(view) = self.small.contentView() {

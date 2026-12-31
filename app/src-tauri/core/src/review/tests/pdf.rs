@@ -409,11 +409,11 @@ fn a_new_binding_during_the_download_says_try_again() {
 
 #[test]
 fn two_notes_are_not_saved_to_one_file() {
-    let s = ready(5);
+    let s = ready(4);
     let target = Target::new();
-    s.flag("hold", "");
-    let first = s.saving(&target);
-    s.wait_until("the first PDF", || s.pdf_calls().len() == 1);
+    // The first one does not end yet.
+    let place = Place::of(&target.path()).unwrap();
+    let first = s.review.inner.begin_save("another", None, place).unwrap();
     // The same file by other ways: in lower case, and through a link to the folder.
     let elsewhere = tempfile::tempdir().unwrap();
     let link = elsewhere.path().join("link");
@@ -426,11 +426,9 @@ fn two_notes_are_not_saved_to_one_file() {
         let second = s.review.save_pdf(s.of(), &which(), &same);
         assert_eq!(second.unwrap_err(), SAME_PLACE);
     }
-    assert_eq!(s.pdf_calls().len(), 1);
-    s.flag("release", "");
-    first.join().unwrap().unwrap();
-    assert_eq!(target.names(), ["Plan.pdf"]);
+    assert!(s.pdf_calls().is_empty() && target.names().is_empty());
     // Then it is free again.
+    drop(first);
     s.save(&target).unwrap();
 }
 

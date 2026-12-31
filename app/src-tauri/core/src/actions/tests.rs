@@ -980,3 +980,33 @@ fn a_log_out_ends_a_pdf_that_is_made() {
     assert_eq!(saved.unwrap_err(), CHANGED);
     assert!(!target.exists());
 }
+
+/// While an update takes the place of the app. Each start asks the same door, and a job that was let in counts
+/// as running at once.
+#[test]
+fn no_job_starts_while_an_update_is_installed() {
+    use crate::starts::INSTALLING;
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Remote));
+    let core = &started.core;
+    let refused = Err(INSTALLING.to_owned());
+    core.refuse_jobs(true);
+    let folder = rig.path("backup");
+    assert_eq!(
+        core.backup_start("http://127.0.0.1:1", &folder, false),
+        refused
+    );
+    assert_eq!(core.import_dry_run(false, false), refused);
+    assert_eq!(core.import_run(false, false), refused);
+    assert_eq!(core.app_data_dry_run(true, false), refused);
+    assert_eq!(core.app_data_run(true, false), refused);
+    assert_eq!(core.pull_model(), refused);
+    assert_eq!(core.start_hand(crate::hand::HandJob::Look), refused);
+    assert!(core.may_start().is_err() && !core.is_working());
+    core.refuse_jobs(false);
+    // Now each has its own reason, or none.
+    assert_ne!(core.import_dry_run(false, false), refused);
+    let start = core.may_start().unwrap();
+    assert!(core.is_working());
+    drop(start);
+}

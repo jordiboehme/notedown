@@ -52,7 +52,7 @@ impl State {
     pub(super) fn answer_update(&mut self, yes: bool) {
         if !yes {
             self.search.updates.not_now();
-        } else if self.search.updates.go_on() {
+        } else if self.search.updates.go_on().is_some() {
             self.swap();
         }
     }

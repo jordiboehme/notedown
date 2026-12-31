@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{AppCore, Event};
 use crate::config::{AppConfig, Mode, NotificationChoices};
+use crate::hand::HandJob;
 use crate::import_job::{self, UseGuard};
 use crate::info::{self, Info, Wanted};
 use crate::library::{Entry, Found, Key, LibraryError, Which};
@@ -27,6 +28,7 @@ use crate::processes::ProcessStates;
 use crate::quit::quit_needs_question;
 use crate::search::{self, ContentHit};
 use crate::setup;
+use crate::starts::Starting;
 use crate::state::{ConfigAnswer, ConfigState, expand_home};
 
 /// How many lines of each child's log the Server page shows.
@@ -347,11 +349,13 @@ impl AppCore {
     /// Backs the Supernote at `url` up into `dir` (Make a backup, or Resume with `resume`). The
     /// folder is checked first; progress and the end come as events.
     pub fn backup_start(&self, url: &str, dir: &Path, resume: bool) -> Result<(), String> {
+        let _start = self.may_start()?;
         self.jobs.backup(url, &expand_home(dir)?, resume)
     }
 
     /// Checks the import of the backup folder of the setup record (`cloud import --dry-run`).
     pub fn import_dry_run(&self, replace: bool, allow_empty: bool) -> Result<(), String> {
+        let _start = self.may_start()?;
         self.jobs
             .import_dry_run(&self.backup_dir()?, replace, allow_empty)
     }
@@ -361,6 +365,7 @@ impl AppCore {
     /// device sync (the status or the device files on disk), is refused (design note 12; the
     /// Setup page checks it too).
     pub fn import_run(&self, replace: bool, allow_empty: bool) -> Result<(), String> {
+        let _start = self.may_start()?;
         let dir = self.backup_dir()?;
         let from_status = self.poller.status().device.last_sync_ms;
         // The status knows no sync while the server is not running: the disk is read too.
@@ -371,12 +376,14 @@ impl AppCore {
 
     /// Checks the import of the app data: the `.snbak` of the setup record, or none with `empty`.
     pub fn app_data_dry_run(&self, empty: bool, replace: bool) -> Result<(), String> {
+        let _start = self.may_start()?;
         self.jobs
             .app_data_dry_run(self.snbak(empty)?.as_deref(), replace)
     }
 
     /// Imports the app data, with the app's server stopped.
     pub fn app_data_run(&self, empty: bool, replace: bool) -> Result<(), String> {
+        let _start = self.may_start()?;
         let snbak = self.snbak(empty)?;
         // A .snbak older than 24 hours is refused (design note 12; the Setup page checks it too).
         if let Some(path) = snbak.as_deref() {
@@ -522,7 +529,33 @@ impl AppCore {
     /// Whether something runs that a quit would cut off: an import or a push, the download of the
     /// OCR model or a step of the handwriting.
     pub fn is_working(&self) -> bool {
-        self.jobs.busy() || self.model.is_pulling() || self.hand.is_running()
+        self.starts.is_starting()
+            || self.jobs.busy()
+            || self.model.is_pulling()
+            || self.hand.is_running()
+    }
+
+    /// Refuses new jobs from now on, or no more, see [`Starts`](crate::starts::Starts). Those that run go on.
+    pub fn refuse_jobs(&self, refuses: bool) {
+        self.starts.refuse(refuses);
+    }
+
+    /// Whoever starts a job by another way than the calls of this app asks first, and holds the answer until
+    /// the job runs. The error is for the user.
+    pub fn may_start(&self) -> Result<Starting, String> {
+        self.starts.may()
+    }
+
+    /// Starts the download of the OCR model.
+    pub fn pull_model(&self) -> Result<(), String> {
+        let _start = self.may_start()?;
+        self.model.pull()
+    }
+
+    /// Starts a long step of the handwriting.
+    pub fn start_hand(&self, job: HandJob) -> Result<(), String> {
+        let _start = self.may_start()?;
+        self.hand.start(job)
     }
 
     /// Whether the browser may open `url`: one of the About links, the setup's links, FlatCraft's

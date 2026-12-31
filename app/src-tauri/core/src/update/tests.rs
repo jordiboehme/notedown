@@ -432,24 +432,23 @@ fn a_question_keeps_the_update_until_its_answer() {
         notes: info.notes,
     };
     assert_eq!(updates.state(), ready);
-    assert!(!updates.go_on(), "there is no question any more");
+    assert!(updates.go_on().is_none(), "there is no question any more");
     assert_eq!(updates.state(), ready);
     updates.start_install().unwrap();
     updates.ask();
-    assert!(updates.go_on());
+    assert!(updates.go_on().is_some());
     assert_eq!(updates.state(), installing());
-    assert!(!updates.go_on(), "a second click");
+    assert!(updates.go_on().is_none(), "a second click");
     updates.not_now();
     assert_eq!(updates.state(), installing(), "too late");
 }
 
 #[test]
-fn nothing_else_begins_while_an_update_loads_or_asks() {
-    for asks in [false, true] {
+fn nothing_else_begins_while_an_update_loads_or_is_installed() {
+    for loads in [false, true] {
         let (updates, _) = installs();
-        match asks {
-            true => updates.ask(),
-            false => updates.downloading(1, None),
+        if loads {
+            updates.downloading(1, None);
         }
         let state = updates.state();
         assert!(updates.is_installing(), "{state:?}");
@@ -458,6 +457,55 @@ fn nothing_else_begins_while_an_update_loads_or_asks() {
         assert!(updates.check_quietly(|| panic!("a check")).is_err());
         assert_eq!(updates.state(), state);
     }
+}
+
+/// Nobody may see it for days, so the search goes on. It says something only when the question is not
+/// right any more.
+#[test]
+fn a_question_does_not_stop_the_search() {
+    let asks = UpdateState::Asks {
+        version: "0.2.0".into(),
+    };
+    let ready = |version: &str| {
+        let info = info(version);
+        UpdateState::Found {
+            version: info.version,
+            notes: info.notes,
+        }
+    };
+    for is_quiet in [true, false] {
+        let after = |answer: Checked<Fake>| {
+            let (updates, told) = installs();
+            updates.ask();
+            told.lock().unwrap().clear();
+            let check = || {
+                assert_eq!(updates.state(), asks, "it still asks");
+                answer.clone()
+            };
+            let said = match is_quiet {
+                true => updates.check_quietly(check),
+                false => updates.check_now(check),
+            };
+            assert_eq!(said.is_ok(), answer.is_ok());
+            assert_eq!(told.lock().unwrap().is_empty(), updates.state() == asks);
+            assert!(updates.state() == asks || !updates.is_installing());
+            updates
+        };
+        assert_eq!(after(found("0.2.0")).state(), asks);
+        assert_eq!(after(Err("offline".into())).state(), asks);
+        // Another one, or none any more: the one that is asked about is not the one to install.
+        assert_eq!(after(found("0.3.0")).state(), ready("0.3.0"));
+        assert!(after(found("0.3.0")).go_on().is_none());
+        assert_eq!(after(Ok(None)).state(), UpdateState::Idle);
+        // The yes gets what the search said last.
+        let newest = Ok(Some((info("0.2.0"), "again".to_owned())));
+        let (info, handle) = after(newest).go_on().unwrap();
+        assert_eq!((&*info.version, &*handle), ("0.2.0", "again"));
+    }
+    // A second press while it asks loads nothing over what is ready.
+    let (updates, _) = installs();
+    updates.ask();
+    assert!(updates.start_install().is_none());
 }
 
 #[test]

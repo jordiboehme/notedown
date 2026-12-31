@@ -33,6 +33,7 @@ pub mod save_markdown;
 pub mod search;
 mod serve_info;
 pub mod setup;
+pub mod starts;
 pub mod state;
 pub mod status;
 pub mod supervisor;

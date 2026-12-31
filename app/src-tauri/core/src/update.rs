@@ -83,12 +83,15 @@ pub enum UpdateState {
 }
 
 impl UpdateState {
-    /// From the press on Install until the restart or the end of the try. Nothing else begins then.
+    /// The update loads or is installed. No search begins then.
     pub fn is_installing(&self) -> bool {
-        matches!(
-            self,
-            Self::Downloading { .. } | Self::Asks { .. } | Self::Installing { .. }
-        )
+        matches!(self, Self::Downloading { .. } | Self::Installing { .. })
+    }
+
+    /// From the press on Install until the restart or the end of the try, also while the question waits for
+    /// its answer. A second press does nothing then.
+    pub fn is_under_way(&self) -> bool {
+        self.is_installing() || matches!(self, Self::Asks { .. })
     }
 }
 
@@ -173,7 +176,8 @@ impl<P: Clone> Updates<P> {
     }
 
     /// A check the user asked for: Checking, then the answer. Not while an install or another
-    /// check runs.
+    /// check runs. While the question of [`ask`](Self::ask) waits, it is a quiet one, and the question
+    /// goes only when its update is not the newest any more.
     pub fn check_now(
         &self,
         check: impl FnOnce() -> Checked<P>,
@@ -192,7 +196,7 @@ impl<P: Clone> Updates<P> {
     fn check(
         &self,
         check: impl FnOnce() -> Checked<P>,
-        quiet: bool,
+        mut quiet: bool,
     ) -> Result<Option<UpdateInfo>, String> {
         let mut busy = None;
         let mut started = None;
@@ -206,6 +210,7 @@ impl<P: Clone> Updates<P> {
                 return None;
             }
             inner.checking = true;
+            quiet |= matches!(inner.state, UpdateState::Asks { .. });
             if !quiet {
                 inner.state = UpdateState::Checking;
             }
@@ -231,8 +236,13 @@ impl<P: Clone> Updates<P> {
             }
             let next = match answer {
                 Ok(Some((info, handle))) => {
+                    let asks = matches!(&inner.state, UpdateState::Asks { version }
+                        if *version == info.version);
                     let state = info.found();
                     inner.found = Some((info, handle));
+                    if asks {
+                        return None;
+                    }
                     state
                 }
                 Ok(None) => {
@@ -244,7 +254,8 @@ impl<P: Clone> Updates<P> {
                         (
                             UpdateState::Found { .. }
                             | UpdateState::InstallFailed { .. }
-                            | UpdateState::NotWritable { .. },
+                            | UpdateState::NotWritable { .. }
+                            | UpdateState::Asks { .. },
                             true,
                         ) => UpdateState::Idle,
                         (_, true) => return None,
@@ -259,8 +270,7 @@ impl<P: Clone> Updates<P> {
         result
     }
 
-    /// An install runs (between [`start_install`](Self::start_install) and the restart or
-    /// [`install_failed`](Self::install_failed)).
+    /// An install runs, see [`UpdateState::is_installing`].
     pub fn is_installing(&self) -> bool {
         self.lock().state.is_installing()
     }
@@ -270,7 +280,7 @@ impl<P: Clone> Updates<P> {
     pub fn start_install(&self) -> Option<(UpdateInfo, P)> {
         let mut taken = None;
         self.tell(|inner| {
-            if inner.state.is_installing() {
+            if inner.state.is_under_way() {
                 return None;
             }
             let (info, handle) = inner.found.clone()?;
@@ -316,8 +326,9 @@ impl<P: Clone> Updates<P> {
         });
     }
 
-    /// The question of [`ask`](Self::ask) was answered with yes. False when there is none.
-    pub fn go_on(&self) -> bool {
+    /// The question of [`ask`](Self::ask) was answered with yes. Gives the update, as the last search found
+    /// it. `None` when there is no question.
+    pub fn go_on(&self) -> Option<(UpdateInfo, P)> {
         self.answer(|info| UpdateState::Installing {
             version: info.version.clone(),
         })
@@ -328,14 +339,14 @@ impl<P: Clone> Updates<P> {
         self.answer(UpdateInfo::found);
     }
 
-    fn answer(&self, next: impl FnOnce(&UpdateInfo) -> UpdateState) -> bool {
-        let mut asked = false;
+    fn answer(&self, next: impl FnOnce(&UpdateInfo) -> UpdateState) -> Option<(UpdateInfo, P)> {
+        let mut asked = None;
         self.tell(|inner| {
             if !matches!(inner.state, UpdateState::Asks { .. }) {
                 return None;
             }
+            asked = inner.found.clone();
             inner.state = next(&inner.found.as_ref()?.0);
-            asked = true;
             Some(inner.state.clone())
         });
         asked

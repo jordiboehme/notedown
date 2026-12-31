@@ -2,7 +2,7 @@
 //!
 //! The source comes from the OCR, so nothing in it is trusted. It has limits for its length, for the time,
 //! for the SVG and for the picture, and a panic on the way is one more diagram that cannot be drawn. The
-//! picture has the colours and the fonts of the app and a their ground. Nothing in it is loaded: no
+//! picture has the colours and the fonts of the app and stands on its ground. Nothing in it is loaded: no
 //! picture, no font and no address.
 
 use std::collections::HashMap;

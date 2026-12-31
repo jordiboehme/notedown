@@ -17,7 +17,7 @@ use egui::{Align2, Context, EventFilter, Id, Key, Modifiers, Popup, Rect, Sense,
 use egui::{ScrollArea, Vec2, vec2};
 use notedown_app_model::library::Library;
 use notedown_app_model::note::{Note, NoteRead, Target, page_name};
-use notedown_app_model::note_scroll::{self, Goes, HALF, Sheets, TwoSides, Zoom};
+use notedown_app_model::note_scroll::{self, Goes, HALF, MOST, Sheets, TwoSides, Zoom};
 use notedown_app_model::page_images::{Sight, Size};
 use notedown_app_model::place::Opening;
 
@@ -640,7 +640,7 @@ impl Frame<'_> {
         let mut anchor = vec2(left.width() * 0.5, 0.0);
         let it = &mut self.window.note;
         if let Some((factor, at)) = hand {
-            it.zoom = Some(note_scroll::by_hand(it.zoom(), factor));
+            it.zoom = Some(note_scroll::by_hand(it.zoom(), factor, MOST));
             anchor = at - left.min;
         }
         let views = [left.size(), right.size()];
@@ -795,7 +795,7 @@ impl Frame<'_> {
 
     fn zoom_note(&mut self, by: Zoom) {
         let it = &mut self.window.note;
-        it.zoom = Some(note_scroll::zoomed(it.zoom(), by));
+        it.zoom = Some(note_scroll::zoomed(it.zoom(), by, MOST));
         self.acted = true;
     }
 

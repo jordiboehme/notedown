@@ -85,12 +85,19 @@ impl Fit {
         (width / self.whole.x).min(WHOLE)
     }
 
+    /// The scale at which all of it is in view in the large view.
+    pub fn in_view(self, view: Vec2) -> f32 {
+        let scale = (view / self.whole).min_elem();
+        scale.min(metrics::DIAGRAM_LARGEST)
+    }
+
     /// Whether its words can be read then.
     fn is_whole(self, width: f32) -> bool {
         self.words * self.whole(width) >= metrics::DIAGRAM_TEXT_WHOLE
     }
 
-    fn scale(self, width: f32) -> f32 {
+    /// The scale in the text.
+    pub fn scale(self, width: f32) -> f32 {
         if self.is_whole(width) {
             self.whole(width)
         } else {

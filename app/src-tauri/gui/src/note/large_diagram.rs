@@ -10,10 +10,11 @@ use egui::{Context, Id, Popup, Rect, Sense, TextureHandle, TextureOptions, Ui, W
 
 use notedown_app_model::markdown::Doc;
 use notedown_app_model::note::NoteRead;
+use notedown_app_model::note_scroll;
 
 use super::diagrams::{Picture, RESTS};
 use super::drawing::Drawing;
-use super::large_view::{Zoomed, hold_focus, sheet};
+use super::large_view::{Zoomed, hold_focus, room, sheet};
 use super::text::PieceOf;
 use super::{SCROLL_KEYS, pinched, scroll_step, zoom_keys};
 use crate::diagram::{Fit, Look};
@@ -207,6 +208,10 @@ impl Frame<'_> {
         let Some(large) = &mut self.window.note.large else {
             return;
         };
+        // It has never to be smaller than in the text.
+        let in_text = large.fit.scale(large.room) / large.fit.in_view(room(body.size()));
+        let most = note_scroll::most_for(in_text * metrics::DIAGRAM_ZOOM);
+        large.view.goes_to(most);
         if !Popup::is_any_open(&ctx) {
             for by in zoom_keys(&ctx) {
                 large.view.zoom_by(by);
@@ -217,7 +222,7 @@ impl Frame<'_> {
             }
         }
         let is_new = large.needed.is_none();
-        let (zoom, words) = (large.view.zoom, large.words.clone());
+        let (zoom, words) = (large.view.zooms(), large.words.clone());
         let pressed = self.large_bar(ui, bar, (TITLE, "Whole Diagram"), zoom, None);
         self.under(ui, bar);
         let hand = pinched(ui, body);

@@ -416,6 +416,55 @@ fn it_has_the_zoom_of_the_pages() {
     assert_eq!(app.large(), whole);
 }
 
+/// A long or a wide one is small when all of it is in view.
+#[test]
+fn it_gets_larger_than_in_the_text() {
+    let names = |n: usize| format!("P{n}->>P{}: go\n", n + 1);
+    let wide = (0..9).map(names).collect::<String>();
+    let wide = format!("sequenceDiagram\n{}", wide.trim_end());
+    for (source, least) in [(tall(), 400), (wide, 300)] {
+        let mut app = app(&with(&source));
+        let small = app.pictures()[0];
+        // Its middle is out of view.
+        app.click_text(small.left_top() + vec2(20.0, 20.0));
+        let small = small.size();
+        app.settle();
+        let whole = app.large().size();
+        assert!(whole.max_elem() < small.max_elem() * 0.8, "{whole} {small}");
+        let mut before = whole.x;
+        for step in 0..20 {
+            cmd(&mut app.window, Key::Plus);
+            let now = app.large().width();
+            // As with the pages no step is a jump.
+            assert!(now <= before * 1.51, "{step}: {before} {now}");
+            before = now;
+        }
+        let size = app.large().size();
+        assert!(
+            size.x >= small.x * 2.0 && size.x < small.x * 3.1,
+            "{size} {small}"
+        );
+        // The keys and the buttons have the same end, and it is a round one.
+        let node = app.node(Role::Button, "Zoom In");
+        assert!(node.is_disabled());
+        let shown = app.node(Role::Button, "Whole Diagram").value().unwrap();
+        let shown: u32 = shown.trim_end_matches('%').parse().unwrap();
+        assert!(shown >= least && shown.is_multiple_of(100), "{shown}");
+        assert!(close_to(size.x / whole.x, shown as f32 / 100.0));
+        app.pinch(Pos2::new(600.0, 400.0), 1.5);
+        assert!(close_to(app.large().width(), size.x));
+        cmd(&mut app.window, Key::Minus);
+        assert!(app.large().width() < size.x);
+        // A larger window shows more of it, so the end comes earlier.
+        cmd(&mut app.window, Key::Plus);
+        app.window.set_size(WIDE * 2.0);
+        app.window.run_steps(3);
+        let most = (whole.x * 6.3).max(small.x * 3.1);
+        assert!(app.large().width() < most);
+        assert!(app.node(Role::Button, "Zoom In").is_disabled());
+    }
+}
+
 /// What the user saw is still there after it.
 #[test]
 fn the_text_keeps_its_place() {

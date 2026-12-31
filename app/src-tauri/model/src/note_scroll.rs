@@ -6,7 +6,9 @@ use std::ops::RangeInclusive;
 /// The steps of the zoom. 1 is the width of the side, or all of the page when it is shown alone.
 pub const ZOOMS: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 3.0];
 const ACTUAL: f32 = ZOOMS[0];
-const MOST: f32 = ZOOMS[ZOOMS.len() - 1];
+pub const MOST: f32 = ZOOMS[ZOOMS.len() - 1];
+/// How often the steps behind [`MOST`] get twice as large.
+const DOUBLINGS: u16 = 12;
 
 /// What a button or a key does with the zoom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,20 +18,34 @@ pub enum Zoom {
     Actual,
 }
 
-/// The next step from `now`, which can be between two of them after a pinch.
-pub fn zoomed(now: f32, by: Zoom) -> f32 {
+/// All steps: behind the ones of the pages there are 4, 6, 8, 12 and so on.
+fn steps() -> impl Iterator<Item = f32> {
+    let more = (0..DOUBLINGS).flat_map(|n| [4.0, 6.0].map(|step| step * f32::from(1_u16 << n)));
+    ZOOMS.into_iter().chain(more)
+}
+
+/// The first step where something is `times` as large, for what is small when all of it is in view. It is
+/// never less than the most of the pages.
+pub fn most_for(times: f32) -> f32 {
+    let mut enough = steps().filter(|step| *step >= MOST);
+    enough.find(|step| *step >= times).unwrap_or(MOST)
+}
+
+/// The next step from `now`, which can be between two of them after a pinch. `most` is the last one.
+pub fn zoomed(now: f32, by: Zoom, most: f32) -> f32 {
     let next = match by {
-        Zoom::In => ZOOMS.into_iter().find(|step| *step > now),
-        Zoom::Out => ZOOMS.into_iter().rfind(|step| *step < now),
-        Zoom::Actual => Some(ACTUAL),
+        Zoom::In => steps().find(|step| *step > now),
+        Zoom::Out => steps().take_while(|step| *step < now).last(),
+        Zoom::Actual => None,
     };
-    next.unwrap_or(if by == Zoom::In { MOST } else { ACTUAL })
+    let end = if by == Zoom::In { most } else { ACTUAL };
+    next.unwrap_or(end).min(most)
 }
 
 /// The zoom after a pinch, or after the wheel with Cmd.
-pub fn by_hand(now: f32, factor: f32) -> f32 {
+pub fn by_hand(now: f32, factor: f32, most: f32) -> f32 {
     if factor.is_finite() && factor > 0.0 {
-        (now * factor).clamp(ACTUAL, MOST)
+        (now * factor).clamp(ACTUAL, most)
     } else {
         now
     }

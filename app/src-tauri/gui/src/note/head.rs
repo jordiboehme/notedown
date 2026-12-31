@@ -5,7 +5,7 @@
 use egui::{Align, Layout, Pos2, Rect, Ui, UiBuilder};
 use notedown_app_core::review::pdf;
 use notedown_app_core::save_markdown;
-use notedown_app_model::note_scroll::{ZOOMS, Zoom};
+use notedown_app_model::note_scroll::{MOST, ZOOMS, Zoom};
 
 use super::PERCENT;
 use crate::icons::Icon;
@@ -58,8 +58,8 @@ impl Head {
 }
 
 /// Whether the zoom can go on in both ways: out and in.
-fn ways(zoom: f32) -> (bool, bool) {
-    (zoom > ZOOMS[0], zoom < ZOOMS[ZOOMS.len() - 1])
+fn ways([zoom, most]: [f32; 2]) -> (bool, bool) {
+    (zoom > ZOOMS[0], zoom < most)
 }
 
 fn percent(zoom: f32) -> String {
@@ -72,9 +72,15 @@ pub(super) fn zoom_width(ui: &Ui, zoom: f32) -> f32 {
     icon + Button::new(&percent(zoom), Kind::Quiet).width(ui) + icon
 }
 
-/// The three buttons of the zoom in the row `ui`. They stand close together. `whole` says what 100
+/// The three buttons of the zoom in the row `ui`: `zoom` is the one now and the most. They stand close
+/// together. `whole` says what 100
 /// percent is there, because it is not the size of the paper.
-pub(super) fn zoom_buttons(ui: &mut Ui, zoom: f32, is_there: bool, whole: &str) -> Option<Zoom> {
+pub(super) fn zoom_buttons(
+    ui: &mut Ui,
+    zoom: [f32; 2],
+    is_there: bool,
+    whole: &str,
+) -> Option<Zoom> {
     let (out, further) = ways(zoom);
     let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, metrics::SPACE_4);
     let mut pressed = None;
@@ -87,7 +93,7 @@ pub(super) fn zoom_buttons(ui: &mut Ui, zoom: f32, is_there: bool, whole: &str) 
     };
     let icon = |name, icon| Button::new(name, Kind::Plain).icon(icon);
     one(ui, icon(OUT, Icon::ZoomOut), out, Zoom::Out);
-    let text = percent(zoom);
+    let text = percent(zoom[0]);
     let button = Button::new(&text, Kind::Quiet).id("percent");
     let actual = one(ui, button, out, Zoom::Actual);
     ui.ctx().accesskit_node_builder(actual.id, |node| {
@@ -137,7 +143,7 @@ impl Frame<'_> {
         if head.zoom && !has_pages {
             row.add_space(zoom_width(&row, zoom) + metrics::SPACE_8);
         } else if head.zoom
-            && let Some(by) = zoom_buttons(&mut row, zoom, self.shows_pages(), FIT_WIDTH)
+            && let Some(by) = zoom_buttons(&mut row, [zoom, MOST], self.shows_pages(), FIT_WIDTH)
         {
             self.zoom_note(by);
         }
@@ -199,7 +205,7 @@ impl Frame<'_> {
         let has_pages = self.library.note().is_some_and(|note| note.count() > 0);
         let has_zoom = has_pages && !head.zoom;
         let is_there = self.shows_pages();
-        let (out, further) = ways(self.window.note.zoom());
+        let (out, further) = ways([self.window.note.zoom(), MOST]);
         let can_save = self.library.note_to_save().is_some();
         let no_text = self.library.why_not_saved();
         let no_pdf = self.library.why_no_pdf();

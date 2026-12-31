@@ -315,8 +315,9 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   tooltip is "Show Large". A drag, Shift and a click, and a click that closes a menu do not open it.
 - The large view of a diagram is the one of a page, without the buttons to other pages. Its title is
   "Diagram", and the zoom at 100 percent is "Whole Diagram": all of it is in view, but not more than twice as
-  large as in the text. The arrow keys scroll it. When the text around the diagram changes, it stays as it
-  is. It closes when the diagram changes or goes.
+  large as in the text. Its zoom has the steps of the pages. When that does not make it twice as large as in
+  the text, there are more: 400, 600, 800, 1200 percent and so on. The arrow keys scroll it. When the text
+  around the diagram changes, it stays as it is. It closes when the diagram changes or goes.
 - The menu of a diagram has "Show Large" and "Copy Source" above the entries of the text.
 - A link has a line below it and says its address in the tooltip and to VoiceOver. A click opens it in
   the browser. Only http and https are links, everything else is plain text with its address. So is an

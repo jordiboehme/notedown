@@ -6,7 +6,7 @@ use egui::{
     UiBuilder, Vec2, WidgetInfo, vec2,
 };
 use notedown_app_model::note::{Note, page_name};
-use notedown_app_model::note_scroll::{self, Step, Zoom};
+use notedown_app_model::note_scroll::{self, MOST, Step, Zoom};
 use notedown_app_model::page_images::Size;
 
 use super::pages::{draw, menu_at, tell_page};
@@ -34,6 +34,8 @@ pub(super) struct Alone {
 /// What covers the window, with its own zoom, and where it is scrolled to.
 pub(super) struct Zoomed {
     pub zoom: f32,
+    /// How far it goes.
+    most: f32,
     at: Vec2,
     /// The keys scrolled it.
     is_set: bool,
@@ -48,6 +50,7 @@ impl Zoomed {
     pub fn new(close: Id) -> Self {
         Self {
             zoom: super::WHOLE,
+            most: MOST,
             at: Vec2::ZERO,
             is_set: false,
             sheet: None,
@@ -55,13 +58,24 @@ impl Zoomed {
         }
     }
 
+    /// How far its zoom goes from now on.
+    pub fn goes_to(&mut self, most: f32) {
+        self.most = most;
+        self.zoom = self.zoom.min(most);
+    }
+
+    /// The zoom and how far it goes, for the buttons.
+    pub fn zooms(&self) -> [f32; 2] {
+        [self.zoom, self.most]
+    }
+
     pub fn zoom_by(&mut self, by: Zoom) {
-        self.zoom = note_scroll::zoomed(self.zoom, by);
+        self.zoom = note_scroll::zoomed(self.zoom, by, self.most);
     }
 
     pub fn pinch(&mut self, hand: Option<(f32, Pos2)>) {
         if let Some((factor, _)) = hand {
-            self.zoom = note_scroll::by_hand(self.zoom, factor);
+            self.zoom = note_scroll::by_hand(self.zoom, factor, self.most);
         }
     }
 
@@ -133,11 +147,17 @@ pub(super) struct Pressed {
     pub is_closed: bool,
 }
 
+/// The room for all of a page or a diagram.
+pub(super) fn room(view: Vec2) -> Vec2 {
+    let pad = Vec2::splat(metrics::PAGE_PAD);
+    (view - pad - pad).max(Vec2::splat(metrics::CONTROL))
+}
+
 /// Where a page or a diagram stands in what scrolls, and how large all of that is. With a zoom of 1 all of
 /// it is in view, and it is not wider than `most`.
 pub(super) fn sheet(view: Vec2, shape: f32, zoom: f32, most: f32) -> (Rect, Vec2) {
     let pad = Vec2::splat(metrics::PAGE_PAD);
-    let room = (view - pad - pad).max(Vec2::splat(metrics::CONTROL));
+    let room = room(view);
     let wide = room.x.min(room.y * shape).min(most) * zoom;
     let size = vec2(wide, wide / shape);
     let content = (size + pad + pad).max(view);
@@ -226,7 +246,7 @@ impl Frame<'_> {
     fn large_head(&mut self, ui: &mut Ui, bar: Rect, page: usize) {
         let count = self.library.note().map_or(0, Note::count);
         let alone = self.window.note.alone.as_ref();
-        let zoom = alone.map_or(super::WHOLE, |alone| alone.view.zoom);
+        let zoom = alone.map_or([super::WHOLE, MOST], |alone| alone.view.zooms());
         let title = page_name(page, count);
         let steps = Some([page > 0, page + 1 < count]);
         let pressed = self.large_bar(ui, bar, (&title, "Whole Page"), zoom, steps);
@@ -252,7 +272,7 @@ impl Frame<'_> {
         ui: &mut Ui,
         bar: Rect,
         (title, whole): (&str, &str),
-        zoom: f32,
+        zoom: [f32; 2],
         steps: Option<[bool; 2]>,
     ) -> Pressed {
         let left = bar.left() + metrics::WINDOW_BUTTONS_W;
@@ -271,7 +291,7 @@ impl Frame<'_> {
         // From the left to the right, also for Tab.
         let icon = metrics::CONTROL + metrics::SPACE_8;
         let before = if steps.is_some() { icon + icon } else { 0.0 };
-        let wide = before + head::zoom_width(&part, zoom) + icon;
+        let wide = before + head::zoom_width(&part, zoom[0]) + icon;
         let row = inner.with_min_x(inner.right() - wide);
         let layout = Layout::left_to_right(Align::Center);
         let mut row = part.new_child(UiBuilder::new().max_rect(row).layout(layout));

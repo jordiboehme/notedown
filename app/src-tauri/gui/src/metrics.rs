@@ -156,6 +156,8 @@ pub const DIAGRAM_NARROW: f32 = 340.0;
 pub const DIAGRAM_MIN: f32 = 20.0;
 /// How many times as large a diagram is in the large view at most, before anybody zooms.
 pub const DIAGRAM_LARGEST: f32 = 2.0;
+/// How many times as large as in the text its zoom makes it there at least.
+pub const DIAGRAM_ZOOM: f32 = 2.0;
 /// The sign that a diagram gets large.
 pub const DIAGRAM_SIGN: f32 = SPACE_20;
 /// The room below a diagram for the bar that scrolls it.

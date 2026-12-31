@@ -135,7 +135,7 @@ pub const READING_W: f32 = 456.0;
 /// About the size of a letter and of a line of it, for a text that was not laid out yet.
 pub const READING_LETTER: Vec2 = vec2(6.5, READING_LINE);
 /// How strong the bar below a wide table or a long line of code is while nobody points at it.
-pub const SIDEWAYS_BAR: f32 = 0.6;
+pub const BAR_AT_REST: f32 = 0.6;
 /// From one line of the text of a note to the next one, of its biggest heading and of code.
 pub const READING_LINE: f32 = 21.0;
 pub const DISPLAY_LINE: f32 = 26.0;

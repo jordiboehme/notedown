@@ -44,6 +44,14 @@ impl About {
         }
     }
 
+    /// Whether the line says that something did not work.
+    pub fn has_failed(&self) -> bool {
+        matches!(
+            self.state,
+            UpdateState::Failed { .. } | UpdateState::InstallFailed { .. }
+        )
+    }
+
     pub fn is_checking(&self) -> bool {
         self.state == UpdateState::Checking
     }

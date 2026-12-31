@@ -79,7 +79,7 @@ fn what_gets_lost_leaves_no_page_busy() {
         settings.answer(asks[0].lost(), NOW);
     };
     let mut settings = open(local(), SettingsPage::General);
-    settings.answer(Answer::AtLogin(false), NOW);
+    settings.answer(Answer::AtLogin(0, false), NOW);
     let asks = settings.set_at_login(true);
     lost(&mut settings, asks);
     assert_eq!(settings.general.at_login(), (false, true));

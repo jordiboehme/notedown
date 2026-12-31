@@ -1,6 +1,6 @@
 //! Asks for the newest release: one file that names its version, its notes and its download.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use semver::Version;
@@ -28,6 +28,13 @@ const PLATFORM: &str = if cfg!(target_arch = "aarch64") {
 };
 /// The most bytes of the file. The one of a release has a few thousand.
 const MOST: usize = 1 << 20;
+/// The most bytes of a version. It goes into a file and into the window.
+const MOST_VERSION: usize = 64;
+/// The most bytes, lines and different characters of the notes. The window lays all of them out at once
+/// and draws each character for its first time.
+const MOST_NOTES: usize = 20_000;
+const MOST_LINES: usize = 400;
+const MOST_CHARACTERS: usize = 300;
 
 /// Where the new version is, and what proves that it is ours.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -51,16 +58,49 @@ pub fn check(address: &str, running: &str, limit: Duration) -> Checked<Download>
     let release: Release = serde_json::from_slice(&text).map_err(|_| NOT_READ)?;
     let version = Version::parse(release.version.trim_start_matches('v')).map_err(|_| NOT_READ)?;
     let running = Version::parse(running).map_err(|why| why.to_string())?;
+    let shown = version.to_string();
+    if shown.len() > MOST_VERSION {
+        return Err(NOT_READ.to_owned());
+    }
     if version <= running {
         return Ok(None);
     }
     let mut platforms = release.platforms;
     let download = platforms.remove(PLATFORM).ok_or(NO_DOWNLOAD)?;
     let info = UpdateInfo {
-        version: version.to_string(),
-        notes: release.notes.filter(|notes| !notes.trim().is_empty()),
+        version: shown,
+        notes: release.notes.and_then(|notes| shown_notes(&notes)),
     };
     Ok(Some((info, download)))
+}
+
+/// The notes as the window can show them: with an end, and only text. Characters that steer a terminal
+/// or turn the direction of the text around are left out. `None` when nothing is left.
+fn shown_notes(notes: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut lines = 1;
+    let mut seen = HashSet::new();
+    for c in notes.trim_end().chars() {
+        let is_full = seen.len() >= MOST_CHARACTERS && !seen.contains(&c);
+        if text.len() >= MOST_NOTES || lines > MOST_LINES || is_full {
+            text.truncate(text.trim_end().len());
+            text.push_str("...");
+            break;
+        }
+        match c {
+            '\n' => lines += 1,
+            '\t' => {
+                text.push(' ');
+                continue;
+            }
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => continue,
+            _ if c.is_control() => continue,
+            _ => {}
+        }
+        seen.insert(c);
+        text.push(c);
+    }
+    (!text.trim().is_empty()).then_some(text)
 }
 
 fn read(address: &str, limit: Duration) -> Result<Vec<u8>, String> {
@@ -74,7 +114,8 @@ fn read(address: &str, limit: Duration) -> Result<Vec<u8>, String> {
     read.unwrap_or_else(|_| Err(TOO_SLOW.to_owned()))
 }
 
-async fn get(address: &str) -> Result<Vec<u8>, String> {
+/// Asks at `address`, and goes from https to nowhere without it.
+fn client(address: &str) -> reqwest::Result<reqwest::Client> {
     let mut client = reqwest::Client::builder()
         .user_agent("Notedown")
         // Also where the server sends it.
@@ -82,7 +123,11 @@ async fn get(address: &str) -> Result<Vec<u8>, String> {
     if crate::poller::is_loopback(address) {
         client = client.no_proxy();
     }
-    let client = client.build().map_err(|_| NO_ANSWER)?;
+    client.build()
+}
+
+async fn get(address: &str) -> Result<Vec<u8>, String> {
+    let client = client(address).map_err(|_| NO_ANSWER)?;
     let answer = client.get(address).send().await;
     let mut answer = answer.map_err(|_| NO_ANSWER)?;
     let status = answer.status();

@@ -10,8 +10,7 @@ use super::{Place, Row, Tone};
 use crate::panel::Mark;
 use crate::text::{ERROR, one_line, silent};
 
-/// The question before a change that deletes the login.
-pub const QUESTION: &str = "Use another server?";
+/// Below the question before a change that deletes the login.
 pub const QUESTION_LINE: &str =
     "This deletes the login from this Mac. The notes stay where they are.";
 
@@ -100,11 +99,31 @@ impl ServerForm {
             || place.address.is_some_and(|address| address != now)
     }
 
-    /// Whether to save it would delete a login. The core refuses a wrong place before that.
-    pub fn deletes_login(&self, config: &AppConfig) -> bool {
+    /// The question when to save it would delete a login. The core refuses a wrong place before that.
+    fn question(&self, config: &AppConfig) -> Option<Question> {
         let place = self.place();
         let address = place.address.as_deref();
-        config.account.is_some() && is_new_server(config, place.mode, &place.folder, address)
+        let leaves = is_new_server(config, place.mode, &place.folder, address);
+        (leaves && config.account.is_some()).then_some(
+            // On this Mac each folder has its own notes and accounts.
+            match (config.mode, place.mode) {
+                (Mode::Local, Mode::Local) => Question::Folder,
+                _ => Question::Server,
+            },
+        )
+    }
+
+    /// The fields for a place that is saved right now.
+    fn while_saved(place: &Place, config: &AppConfig) -> Self {
+        let own = Self::of(config);
+        Self {
+            runs: match place.mode {
+                Mode::Remote => Where::Elsewhere,
+                Mode::Local | Mode::NotSet => Where::Here,
+            },
+            address: place.address.clone().unwrap_or(own.address),
+            folder: place.folder.clone(),
+        }
     }
 }
 
@@ -119,15 +138,23 @@ pub enum Run {
     Stop,
 }
 
+/// What the question before a change that deletes the login is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Question {
+    Server,
+    Folder,
+}
+
 enum Doing {
-    Save,
+    /// With the place as it was sent.
+    Save(Place),
     Run(Run),
 }
 
 pub struct Server {
     pub form: ServerForm,
     doing: Option<Doing>,
-    asks: bool,
+    asks: Option<Question>,
     saved: Option<(String, Tone)>,
     /// Why the last start or stop did not work.
     not_run: Option<String>,
@@ -144,7 +171,7 @@ impl Server {
         Self {
             form: ServerForm::of(config),
             doing: None,
-            asks: false,
+            asks: None,
             saved: None,
             not_run: None,
             logs: Default::default(),
@@ -153,10 +180,13 @@ impl Server {
         }
     }
 
-    /// What runs goes on.
+    /// What runs goes on. The config has the place of a save only after its end.
     pub(super) fn opened(&mut self, config: &AppConfig) {
-        self.form = ServerForm::of(config);
-        self.asks = false;
+        self.form = match &self.doing {
+            Some(Doing::Save(place)) => ServerForm::while_saved(place, config),
+            _ => ServerForm::of(config),
+        };
+        self.asks = None;
         self.saved = None;
         self.not_run = None;
     }
@@ -168,13 +198,21 @@ impl Server {
         }
     }
 
-    /// Whether the question before a new server is there.
+    /// Whether the question before a change that deletes the login is there.
     pub fn asks(&self) -> bool {
-        self.asks
+        self.asks.is_some()
+    }
+
+    /// The question while it is there, and the button that says yes.
+    pub fn question(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self.asks? {
+            Question::Server => ("Use another server?", "Use This Server"),
+            Question::Folder => ("Use another folder?", "Use This Folder"),
+        })
     }
 
     pub fn saves(&self) -> bool {
-        matches!(self.doing, Some(Doing::Save))
+        matches!(self.doing, Some(Doing::Save(_)))
     }
 
     pub fn runs(&self) -> Option<Run> {
@@ -199,13 +237,20 @@ impl Server {
         self.doing.is_none()
     }
 
-    pub(super) fn question(&mut self, asks: bool) {
-        self.asks = asks;
+    /// Asks when the change deletes the login of `config`. Gives whether it does.
+    pub(super) fn ask(&mut self, config: &AppConfig) -> bool {
+        self.asks = self.form.question(config);
+        self.asks()
+    }
+
+    pub(super) fn keep(&mut self) {
+        self.asks = None;
     }
 
     pub(super) fn begin_save(&mut self) -> Place {
-        self.begin(Doing::Save);
-        self.form.place()
+        let place = self.form.place();
+        self.begin(Doing::Save(place.clone()));
+        place
     }
 
     pub(super) fn begin_run(&mut self, run: Run) {
@@ -214,26 +259,22 @@ impl Server {
 
     fn begin(&mut self, doing: Doing) {
         self.doing = Some(doing);
-        self.asks = false;
+        self.asks = None;
         self.saved = None;
         self.not_run = None;
     }
 
     pub(super) fn was_saved(&mut self, answer: Result<Option<String>, String>, config: &AppConfig) {
-        self.doing = None;
+        let done = self.doing.take();
+        let is_same = matches!(done, Some(Doing::Save(place)) if place == self.form.place());
+        if answer.is_ok() && is_same {
+            // As the core wrote it: "~" is a whole path now. What somebody typed since then stays.
+            self.form = ServerForm::of(config);
+        }
+        let saved = "Saved. Notedown started again with it.";
         self.saved = Some(match answer {
-            Ok(keychain) => {
-                // As the core wrote it: "~" is a whole path now.
-                self.form.folder = folder(config);
-                match keychain {
-                    Some(why) => (why, Tone::Bad),
-                    None => (
-                        "Saved. Notedown started again with it.".to_owned(),
-                        Tone::Fine,
-                    ),
-                }
-            }
-            Err(why) => (why, Tone::Bad),
+            Ok(None) => (saved.to_owned(), Tone::Fine),
+            Ok(Some(why)) | Err(why) => (why, Tone::Bad),
         });
     }
 

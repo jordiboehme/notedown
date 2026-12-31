@@ -8,6 +8,7 @@ use notedown_app_core::library::CHANGED;
 use notedown_app_core::notes::NoteSummary;
 use notedown_app_core::page_image::{NOT_SHARED, PageAction, SAVE_OPEN};
 use notedown_app_core::save_markdown::{ERROR_TITLE, file_name, write_atomically};
+use notedown_app_core::state::expand_home;
 use notedown_app_model::actions::{FolderAt, Item};
 use notedown_app_model::page_images::Png;
 use notedown_app_model::pdfs::PdfPlace;
@@ -209,10 +210,12 @@ impl State {
                 text,
             });
         }
+        // A folder that is no whole path begins where macOS wants.
+        let from = expand_home(Path::new(&from)).unwrap_or_default();
         let number = self.begin(Asked::DataFolder);
         out.push(Effect::Ask(Dialog {
             number,
-            what: DialogKind::Folder(from.into()),
+            what: DialogKind::Folder(from),
         }));
         self.save_item(out);
     }

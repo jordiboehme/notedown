@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use common::{THEMES, focused, press, window};
-use egui::accesskit::Role;
+use egui::accesskit::{Live, Role};
 use egui::{Key, Theme, Vec2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use egui_kittest::{Harness, SnapshotResults};
@@ -16,15 +16,19 @@ use facts::{NOW, Utc, backoff, status};
 use notedown_app_core::actions::{LoggedIn, ProcessLogs};
 use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
 use notedown_app_core::notify::deliver::Authorization;
+use notedown_app_core::state::NEEDS_ADDRESS;
 use notedown_app_core::status::{AgentStatus, ImportState, Status};
 use notedown_app_core::update::UpdateState;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::memory::OpensWith;
-use notedown_app_model::settings::server::Where;
-use notedown_app_model::settings::{Answer, Ask, Settings, Words};
+use notedown_app_model::settings::notifications::Choice;
+use notedown_app_model::settings::server::{Run, Where};
+use notedown_app_model::settings::{Answer, Ask, Link, Settings, Words};
 use notedown_gui::metrics::{SETTINGS_MIN, SETTINGS_SIZE};
 use notedown_gui::settings::{Action, Around, Window};
 
+/// What the core says after a wrong password.
+const WRONG_LOGIN: &str = "Wrong e-mail or password, or the account is locked for now.";
 const PROGRAM: &str = "/Applications/Notedown.app/Contents/MacOS/notedown";
 
 fn config() -> AppConfig {
@@ -181,7 +185,7 @@ fn open(config: &AppConfig, page: SettingsPage) -> Settings {
 
 fn well_done(ask: &Ask, config: &AppConfig) -> Answer {
     match ask {
-        Ask::AtLogin => Answer::AtLogin(true),
+        Ask::AtLogin(number) => Answer::AtLogin(*number, true),
         Ask::Permission(number) => Answer::Permission(*number, Authorization::Allowed),
         Ask::HasLogin(number) => Answer::HasLogin(*number, config.account.is_some()),
         Ask::Logs => Answer::Logs(ProcessLogs {
@@ -244,7 +248,7 @@ fn general() {
         None,
         || {
             let mut settings = open(&config, SettingsPage::General);
-            settings.answer(Answer::AtLogin(false), NOW);
+            settings.answer(Answer::AtLogin(0, false), NOW);
             settings.set_at_login(true);
             let why = "Move Notedown to the Applications folder first.";
             settings.answer(Answer::AtLoginSet(false, Some(why.to_owned())), NOW);
@@ -287,10 +291,7 @@ fn notifications() {
         None,
         || {
             let mut settings = open(&off, SettingsPage::Notifications);
-            settings.set_notification(
-                notedown_app_model::settings::notifications::Choice::Show,
-                true,
-            );
+            settings.set_notification(Choice::Show, true);
             let why = "The settings were not saved: the disk is full.";
             settings.answer(Answer::Notifications(Err(why.to_owned())), NOW);
             settings
@@ -343,6 +344,15 @@ fn agents() {
     let config = config();
     let page = || open(&config, SettingsPage::Agents);
     both_sizes(&mut results, "agents", &config, Some(&well()), page);
+    let whole = whole(720.0);
+    pictures(
+        &mut results,
+        "agents-whole",
+        whole,
+        &config,
+        Some(&well()),
+        page,
+    );
     pictures(
         &mut results,
         "agents-none",
@@ -402,8 +412,7 @@ fn server() {
             let mut settings = open(&remote, SettingsPage::Server);
             settings.server.form.address = "pi.local".to_owned();
             settings.save_place();
-            let why =
-                "The address must start with http:// or https://, such as http://pi.local:19072.";
+            let why = NEEDS_ADDRESS;
             settings.answer(Answer::Place(Err(why.to_owned())), NOW);
             settings
         },
@@ -448,7 +457,7 @@ fn account() {
             let mut settings = open(&nobody, SettingsPage::Account);
             settings.account.email = "mia@example.com".to_owned();
             settings.log_in(notedown_app_core::login::Password::new("x"));
-            let why = "The server refused the e-mail or the password.";
+            let why = WRONG_LOGIN;
             settings.answer(Answer::LoggedIn(Err(why.to_owned())), NOW);
             settings
         },
@@ -580,7 +589,10 @@ fn every_control_has_a_name_and_a_stop_for_tab() {
                 "Show Steps",
             ],
         ),
-        (SettingsPage::Agents, vec!["Copy MCP config"]),
+        (
+            SettingsPage::Agents,
+            vec!["Copy MCP config", "Text of the MCP config", "Copy"],
+        ),
         (
             SettingsPage::Server,
             vec![
@@ -670,7 +682,7 @@ fn return_in_the_form_logs_in_and_the_password_is_gone() {
     // A second Return sends nothing.
     press(&mut shown.window, Key::Enter);
     assert!(shown.asked().is_empty());
-    let why = "The server refused the e-mail or the password.";
+    let why = WRONG_LOGIN;
     shown.answer(Answer::LoggedIn(Err(why.to_owned())));
     assert!(heard(&shown).contains(why));
     // It is empty, and the next one can be typed at once.
@@ -923,4 +935,172 @@ fn a_page_that_waits_draws_nothing() {
         .values()
         .map(|one| one.repaint_delay);
     assert_eq!(wait.min(), Some(std::time::Duration::MAX));
+}
+
+/// What VoiceOver reads out by itself when it changes.
+fn read_out(shown: &Shown) -> Vec<String> {
+    let nodes = shown.window.query_all(by());
+    let live = nodes.filter(|node| node.accesskit_node().live() == Live::Polite);
+    let words = live.filter_map(|node| node.accesskit_node().value());
+    words.filter(|text| !text.is_empty()).collect()
+}
+
+#[test]
+fn voiceover_hears_what_came_of_each_press() {
+    let config = config();
+    let why = "The disk is full.";
+    let no = || why.to_owned();
+    type Press = fn(&mut Settings);
+    let all: [(SettingsPage, Press, Answer); 7] = [
+        (
+            SettingsPage::General,
+            |all| drop(all.set_at_login(false)),
+            Answer::AtLoginSet(true, Some(no())),
+        ),
+        (
+            SettingsPage::Notifications,
+            |all| drop(all.set_notification(Choice::Ocr, false)),
+            Answer::Notifications(Err(no())),
+        ),
+        (
+            SettingsPage::Server,
+            |all| {
+                all.server.form.folder = "/other".to_owned();
+                all.save_place();
+                all.leave_server();
+            },
+            Answer::Place(Err(no())),
+        ),
+        (
+            SettingsPage::Server,
+            |all| drop(all.run(Run::Start)),
+            Answer::Ran(Err(no())),
+        ),
+        (
+            SettingsPage::Account,
+            |all| drop(all.log_in(notedown_app_core::login::Password::new("x"))),
+            Answer::LoggedIn(Err(no())),
+        ),
+        (
+            SettingsPage::Account,
+            |all| {
+                all.log_out();
+                all.leave_account();
+            },
+            Answer::LoggedOut(Err(no())),
+        ),
+        (
+            SettingsPage::About,
+            |all| drop(all.open_link(Link::GitHub)),
+            Answer::NotOpened(no()),
+        ),
+    ];
+    for (page, press, answer) in all {
+        let settings = open(&config, page);
+        let mut shown = Shown::new(
+            Theme::Light,
+            whole(1300.0),
+            settings,
+            Some(&well()),
+            &config,
+        );
+        assert!(
+            read_out(&shown).is_empty(),
+            "{page:?}: nothing happened yet"
+        );
+        press(&mut shown.settings.borrow_mut());
+        shown.answer(answer);
+        assert_eq!(read_out(&shown), [why], "{page:?}");
+    }
+    let mut shown = Shown::at(open(&config, SettingsPage::Agents), &config);
+    shown.click("Copy MCP config");
+    let copied = "Copied. Paste it into the MCP settings of the agent.";
+    assert_eq!(read_out(&shown), [copied]);
+}
+
+/// The rows of the agents are as high as all others.
+#[test]
+fn the_rows_of_the_agents_have_no_gap() {
+    let config = config();
+    let mut now = well();
+    now.agents.push(agent("Cursor", None, "2 notes behind"));
+    let settings = open(&config, SettingsPage::Agents);
+    let shown = Shown::new(Theme::Light, whole(900.0), settings, Some(&now), &config);
+    let top = |name: &str| shown.window.get_by_label(name).rect().top();
+    let agents = top("Codex") - top("Claude");
+    let shown = Shown::new(
+        Theme::Light,
+        whole(900.0),
+        open(&config, SettingsPage::Notifications),
+        Some(&now),
+        &config,
+    );
+    let top = |name: &str| {
+        let labels = shown.window.query_all_by_label(name);
+        labels.map(|one| one.rect().top()).fold(f32::MAX, f32::min)
+    };
+    let line = |from: &str, to: &str| top(to) - top(from);
+    let others = line(
+        "How many files changed.",
+        "How many notes are ready to read.",
+    );
+    assert_eq!(agents, others);
+}
+
+/// The whole config stands on the page, to read it and to copy a part.
+#[test]
+fn the_config_can_be_read_and_a_part_of_it_copied() {
+    let config = config();
+    let settings = open(&config, SettingsPage::Agents);
+    let mut shown = Shown::new(Theme::Light, whole(900.0), settings, Some(&well()), &config);
+    let said = heard(&shown);
+    assert!(said.contains(PROGRAM) && said.contains("/Users/mia/notedown-data"));
+    // Its own button copies too. Only the one above says where to paste it.
+    shown.click("Copy");
+    let paste = "Copied. Paste it";
+    assert!(!heard(&shown).contains(paste));
+}
+
+/// "Log in" is below the edge at the normal size. A thin bar says that the page goes on.
+#[test]
+fn a_page_that_goes_on_has_a_bar_at_rest() {
+    let config = config();
+    let bars = |page: SettingsPage, size: Vec2| {
+        let mut shown = Shown::new(
+            Theme::Light,
+            size,
+            open(&config, page),
+            Some(&well()),
+            &config,
+        );
+        let picture = shown.window.render().unwrap();
+        // The last points before the right edge have one colour, except where the bar is.
+        let ground = *picture.get_pixel(picture.width() - 2, 4);
+        let edge = picture.width() - 24..picture.width();
+        let is_other = |x: &u32| (0..picture.height()).any(|y| *picture.get_pixel(*x, y) != ground);
+        edge.filter(is_other).count()
+    };
+    assert!(bars(SettingsPage::Account, SETTINGS_SIZE) > 0);
+    assert!(bars(SettingsPage::Server, SETTINGS_MIN) > 0);
+    // Neither for a page that fits, nor for a few points of empty ground.
+    assert_eq!(bars(SettingsPage::General, SETTINGS_SIZE), 0);
+    assert_eq!(bars(SettingsPage::Notifications, SETTINGS_SIZE), 0);
+}
+
+/// The page scrolls to the end of the config. The box does not get small to fit into the window, or there
+/// would be two bars side by side.
+#[test]
+fn the_config_is_whole_in_every_window() {
+    let config = config();
+    let height = |size: Vec2| {
+        let program = "/Users/mia/Downloads/Notedown.app/Contents/MacOS/notedown";
+        let mut settings = Settings::new(config.clone(), program.to_owned());
+        settings.open(SettingsPage::Agents);
+        let warning = settings.path_warning().expect("the warning");
+        let shown = Shown::new(Theme::Light, size, settings, Some(&well()), &config);
+        let top = |name: &str| shown.window.get_by_label(name).rect().top();
+        // The warning stands right below the box.
+        top(warning) - top("Copy")
+    };
+    assert_eq!(height(SETTINGS_SIZE), height(whole(1000.0)));
 }

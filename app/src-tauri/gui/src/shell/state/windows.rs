@@ -147,13 +147,13 @@ impl State {
         if self.settings.is_some() {
             let page = page.unwrap_or(self.pages.page());
             let asks = self.pages.show(page);
-            self.memory.settings_page = page;
+            self.at_page(page);
             self.do_asks(asks, out);
             self.ctx.request_repaint_of(settings_id());
             return out.push(Effect::Front(Window::Settings));
         }
         let page = page.unwrap_or(self.memory.settings_page);
-        self.memory.settings_page = page;
+        self.at_page(page);
         let asks = self.pages.open(page);
         self.do_asks(asks, out);
         let wanted = Wanted {
@@ -346,13 +346,19 @@ impl State {
         for action in open.window.show(ui, &mut self.pages, &around) {
             self.inbox.send(Message::Settings(action));
         }
-        // It comes back there.
-        self.memory.settings_page = self.pages.page();
         if std::mem::take(&mut open.is_new) {
             when_painted(ui, &self.inbox, Message::Painted, Window::Settings);
         }
         // Another page can have the address.
         self.needs_address();
+        self.at_page(self.pages.page());
+    }
+
+    /// The settings come back at this page, also after a crash.
+    fn at_page(&mut self, page: SettingsPage) {
+        if std::mem::replace(&mut self.memory.settings_page, page) != page {
+            self.write_memory();
+        }
     }
 
     pub(super) fn library_asks(&mut self, action: Action, world: &World, out: &mut Vec<Effect>) {

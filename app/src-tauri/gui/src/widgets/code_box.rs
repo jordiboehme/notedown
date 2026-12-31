@@ -39,6 +39,8 @@ fn copy_box(ui: &mut Ui, name: &str, copies: &str, text: &str, font: FontId) -> 
                 .id_salt(id)
                 .max_width(all - button)
                 .max_height(metrics::CODE_MAX_H)
+                // Also at the lower edge of a page that scrolls itself.
+                .min_scrolled_height(metrics::CODE_MAX_H)
                 .auto_shrink([false, true])
                 .show(ui, |ui| read(ui, id, name, text, font));
             // The button stays in its corner while the text scrolls.
@@ -70,6 +72,7 @@ pub fn notes_box(ui: &mut Ui, name: &str, text: &str) -> Response {
             ScrollArea::vertical()
                 .id_salt(id)
                 .max_height(metrics::NOTES_MAX_H)
+                .min_scrolled_height(metrics::NOTES_MAX_H)
                 .auto_shrink([false, true])
                 .show(ui, |ui| read(ui, id, name, text, metrics::secondary()))
                 .inner

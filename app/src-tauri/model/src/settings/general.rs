@@ -10,6 +10,8 @@ pub struct General {
     at_login: Option<bool>,
     /// What it will be, while the change runs.
     wanted: Option<bool>,
+    /// How many changes there were. A read that is older than one does not count.
+    changes: u64,
     problem: Option<String>,
 }
 
@@ -32,7 +34,7 @@ impl General {
         self.problem = None;
     }
 
-    pub(super) fn is_busy(&self) -> bool {
+    fn is_busy(&self) -> bool {
         self.wanted.is_some()
     }
 
@@ -40,23 +42,26 @@ impl General {
         let can = self.at_login.is_some() && !self.is_busy();
         if can {
             self.wanted = Some(on);
+            self.changes += 1;
             self.problem = None;
         }
         can
     }
 
-    /// A read that a change overtook is old.
-    pub(super) fn read(&mut self, on: bool) {
-        if !self.is_busy() {
+    /// The number of a read, `None` while a change runs. That one brings its own answer.
+    pub(super) fn read(&self) -> Option<u64> {
+        (!self.is_busy()).then_some(self.changes)
+    }
+
+    pub(super) fn was_read(&mut self, number: u64, on: bool) {
+        if number == self.changes {
             self.at_login = Some(on);
         }
     }
 
     pub(super) fn was_set(&mut self, on: bool, problem: Option<String>) {
-        *self = Self {
-            at_login: Some(on),
-            wanted: None,
-            problem,
-        };
+        self.at_login = Some(on);
+        self.wanted = None;
+        self.problem = problem;
     }
 }

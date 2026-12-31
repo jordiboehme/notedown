@@ -1,6 +1,6 @@
 use egui::Ui;
 use notedown_app_model::settings::Tone;
-use notedown_app_model::settings::server::{QUESTION, QUESTION_LINE, RUN_NOTE, Run};
+use notedown_app_model::settings::server::{QUESTION_LINE, RUN_NOTE, Run};
 
 use super::{Page, address, line, part, row, rows, says, server_form};
 use crate::metrics;
@@ -56,12 +56,9 @@ fn place(ui: &mut Ui, page: &mut Page<'_>) {
         let asks = page.settings.save_place();
         page.asks(asks);
     }
-    if page.settings.server.asks() {
-        let answers = [
-            Answer::safe("Cancel"),
-            Answer::new("Use This Server", Kind::Danger),
-        ];
-        match question_in(ui, QUESTION, QUESTION_LINE, &answers) {
+    if let Some((question, yes)) = page.settings.server.question() {
+        let answers = [Answer::safe("Cancel"), Answer::new(yes, Kind::Danger)];
+        match question_in(ui, question, QUESTION_LINE, &answers) {
             Some(0) => page.settings.keep_place(),
             Some(_) => {
                 let asks = page.settings.leave_server();

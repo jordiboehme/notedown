@@ -77,6 +77,7 @@ struct Said {
     output: &'static str,
     /// The version that the search for a new one finds.
     update: Result<Option<&'static str>, &'static str>,
+    update_notes: &'static str,
     pause: Option<OcrPause>,
     /// What was called, in words.
     calls: Vec<String>,
@@ -122,6 +123,7 @@ impl FakeCore {
                 allowed: Authorization::Allowed,
                 output: "listening",
                 update: Ok(None),
+                update_notes: "What is new.",
                 pause: None,
                 calls: Vec::new(),
                 fails: Vec::new(),
@@ -227,6 +229,11 @@ impl FakeCore {
     /// What the next searches for a new version find.
     pub fn has_update(&self, update: Result<Option<&'static str>, &'static str>) {
         self.said().update = update;
+    }
+
+    /// What the notes of that version say.
+    pub fn says_of_the_update(&self, notes: &'static str) {
+        self.said().update_notes = notes;
     }
 
     /// From now on this call fails with this reason.
@@ -704,11 +711,14 @@ impl Engine for FakeCore {
 
     fn check_update(&self) -> Checked<Download> {
         self.call("check update", "")?;
-        let found = self.said().update?;
+        let (found, notes) = {
+            let said = self.said();
+            (said.update?, said.update_notes)
+        };
         Ok(found.map(|version| {
             let info = UpdateInfo {
                 version: version.to_owned(),
-                notes: Some("What is new.".to_owned()),
+                notes: Some(notes.to_owned()),
             };
             let download = Download {
                 url: String::new(),

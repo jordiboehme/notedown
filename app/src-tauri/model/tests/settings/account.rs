@@ -266,3 +266,12 @@ fn a_login_goes_with_its_account() {
     assert!(!settings.may_write());
     assert!(!settings.can_log_out());
 }
+
+/// Somebody else ended the login while the question was there.
+#[test]
+fn a_yes_without_an_account_asks_nothing_of_the_core() {
+    let mut settings = page(local(), true);
+    settings.log_out();
+    settings.know(nobody(local()));
+    assert_eq!(said(&settings.leave_account()), NOTHING);
+}

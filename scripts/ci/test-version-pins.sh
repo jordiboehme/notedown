@@ -18,7 +18,8 @@ fail() { echo "FAIL $1" >&2; fails=$((fails + 1)); }
 # A fresh copy of the pinned files in $tmp/<name>.
 fixture() {
   local root="$tmp/$1" c
-  mkdir -p "$root/app/src-tauri/core" "$root/app/src-tauri/model" "$root/app/src-tauri/gui"
+  mkdir -p "$root/app/src-tauri/core" "$root/app/src-tauri/model" "$root/app/src-tauri/gui" \
+    "$root/app/src-tauri/sign-update"
   cp "$repo/Cargo.toml" "$repo/Cargo.lock" "$root/"
   for c in "$repo"/crates/*/; do
     mkdir -p "$root/crates/$(basename "$c")"
@@ -29,6 +30,7 @@ fixture() {
   cp "$repo/app/src-tauri/core/Cargo.toml" "$root/app/src-tauri/core/"
   cp "$repo/app/src-tauri/model/Cargo.toml" "$root/app/src-tauri/model/"
   cp "$repo/app/src-tauri/gui/Cargo.toml" "$root/app/src-tauri/gui/"
+  cp "$repo/app/src-tauri/sign-update/Cargo.toml" "$root/app/src-tauri/sign-update/"
   echo "$root"
 }
 
@@ -106,6 +108,11 @@ perl -pi -e '$in = /^\[package\]\s*$/ if /^\[/; s/^version = "[^"]*"$/version = 
 run "$root"
 expect_fail "the gui crate off the version fails" "app/src-tauri/gui/Cargo.toml"
 
+root="$(fixture app-sign-update-crate)"
+perl -pi -e '$in = /^\[package\]\s*$/ if /^\[/; s/^version = "[^"]*"$/version = "'"$other"'"/ if $in' "$root/app/src-tauri/sign-update/Cargo.toml"
+run "$root"
+expect_fail "the sign-update crate off the version fails" "app/src-tauri/sign-update/Cargo.toml"
+
 root="$(fixture package-json)"
 jq --arg v "$other" '.version = $v' "$root/app/package.json" >"$tmp/x.json"
 mv "$tmp/x.json" "$root/app/package.json"
@@ -155,6 +162,11 @@ root="$(fixture app-gui-lock)"
 perl -0pi -e 's/(\nname = "notedown-gui"\nversion = )"[^"]*"/$1"'"$other"'"/' "$root/app/src-tauri/Cargo.lock"
 run "$root"
 expect_fail "the gui crate in app/src-tauri/Cargo.lock off the version fails" "app/src-tauri/Cargo.lock"
+
+root="$(fixture app-sign-update-lock)"
+perl -0pi -e 's/(\nname = "notedown-sign-update"\nversion = )"[^"]*"/$1"'"$other"'"/' "$root/app/src-tauri/Cargo.lock"
+run "$root"
+expect_fail "the sign-update crate in app/src-tauri/Cargo.lock off the version fails" "app/src-tauri/Cargo.lock"
 
 root="$(fixture app-shared-lock)"
 perl -0pi -e 's/(\nname = "notedown-address"\nversion = )"[^"]*"/$1"'"$other"'"/' "$root/app/src-tauri/Cargo.lock"

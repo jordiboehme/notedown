@@ -387,9 +387,18 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   a main button. A step that waits shows only its title, in the quiet colour. A done step is as quiet, and a
   press on its title opens its controls. A step that works or has a mistake is always open.
 - The setup opens with the next step at the top of the view. After that the page never moves by itself: when
-  a step above gets longer or shorter, what somebody reads stays where it is.
-- When a step is done, the focus goes to the first control of the next one. VoiceOver reads out each new
-  state once, and never the progress of a job.
+  a step above gets longer or shorter, what somebody reads stays where it is, and so does the field where
+  somebody types. Only "Import again" brings its step to the top.
+- No step closes while somebody works in it: with the focus in one of its fields or with something typed that
+  is not saved it stays open, also when it is done or has to wait again. It closes when the focus leaves it.
+- The line of a done step says what is left to do outside of the app, because the step is closed then.
+- When the control with the focus is gone, a field or a harmless button of the same step gets it, after a done
+  step one of the next. Else the focus goes to the title, never to a button that starts something. VoiceOver
+  reads out each new state once, and never the progress of a job.
+- A button that is off has its reason in its row, where everybody can read it.
+- Several warnings in one box have one line each, with the first thing to do on top. The half mark stands at
+  what is only to do next, the red one only at a real problem.
+- A password that was typed for one server goes when the place of the server changes.
 - A list with more than eight lines gets a box that scrolls by itself, also with the keys. Mistakes stand
   above what is only left out.
 

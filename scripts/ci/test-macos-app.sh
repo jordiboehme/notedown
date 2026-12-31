@@ -23,15 +23,25 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 script="$root/scripts/macos-app.sh"
 version="$(bash "$here/workspace-version.sh")"
+# shellcheck source=/dev/null
+. "$here/remove-made.sh"
+# On a line of its own: without a folder the test stops here, before there is
+# anything to delete.
+base="$(mktemp -d)"
+base="$(cd "$base" && pwd -P)"
 # The space in the name is on purpose: every path of the script gets one.
-tmp="$(cd "$(mktemp -d)" && pwd -P)/notedown bundle"
+tmp="$base/notedown bundle"
 mkdir "$tmp"
+# Every delete of this test: only in its own folder.
+remove() { remove_made "$base" "$1"; }
 
 stop() {
   hdiutil detach -quiet -force "$tmp/volume" 2>/dev/null || true
-  rm -rf "$(dirname "$tmp")"
+  remove "$base"
 }
 trap stop EXIT
+# The test starts itself once with a mktemp that fails, see below.
+[ -z "${MACOS_APP_TEST_INNER:-}" ] || exit 0
 unset CODESIGN_IDENTITY CODESIGN_KEYCHAIN
 
 fails=0
@@ -73,6 +83,32 @@ expect() {
 }
 
 run() { bash "$script" "$@"; }
+
+# ----------------------------------------------------------------- deletes
+
+mkdir -p "$tmp/deletes/made/in" "$tmp/deletes/made-too"
+ln -s made "$tmp/deletes/link"
+cd "$tmp/deletes"
+for bad in "" made/in "$tmp/deletes/made/../made-too" "$tmp/deletes/made-too" "$tmp/deletes" "$tmp/deletes/made/in/.."; do
+  expect "remove_made refuses '${bad##*/deletes}'" 1 "not deleted" remove_made "$tmp/deletes/made" "$bad"
+done
+expect "remove_made refuses without a folder" 1 "not deleted" remove_made "" "$tmp/deletes/made/in"
+expect "remove_made refuses a link as the folder" 1 "not deleted" remove_made "$tmp/deletes/link" "$tmp/deletes/link/in"
+is "a refused delete deletes nothing" "$(find . | LC_ALL=C sort)" $'.\n./link\n./made\n./made-too\n./made/in'
+expect "remove_made deletes what is in the folder" 0 "" remove_made "$tmp/deletes/made" "$tmp/deletes/made/in"
+expect "remove_made deletes the folder" 0 "" remove_made "$tmp/deletes/made" "$tmp/deletes/made"
+is "the delete deletes only that" "$(find . | LC_ALL=C sort)" $'.\n./link\n./made-too'
+
+# This test with a mktemp that fails, started in a folder of its own: the
+# folder must still be there.
+mkdir -p "$tmp/no-mktemp" "$tmp/started-here/checkout"
+printf '#!/bin/bash\nexit 1\n' >"$tmp/no-mktemp/mktemp"
+chmod +x "$tmp/no-mktemp/mktemp"
+cd "$tmp/started-here/checkout"
+expect "without a temp folder the test stops" 1 "" \
+  env MACOS_APP_TEST_INNER=1 PATH="$tmp/no-mktemp:$PATH" bash "$here/test-macos-app.sh"
+cd "$root"
+is "and deletes nothing" "$(cd "$tmp/started-here" && find .)" $'.\n./checkout'
 
 # ---------------------------------------------------------------- programs
 
@@ -121,7 +157,10 @@ case " $* " in
     args=(--force --sign - --timestamp=none)
     prev=""
     for arg in "$@"; do
-      case "$prev" in --options | --identifier) args+=("$prev" "$arg") ;; esac
+      case "$prev" in
+        --options) if [ ! -e "$STUB_DIR/no-runtime" ]; then args+=("$prev" "$arg"); fi ;;
+        --identifier) args+=("$prev" "$arg") ;;
+      esac
       prev="$arg"
     done
     exec /usr/bin/codesign "${args[@]}" "$last"
@@ -153,16 +192,46 @@ STUB
 # with ":once" only the first time.
 cat >"$tmp/bin/hdiutil" <<'STUB'
 #!/bin/bash
+printf '%s\n' "$*" >>"$STUB_DIR/hdiutil-calls"
+prev=""
+for last in "$@"; do
+  case "$prev" in -srcfolder) echo "$last" >"$STUB_DIR/source" ;; -mountpoint) mounted="$last" ;; esac
+  prev="$last"
+done
+# The forced detach of the cleanup counts on its own.
+case " $* " in *" -force "*) echo "$1 -force" >>"$STUB_DIR/hdiutil"; exit 0 ;; esac
 echo "$1" >>"$STUB_DIR/hdiutil"
-for last in "$@"; do :; done
 case "$1" in create | convert) echo half >"$last" ;; esac
 wants="$(cat "$STUB_DIR/hdiutil-fails" 2>/dev/null)"
 if [ "$wants" = "$1" ] || { [ "$wants" = "$1:once" ] && [ "$(grep -cx "$1" "$STUB_DIR/hdiutil")" = 1 ]; }; then
   echo "hdiutil: $1 failed - Resource busy" >&2
   exit 1
 fi
+# The "volume" is a folder. With $STUB_DIR/no-files it stays empty.
+if [ "$1" = attach ] && [ ! -e "$STUB_DIR/no-files" ]; then cp -R "$(cat "$STUB_DIR/source")/." "$mounted/"; fi
+exit 0
 STUB
-# tar that writes half a file and stops, when the test asks for it.
+# The script renames with perl. $STUB_DIR/rename-<n> says what happens at the
+# n-th rename: "fail", "term" and "kill" (a signal to the script, after and
+# instead of the rename), "fill" (another run puts its app there first).
+cat >"$tmp/bin/perl" <<'STUB'
+#!/bin/bash
+case "$*" in
+  *rename*)
+    echo rename >>"$STUB_DIR/renames"
+    for last in "$@"; do :; done
+    case "$(cat "$STUB_DIR/rename-$(grep -c . "$STUB_DIR/renames")" 2>/dev/null)" in
+      fail) echo "Input/output error" >&2; exit 1 ;;
+      term) /usr/bin/perl "$@"; kill -TERM "$PPID"; exit 0 ;;
+      kill) kill -KILL "$PPID"; exit 1 ;;
+      fill) mkdir "$last"; echo other >"$last/other" ;;
+    esac
+    ;;
+esac
+exec /usr/bin/perl "$@"
+STUB
+# tar that writes half a file and stops (tar-fails), leaves the notices out of
+# the archive (tar-drops) or changes a file while it unpacks (tar-changes).
 cat >"$tmp/bin/tar" <<'STUB'
 #!/bin/bash
 if [ -e "$STUB_DIR/tar-fails" ]; then
@@ -174,13 +243,24 @@ if [ -e "$STUB_DIR/tar-fails" ]; then
   echo "tar: No space left on device" >&2
   exit 1
 fi
+case " $* " in
+  *" -T - "*) if [ -e "$STUB_DIR/tar-drops" ]; then grep -v NOTICES | /usr/bin/tar "$@"; exit; fi ;;
+  *" -xzf "*)
+    if [ -e "$STUB_DIR/tar-changes" ]; then
+      for last in "$@"; do :; done
+      /usr/bin/tar "$@"
+      echo more >>"$last/Notedown.app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+      exit
+    fi
+    ;;
+esac
 exec /usr/bin/tar "$@"
 STUB
 chmod +x "$tmp/bin/"*
 
 # stubbed [NAME=value]... <arguments of the script>
 fresh_stubs() {
-  rm -rf "$tmp/stub"
+  remove "$tmp/stub"
   mkdir "$tmp/stub"
 }
 stubbed() {
@@ -260,7 +340,7 @@ expect "a strict umask changes no rights" 0 "made" \
 # refuses <name> <text> <gui> <cli> <notices>
 refuses() {
   expect "app refuses $1" 1 "$2" run app "$3" "$4" "$5" "$tmp/refused"
-  if [ -e "$tmp/refused" ]; then fail "app refuses $1: it left something"; rm -rf "$tmp/refused"; fi
+  if [ -e "$tmp/refused" ]; then fail "app refuses $1: it left something"; remove "$tmp/refused"; fi
 }
 refuses "missing notices" "there is no notices file" "$gui" "$cli" "$tmp/in/none.txt"
 refuses "empty notices" "is empty" "$gui" "$cli" "$tmp/in/empty.txt"
@@ -276,8 +356,44 @@ refuses "the programs the wrong way round" "wrong way round" "$cli" "$gui" "$not
 # Only with a home folder of the test: a script without this check would
 # replace the Notedown of whoever runs the test in the real /Applications.
 mkdir -p "$tmp/home/Applications"
+homed() { env HOME="$tmp/home" bash "$script" "$@"; }
+mkdir "$tmp/home/Applications/Some.app"
+cp "$gui" "$tmp/home/Applications/Some.app/tool"
+ln -s "$tmp/home/Applications/Some.app" "$tmp/home/link"
 expect "app does not touch an installed app" 1 "is where installed apps live" \
-  env HOME="$tmp/home" bash "$script" app "$gui" "$cli" "$notices" "$tmp/home/Applications"
+  homed app "$gui" "$cli" "$notices" "$tmp/home/Applications"
+for place in "$tmp/home/Applications/Some.app/tool" "$tmp/home/Applications/Some.app" "$tmp/home/link/tool" "$tmp/home/link"; do
+  expect "sign does not touch ${place#"$tmp"/}" 1 "is where installed apps live" homed sign "$place"
+done
+for file in x.dmg x.app.tar.gz; do
+  case "$file" in *.dmg) command=dmg ;; *) command=pack ;; esac
+  expect "$command writes nothing there" 1 "is where installed apps live" \
+    homed "$command" "$app" "$tmp/home/Applications/new/$file"
+done
+is "nothing changed there" "$(cd "$tmp/home/Applications" && find . | LC_ALL=C sort)" $'.\n./Some.app\n./Some.app/tool'
+
+for command in "sign $tmp/none" "check $app" "app a b c d"; do
+  # shellcheck disable=SC2086 # the words are the arguments, a space in $tmp does no harm here
+  expect "an empty identity is a mistake: ${command%% *}" 1 "CODESIGN_IDENTITY is empty" \
+    env CODESIGN_IDENTITY= bash "$script" $command
+done
+expect "it works without HOME" 0 "is fine" env -u HOME bash "$script" check "$app"
+# bash 3.2 ends with 0 after a variable that is not set, when there is an
+# EXIT trap. BASH_ENV puts such a mistake into the script.
+echo 'codesign() { : "$there_is_no_such_variable"; }' >"$tmp/in/mistake.sh"
+expect "a script that breaks off does not end with 0" 1 "" env BASH_ENV="$tmp/in/mistake.sh" bash "$script" check "$app"
+cd "$tmp"
+expect "a folder name may start with a dash" 0 "made" run app "$gui" "$cli" "$notices" -dash
+cd "$root"
+# A version that macOS does not take, in a copy of what the script needs.
+other="$tmp/other version"
+mkdir -p "$other/scripts" "$other/app/src-tauri/icons"
+cp -R "$root/scripts/macos-app.sh" "$root/scripts/ci" "$other/scripts/"
+cp -R "$root/app/bundle" "$other/app/"
+cp "$root/app/src-tauri/icons/icon.icns" "$other/app/src-tauri/icons/"
+printf '[workspace.package]\nversion = "1.2.3-rc.1"\n' >"$other/Cargo.toml"
+expect "app refuses a version with letters" 1 "is not like 1.2.3" \
+  bash "$other/scripts/macos-app.sh" app "$gui" "$cli" "$notices" "$tmp/rc"
 expect "no command" 2 "usage:" run
 expect "an unknown command" 2 "usage:" run pakc
 expect "too few arguments" 2 "usage:" run app "$gui" "$cli" "$notices"
@@ -288,7 +404,7 @@ expect "check accepts the app" 0 "is fine" run check "$app"
 # broken <name> <text> <command that breaks the copy $copy>
 copy="$tmp/broken/Notedown.app"
 broken() {
-  rm -rf "$tmp/broken"
+  remove "$tmp/broken"
   mkdir "$tmp/broken"
   cp -R "$app" "$copy"
   eval "$3" || fail "check finds $1: the copy could not be changed"
@@ -297,7 +413,7 @@ broken() {
 resign='codesign --force --options runtime --sign - "$copy" 2>/dev/null'
 inner='"$copy/Contents/MacOS/notedown"'
 broken "a file too much" "has other files or rights" 'touch "$copy/Contents/Resources/index.html"'
-broken "a missing program" "has other files or rights" "rm $inner"
+broken "a missing program" "has other files or rights" "remove $inner"
 broken "wrong rights" "has other files or rights" "chmod 700 $inner"
 broken "another version" "Info.plist is not the one of" \
   "plutil -replace CFBundleShortVersionString -string 9.9.9 \"\$copy/Contents/Info.plist\"; $resign"
@@ -315,18 +431,33 @@ printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
 broken "entitlements" "has entitlements" \
   'codesign --force --options runtime --entitlements "$tmp/in/debug.plist" --sign - "$copy" 2>/dev/null'
 expect "check wants the name Notedown.app" 1 "is not a Notedown.app" run check "$tmp/in"
-# Apple's ticket is stapled into the app as one more file.
-rm -rf "$tmp/broken"; mkdir "$tmp/broken"; cp -R "$app" "$copy"
-echo ticket >"$copy/Contents/CodeResources"
-chmod 644 "$copy/Contents/CodeResources"
-expect "check accepts a stapled ticket" 0 "is fine" run check "$copy"
+broken "attributes that do not belong there" "com.example.left-over" \
+  'xattr -w com.example.left-over yes "$copy/Contents/Resources/icon.icns"'
+mkdir "$tmp/linked"
+ln -s "$app" "$tmp/linked/Notedown.app"
+for slashes in "" / //; do
+  expect "check refuses a link$slashes" 1 "is a link" run check "$tmp/linked/Notedown.app$slashes"
+done
+# Apple's ticket is stapled into the app as one more file, which codesign
+# leaves out of the seal. A real one needs Apple, so this is a made-up one.
+# The attribute is one that macOS puts on an app that was opened.
+stapled="$tmp/stapled/Notedown.app"
+mkdir "$tmp/stapled"
+cp -R "$app" "$stapled"
+head -c 1674 /dev/urandom >"$stapled/Contents/CodeResources"
+chmod 644 "$stapled/Contents/CodeResources"
+mark='com.apple.lastuseddate#PS'
+xattr -w "$mark" yes "$stapled" "$stapled/Contents/Resources/icon.icns"
+expect "a ticket does not break the seal" 0 "valid on disk" codesign --verify --deep --strict --verbose=2 "$stapled"
+expect "check accepts a stapled ticket" 0 "is fine" run check "$stapled"
+same_ticket() {
+  if cmp -s "$2/Contents/CodeResources" "$stapled/Contents/CodeResources"; then pass "$1"; else fail "$1"; fi
+}
 
 # -------------------------------------------------------------------- pack
 
 archive="$tmp/pack/notedown-app-v$version-macos.app.tar.gz"
-xattr -w com.example.left-over yes "$app"
-expect "pack makes the archive" 0 "made $archive" run pack "$app" "$archive"
-xattr -d com.example.left-over "$app" || true
+expect "pack makes the archive" 0 "made $archive" run pack "$stapled" "$archive"
 is "the folder holds the archive and nothing else" "$(ls -A "$tmp/pack")" "$(basename "$archive")"
 # Read with Python, because the tar of macOS hides the ._ files. The old
 # updater drops the first part of each name and writes the files in this order.
@@ -345,7 +476,7 @@ PY
 c = "Notedown.app/Contents"
 d, f, x = ("0o755", "dir"), ("0o644", "file"), ("0o755", "file")
 for name, (mode, kind) in [
-    ("Notedown.app", d), (c, d), (c + "/Info.plist", f), (c + "/MacOS", d), (c + "/MacOS/notedown", x),
+    ("Notedown.app", d), (c, d), (c + "/CodeResources", f), (c + "/Info.plist", f), (c + "/MacOS", d), (c + "/MacOS/notedown", x),
     (c + "/MacOS/notedown-app", x), (c + "/Resources", d), (c + "/Resources/THIRD-PARTY-NOTICES.txt", f),
     (c + "/Resources/icon.icns", f), (c + "/_CodeSignature", d), (c + "/_CodeSignature/CodeResources", f)]:
     print(name, mode, 501, 20, "''", kind, "")
@@ -354,7 +485,8 @@ PY
 mkdir "$tmp/unpacked"
 tar -xzf "$archive" -C "$tmp/unpacked" || fail "the archive opens"
 expect "the unpacked app is fine" 0 "is fine" run check "$tmp/unpacked/Notedown.app"
-if diff -r "$app" "$tmp/unpacked/Notedown.app" >/dev/null; then
+same_ticket "the ticket is in the archive" "$tmp/unpacked/Notedown.app"
+if diff -r "$stapled" "$tmp/unpacked/Notedown.app" >/dev/null; then
   pass "the unpacked app is the same"
 else
   fail "the unpacked app is the same"
@@ -366,6 +498,16 @@ echo old >"$tmp/old/old.app.tar.gz"
 expect "pack stops when tar fails" 1 "No space left on device" stubbed pack "$app" "$tmp/old/old.app.tar.gz"
 is "a failed pack keeps the old archive and leaves nothing" \
   "$(ls -A "$tmp/old"; cat "$tmp/old/old.app.tar.gz")" $'old.app.tar.gz\nold'
+for wrong in tar-drops:"does not hold exactly" tar-changes:"signature of the app is not valid"; do
+  fresh_stubs
+  : >"$tmp/stub/${wrong%%:*}"
+  expect "pack notices a wrong archive (${wrong%%:*})" 1 "${wrong#*:}" stubbed pack "$app" "$tmp/old/old.app.tar.gz"
+done
+is "a wrong archive keeps the old one" "$(cat "$tmp/old/old.app.tar.gz")" old
+mkdir -p "$tmp/folders/x.app.tar.gz" "$tmp/folders/x.dmg"
+expect "pack does not write into a folder" 1 "is a folder" run pack "$app" "$tmp/folders/x.app.tar.gz"
+expect "dmg does not write into a folder" 1 "is a folder" run dmg "$app" "$tmp/folders/x.dmg"
+is "the folders stay empty" "$(find "$tmp/folders" -mindepth 2)" ""
 broken "a changed app before pack" "signature of the app is not valid" \
   'echo more >>"$copy/Contents/Resources/THIRD-PARTY-NOTICES.txt"'
 expect "pack refuses a changed app" 1 "signature of the app is not valid" run pack "$copy" "$tmp/pack/changed.app.tar.gz"
@@ -375,7 +517,9 @@ is "a refused app leaves no file" "$(ls -A "$tmp/pack")" "$(basename "$archive")
 # --------------------------------------------------------------------- dmg
 
 image="$tmp/image/notedown-app-v$version-macos.dmg"
-expect "dmg makes the disk image" 0 "made $image" run dmg "$app" "$image"
+expect "dmg makes the disk image, also with a strict umask" 0 "made $image" \
+  bash -c 'umask 077; exec bash "$@"' _ "$script" dmg "$stapled" "$image"
+is "the disk image is packed as in 0.3.1" "$(hdiutil imageinfo -format "$image" 2>/dev/null)" UDZO
 is "the folder holds the disk image and nothing else" "$(ls -A "$tmp/image")" "$(basename "$image")"
 mkdir "$tmp/volume"
 if hdiutil attach -quiet -nobrowse -noautoopen -readonly -mountpoint "$tmp/volume" "$image"; then
@@ -392,6 +536,9 @@ if hdiutil attach -quiet -nobrowse -noautoopen -readonly -mountpoint "$tmp/volum
     fail "the icon of the volume is our icon"
   fi
   expect "the app in the disk image is fine" 0 "is fine" run check "$tmp/volume/Notedown.app"
+  same_ticket "the ticket is in the disk image" "$tmp/volume/Notedown.app"
+  lacks "no attributes in the disk image" "$(xattr -r "$tmp/volume/Notedown.app")" "$mark"
+  is "everybody can open the volume" "$(stat -f %Sp "$tmp/volume")" drwxr-xr-x
   hdiutil detach -quiet "$tmp/volume" || hdiutil detach -quiet -force "$tmp/volume"
 else
   fail "the disk image opens"
@@ -399,7 +546,7 @@ fi
 expect "dmg wants the ending .dmg" 1 "must end in .dmg" run dmg "$app" "$tmp/image/x.img"
 
 echo old >"$tmp/old/old.dmg"
-for verb in create attach convert; do
+for verb in create attach detach convert; do
   fresh_stubs
   echo "$verb" >"$tmp/stub/hdiutil-fails"
   expect "dmg stops when hdiutil $verb always fails" 1 "could not" stubbed dmg "$app" "$tmp/old/old.dmg"
@@ -408,6 +555,20 @@ for verb in create attach convert; do
     "$(ls -A "$tmp/old"; cat "$tmp/old/old.dmg")" $'old.app.tar.gz\nold.dmg\nold'
 done
 fresh_stubs
+echo verify >"$tmp/stub/hdiutil-fails"
+expect "dmg stops when the disk image is broken" 1 "is broken" stubbed dmg "$app" "$tmp/old/old.dmg"
+fresh_stubs
+: >"$tmp/stub/no-files"
+expect "dmg looks at the app in the volume" 1 "is not a Notedown.app" stubbed dmg "$app" "$tmp/old/old.dmg"
+is "after a failure the volume is closed" "$(tail -1 "$tmp/stub/hdiutil")" "detach -force"
+is "the old disk image is still there" "$(cat "$tmp/old/old.dmg")" old
+size="$(sed -n 's/^create .* -size \([0-9]*\)m .*/\1/p' "$tmp/stub/hdiutil-calls")"
+if [ "${size:-0}" -ge $(($(du -sm "$app" | cut -f 1) + 16)) ]; then
+  pass "the volume has room to spare"
+else
+  fail "the volume has room to spare: ${size:-no size}"
+fi
+fresh_stubs
 echo create:once >"$tmp/stub/hdiutil-fails"
 expect "dmg tries again when hdiutil is busy" 0 "made" \
   stubbed CODESIGN_IDENTITY="Developer ID Application: Stub (TEAM1)" STUB_SEEN=good dmg "$app" "$tmp/stub/x.dmg"
@@ -415,6 +576,7 @@ is "it waits before the second try" "$(cat "$tmp/stub/waits")" 5
 signed="$(cat "$tmp/stub/signed")" || true
 is "a disk image gets one signature" "$(grep -c -- --sign <<<"$signed")" 1
 has "the disk image is signed with a timestamp" "$signed" "--timestamp --sign Developer ID Application: Stub (TEAM1)"
+has "the disk image has its name as its identifier" "$signed" "--identifier x $tmp/stub/"
 lacks "the disk image has no hardened runtime, as in 0.3.1" "$signed" runtime
 
 # --------------------------------------------------- with a real identity
@@ -447,6 +609,48 @@ is "codesign is tried 5 times" "$(wc -l <"$tmp/stub/signed" | tr -d ' ')" 5
 is "a failed signature keeps the old app and leaves nothing" \
   "$(cd "$tmp/kept" && find . | LC_ALL=C sort)" $'.\n./Notedown.app\n./Notedown.app/old'
 
+fresh_stubs
+: >"$tmp/stub/no-runtime"
+expect "app checks what it made" 1 "has no hardened runtime" stubbed app "$gui" "$cli" "$notices" "$tmp/kept"
+kept="$(cd "$tmp/kept" && find . | LC_ALL=C sort)"
+is "a wrong new app is not put in place" "$kept" $'.\n./Notedown.app\n./Notedown.app/old'
+
+# The old app is renamed, then the new one. What can go wrong between them:
+# between <what> <at which rename> <exit> <text>
+between() {
+  fresh_stubs
+  echo "$1" >"$tmp/stub/rename-$2"
+  expect "$1 at rename $2" "$3" "$4" stubbed app "$gui" "$cli" "$notices" "$tmp/kept"
+}
+between fail 1 1 "could not"
+is "the old app is still there" "$(cd "$tmp/kept" && find . | LC_ALL=C sort)" "$kept"
+between fail 2 1 "could not"
+is "the old app is back after a failed move" "$(cd "$tmp/kept" && find . | LC_ALL=C sort)" "$kept"
+between term 1 143 "is back"
+is "the old app is back after a signal" "$(cd "$tmp/kept" && find . | LC_ALL=C sort)" "$kept"
+between kill 2 137 ""
+is "a killed script leaves the old app beside" "$(cat "$tmp/kept/Notedown.app.old/old")" old
+if [ -e "$tmp/kept/Notedown.app" ]; then fail "and no app at its place"; else pass "and no app at its place"; fi
+# Its first rename is the one that puts it back.
+between fail 2 1 "a stopped run left the old app"
+is "the next run puts the old app back" "$(cat "$tmp/kept/Notedown.app/old" 2>&1)" old
+if [ -e "$tmp/kept/Notedown.app.old" ]; then fail "and only one is there"; else pass "and only one is there"; fi
+between fill 2 1 "Notedown.app.old"
+is "the app of another run stays as it is" "$(cd "$tmp/kept/Notedown.app" && find .)" $'.\n./other'
+is "and the old app is beside it" "$(cat "$tmp/kept/Notedown.app.old/old")" old
+expect "two apps stop the next run" 1 "are both there" run app "$gui" "$cli" "$notices" "$tmp/kept"
+# A signal when the new app is in place already.
+mkdir -p "$tmp/late/Notedown.app"
+echo old >"$tmp/late/Notedown.app/old"
+fresh_stubs
+echo term >"$tmp/stub/rename-2"
+expect "a signal after the second rename" 143 "" stubbed app "$gui" "$cli" "$notices" "$tmp/late"
+is "then the new app stays alone" "$(ls -A "$tmp/late")" Notedown.app
+expect "and it is the new one" 0 "is fine" run check "$tmp/late/Notedown.app"
+mkdir "$tmp/link-target" "$tmp/out-link"
+ln -s "$tmp/link-target" "$tmp/out-link/Notedown.app"
+expect "app does not replace a link" 1 "is not an app" run app "$gui" "$cli" "$notices" "$tmp/out-link"
+
 # seen <name> <what the signature shows> <text>
 seen() {
   fresh_stubs
@@ -459,8 +663,11 @@ expect "check with an identity refuses an ad-hoc signature" 1 "is only signed ad
   env CODESIGN_IDENTITY="$identity" bash "$script" check "$app"
 
 fresh_stubs
-expect "sign takes several paths" 0 "signed" stubbed sign "$tmp/in/gui-14" "$tmp/in/gui-intel"
+echo image >"$tmp/in/some.dmg"
+expect "sign takes several paths" 0 "signed" stubbed sign "$tmp/in/gui-14" "$tmp/in/some.dmg"
 is "sign signs each path" "$(wc -l <"$tmp/stub/signed" | tr -d ' ')" 2
+has "sign gives a program the hardened runtime" "$(sed -n 1p "$tmp/stub/signed")" "--options runtime"
+lacks "sign gives a disk image none" "$(sed -n 2p "$tmp/stub/signed")" runtime
 expect "sign names a missing path" 1 "there is no" run sign "$tmp/in/none"
 
 # Stopped in the middle, as by a cancelled job.

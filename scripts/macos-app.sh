@@ -29,14 +29,26 @@
 # updater it has to look the same: names, bundle id, Info.plist, icon and the
 # identifiers of the signatures are those of 0.3.1. Only the version changes.
 #
-# Everything is made in a hidden folder next to the target and moved to its
-# place when it is complete and checked. A script that stops leaves the
-# target as it was. Exit 2 on a usage error, 1 on any other failure.
+# Everything is made in a hidden folder next to the target (.macos-app.*) and
+# renamed to its place when it is complete and checked. A disk image and an
+# archive replace the old file in one step. An app needs two: the old one
+# becomes Notedown.app.old, then the new one gets the name. A failure or a
+# signal between the two puts the old app back. After kill -9 or a power cut
+# just there, Notedown.app is missing and Notedown.app.old is the old app: the
+# next run puts it back. The hidden folder of such a run stays and can be
+# deleted.
+#
+# Nothing is written to /Applications or ~/Applications. Exit 2 on a usage
+# error, 1 on any other failure.
 set -euo pipefail
+# Not the rights of whoever runs this: the app is for every user of a Mac.
+umask 022
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 template="$root/app/bundle/Info.plist.in"
 icon="$root/app/src-tauri/icons/icon.icns"
+# shellcheck source=/dev/null
+. "$root/scripts/ci/remove-made.sh"
 
 app_name=Notedown
 app_id=io.github.jordiboehme.notedown
@@ -47,7 +59,8 @@ cli_id=notedown
 # The 32 bytes of com.apple.FinderInfo with the one flag "has its own icon".
 custom_icon="0000000000000000 0400 00000000000000000000000000000000000000000000"
 
-identity="${CODESIGN_IDENTITY:--}"
+# Only when it is not set. Set and empty is a search that found nothing.
+identity="${CODESIGN_IDENTITY--}"
 
 die() {
   echo "error: $*" >&2
@@ -63,20 +76,64 @@ usage() {
 
 work=""
 volume=""
+# While an app is replaced: its place, and the old app beside it.
+place=""
+old=""
+finished=""
 
 cleanup() {
-  if [ -n "$volume" ]; then hdiutil detach -quiet -force "$volume" || true; fi
-  if [ -n "$work" ]; then rm -rf "$work"; fi
+  local status=$?
+  if [ -n "$volume" ]; then hdiutil detach -quiet -force "$volume" 2>/dev/null || true; fi
+  if [ -n "$old" ] && [ -d "$old" ]; then
+    if [ ! -e "$work/$app_name.app" ]; then
+      # The new app has its place already, so the old one goes.
+      rename "$old" "$work/old" || echo "error: could not remove the old app $old" >&2
+    elif [ ! -e "$place" ] && rename "$old" "$place"; then
+      echo "the old app is back at $place" >&2
+    else
+      echo "error: the old app is now $old" >&2
+    fi
+  fi
+  if [ -n "$work" ]; then remove_made "$work" "$work" || true; fi
+  # bash 3.2 comes here with 0 after "unbound variable".
+  if [ "$status" = 0 ] && [ -z "$finished" ]; then
+    echo "error: the script broke off" >&2
+    exit 1
+  fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# rename <from> <to>: mv would move an app into a folder that has the name
+# already. rename(2) replaces a file and refuses a folder with something in it.
+rename() {
+  perl -e 'rename($ARGV[0], $ARGV[1]) or die "$!\n"' "$1" "$2"
+}
+
+# not_installed <path>: stops when the path is in a folder of installed apps,
+# through a link too. The path does not have to exist yet.
+not_installed() {
+  local path="$1" installed
+  while [ ! -e "$path" ]; do path="$(dirname "$path")"; done
+  path="$(perl -MCwd=abs_path -e 'print abs_path($ARGV[0])' "$path")"
+  while :; do
+    for installed in /Applications "${HOME:-}/Applications"; do
+      if [ "$path" -ef "$installed" ]; then die "$installed is where installed apps live. Take another folder than $1"; fi
+    done
+    [ "$path" != / ] || return 0
+    path="$(dirname "$path")"
+  done
+}
 
 # work_in <folder>: the hidden folder in it, on the same disk as the target,
 # so that the last move is a rename.
 work_in() {
+  local folder
   mkdir -p "$1"
-  work="$(mktemp -d "$1/.macos-app.XXXXXX")"
+  folder="$(cd "$1" && pwd -P)"
+  work="$(mktemp -d "$folder/.macos-app.XXXXXX")"
 }
 
 # five_tries <command>...: hdiutil fails with "Resource busy" on a busy
@@ -105,6 +162,7 @@ sign() {
   local path
   for path in "$@"; do
     [ -e "$path" ] || die "there is no $path to sign"
+    not_installed "$path"
     case "$path" in
       *.dmg) codesign_path "$path" ;;
       *) codesign_path "$path" --options runtime ;;
@@ -191,7 +249,9 @@ LAYOUT
 }
 
 check_app() {
-  local app="${1%/}" contents seen
+  local app="$1" contents seen
+  # A packed link would be an archive without an app.
+  [ ! -L "$app" ] || die "$app is a link, not the app itself"
   if [ "$(basename "$app")" != "$app_name.app" ] || [ ! -d "$app" ]; then
     die "$app is not a $app_name.app"
   fi
@@ -202,6 +262,9 @@ check_app() {
     diff <(layout) <(echo "$seen") >&2 || true
     die "$app has other files or rights than it should (< missing, > too much)"
   fi
+  # Marks that macOS itself puts on a downloaded or opened app are fine.
+  seen="$(xattr -r "$app" | grep -vE ': com\.apple\.(provenance|quarantine|macl|lastuseddate#PS)$' || true)"
+  [ -z "$seen" ] || die "the app has attributes that do not belong there: $seen"
   if ! diff <(info_plist | plutil -convert xml1 -o - -) <(plutil -convert xml1 -o - "$contents/Info.plist") >&2; then
     die "the Info.plist is not the one of this version (< wanted, > found)"
   fi
@@ -223,13 +286,42 @@ check() {
 
 # --------------------------------------------------------------- commands
 
+# not_a_folder <file>: a rename to a folder fails too, but only at the end.
+not_a_folder() {
+  [ ! -d "$1" ] || die "$1 is a folder"
+}
+
+# find_old_app: what a killed run left between its two renames.
+find_old_app() {
+  [ -e "$place.old" ] || return 0
+  if [ -e "$place" ]; then
+    die "$place and $place.old are both there. Another run is at work, or one was stopped: delete the one you do not need"
+  fi
+  rename "$place.old" "$place" || die "could not put $place.old back"
+  echo "a stopped run left the old app as $place.old, it is $place again"
+}
+
+# replace_app <new app>: puts it at $place. See the top for what can happen.
+replace_app() {
+  if [ -e "$place" ]; then
+    old="$place.old"
+    rename "$place" "$old" || die "could not rename the old app $place"
+  fi
+  rename "$1" "$place" || die "could not move the new app to $place"
+  if [ -n "$old" ]; then
+    # Into the work folder, which is deleted at the end.
+    rename "$old" "$work/old" || die "could not remove $old, the new app is in place"
+    old=""
+  fi
+}
+
 make_app() {
-  local gui="$1" cli="$2" notices="$3" out="${4%/}" installed app contents
-  for installed in /Applications "$HOME/Applications"; do
-    if [ "$out" -ef "$installed" ]; then
-      die "$out is where installed apps live. Take another folder"
-    fi
-  done
+  local gui="$1" cli="$2" notices="$3" out="$4" app contents
+  place="$out/$app_name.app"
+  not_installed "$out"
+  if [ -L "$place" ] || { [ -e "$place" ] && [ ! -d "$place" ]; }; then
+    die "$place is not an app, so it is not replaced"
+  fi
   check_program "$gui"
   check_program "$cli"
   if [ "$(basename "$gui")" = "$cli_name" ]; then
@@ -237,8 +329,7 @@ make_app() {
   fi
   check_notices "$notices"
 
-  # Not the rights of whoever runs this: the app is for every user of a Mac.
-  umask 022
+  find_old_app
   work_in "$out"
   app="$work/$app_name.app"
   contents="$app/Contents"
@@ -258,17 +349,15 @@ make_app() {
   codesign_path "$app" --options runtime
   check_app "$app"
 
-  if [ -e "$out/$app_name.app" ]; then mv "$out/$app_name.app" "$work/old"; fi
-  if ! mv "$app" "$out/"; then
-    if [ -e "$work/old" ]; then mv "$work/old" "$out/$app_name.app"; fi
-    die "could not move the app to $out"
-  fi
-  echo "made $out/$app_name.app"
+  replace_app "$app"
+  echo "made $place"
 }
 
 make_dmg() {
-  local app="${1%/}" file="$2" stage size_mb
+  local app="$1" file="$2" stage size_mb
   case "$file" in *.dmg) ;; *) die "the name of the disk image must end in .dmg: $file" ;; esac
+  not_a_folder "$file"
+  not_installed "$file"
   check_app "$app"
   work_in "$(dirname "$file")"
   stage="$work/stage"
@@ -288,6 +377,7 @@ make_dmg() {
   volume="$work/volume"
   five_tries hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$volume" "$work/writable.dmg" ||
     die "could not open the new disk image"
+  check_app "$volume/$app_name.app"
   xattr -wx com.apple.FinderInfo "$custom_icon" "$volume"
   five_tries hdiutil detach -quiet "$volume" || die "could not close the new disk image"
   volume=""
@@ -300,13 +390,15 @@ make_dmg() {
     codesign_path "$work/packed.dmg" --identifier "$(basename "$file" .dmg)"
     codesign --verify --strict "$work/packed.dmg" || die "the new signature of the disk image is not valid"
   fi
-  mv -f "$work/packed.dmg" "$file"
+  rename "$work/packed.dmg" "$file" || die "could not move the disk image to $file"
   echo "made $file"
 }
 
 make_archive() {
-  local app="${1%/}" file="$2" names
+  local app="$1" file="$2" names
   case "$file" in *.app.tar.gz) ;; *) die "the name of the archive must end in .app.tar.gz: $file" ;; esac
+  not_a_folder "$file"
+  not_installed "$file"
   check_app "$app"
   work_in "$(dirname "$file")"
   # As 0.3.1: folders before their files (a sorted list, -n: nothing else),
@@ -321,14 +413,24 @@ make_archive() {
   mkdir "$work/unpacked"
   tar -xzf "$work/packed.app.tar.gz" -C "$work/unpacked"
   check_app "$work/unpacked/$app_name.app"
-  mv -f "$work/packed.app.tar.gz" "$file"
+  rename "$work/packed.app.tar.gz" "$file" || die "could not move the archive to $file"
   echo "made $file"
 }
 
 [ "$(uname -s)" = Darwin ] || die "this needs a Mac"
 [ $# -ge 1 ] || usage
+[ -n "$identity" ] || die "CODESIGN_IDENTITY is empty, so no identity was found. For an ad-hoc signature it is -"
 command="$1"
 shift
+# Paths without slashes at the end, which hide a link, and none that looks
+# like an option.
+paths=()
+for path in "$@"; do
+  while [[ "$path" == ?*/ ]]; do path="${path%/}"; done
+  if [[ "$path" == -* ]]; then path="./$path"; fi
+  paths+=("$path")
+done
+set -- ${paths[@]+"${paths[@]}"}
 case "$command:$#" in
   app:4) make_app "$@" ;;
   check:1) check "$@" ;;
@@ -337,3 +439,4 @@ case "$command:$#" in
   sign:[1-9]*) sign "$@" ;;
   *) usage ;;
 esac
+finished=1

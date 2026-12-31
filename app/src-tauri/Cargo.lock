@@ -3706,6 +3706,7 @@ dependencies = [
 name = "notedown-gui"
 version = "0.3.1"
 dependencies = [
+ "accesskit_macos",
  "auto-launch",
  "block2 0.6.2",
  "dispatch2",

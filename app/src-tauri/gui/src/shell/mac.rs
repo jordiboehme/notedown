@@ -40,6 +40,7 @@ use super::state::{
 };
 use super::tray::{Tray, area};
 use super::turns::{Macos, Turns};
+use super::voice_over;
 use crate::worker::or_end;
 
 /// How long an open message or menu may take to close at the end of the app.
@@ -128,6 +129,13 @@ pub fn start(
     small.setAnimationBehavior(NSWindowAnimationBehavior::None);
     // eframe shows it after its first frame, whatever it is told. Nobody sees that.
     small.setAlphaValue(0.0);
+    let shell = voice_over::Shell {
+        window: |id| with(|mac| window(title_of(id)?, mac.mtm)).flatten(),
+        wake: || {
+            with(|mac| mac.root.request_redraw());
+        },
+    };
+    voice_over::follow(&ctx, shell);
     let mac = Mac {
         _events: AppleEvents::take(mtm, inbox.clone(), || dialogs::soon(When::Always, end)),
         ctx,
@@ -401,6 +409,7 @@ impl Mac {
         if self.again.take() {
             self.root.request_redraw();
         }
+        voice_over::begins_frame(&self.ctx);
     }
 
     // The Edit menu.
@@ -485,6 +494,15 @@ fn title(window: Window) -> &'static str {
     match window {
         Window::Library => LIBRARY_TITLE,
         Window::Settings => SETTINGS_TITLE,
+    }
+}
+
+/// The title of one of the windows that open and close.
+fn title_of(id: ViewportId) -> Option<&'static str> {
+    match id {
+        id if id == library_id() => Some(LIBRARY_TITLE),
+        id if id == settings_id() => Some(SETTINGS_TITLE),
+        _ => None,
     }
 }
 

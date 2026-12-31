@@ -3,8 +3,8 @@
 //! It makes no mouse and no key events: a click on the icon goes in where tray-icon would send it, and all
 //! else where the menus do. It takes the focus once for the small window and once for the library.
 //!
-//! The first run in a folder ends with Quit while a message of macOS is open. The second one is short and ends
-//! with a log out while a menu is open.
+//! The first run in a folder ends with Quit while a message of macOS is open. The second one asks as VoiceOver
+//! does, and ends with a log out while a menu is open.
 //!
 //! It needs a display that is on and not locked. Without one macOS never says that a window is hidden, and a
 //! fault with hidden windows stays unseen.
@@ -35,6 +35,8 @@ use super::start::Places;
 use super::state::{LIBRARY_TITLE, SETTINGS_TITLE};
 use super::tray::area;
 use crate::fake::FakeCore;
+
+mod voice;
 
 /// The longest run. After it the program ends, whatever it does.
 const LIMIT: Duration = Duration::from_secs(90);
@@ -437,6 +439,7 @@ fn run_again() {
     wait(Duration::from_secs(2));
     file_job("before any window was open");
     check("no draws", rest("nothing open") == 0);
+    voice::run();
     click_icon();
     soon("the small window opens", |mac| is_seen(mac.small()));
     send(Message::Panel(Action::PauseMenu, egui::Pos2::ZERO));

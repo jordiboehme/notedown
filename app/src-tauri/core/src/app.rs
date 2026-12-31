@@ -334,7 +334,13 @@ impl AppCore {
         self.processes.on_serve_info(shared.wake.waker());
         // Its first line can come before its state, and the lines count only while it runs.
         self.processes.on_state(shared.wake.waker());
-        self.poller.on_supernote(shared.wake.waker());
+        // A newer sync can only prove an address that counts as an old one.
+        let (address, wake) = (self.address.clone(), shared.wake.waker());
+        self.poller.on_supernote(move |only_time| {
+            if !only_time || address.has_moved() {
+                wake();
+            }
+        });
         let (ending, tell) = (self.ending.clone(), self.tell.clone());
         let (config, poller) = (self.config.reader(), self.poller.clone());
         let processes = self.processes.clone();
@@ -350,6 +356,7 @@ impl AppCore {
                         listen => listen,
                     }),
                     used: supernote.host,
+                    seen_ms: supernote.seen_ms,
                     no_supernote: supernote.is_missing,
                 }
             };

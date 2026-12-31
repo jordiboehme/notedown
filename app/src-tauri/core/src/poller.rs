@@ -152,7 +152,7 @@ pub type InputsFn = Arc<dyn Fn() -> Inputs + Send + Sync>;
 type Listener = Box<dyn Fn(&Status) + Send + Sync>;
 type MarkListener = Box<dyn Fn(SyncMark) + Send + Sync>;
 /// Hears that the Supernote uses another host.
-type HostListener = Box<dyn Fn() + Send + Sync>;
+type HostListener = Box<dyn Fn(bool) + Send + Sync>;
 type CheckListener = Box<dyn Fn(String, SyncCheck) + Send + Sync>;
 
 /// The status poller. Cheap to share: clones use the same state.
@@ -527,9 +527,9 @@ impl Poller {
         known.map(|(_, supernote)| supernote.clone())
     }
 
-    /// Runs `cb` whenever [`supernote`](Self::supernote) is another one than before. It runs
-    /// on a poller thread and must not block.
-    pub(crate) fn on_supernote(&self, cb: impl Fn() + Send + Sync + 'static) {
+    /// Runs `cb` whenever [`supernote`](Self::supernote) is another one than before, with `true` when only
+    /// the time of its last sync or login is. It runs on a poller thread and must not block.
+    pub(crate) fn on_supernote(&self, cb: impl Fn(bool) + Send + Sync + 'static) {
         lock(&self.inner.hosts).push(Box::new(cb));
     }
 
@@ -743,14 +743,21 @@ impl Inner {
         }
         let key = Key::of(config);
         let current = self.current_key();
-        let mut other_host = false;
+        let mut changed = None;
         {
             let now = (self.clock)();
             let mut state = lock(&self.state);
             if let (true, AccountAnswer::Account(info)) = (current == key, &answer) {
-                let supernote = Some((key.clone(), info.supernote(now)));
-                other_host = state.supernote != supernote;
-                state.supernote = supernote;
+                let new = info.supernote(now);
+                let old = state.supernote.take().filter(|(of, _)| *of == key);
+                let old = old.map(|(_, supernote)| supernote);
+                if old.as_ref() != Some(&new) {
+                    let same = |old: &Supernote| {
+                        (&old.host, old.is_missing) == (&new.host, new.is_missing)
+                    };
+                    changed = Some(old.as_ref().is_some_and(same));
+                }
+                state.supernote = Some((key.clone(), new));
             }
             let slot = &mut state.account;
             if current == key && slot.key.as_ref() == Some(&key) {
@@ -772,9 +779,9 @@ impl Inner {
                 slot.ended_ms = Some(now);
             }
         }
-        if other_host {
+        if let Some(only_time) = changed {
             for cb in lock(&self.hosts).iter() {
-                cb();
+                cb(only_time);
             }
         }
         self.refresh();

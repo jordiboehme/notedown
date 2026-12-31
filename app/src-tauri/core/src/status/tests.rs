@@ -1096,6 +1096,8 @@ fn the_host_of_a_supernote_counts_for_30_days() {
         };
         let supernote = info.supernote(NOW);
         assert!(!supernote.is_missing);
+        let seen = supernote.host.as_ref().and(sync.max(login));
+        assert_eq!(supernote.seen_ms, seen, "the newer one of both");
         supernote.host.is_some()
     };
     let (new, old) = (Some(NOW - 30 * DAY), Some(NOW - 30 * DAY - 1));

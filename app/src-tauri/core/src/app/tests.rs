@@ -1478,3 +1478,62 @@ fi"#,
     assert!(other.is_ok());
     assert_eq!(host(), None);
 }
+
+/// The proof wakes the look only while it can change something.
+#[test]
+fn a_newer_sync_wakes_the_look_only_while_the_address_counts_as_moved() {
+    use crate::device_address::Found;
+    use crate::device_address::tests::{Fake, wifi};
+
+    let rig = Rig::new();
+    let start = crate::supervisor::system_clock()();
+    let synced = |at: u64| {
+        let account = format!(
+            r#"{{"slug":"jordi","userId":7,"devices":[
+                {{"serial":"SN1","bound":true,"lastSyncMs":{at},"host":"192.168.1.2"}}]}}"#
+        );
+        (
+            "GET /rest/v1/account".to_owned(),
+            Act::Answer(answer("200 OK", &account)),
+        )
+    };
+    let routes = vec![synced(start - 5), synced(start + 5), synced(start + 8)];
+    let server = Routed::start_with(routes, |_| ());
+    rig.also(&format!(
+        r#"if [ "$1" = serve ]; then
+  while [ ! -e "$dir/go" ]; do "$dir/sleep" 0.1; done
+  echo "notedown cloud server"
+  echo "listening on: 0.0.0.0:{}"
+fi"#,
+        server.port
+    ));
+    let started = rig.start_asleep(&rig.config(Mode::Local), LOCAL_START);
+    let core = &started.core;
+    let world = Fake::at(wifi("192.168.1.35"));
+    world.0.lock().unwrap().now_ms = Some(start);
+    core.look_at_address_with(world.clone());
+    std::fs::write(rig.path("go"), "").unwrap();
+    let becomes = |want: Found| {
+        started.next("where the host leads", |event| match event {
+            Event::Address(a) => a.used.is_some_and(|used| used.found == want).then_some(()),
+            _ => None,
+        });
+    };
+    let rests = || {
+        assert!(wait_until(|| core.poller.asleep()));
+        assert!(wait_until(|| core.ending.address.sleeps() == Some(None)));
+    };
+    becomes(Found::Gone);
+    rests();
+    world.0.lock().unwrap().now_ms = Some(start + 10);
+    core.poller.poll_now();
+    becomes(Found::Works);
+    rests();
+    let looks = || world.0.lock().unwrap().looks;
+    let before = looks();
+    core.poller.poll_now();
+    let seen = || core.poller.supernote().and_then(|one| one.seen_ms);
+    assert!(wait_until(|| seen() == Some(start + 8)));
+    rests();
+    assert_eq!(looks(), before);
+}

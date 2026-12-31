@@ -119,6 +119,9 @@ pub struct Used {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Found {
     Here,
+    /// Not to an address of this Mac, or to another port, but a sync or a login that ended since then
+    /// proves that it works. Another machine can pass it on, such as a proxy.
+    Works,
     Gone,
     /// Nobody can say from here, such as for an address in the internet or in a VPN that is off.
     Unknown,
@@ -165,7 +168,7 @@ impl Addresses {
         let to = match used.found {
             Found::Gone => self.names.first().cloned(),
             Found::Here if other_port.is_some() => Some(used.host.clone()),
-            Found::Here | Found::Unknown => return None,
+            Found::Here | Found::Works | Found::Unknown => return None,
         };
         let to = to.unwrap_or_else(|| now.ip.to_string());
         Some(match other_port {
@@ -201,6 +204,8 @@ pub(crate) struct Inputs {
     pub(crate) listen: Option<Vec<SocketAddr>>,
     /// The host and the port that the Supernote used in its last request.
     pub(crate) used: Option<String>,
+    /// When its last sync or its last login ended, whichever is newer.
+    pub(crate) seen_ms: Option<u64>,
     /// See [`Addresses::no_supernote`].
     pub(crate) no_supernote: bool,
 }
@@ -215,6 +220,10 @@ pub(crate) trait Look: Send + 'static {
     fn names(&self, network: &Network, mine: &[IpAddr]) -> Vec<String>;
     /// The addresses that the home network has for `name`.
     fn resolve(&self, network: &Network, name: &str, v6: bool) -> Known<IpAddr>;
+    /// The clock of this Mac. The server that notes the syncs has the same one.
+    fn now_ms(&self) -> u64 {
+        crate::supervisor::system_clock()()
+    }
 }
 
 /// The real network.
@@ -265,6 +274,12 @@ impl Shared {
         }
     }
 
+    /// The last look found that the Supernote looks at another place.
+    pub(crate) fn has_moved(&self) -> bool {
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.as_ref().is_some_and(|a| a.moved().is_some())
+    }
+
     pub(crate) fn last(&self) -> Option<Addresses> {
         self.last
             .lock()
@@ -302,6 +317,7 @@ pub(crate) fn follow<L: Look>(
     let _watch = look.watch(shared.wake.waker());
     let mut known: Option<Answers> = None;
     let mut seen: Vec<IpAddr> = Vec::new();
+    let mut change: Option<Change> = None;
     loop {
         shared.wake.clear();
         if ended() {
@@ -311,6 +327,7 @@ pub(crate) fn follow<L: Look>(
         let Inputs {
             listen,
             used,
+            seen_ms,
             no_supernote,
         } = inputs();
         let Some(listen) = listen else {
@@ -320,7 +337,8 @@ pub(crate) fn follow<L: Look>(
             continue;
         };
         let only_here = !listen.is_empty() && listen.iter().all(|at| at.ip().is_loopback());
-        let publish = |addresses: Addresses| {
+        let mut publish = |mut addresses: Addresses| {
+            Change::look_at(&mut change, &mut addresses, seen_ms, look.now_ms());
             publish(Addresses {
                 only_here,
                 no_supernote,
@@ -379,6 +397,48 @@ pub(crate) fn follow<L: Look>(
         let addresses = judge(&network, reached, names, used.as_deref(), said, &seen);
         publish(addresses);
         shared.wake.wait(None);
+    }
+}
+
+/// Since when the Supernote looks at another place than the one of this Mac.
+struct Change {
+    used: (String, Option<u16>),
+    /// Where the server is at home. A VPN that comes or goes changes nothing for the Supernote.
+    home: Vec<SocketAddr>,
+    since_ms: u64,
+}
+
+impl Change {
+    /// A sync or a login that ended since the change (`seen_ms`) proves that the address of the Supernote
+    /// works: another machine passes it on, or the router knew the name too late.
+    fn look_at(known: &mut Option<Self>, all: &mut Addresses, seen_ms: Option<u64>, now_ms: u64) {
+        let has_moved = all.moved().is_some();
+        let home = all.ips.iter().filter(|ip| ip.is_at_home());
+        let home: Vec<_> = home.map(|ip| SocketAddr::new(ip.ip, ip.port)).collect();
+        let Some(used) = &mut all.used else {
+            *known = None;
+            return;
+        };
+        if !has_moved {
+            // It was right again. Without a network nobody knows, and it can go on as before.
+            if used.found == Found::Here {
+                *known = None;
+            }
+            return;
+        }
+        let at = (used.host.clone(), used.port);
+        let same = known.take().filter(|k| k.used == at && k.home == home);
+        // The clock can have been put back.
+        let since_ms = same.map_or(now_ms, |k| k.since_ms.min(now_ms));
+        *known = Some(Self {
+            used: at,
+            home,
+            since_ms,
+        });
+        if seen_ms.is_some_and(|seen| seen > since_ms && seen <= now_ms) {
+            used.found = Found::Works;
+            all.state = state_of(all);
+        }
     }
 }
 
@@ -495,14 +555,19 @@ fn judge(
             found,
         }
     });
+    addresses.state = state_of(&addresses);
+    addresses
+}
+
+fn state_of(addresses: &Addresses) -> AddressState {
     let by_name = |used: &Used| used.host.parse::<IpAddr>().is_err();
-    addresses.state = match &addresses.used {
+    let is_right = |used: &Used| matches!(used.found, Found::Here | Found::Works);
+    match &addresses.used {
         _ if addresses.moved().is_some() => AddressState::Lost,
-        Some(used) if used.found == Found::Here && by_name(used) => AddressState::Stable,
+        Some(used) if is_right(used) && by_name(used) => AddressState::Stable,
         None if !addresses.names.is_empty() => AddressState::Stable,
         _ => AddressState::MayChange,
-    };
-    addresses
+    }
 }
 
 #[cfg(test)]

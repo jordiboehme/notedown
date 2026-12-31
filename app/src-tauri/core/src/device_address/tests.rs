@@ -302,6 +302,10 @@ pub(crate) struct World {
     resolved: Vec<String>,
     /// The last one was a question for an IPv6 address.
     resolved_v6: bool,
+    /// How often somebody looked at the network.
+    pub(crate) looks: usize,
+    /// The clock, else the real one.
+    pub(crate) now_ms: Option<u64>,
     changed: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Each question for the names waits for one word of this.
     slow: Option<Receiver<()>>,
@@ -324,7 +328,14 @@ impl Look for Fake {
     }
 
     fn network(&self) -> Network {
-        self.0.lock().unwrap().network.clone()
+        let mut world = self.0.lock().unwrap();
+        world.looks += 1;
+        world.network.clone()
+    }
+
+    fn now_ms(&self) -> u64 {
+        let now = self.0.lock().unwrap().now_ms;
+        now.unwrap_or_else(|| crate::supervisor::system_clock()())
     }
 
     fn names(&self, _: &Network, _: &[IpAddr]) -> Vec<String> {
@@ -367,18 +378,25 @@ impl Following {
         used: Option<&str>,
         slow: Option<Receiver<()>>,
     ) -> Self {
-        let world = Fake(Arc::new(Mutex::new(World {
+        let world = World {
             network,
             names: names.iter().map(|n| (*n).to_owned()).collect(),
             slow,
             ..World::default()
-        })));
-        let shared = Arc::new(Shared::new(Arc::default()));
-        let inputs = Arc::new(Mutex::new(Inputs {
+        };
+        let inputs = Inputs {
             listen: Some(everywhere()),
             used: used.map(str::to_owned),
+            seen_ms: None,
             no_supernote: false,
-        }));
+        };
+        Self::with(world, inputs)
+    }
+
+    fn with(world: World, inputs: Inputs) -> Self {
+        let world = Fake(Arc::new(Mutex::new(world)));
+        let shared = Arc::new(Shared::new(Arc::default()));
+        let inputs = Arc::new(Mutex::new(inputs));
         let ended = Arc::new(AtomicBool::new(false));
         let (tell, told): (Sender<Addresses>, _) = mpsc::channel();
         let thread = {
@@ -829,4 +847,113 @@ fn it_says_that_only_this_mac_gets_to_the_server_and_that_no_supernote_is_there(
     assert!(!both.only_here);
     // Nothing is known of a server that listens nowhere.
     assert!(!change(|inputs| inputs.listen = Some(Vec::new())).only_here);
+}
+
+// A sync that ended since then proves that the address works.
+
+const T: u64 = 1_800_000_000_000;
+
+impl Following {
+    /// A Supernote that synced long ago, and a Mac at 192.168.1.35 since `T`.
+    fn since(used: &str) -> Self {
+        let world = World {
+            network: wifi("192.168.1.35"),
+            now_ms: Some(T),
+            ..World::default()
+        };
+        let inputs = Inputs {
+            listen: Some(everywhere()),
+            used: Some(used.to_owned()),
+            seen_ms: Some(T - 1),
+            no_supernote: false,
+        };
+        Self::with(world, inputs)
+    }
+
+    /// What a look says at `now` when the Supernote synced at `seen`.
+    fn synced(&self, seen: u64, now: u64) -> Addresses {
+        self.sleeps();
+        self.world.0.lock().unwrap().now_ms = Some(now);
+        self.inputs.lock().unwrap().seen_ms = Some(seen);
+        self.shared.wake.wake();
+        self.sleeps();
+        self.shared.last().unwrap()
+    }
+}
+
+/// A name that the router knew too late, a proxy on another machine, and a port that is passed on.
+#[test]
+fn a_sync_after_the_change_proves_the_address() {
+    let cases = [
+        "mac.home.example:19072",
+        "192.168.1.2:19072",
+        "192.168.1.35:80",
+        "192.168.1.35:8080",
+    ];
+    for used in cases {
+        let f = Following::since(used);
+        assert!(f.settled().moved().is_some(), "{used}");
+        let a = f.synced(T - 1, T + 60);
+        assert_eq!(
+            a.state,
+            AddressState::Lost,
+            "a sync before the change: {used}"
+        );
+        // One that ended in the same moment can have been before it.
+        assert!(f.synced(T, T + 60).moved().is_some(), "{used}");
+        let a = f.synced(T + 50, T + 60);
+        assert_eq!((found(&a), a.moved()), (Found::Works, None), "{used}");
+        assert_ne!(a.state, AddressState::Lost, "{used}");
+        // It stays so, also when the network is asked again, and nobody was asked for it.
+        assert_eq!(f.asked(), 1);
+        f.shared.look_again()();
+        assert_eq!(found(&f.settled()), Found::Works, "{used}");
+    }
+}
+
+/// A login counts as well: the poller gives the newer one of both.
+#[test]
+fn another_change_needs_another_proof() {
+    let f = Following::since("192.168.1.2:19072");
+    assert_eq!(found(&f.synced(T + 50, T + 60)), Found::Works);
+    let to = |network: Network, now: u64| {
+        f.sleeps();
+        f.change(|w| {
+            w.network = network;
+            w.now_ms = Some(now);
+        });
+        f.sleeps();
+        f.shared.last().unwrap()
+    };
+    // Without a network for a while nothing is another one.
+    assert_eq!(to(Network::default(), T + 70).moved(), None);
+    assert_eq!(found(&to(wifi("192.168.1.35"), T + 80)), Found::Works);
+    // The proxy may still pass it on to the old address.
+    assert!(to(wifi("192.168.1.36"), T + 90).moved().is_some());
+    assert_eq!(found(&f.synced(T + 95, T + 99)), Found::Works);
+    // The Supernote was right in between, so an old proof does not count any more.
+    assert_eq!(found(&to(wifi("192.168.1.2"), T + 100)), Found::Here);
+    f.synced(T + 105, T + 110);
+    assert!(to(wifi("192.168.1.36"), T + 120).moved().is_some());
+}
+
+/// A VPN that comes or goes changes nothing for the Supernote.
+#[test]
+fn a_vpn_takes_no_proof_away() {
+    let f = Following::since("192.168.1.2:19072");
+    f.synced(T + 50, T + 60);
+    f.change(|w| w.network.ips.push(host("10.8.0.2", "utun4", Kind::Vpn)));
+    f.sleeps();
+    let last = f.shared.last().unwrap();
+    assert_eq!((last.ips.len(), found(&last)), (2, Found::Works));
+}
+
+/// The user or macOS can put the clock back.
+#[test]
+fn a_clock_that_jumps_back_keeps_no_hint_for_long() {
+    let f = Following::since("192.168.1.2:19072");
+    f.settled();
+    // A sync of a time that is still to come proves nothing.
+    assert!(f.synced(T - 10, T - 1000).moved().is_some());
+    assert_eq!(found(&f.synced(T - 900, T - 800)), Found::Works);
 }

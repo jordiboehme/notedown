@@ -272,6 +272,11 @@ pub fn live_text_unseen(ui: &Ui, name: &str, text: &str) {
 
 /// Something about the whole page, on top of it.
 pub fn banner(ui: &mut Ui, state: State, text: &str) {
+    banner_of(ui, state, &[text]);
+}
+
+/// The same with more than one thing to say, each in its own line.
+pub fn banner_of(ui: &mut Ui, state: State, texts: &[&str]) {
     let p = theme::palette(ui);
     Frame::new()
         .fill(p.field)
@@ -280,7 +285,9 @@ pub fn banner(ui: &mut Ui, state: State, text: &str) {
         .inner_margin(Margin::same(metrics::SPACE_12 as i8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            state_line(ui, state, text);
+            for text in texts {
+                state_line(ui, state, text);
+            }
         });
 }
 

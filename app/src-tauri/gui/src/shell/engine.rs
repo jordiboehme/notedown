@@ -13,6 +13,7 @@ use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::pause::{OcrPause, PauseChoice};
 use notedown_app_core::process::ChildKind;
 use notedown_app_core::update::Checked;
+use notedown_app_core::update::install::InstallError;
 use notedown_app_core::update::latest::Download;
 
 use crate::files::FileCore;
@@ -51,6 +52,10 @@ pub trait Engine: Core + FileCore {
     fn look_at_address(&self);
     /// A backup, an import, the download of the model or a step of the handwriting runs.
     fn is_working(&self) -> bool;
+    /// Refuses new jobs from now on, or no more. Those that run go on.
+    fn refuse_jobs(&self, refuses: bool);
+    /// How many jobs were let in since the start of the app.
+    fn jobs_let_in(&self) -> u64;
     fn pause(&self) -> Option<OcrPause>;
     fn config(&self) -> AppConfig;
     /// The path of the program that an agent starts.
@@ -138,6 +143,19 @@ pub trait Engine: Core + FileCore {
     fn check_update(&self) -> Checked<Download>;
     /// It answered at this time.
     fn update_checked(&self, at_ms: u64);
+    /// Loads this version and checks it, until only the swap is left. `progress` gets the bytes that are
+    /// there, and all of them when somebody knows how many.
+    fn prepare_update(
+        &self,
+        version: &str,
+        download: &Download,
+        progress: &dyn Fn(u64, Option<u64>),
+    ) -> Result<(), InstallError>;
+    /// Puts it in the place of this app.
+    fn install_update(&self) -> Result<(), InstallError>;
+    /// Starts the new app, after [`stop_for_good`](Self::stop_for_good) and after this one gave its place away.
+    /// Waits until the new one is up. The error ends a sentence.
+    fn start_again(&self) -> Result<(), String>;
     /// Whether this is the first start, which opens the setup. Once.
     fn take_first_start(&self) -> bool;
     /// Ends all that runs, and returns when it is gone. The second time there is nothing left to do.

@@ -538,6 +538,18 @@ fn s23_an_update_is_ready() {
     let installing = UpdateState::Installing {
         version: version("0.5.1"),
     };
+    let loads = UpdateState::Downloading {
+        version: version("0.5.1"),
+        done: 1,
+        total: None,
+    };
+    let asks = UpdateState::Asks {
+        version: version("0.5.1"),
+    };
+    let not_writable = UpdateState::NotWritable {
+        version: version("0.5.1"),
+        reason: String::new(),
+    };
     let no_answer = UpdateState::Failed {
         reason: String::new(),
     };
@@ -545,6 +557,10 @@ fn s23_an_update_is_ready() {
         (found, Some("0.5.1")),
         (failed, Some("0.5.1")),
         (installing, None),
+        (loads, None),
+        // The line leads to the question, and to the reason.
+        (asks, Some("0.5.1")),
+        (not_writable, Some("0.5.1")),
         (UpdateState::UpToDate, None),
         (UpdateState::Idle, Some("0.5.0")),
         // The check of each day does not make the line come and go.

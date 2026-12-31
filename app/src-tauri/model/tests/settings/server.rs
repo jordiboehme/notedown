@@ -410,3 +410,12 @@ fn the_question_names_what_changes() {
     assert_eq!(question(remote(), elsewhere), server);
     assert_eq!(question(remote(), |form| form.runs = Where::Here), server);
 }
+
+/// The same words stand at the address for the Supernote, which may not find a name of Bonjour.
+#[test]
+fn the_example_is_an_address_that_a_supernote_finds() {
+    use notedown_app_model::settings::server::{ADDRESS_HINT, ADDRESS_NOTE};
+    assert_eq!(ADDRESS_HINT, "http://192.168.1.20:19072");
+    let note = "The address of the Notedown server, such as http://192.168.1.20:19072.";
+    assert_eq!(ADDRESS_NOTE, note);
+}

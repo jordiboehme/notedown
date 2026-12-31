@@ -7,12 +7,14 @@
 //   press <pid> <words>          presses the first control with exactly these words
 //   focus <pid> <words>          gives the focus to a control
 //   place <pid> <words>          the middle of an element: "x y"
-//   wait <pid> <words> <secs>    until an element has these words. With * at the end: that begin so
+//   wait <pid> <words> <secs>    until an element has these words. "Page*" begins so,
+//                                "*Page*" has it somewhere
 //   gone <pid> <words> <secs>    until none has them
 //   type                         types the first line of stdin into what has the focus
 //   key <code> [cmd,shift,...]   presses a key by its code
 //   click <x> <y> [right]        clicks at a place of the screen
 //   windows <pid>                the windows as the window server knows them
+//   screen                       the windows that can be seen, of all programs, the front one first
 //   icon <pid>                   the middle of the menu bar icon: "x y"
 //   ask-to-quit <pid> [logout]   the Apple event of a quit, or the one that a log out sends
 //
@@ -89,6 +91,10 @@ func all(_ pid: pid_t) -> [Seen] {
 }
 
 func fits(_ seen: Seen, _ words: String) -> Bool {
+    if words.count > 2 && words.hasPrefix("*") && words.hasSuffix("*") {
+        let part = words.dropFirst().dropLast()
+        return seen.words.contains { $0.contains(part) }
+    }
     if words.count > 1 && words.hasSuffix("*") {
         let start = words.dropLast()
         return seen.words.contains { $0.hasPrefix(start) }
@@ -234,6 +240,12 @@ case "windows":
         let layer = one[kCGWindowLayer as String] as? Int ?? 0
         let place = CGRect(dictionaryRepresentation: one[kCGWindowBounds as String] as! CFDictionary) ?? .zero
         print("\(isOn && alpha > 0 ? "seen" : "hidden") \"\(name)\" layer \(layer) \(place)")
+    }
+case "screen":
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    for one in list where one[kCGWindowAlpha as String] as? Double ?? 0 > 0 {
+        let owner = one[kCGWindowOwnerName as String] as? String ?? "?"
+        print("\(owner): \"\(one[kCGWindowName as String] as? String ?? "")\"")
     }
 case "icon":
     let app = AXUIElementCreateApplication(pid())

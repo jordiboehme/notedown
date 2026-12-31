@@ -52,8 +52,9 @@ pub trait Engine: Core + FileCore {
     fn resume_ocr(&self) -> Result<(), String>;
     /// The note at `path`, when it has a text to save. The error is for the user.
     fn note_with_text(&self, path: &str) -> Result<NoteSummary, String>;
-    /// The text of the note with this key.
-    fn markdown(&self, key: &str) -> Result<String, String>;
+    /// The text of the note with this key. Another account can have a note with the same key, so there is
+    /// no text when somebody else than `account` is logged in.
+    fn markdown(&self, key: &str, account: Option<&str>) -> Result<String, String>;
     /// Where the next dialog for `what` opens.
     fn save_folder(&self, what: Saves) -> PathBuf;
     fn keep_save_folder(&self, what: Saves, folder: &Path);

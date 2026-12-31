@@ -99,23 +99,16 @@ impl Tray {
             },
             false => Drawn::Plain,
         };
-        // A new picture can bring the message that the look changed, which leads here again. Without this
-        // it would never end.
-        if self.drawn.replace(how) == how {
-            return;
-        }
-        let drawn = match how {
-            Drawn::WithDot { is_dark } => {
-                with_dot(is_dark).map(|icon| self.icon.set_icon(Some(icon)))
+        change(&self.drawn, how, || {
+            match how {
+                Drawn::WithDot { is_dark } => self.icon.set_icon(Some(with_dot(is_dark)?))?,
+                Drawn::Plain => {
+                    let plain = picture(NORMAL, |_, color| color)?;
+                    self.icon.set_icon_templated(Some(plain))?;
+                }
             }
-            Drawn::Plain => picture(NORMAL, |_, color| color)
-                .map(|icon| self.icon.set_icon_templated(Some(icon))),
-        };
-        match drawn {
-            Ok(Ok(())) => {}
-            Ok(Err(why)) => eprintln!("notedown: the menu bar icon was not set: {why}"),
-            Err(why) => eprintln!("notedown: the menu bar icon was not drawn: {why}"),
-        }
+            Ok(())
+        });
     }
 
     /// Where it is, as far as macOS shows it.
@@ -127,6 +120,18 @@ impl Tray {
     #[cfg(feature = "fake")]
     pub fn icon(&self) -> &TrayIcon {
         &self.icon
+    }
+}
+
+/// Makes `there` into `how`, unless it is that already. A new picture brings the message that the look
+/// changed, which leads here again: it finds nothing to do. One that failed is tried again then.
+fn change<T: Copy + PartialEq>(there: &Cell<T>, how: T, set: impl FnOnce() -> Result<(), Failed>) {
+    if there.get() == how {
+        return;
+    }
+    match set() {
+        Ok(()) => there.set(how),
+        Err(why) => eprintln!("notedown: the menu bar icon was not set: {why}"),
     }
 }
 
@@ -258,6 +263,25 @@ mod tests {
         }
         // The one without a dot has no such ring: it is another picture.
         assert_ne!(all, colors(NORMAL));
+    }
+
+    #[test]
+    fn a_picture_that_failed_is_tried_again_and_a_good_one_is_not() {
+        let there = Cell::new(1);
+        let mut tries = 0;
+        for (how, works, there_after, tries_after) in [
+            (1, true, 1, 0),
+            (2, false, 1, 1),
+            (2, true, 2, 2),
+            // The new picture says that the look changed.
+            (2, true, 2, 2),
+        ] {
+            change(&there, how, || {
+                tries += 1;
+                if works { Ok(()) } else { Err("no".into()) }
+            });
+            assert_eq!((there.get(), tries), (there_after, tries_after));
+        }
     }
 
     #[test]

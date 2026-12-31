@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use egui::Pos2;
+use notedown_app_core::library::CHANGED;
 use notedown_app_core::notes::NoteSummary;
 use notedown_app_core::page_image::{NOT_SHARED, PageAction, SAVE_OPEN};
 use notedown_app_core::save_markdown::{ERROR_TITLE, file_name, write_atomically};
@@ -19,6 +20,8 @@ use crate::library::PageDo;
 /// The dialog that is open, or that opens as soon as its folder is known.
 pub(super) struct Ask {
     number: u64,
+    /// Whose notes were there then.
+    account: Option<String>,
     what: Asked,
 }
 
@@ -43,7 +46,11 @@ impl State {
     fn begin(&mut self, what: Asked) -> u64 {
         self.last_ask += 1;
         let number = self.last_ask;
-        self.ask = Some(Ask { number, what });
+        self.ask = Some(Ask {
+            number,
+            account: self.engine.account(),
+            what,
+        });
         number
     }
 
@@ -203,7 +210,18 @@ impl State {
             return;
         };
         self.save_item(out);
-        match (ask.what, paths.is_empty()) {
+        let Ask { account, what, .. } = ask;
+        // It would be a note of somebody else, or go to them. The core can know it before a message says so.
+        if !paths.is_empty() && account != self.engine.account() {
+            let from_menu = match what {
+                Asked::Text { from_menu, .. } => from_menu,
+                _ => false,
+            };
+            drop(what);
+            self.saves_text(false);
+            return self.say(CHANGED.to_owned(), from_menu, out);
+        }
+        match (what, paths.is_empty()) {
             (Asked::Files(folder), false) => {
                 self.files.run(self.work.add_files(paths, Some(&folder)));
             }
@@ -221,7 +239,8 @@ impl State {
             (Asked::Text { key, from_menu }, false) => {
                 let (target, key) = (paths.remove(0), key.unwrap_or_default());
                 self.write(Saves::Text, target, from_menu, move |engine| {
-                    engine.markdown(&key).map(String::into_bytes)
+                    let text = engine.markdown(&key, account.as_deref());
+                    text.map(String::into_bytes)
                 });
             }
             (Asked::Text { .. }, true) => self.saves_text(false),

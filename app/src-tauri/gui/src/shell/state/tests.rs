@@ -5,8 +5,8 @@ use std::sync::Condvar;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::{Event, Key, Modifiers, RawInput, Rect, Vec2, ViewportInfo, pos2};
-use notedown_app_core::library::{Job, JobKind, JobState, LibraryEvent};
-use notedown_app_core::status::Attention;
+use notedown_app_core::library::{CHANGED, Job, JobKind, JobState, LibraryEvent};
+use notedown_app_core::status::{Attention, InWork, LastError};
 use notedown_app_model::actions::{FolderAt, Item};
 use notedown_app_model::markdown::Address;
 use notedown_app_model::memory::Frame;
@@ -631,6 +631,48 @@ fn notes_of_another_account_go_at_once() {
     assert_eq!(rig.state.notes.more, 0);
 }
 
+/// Not for a moment: the small window is seen after 500 ms, also when the new words are not ready.
+#[test]
+fn no_name_of_another_account_stays_in_the_words() {
+    let mut rig = Rig::new();
+    let mut status = rig.core.status();
+    status.ocr.in_work = Some(InWork {
+        note: "Garden plan".to_owned(),
+        path: "INBOX/Garden plan.note".to_owned(),
+        page: 1,
+        pages: 2,
+        started_ms: NOW,
+    });
+    status.ocr.last_error = Some(LastError {
+        text: "Garden plan".to_owned(),
+        at_ms: NOW,
+        code: None,
+    });
+    rig.say(Message::Status(Box::new(status)));
+    rig.open_small();
+    let names = |rig: &Rig| {
+        let texts = rig.state.view.texts();
+        let texts: Vec<_> = texts.into_iter().map(|one| one.to_string()).collect();
+        texts.iter().filter(|one| one.contains("Garden")).count()
+    };
+    assert!(names(&rig) >= 2);
+    // One with the old names is on its way.
+    rig.state.look();
+    let late = (rig.state.views.asked, rig.state.view.clone());
+    rig.core.log_in(Some("else"));
+    rig.say(Message::Bound);
+    assert_eq!(names(&rig), 0);
+    rig.say(Message::View(late.0, Some(Box::new((*late.1).clone()))));
+    assert_eq!(names(&rig), 0);
+    let status = rig.state.status.as_ref().unwrap();
+    assert!(status.ocr.in_work.is_none() && status.ocr.last_error.is_none());
+    // It gets its new words, and the same account again changes nothing.
+    rig.settle();
+    assert!(rig.state.view.notes.is_some());
+    rig.say(Message::Bound);
+    assert!(rig.state.view.notes.is_some());
+}
+
 #[test]
 fn a_failed_read_keeps_the_notes_and_says_why() {
     let mut rig = Rig::new();
@@ -979,6 +1021,59 @@ fn the_text_of_a_note_is_saved_where_the_user_says() {
     rig.say(Message::Picked(next.number, Vec::new()));
     assert!(rig.state.ask.is_none());
     assert_eq!(rig.state.writing, 0);
+}
+
+#[test]
+fn another_account_during_a_dialog_saves_nothing_and_says_why() {
+    let asks: [fn(&Rig) -> Message; 4] = [
+        |rig| Message::Library(Asks::SaveMarkdown(rig.item())),
+        |rig| rig.page(PageAction::Save),
+        |_| {
+            Message::Library(Asks::AddFiles(FolderAt {
+                path: "INBOX".to_owned(),
+                generation: 1,
+            }))
+        },
+        // From the File menu.
+        |_| Message::Menu(SAVE_MARKDOWN_ID.to_owned()),
+    ];
+    for (n, ask) in asks.into_iter().enumerate() {
+        let mut rig = Rig::new();
+        rig.open_library();
+        rig.open_note();
+        rig.until(|rig| rig.state.save_item);
+        rig.did();
+        rig.core.calls();
+        rig.say(ask(&rig));
+        let dialog = rig.dialog();
+        rig.did();
+        // The state has not heard of it yet.
+        rig.core.log_in(Some("else"));
+        let target = rig.folder.path().join("a file");
+        rig.say(Message::Picked(dialog.number, vec![target.clone()]));
+        assert!(!rig.state.is_busy(), "{n}");
+        assert!(rig.state.ask.is_none());
+        if n == 3 {
+            let Some(Effect::Alert { title, text }) = rig.out.last() else {
+                panic!("{:?}", rig.out);
+            };
+            assert_eq!((*title, text.as_str()), (ERROR_TITLE, CHANGED));
+        } else {
+            assert_eq!(rig.notice(), Some(CHANGED), "{n}");
+        }
+        assert_eq!(rig.library().why_not_saved(), None);
+        assert!(!target.exists());
+        let calls = rig.core.calls();
+        let writes = |one: &&String| one.starts_with("markdown") || one.starts_with("add");
+        assert_eq!(calls.iter().filter(writes).count(), 0, "{calls:?}");
+        // After Cancel there is nothing to say.
+        rig.say(rig.page(PageAction::Save));
+        let dialog = rig.dialog();
+        rig.core.log_in(Some("somebody"));
+        rig.did();
+        rig.say(Message::Picked(dialog.number, Vec::new()));
+        assert_eq!(rig.did(), ["SaveItem on"]);
+    }
 }
 
 #[test]

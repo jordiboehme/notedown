@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 
 use notedown_app_core::app::{AppCore, Outside, Paths};
 use notedown_app_core::identifier;
+use notedown_app_core::library::CHANGED;
 use notedown_app_core::notes::{NOTE_GONE, NoteSummary, ReadNew};
 use notedown_app_core::notify::macos::MacDeliver;
 use notedown_app_core::page_image::{self, write_share};
@@ -164,8 +165,13 @@ impl Engine for AppCore {
         Ok(note)
     }
 
-    fn markdown(&self, key: &str) -> Result<String, String> {
-        markdown_of(&self.sidecar, &self.config.current(), key)
+    fn markdown(&self, key: &str, account: Option<&str>) -> Result<String, String> {
+        // The same config for both.
+        let config = self.config.current();
+        if token_key(&config).as_deref() != account {
+            return Err(CHANGED.to_owned());
+        }
+        markdown_of(&self.sidecar, &config, key)
     }
 
     fn save_folder(&self, what: Saves) -> PathBuf {

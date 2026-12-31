@@ -9,7 +9,7 @@ use notedown_app_core::actions::ShownListing;
 use notedown_app_core::config::{ExistingSetup, Mode};
 use notedown_app_core::info::{Info, Wanted};
 use notedown_app_core::library::{
-    Binding, Choice, Entry, EntryKind, FolderState, Found, Job, JobKind, JobState, Key,
+    Binding, CHANGED, Choice, Entry, EntryKind, FolderState, Found, Job, JobKind, JobState, Key,
     LibraryError, LibraryState, Listed, RecyclePage, StateView, UploadAsk, Which,
 };
 use notedown_app_core::notes::{NOTE_GONE, NoteSummary, ReadLists, ReadNew};
@@ -514,7 +514,10 @@ impl Engine for FakeCore {
         self.at(path).cloned().ok_or_else(|| NOTE_GONE.to_owned())
     }
 
-    fn markdown(&self, key: &str) -> Result<String, String> {
+    fn markdown(&self, key: &str, account: Option<&str>) -> Result<String, String> {
+        if self.said().account.as_deref() != account {
+            return Err(CHANGED.to_owned());
+        }
         self.call("markdown", key)?;
         Ok(format!("The text of {key}\n"))
     }

@@ -391,7 +391,7 @@ impl State {
                 }
                 self.look_if_seen();
             }
-            Message::Bound => self.bound(),
+            Message::Bound => self.bound(world.now_ms),
             Message::NotesChanged => self.read_notes(),
             Message::PauseChanged => out.push(self.icon_menu(world.now_ms)),
 
@@ -472,8 +472,8 @@ impl State {
             Message::Closed(window) => self.close(window, out),
 
             Message::View(number, view) => {
-                let (_, next) = self.views.ended(number);
-                if let Some(view) = view {
+                let (counts, next) = self.views.ended(number);
+                if let Some(view) = view.filter(|_| counts) {
                     self.view = Arc::new(*view);
                     self.viewed = number;
                     self.draw_again();
@@ -630,12 +630,21 @@ impl State {
         });
     }
 
-    fn bound(&mut self) {
+    fn bound(&mut self, now_ms: u64) {
         let account = self.engine.account();
         if account != self.account {
             self.account = account;
             self.notes = Arc::default();
             self.reads.forget();
+            // The words of the old one go at once, also those that are on their way.
+            if let Some(status) = &mut self.status {
+                let ocr = &mut Arc::make_mut(status).ocr;
+                (ocr.in_work, ocr.last_error) = (None, None);
+            }
+            let view = panel::view(&nothing_known(&self.notes), now_ms, &self.local);
+            self.view = Arc::new(view);
+            self.views.forget();
+            self.draw_again();
             self.look_if_seen();
         }
         self.read_notes();

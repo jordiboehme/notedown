@@ -307,7 +307,9 @@ impl State {
             memory.update = None;
         }
         let account = engine.account();
-        let files = FileWorker::start(engine.clone(), &events, ctx.clone(), ViewportId::ROOT)?;
+        let to = inbox.clone();
+        let wake = move || to.send(Message::Files);
+        let files = FileWorker::start(engine.clone(), &events, ctx.clone(), wake)?;
         let changed = inbox.clone();
         let local = MacTime::follow(move || changed.send(Message::TimeChanged));
         let notes = Arc::new(NewNotes::default());
@@ -511,6 +513,8 @@ impl State {
                 Ok(file) => out.push(Effect::Share(file, at)),
                 Err(why) => self.say(why, false, out),
             },
+            // The end of this turn reads them.
+            Message::Files => {}
             Message::FirstStart => self.open_settings(Some(SettingsPage::Setup), world, out),
             Message::Stopped => {}
         }

@@ -5,6 +5,7 @@ use std::sync::Condvar;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::{Event, Key, Modifiers, RawInput, Rect, Vec2, ViewportInfo, pos2};
+use notedown_app_core::library::{Job, JobKind, JobState, LibraryEvent};
 use notedown_app_core::status::Attention;
 use notedown_app_model::actions::{FolderAt, Item};
 use notedown_app_model::markdown::Address;
@@ -19,7 +20,7 @@ use notedown_app_core::save_markdown::ERROR_TITLE;
 
 const NOW: u64 = 1_790_000_000_000;
 /// Only ends a test that would hang.
-const GUARD: Duration = Duration::from_secs(30);
+const GUARD: Duration = Duration::from_secs(10);
 
 struct Rig {
     state: State,
@@ -29,6 +30,12 @@ struct Rig {
     world: World,
     /// The same time as in `world`, for the threads.
     time: Arc<AtomicU64>,
+    /// The timer that the state ordered.
+    wakes_at: Option<Instant>,
+    /// The jobs with files said something.
+    has_files: bool,
+    /// Where the core tells what happens in its library.
+    events: Events,
     out: Vec<Effect>,
     ctx: Context,
     folder: tempfile::TempDir,
@@ -63,10 +70,11 @@ impl Rig {
         let core = Arc::new(FakeCore::new(places.clone(), clock.clone(), 12));
         let ctx = Context::default();
         crate::theme::install(&ctx);
+        let events = Events::default();
         let state = State::new(Parts {
             ctx: ctx.clone(),
             engine: core.clone(),
-            events: Events::default(),
+            events: events.clone(),
             inbox: inbox.clone(),
             clock,
             config: places.config,
@@ -88,6 +96,9 @@ impl Rig {
                 mouse: (1010.0, 960.0),
             },
             time,
+            wakes_at: None,
+            has_files: false,
+            events,
             out: Vec::new(),
             ctx,
             folder,
@@ -97,6 +108,8 @@ impl Rig {
             first[..],
             [Effect::Icon(false), Effect::IconMenu(_)]
         ));
+        // The jobs know their account.
+        rig.until(|rig| rig.has_files);
         rig.settle();
         rig.core.calls();
         rig
@@ -108,16 +121,36 @@ impl Rig {
         Self::in_folder(folder)
     }
 
+    /// A message comes, and wakes the app.
     fn say(&mut self, message: Message) {
+        self.has_files |= matches!(message, Message::Files);
         self.state.handle(message, &self.world, &mut self.out);
-        self.state.tick(&self.world, &mut self.out);
+        self.ends_turn();
     }
 
-    fn after(&mut self, ms: u64) {
-        self.world.now += Duration::from_millis(ms);
-        self.world.now_ms += ms;
-        self.time.store(self.world.now_ms, Ordering::SeqCst);
+    /// What the app does after the messages of each wake. Only a message and the timer wake it: whatever
+    /// needs a turn has to bring one of the two.
+    fn ends_turn(&mut self) {
         self.state.tick(&self.world, &mut self.out);
+        let wait = self.state.next_wake(&self.world);
+        self.wakes_at = wait.map(|wait| self.world.now + wait);
+    }
+
+    /// Time goes by. Nothing happens in it but the timers.
+    fn after(&mut self, ms: u64) {
+        let end = self.world.now + Duration::from_millis(ms);
+        while let Some(at) = self.wakes_at.filter(|at| *at <= end) {
+            self.is_now(at.max(self.world.now));
+            self.ends_turn();
+            assert_ne!(self.wakes_at, Some(at), "a timer without an end");
+        }
+        self.is_now(end);
+    }
+
+    fn is_now(&mut self, now: Instant) {
+        self.world.now_ms += (now - self.world.now).as_millis() as u64;
+        self.world.now = now;
+        self.time.store(self.world.now_ms, Ordering::SeqCst);
     }
 
     /// Takes messages until `done`.
@@ -142,19 +175,13 @@ impl Rig {
         self.until(|rig| !rig.state.views.is_running && !rig.state.reads.is_running);
     }
 
+    /// Waits for a call of the core. It wakes nobody.
     fn called(&mut self, call: &str) {
-        let seen = Mutex::new(Vec::new());
-        self.until(|rig| {
-            let mut seen = seen.lock().unwrap();
-            seen.extend(rig.core.calls());
-            // The call can come before its answer, which is what rings.
-            seen.iter().any(|one| one == call) || {
-                std::thread::yield_now();
-                // It does nothing, and rings.
-                rig.inbox.send(Message::PanelPainted(0));
-                false
-            }
-        });
+        let until = Instant::now() + GUARD;
+        while !self.core.calls().iter().any(|one| one == call) {
+            assert!(Instant::now() < until, "{call} did not come");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// What macOS was asked for since the last time, in words.
@@ -295,6 +322,24 @@ impl Rig {
 }
 
 const NOTHING: [&str; 0] = [];
+
+fn job(state: JobState) -> LibraryEvent {
+    LibraryEvent::Job {
+        job: Job {
+            id: 7,
+            kind: JobKind::Upload,
+            label: "a.pdf".to_owned(),
+            done: 0,
+            total: None,
+            state,
+            text: None,
+            question: None,
+            result: None,
+            drop_id: None,
+            generation: 1,
+        },
+    }
+}
 
 // The small window
 
@@ -994,14 +1039,43 @@ fn files_go_to_the_folder_that_asked() {
         path: "INBOX".to_owned(),
         generation: 1,
     };
-    // The jobs know the binding by then.
-    rig.after(0);
     rig.say(Message::Library(Asks::AddFiles(folder)));
     let dialog = rig.dialog();
     assert!(dialog.what == DialogKind::Open);
     let paths = vec!["/a".into(), "/b".into()];
     rig.say(Message::Picked(dialog.number, paths));
     rig.called("add files 2");
+}
+
+/// Nothing else happens: the answer has to wake the app by itself.
+#[test]
+fn a_file_job_goes_on_by_itself() {
+    for is_open in [true, false] {
+        let mut rig = Rig::new();
+        rig.open_library();
+        let folder = FolderAt {
+            path: "INBOX".to_owned(),
+            generation: 1,
+        };
+        rig.say(Message::Library(Asks::AddFiles(folder)));
+        let dialog = rig.dialog();
+        rig.say(Message::Picked(dialog.number, vec!["/a".into()]));
+        assert!(rig.state.work.is_busy());
+        if !is_open {
+            rig.say(Message::Closed(Window::Library));
+        }
+        rig.until(|rig| !rig.state.work.is_busy());
+    }
+}
+
+/// An upload that somebody else started, for example a drop on the window before.
+#[test]
+fn the_app_hears_of_a_job_of_the_core_at_once() {
+    let mut rig = Rig::new();
+    rig.events.library(job(JobState::Running));
+    rig.until(|rig| rig.state.work.is_busy());
+    rig.events.library(job(JobState::Done));
+    rig.until(|rig| !rig.state.work.is_busy());
 }
 
 #[test]

@@ -83,6 +83,8 @@ pub enum Message {
     Closed(Window),
 
     // The threads of the shell.
+    /// The jobs with files have answers or news.
+    Files,
     /// `None` when it could not be made.
     View(u64, Option<Box<PanelView>>),
     Notes(u64, Result<NewNotes, String>),

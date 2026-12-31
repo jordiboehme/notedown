@@ -1307,7 +1307,7 @@ fn the_window_never_asks_the_core_on_the_thread_that_draws() {
         Arc::new(NoFiles(made)),
         &Events::default(),
         ctx.clone(),
-        ViewportId::ROOT,
+        || {},
     )
     .unwrap();
     let work = RefCell::new(Work::new(Some(ACCOUNT)));

@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{AppCore, Event};
-use crate::config::{AppConfig, Mode, NotificationChoices};
-use crate::import_job::{self, UseGuard};
+use crate::config::{AppConfig, Mode, NotificationChoices, SetupChange};
+use crate::import_job::{self, ANOTHER_RUNS, BackupFolder, UseGuard};
 use crate::info::{self, Info, Wanted};
 use crate::library::{Entry, Found, Key, LibraryError, Which};
 use crate::links::allowed_link;
@@ -27,7 +27,7 @@ use crate::processes::ProcessStates;
 use crate::quit::quit_needs_question;
 use crate::search::{self, ContentHit};
 use crate::setup;
-use crate::state::{ConfigAnswer, ConfigState, expand_home};
+use crate::state::{ConfigAnswer, ConfigState, expand_home, file_time_ms};
 
 /// How many lines of each child's log the Server page shows.
 pub const LOG_SHOWN: usize = 30;
@@ -35,6 +35,8 @@ pub const LOG_SHOWN: usize = 30;
 pub const FIND_LIMIT: usize = 200;
 /// What the imports refuse without a backup folder in the setup record.
 pub const NO_BACKUP_DIR: &str = "Choose the backup folder first.";
+/// What a resume refuses without the address of the Supernote in the setup record.
+pub const NO_BACKUP_URL: &str = "Enter the address of the Supernote first.";
 /// What the app data imports refuse without a `.snbak` file (and without the empty choice).
 pub const NO_SNBAK: &str = "Choose the .snbak file first.";
 
@@ -348,6 +350,63 @@ impl AppCore {
     /// folder is checked first; progress and the end come as events.
     pub fn backup_start(&self, url: &str, dir: &Path, resume: bool) -> Result<(), String> {
         self.jobs.backup(url, &expand_home(dir)?, resume)
+    }
+
+    /// Saves the address of the Supernote and the folder in the setup record, then makes a new backup
+    /// ([`backup_start`](Self::backup_start)). While another job runs nothing is saved: the folder of the
+    /// record belongs to that job.
+    pub fn backup_new(&self, url: &str, dir: &Path) -> Result<(), String> {
+        if self.jobs.busy() {
+            return Err(ANOTHER_RUNS.to_owned());
+        }
+        self.config.set_setup_record(SetupChange {
+            backup_url: Some(Some(url.to_owned())),
+            backup_dir: Some(Some(dir.to_owned())),
+            ..SetupChange::default()
+        })?;
+        self.backup_start(url, dir, false)
+    }
+
+    /// Goes on with the backup of the setup record, which did not finish.
+    pub fn backup_resume(&self) -> Result<(), String> {
+        let url = self.config.current().setup.backup_url;
+        let url = url.ok_or_else(|| NO_BACKUP_URL.to_owned())?;
+        self.backup_start(&url, &self.backup_dir()?, true)
+    }
+
+    /// The backup folder of the setup record and what it holds.
+    pub fn backup_found(&self) -> Option<(PathBuf, BackupFolder)> {
+        let dir = self.config.current().setup.backup_dir?;
+        let holds = import_job::backup_folder_state(&dir);
+        Some((dir, holds))
+    }
+
+    /// The `.snbak` file of the setup record and when it was written, in ms since 1970. `None` when it is
+    /// gone.
+    pub fn snbak_found(&self) -> Option<(PathBuf, u64)> {
+        let file = self.config.current().setup.snbak?;
+        let written_ms = file_time_ms(&file).ok()?;
+        Some((file, written_ms))
+    }
+
+    /// Saves this `.snbak` file in the setup record. One that cannot be read is not saved.
+    pub fn use_snbak(&self, file: &Path) -> Result<(PathBuf, u64), String> {
+        let written_ms = file_time_ms(&expand_home(file)?)?;
+        let config = self.config.set_setup_record(SetupChange {
+            snbak: Some(Some(file.to_owned())),
+            ..SetupChange::default()
+        })?;
+        let file = config.setup.snbak.ok_or_else(|| NO_SNBAK.to_owned())?;
+        Ok((file, written_ms))
+    }
+
+    /// Saves that somebody saw the deletes of the first sync.
+    pub fn see_first_sync(&self) -> Result<(), String> {
+        let seen = SetupChange {
+            sync_acknowledged: Some(true),
+            ..SetupChange::default()
+        };
+        self.config.set_setup_record(seen).map(drop)
     }
 
     /// Checks the import of the backup folder of the setup record (`cloud import --dry-run`).

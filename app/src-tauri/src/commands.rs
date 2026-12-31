@@ -329,7 +329,8 @@ pub fn home_dir() -> Option<String> {
 pub async fn existing_details(
     config: State<'_, ConfigState>,
 ) -> Result<Vec<ExistingFolder>, String> {
-    let dirs = setup::setup_folders(&config.current());
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let dirs = setup::setup_folders(&config.current(), home.as_deref());
     tauri::async_runtime::spawn_blocking(move || setup::existing_details(&dirs))
         .await
         .map_err(|e| e.to_string())

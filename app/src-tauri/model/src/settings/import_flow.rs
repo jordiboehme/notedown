@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use notedown_app_core::actions::NO_BACKUP_URL;
 use notedown_app_core::config::{AppConfig, Mode};
 use notedown_app_core::import_job::{
     AppDataResult, BackupFolder, BackupProblem, ImportPlan, JobEvent, JobKind, JobProgress,
@@ -33,7 +34,6 @@ use crate::time::{Clock, DAY, LocalTime};
 const CLOCK_MS: u64 = 30_000;
 
 pub const ADDRESS_HINT: &str = "http://192.168.1.20:8089";
-const ADDRESS_FIRST: &str = "Enter the address of the Supernote first.";
 const KEEP_OFF: &str = "Do not write on the Supernote until the first sync in step 6 is done.";
 const ONLY_IF_LOST: &str = "Import again only if the server lost files. Make a new backup first: a \
                             file that is missing on the server is deleted on the Supernote.";
@@ -566,7 +566,7 @@ impl ImportState {
             Press::Resume => {
                 // Only the saved address belongs to this backup.
                 if self.known.address.is_none() {
-                    self.problem = Some(ADDRESS_FIRST.to_owned());
+                    self.problem = Some(NO_BACKUP_URL.to_owned());
                     return Vec::new();
                 }
                 self.forget_results();
@@ -1341,7 +1341,7 @@ impl ImportState {
             None => "Choose an empty folder for the backup.".to_owned(),
         };
         let off = match (self.address.trim().is_empty(), &self.folder) {
-            (true, _) => Some(ADDRESS_FIRST),
+            (true, _) => Some(NO_BACKUP_URL),
             (false, None) => Some("Choose a folder for the backup first."),
             (false, Some(_)) => None,
         };

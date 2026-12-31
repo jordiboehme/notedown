@@ -157,6 +157,93 @@ fn an_import_gets_the_last_sync_from_the_disk_while_the_server_is_off() {
     assert_eq!(rig.children_called(), calls);
 }
 
+#[test]
+fn a_backup_saves_its_place_and_goes_on_from_there() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    let core = &started.core;
+    let url = "http://192.168.1.50:8089";
+    assert_eq!(core.backup_found(), None);
+    assert_eq!(core.backup_resume(), Err(NO_BACKUP_URL.into()));
+    let folder = rig.path("backup");
+    core.backup_new(&format!(" {url} "), &folder).unwrap();
+    let record = || core.config.current().setup;
+    assert_eq!(record().backup_url.as_deref(), Some(url));
+    assert_eq!(record().backup_dir, Some(folder.clone()));
+    let called = |start: &str| rig.called(start);
+    let new = format!("cloud backup-device {url} {}", folder.display());
+    assert!(wait_until(|| called(&new).len() == 1));
+    assert!(wait_until(|| !core.jobs.busy()));
+    assert_eq!(
+        core.backup_found(),
+        Some((folder.clone(), BackupFolder::Missing))
+    );
+
+    std::fs::create_dir(&folder).unwrap();
+    let time = "2026-11-17T12:00:00Z".to_owned();
+    std::fs::write(
+        folder.join("backup.json"),
+        format!(r#"{{"time":"{time}","complete":false}}"#),
+    )
+    .unwrap();
+    let half = BackupFolder::Resumable { time };
+    assert_eq!(core.backup_found(), Some((folder.clone(), half)));
+    // A new one does not go into it.
+    let not_done = crate::import_job::BACKUP_NOT_DONE;
+    assert_eq!(core.backup_new(url, &folder), Err(not_done.into()));
+    core.backup_resume().unwrap();
+    let again = format!("{new} --resume");
+    assert!(wait_until(|| called(&again).len() == 1));
+}
+
+/// The import that runs reads the folder of the record.
+#[test]
+fn a_backup_that_cannot_start_does_not_move_the_folder_of_another_job() {
+    let rig = Rig::new();
+    rig.also(r#"case "$1 $2" in "cloud import") exec sleep 30 ;; esac"#);
+    let backup = rig.path("backup");
+    let mut config = rig.config(Mode::Local);
+    config.setup.backup_dir = Some(backup.clone());
+    let started = rig.start(&config);
+    let core = &started.core;
+    core.import_dry_run(false, false).unwrap();
+    let other = rig.path("other");
+    let refused = core.backup_new("http://192.168.1.50:8089", &other);
+    assert_eq!(refused, Err(ANOTHER_RUNS.into()));
+    let record = core.config.current().setup;
+    assert_eq!(record.backup_dir, Some(backup));
+    assert_eq!(record.backup_url, None);
+    core.jobs.quit();
+}
+
+#[test]
+fn a_snbak_file_is_saved_with_its_time() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    let core = &started.core;
+    assert_eq!(core.snbak_found(), None);
+    let file = rig.path("mia.snbak");
+    assert!(core.use_snbak(&file).is_err());
+    assert_eq!(core.config.current().setup.snbak, None);
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_795_000_000);
+    let made = std::fs::File::create(&file).unwrap();
+    made.set_modified(written).unwrap();
+    let known = (file.clone(), 1_795_000_000_000);
+    assert_eq!(core.use_snbak(&file), Ok(known.clone()));
+    assert_eq!(core.snbak_found(), Some(known));
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(core.snbak_found(), None);
+}
+
+#[test]
+fn the_deletes_of_the_first_sync_are_seen_once_and_for_all() {
+    let rig = Rig::new();
+    let started = rig.start(&rig.config(Mode::Local));
+    assert!(!started.core.config.current().setup.sync_acknowledged);
+    started.core.see_first_sync().unwrap();
+    assert!(started.core.config.current().setup.sync_acknowledged);
+}
+
 /// `secs` since 1970 as `backup.json` writes a time.
 fn rfc3339(secs: u64) -> String {
     let out = std::process::Command::new("/bin/date")

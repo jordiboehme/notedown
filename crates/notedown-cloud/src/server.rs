@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::net::TcpListener;
@@ -40,6 +40,8 @@ pub struct AppState {
     pub(crate) retries: RetryTracker,
     /// When the request log last wrote a REST token refusal, per token id and path.
     pub(crate) rest_refusals: crate::rest::RefusalLog,
+    /// The host of a device could not be saved the last time (`api::host`).
+    pub(crate) host_unsaved: AtomicBool,
     /// The sync session of each account (`synchronous/start|end`).
     pub sync_locks: SyncLocks,
     /// The live auto-sync socket sessions (pushes are handed to them).
@@ -146,6 +148,7 @@ impl AppState {
             rest_tokens: RestTokens::new(data_dir, auth.rest_key().clone()),
             auth,
             url_signer: UrlSigner::load_or_create(data_dir)?,
+            host_unsaved: AtomicBool::default(),
             sync_locks: SyncLocks::new(),
             sockets: crate::socket::SocketRegistry::new(),
             push: Mutex::new(PushPlanner::new(PushTiming::default())),

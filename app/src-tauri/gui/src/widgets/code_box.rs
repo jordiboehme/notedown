@@ -38,7 +38,9 @@ pub fn code_box(ui: &mut Ui, name: &str, text: &str) -> Response {
                 ui.min_rect().top(),
             );
             let place = egui::Rect::from_min_size(corner, egui::Vec2::splat(metrics::CONTROL));
-            ui.scope_builder(UiBuilder::new().max_rect(place), |ui| copy(ui, id, text));
+            // Of this box: a window can have two.
+            let builder = UiBuilder::new().id_salt(id).max_rect(place);
+            ui.scope_builder(builder, |ui| copy(ui, id, text));
             area.inner
         });
     focus_ring(ui, &frame.inner, frame.response.rect, metrics::RADIUS);

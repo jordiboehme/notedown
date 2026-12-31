@@ -18,5 +18,6 @@
 /app/src-tauri/gui/tests/pictures/**/*.new.png
 /app/src-tauri/gui/tests/pictures/**/*.old.png
 /app/src-tauri/gui/tests/pictures/**/*.diff.png
-# Release staging: binaries, notices and packages the release and the CI smoke write
+# Release staging: binaries, notices and packages the release and the CI smoke write, and the
+# place for a local try of scripts/macos-app.sh
 /dist/

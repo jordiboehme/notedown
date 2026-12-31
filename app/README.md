@@ -5,10 +5,16 @@ build it. The app runs the `notedown` program as its sidecar: the server and the
 its children, and every call of the program is made in Rust.
 
 `app/src-tauri` is a Cargo workspace of its own, with its own `Cargo.lock` and `deny.toml`.
-The root workspace does not see it. It has three crates: `notedown-app` is the windows, the menus
-and the commands, `notedown-app-core` in `app/src-tauri/core` is everything else and knows no
-Tauri. `notedown-gui` in `app/src-tauri/gui` is the start of new windows in egui. It is not in a
-release yet. Its look is in [DESIGN.md](../DESIGN.md).
+The root workspace does not see it. It has five crates:
+
+- `notedown-app` is the windows, the menus and the commands.
+- `notedown-app-core` in `app/src-tauri/core` is everything else and knows no Tauri.
+- `notedown-app-model` in `app/src-tauri/model` is what the new windows show, without a UI, and
+  `notedown-gui` in `app/src-tauri/gui` is these windows in egui. Both are not in a release yet.
+  Their look is in [DESIGN.md](../DESIGN.md).
+- `notedown-sign-update` in `app/src-tauri/sign-update` is a tool for the release and never in the
+  app. It signs the update file and checks it with the public key in `app/updater.pub`, which is
+  the one in `tauri.conf.json`, byte for byte and without a line end.
 
 The tests of `notedown-gui` compare pictures in `gui/tests/pictures`. When a window is meant to
 look different, write them again with `UPDATE_SNAPSHOTS=1 cargo test -p notedown-gui` and look at

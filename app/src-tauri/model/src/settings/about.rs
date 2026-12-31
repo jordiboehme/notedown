@@ -46,10 +46,7 @@ impl About {
 
     /// Whether the line says that something did not work.
     pub fn has_failed(&self) -> bool {
-        matches!(
-            self.state,
-            UpdateState::Failed { .. } | UpdateState::InstallFailed { .. }
-        )
+        self.offers_page() || matches!(self.state, UpdateState::Failed { .. })
     }
 
     pub fn is_checking(&self) -> bool {
@@ -57,37 +54,100 @@ impl About {
     }
 
     pub fn can_check(&self) -> bool {
-        !self.is_checking() && !matches!(self.state, UpdateState::Installing { .. })
+        !self.is_checking() && !self.state.is_installing()
     }
 
-    /// Whether there is a new version to get.
-    pub fn offers_update(&self) -> bool {
-        ready_version(&self.state, self.found.as_deref()).is_some()
+    /// Whether there is a new version that Notedown can install.
+    pub fn can_install(&self) -> bool {
+        let is_ready = ready_version(&self.state, self.found.as_deref()).is_some();
+        // The same place would say no again.
+        let is_closed = matches!(self.state, UpdateState::NotWritable { .. });
+        is_ready && !is_closed && !self.state.is_installing()
+    }
+
+    /// Whether it loads or installs one now.
+    pub fn is_installing(&self) -> bool {
+        self.state.is_installing() && self.question().is_none()
+    }
+
+    /// Whether the page with the download is the way on, because the install failed.
+    pub fn offers_page(&self) -> bool {
+        matches!(
+            self.state,
+            UpdateState::InstallFailed { .. } | UpdateState::NotWritable { .. }
+        )
+    }
+
+    /// How far the download is, from 0 to 1. The inner `None` stands for a download of unknown size.
+    pub fn progress(&self) -> Option<Option<f32>> {
+        let UpdateState::Downloading { done, total, .. } = self.state else {
+            return None;
+        };
+        let total = total.filter(|total| *total > 0);
+        Some(total.map(|total| (done as f64 / total as f64) as f32))
+    }
+
+    /// What VoiceOver reads out: the line, but of a download only that it runs and not each MB.
+    pub fn said(&self) -> String {
+        match &self.state {
+            UpdateState::Downloading { version, .. } => format!("Downloading Notedown {version}."),
+            _ => self.update_line().unwrap_or_default(),
+        }
+    }
+
+    /// The update is ready, and something runs that it would cut off.
+    pub fn question(&self) -> Option<String> {
+        match &self.state {
+            UpdateState::Asks { version } => Some(format!("Install Notedown {version} now?")),
+            _ => None,
+        }
     }
 }
+
+/// Below the question.
+pub const QUESTION_LINE: &str = "Something is still running, for example an import, a backup or a \
+                                 download. The update stops it.";
 
 /// What the page says of an update. `found` is the version that is known from an earlier run.
 pub fn update_line(state: &UpdateState, found: Option<&str>) -> Option<String> {
     Some(match state {
         UpdateState::Idle => return found.map(ready),
+        UpdateState::Asks { .. } => return None,
         UpdateState::Checking => "Checking for an update...".to_owned(),
         UpdateState::Found { version, .. } => ready(version),
         UpdateState::UpToDate => "Notedown is up to date.".to_owned(),
         UpdateState::Failed { reason } => {
             format!("The update could not be checked: {}.", because(reason))
         }
+        UpdateState::Downloading { done, total, .. } => downloading(*done, *total),
         UpdateState::Installing { version } => {
             format!("Installing Notedown {version}. Notedown starts again after the update.")
         }
-        UpdateState::InstallFailed { version, reason } => {
-            let reason = because(reason);
-            format!("Notedown {version} could not be installed: {reason}.")
+        UpdateState::InstallFailed { version, reason } => not_installed(version, reason),
+        UpdateState::NotWritable { version, reason } => {
+            let why = not_installed(version, reason);
+            format!("{why} Download it and move it to the Applications folder.")
         }
     })
 }
 
 fn ready(version: &str) -> String {
-    format!("Notedown {version} is ready. Update opens the page where you can download it.")
+    format!("Notedown {version} is ready. Install it now? Notedown starts again after the update.")
+}
+
+fn not_installed(version: &str, reason: &str) -> String {
+    let reason = because(reason);
+    format!("Notedown {version} could not be installed: {reason}.")
+}
+
+/// In whole MB, so that the line does not flicker.
+fn downloading(done: u64, total: Option<u64>) -> String {
+    const MB: u64 = 1_000_000;
+    let done = done / MB;
+    match total.filter(|total| *total > 0) {
+        Some(total) => format!("Downloading, {done} of {} MB", total.div_ceil(MB)),
+        None => format!("Downloading, {done} MB"),
+    }
 }
 
 /// A reason that ends a sentence: without a period of its own, and never empty.

@@ -303,6 +303,14 @@ impl Macos for Mac {
                 });
             }
             Effect::End => dialogs::soon(When::Always, end),
+            Effect::EndAfter { title, text } => {
+                // Somebody who opens the app again while the message is there gets a new one.
+                self.has_ended();
+                dialogs::soon(When::Always, move |mtm| {
+                    dialogs::tell(title, &text, mtm);
+                    end(mtm);
+                });
+            }
         }
     }
 

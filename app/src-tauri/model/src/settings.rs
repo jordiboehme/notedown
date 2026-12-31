@@ -97,7 +97,7 @@ impl Link {
         match self {
             Self::Support => "Support Me",
             Self::GitHub => "GitHub",
-            Self::Download => "Update",
+            Self::Download => "Open Download Page",
             Self::NotificationSettings => "Open System Settings",
             Self::WifiSettings => "Open Wi-Fi Settings",
             Self::Router(_) => "Open Router Settings",
@@ -149,6 +149,10 @@ pub enum Ask {
     },
     LogOut,
     CheckUpdate,
+    /// Loads the version that was found and puts it in the place of this one.
+    InstallUpdate,
+    /// Whether the update may cut off what runs.
+    AnswerUpdate(bool),
     Open(Link),
     /// Opens the dialog for the folder of the notes, which begins at this one.
     ChooseFolder(String),
@@ -177,7 +181,9 @@ impl std::fmt::Debug for Ask {
             Self::SetPlace(_) => "SetPlace",
             Self::LogIn { .. } => "LogIn",
             Self::LogOut => "LogOut",
+            Self::AnswerUpdate(yes) => return write!(f, "AnswerUpdate({yes})"),
             Self::CheckUpdate => "CheckUpdate",
+            Self::InstallUpdate => "InstallUpdate",
             Self::ChooseFolder(_) => "ChooseFolder",
             Self::ChooseMarkdown(_) => "ChooseMarkdown",
             Self::OpenPage(_) => "OpenPage",
@@ -280,6 +286,8 @@ impl Ask {
             | Self::Permission(_)
             | Self::HasLogin(_)
             | Self::CheckUpdate
+            | Self::InstallUpdate
+            | Self::AnswerUpdate(_)
             | Self::ChooseFolder(_)
             | Self::ChooseMarkdown(_) => Answer::NotRead,
         }
@@ -769,5 +777,16 @@ impl Settings {
     pub fn check_update(&self) -> Vec<Ask> {
         let can = self.about.can_check();
         can.then_some(Ask::CheckUpdate).into_iter().collect()
+    }
+
+    pub fn install_update(&self) -> Vec<Ask> {
+        let can = self.about.can_install();
+        can.then_some(Ask::InstallUpdate).into_iter().collect()
+    }
+
+    /// The question of [`About::question`] has its answer.
+    pub fn answer_update(&self, yes: bool) -> Vec<Ask> {
+        let asks = self.about.question().is_some();
+        asks.then_some(Ask::AnswerUpdate(yes)).into_iter().collect()
     }
 }

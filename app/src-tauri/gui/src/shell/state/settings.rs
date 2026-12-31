@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use notedown_app_core::update::latest::Download;
 use notedown_app_core::update::{CHECK_EVERY_MS, UpdateState, Updates, WAKE_EVERY, should_check};
 use notedown_app_model::SettingsPage;
+use notedown_app_model::panel::ready_version;
 use notedown_app_model::settings::hand::{HandAnswer, HandAsk};
 use notedown_app_model::settings::model_files::{ModelAnswer, ModelAsk};
 use notedown_app_model::settings::ocr::{OcrAnswer, OcrAsk};
@@ -22,9 +23,13 @@ use crate::settings::Action;
 
 /// When the next search for a new version comes, and what the last one found.
 pub(super) struct Search {
-    updates: Arc<Updates<Download>>,
+    pub updates: Arc<Updates<Download>>,
     pub state: UpdateState,
-    is_running: bool,
+    /// The version in the small window.
+    ready: Option<String>,
+    pub is_running: bool,
+    /// What it finds is installed right after it.
+    pub then_installs: bool,
     /// Somebody waits for the one that runs.
     is_asked: bool,
     /// Somebody asked for one while a quiet one ran.
@@ -42,7 +47,9 @@ impl Search {
         Self {
             updates: Arc::new(Updates::new(Arc::new(listener))),
             state: UpdateState::Idle,
+            ready: None,
             is_running: false,
+            then_installs: false,
             is_asked: false,
             asked_again: false,
             answered_ms,
@@ -91,6 +98,8 @@ impl State {
                 Ask::ChooseFolder(from) => self.ask_folder(from, false, out),
                 Ask::ChooseMarkdown(from) => self.ask_folder(from, true, out),
                 Ask::CheckUpdate => self.search(true),
+                Ask::InstallUpdate => self.install_update(),
+                Ask::AnswerUpdate(yes) => self.answer_update(yes),
                 ask => {
                     self.asked += 1;
                     let lost = ask.lost();
@@ -211,6 +220,10 @@ impl State {
 
     /// Looks for one. `asked` says that somebody waits for the answer.
     pub(super) fn search(&mut self, asked: bool) {
+        if asked && self.search.updates.is_installing() {
+            // The page says how far that is.
+            return;
+        }
         if self.search.is_running {
             if asked {
                 self.search.asked_again = true;
@@ -250,6 +263,7 @@ impl State {
         self.asked -= 1;
         self.search.is_running = false;
         let is_lost = answer.is_none();
+        let has_found = matches!(answer, Some(Some(_)));
         match answer {
             None => self.search.not_before = Some(world.now + WAKE_EVERY),
             Some(found) => {
@@ -276,6 +290,9 @@ impl State {
             // Also when nothing of it was ever said: the page may still say that it checks.
             self.update_changed();
         }
+        if std::mem::take(&mut self.search.then_installs) && has_found {
+            self.install_update();
+        }
     }
 
     pub(super) fn update_changed(&mut self) {
@@ -286,8 +303,15 @@ impl State {
             false => self.search.state.clone(),
         };
         self.pages.update(state, found);
-        self.look();
-        self.ctx.request_repaint_of(settings_id());
+        let ready = ready_version(&self.search.state, self.memory.update.as_deref());
+        let ready = ready.map(str::to_owned);
+        // A download changes only its page, and that many times.
+        if std::mem::replace(&mut self.search.ready, ready.clone()) != ready {
+            self.look();
+        }
+        if self.settings_are_seen() {
+            self.ctx.request_repaint_of(settings_id());
+        }
     }
 }
 
@@ -338,7 +362,11 @@ fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin, inbox: &Inbox) -> O
         Ask::Model(ask) => Answer::Model(model_answer(&ask, engine)),
         Ask::Hand(place, ask) => Answer::Hand(place, hand_answer(ask, engine, inbox)),
         // They need no thread of their own.
-        Ask::CheckUpdate | Ask::ChooseFolder(_) | Ask::ChooseMarkdown(_) => return None,
+        Ask::CheckUpdate
+        | Ask::InstallUpdate
+        | Ask::AnswerUpdate(_)
+        | Ask::ChooseFolder(_)
+        | Ask::ChooseMarkdown(_) => return None,
     })
 }
 

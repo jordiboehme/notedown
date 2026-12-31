@@ -25,6 +25,7 @@ use notedown_app_core::state::NEEDS_ACCOUNT;
 use notedown_app_core::supervisor::system_clock;
 use notedown_app_core::token::{KeychainStore, token_key};
 use notedown_app_core::update::Checked;
+use notedown_app_core::update::install::{InstallError, Installer, Trust};
 use notedown_app_core::update::latest::{self, Download};
 use objc2_app_kit::NSView;
 
@@ -41,6 +42,8 @@ const SOCKET: &str = "/tmp/io_github_jordiboehme_notedown_si.sock";
 
 /// Set at the start of the core, which does not keep them.
 static PLACES: OnceLock<Places> = OnceLock::new();
+/// Knows the path of the program from the start: after an update macOS gives another one.
+static INSTALLER: OnceLock<Installer> = OnceLock::new();
 
 pub fn launch() -> Result<Launch, String> {
     let home = std::env::home_dir().filter(|home| home.is_absolute());
@@ -55,6 +58,8 @@ pub fn launch() -> Result<Launch, String> {
         agents: home.join("Library/LaunchAgents"),
     };
     let program = std::env::current_exe().map_err(|why| why.to_string())?;
+    let trust = Trust::release(env!("CARGO_PKG_VERSION"));
+    let _ = INSTALLER.set(Installer::new(program.clone(), std::env::temp_dir(), trust));
     Ok(Launch {
         at_login: AtLogin::new(&places.agents, program),
         clock: system_clock(),
@@ -92,6 +97,10 @@ fn start(places: Places, told: Told) -> Result<Arc<dyn Engine>, String> {
         clock: system_clock(),
     };
     let _ = PLACES.set(places);
+    // Without a thread the next start does it.
+    let _ = std::thread::Builder::new()
+        .name("leftovers".to_owned())
+        .spawn(|| INSTALLER.get().iter().for_each(|one| one.clean()));
     let core = AppCore::start(paths, outside, Box::new(move |event| told.tell(event)))?;
     Ok(core)
 }
@@ -111,6 +120,12 @@ pub fn share(view: &NSView, file: &Path, at: (f64, f64)) -> bool {
 fn places() -> Result<&'static Places, String> {
     // The core started, so they are set.
     PLACES.get().ok_or_else(|| "Notedown did not start.".into())
+}
+
+/// The error ends a sentence.
+fn installer() -> Result<&'static Installer, String> {
+    // The start sets it.
+    INSTALLER.get().ok_or_else(|| "it is not ready yet".into())
 }
 
 /// Whether macOS opened this folder or page.
@@ -393,11 +408,32 @@ impl Engine for AppCore {
         self.check_done(at_ms);
     }
 
+    fn prepare_update(
+        &self,
+        version: &str,
+        download: &Download,
+        progress: &dyn Fn(u64, Option<u64>),
+    ) -> Result<(), InstallError> {
+        installer()
+            .map_err(InstallError::Failed)?
+            .prepare(version, download, progress)
+    }
+
+    fn install_update(&self) -> Result<(), InstallError> {
+        installer().map_err(InstallError::Failed)?.install()
+    }
+
+    fn start_again(&self) -> Result<(), String> {
+        installer()?.start_again()
+    }
+
     fn take_first_start(&self) -> bool {
         self.take_first_start()
     }
 
     fn stop_for_good(&self) {
+        // First, so that a download ends at once. It waits for a swap that runs.
+        INSTALLER.get().iter().for_each(|one| one.stop());
         self.stop_for_good();
     }
 }

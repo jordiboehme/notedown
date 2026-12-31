@@ -435,18 +435,18 @@ fn a_new_version_is_in_the_small_window_until_it_is_installed() {
     rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
     rig.settles();
     rig.until(|rig| rig.state.view.update.is_some());
-    assert!(rig.pages().about.offers_update());
+    assert!(rig.pages().about.can_install());
     rig.file_says(|memory| memory.update.as_deref() == Some("9.0.0"));
     let mut rig = rig.again();
     rig.open_small();
     assert!(rig.state.view.update.is_some());
     rig.open_settings(SettingsPage::About);
-    assert!(rig.pages().about.offers_update());
+    assert!(rig.pages().about.can_install());
     // The release was taken back.
     rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
     rig.settles();
     assert!(rig.state.view.update.is_none());
-    assert!(!rig.pages().about.offers_update());
+    assert!(!rig.pages().about.can_install());
     rig.file_says(|memory| memory.update.is_none());
 }
 
@@ -783,7 +783,7 @@ fn a_search_that_waits_for_the_quiet_one_shows_at_once() {
     rig.until(|rig| !rig.state.search.is_waited_for());
     assert_eq!(update_line(&rig).as_deref(), checking);
     rig.settles();
-    assert!(rig.pages().about.offers_update());
+    assert!(rig.pages().about.can_install());
 }
 
 /// Its thread died, so nobody says how it ended.
@@ -799,7 +799,6 @@ fn a_search_that_gets_lost_does_not_check_for_ever() {
     assert_eq!(update_line(&rig).as_deref(), Some(line));
 }
 
-/// Each message is a turn that asks for the time of the next one.
 /// The quiet one ended well, and macOS gave no thread for the one that somebody waits for.
 #[test]
 fn a_search_that_is_lost_before_it_says_anything_failed() {
@@ -825,6 +824,242 @@ fn a_search_that_is_lost_before_it_says_anything_failed() {
     assert_eq!(update_line(&rig).as_deref(), Some(line));
 }
 
+// The install of a new version.
+
+/// About is open, and version 9.0.0 was found.
+fn with_update() -> Rig {
+    let mut rig = Rig::new();
+    rig.core.has_update(Ok(Some("9.0.0")));
+    rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
+    rig.settles();
+    rig.did();
+    rig.core.calls();
+    rig
+}
+
+/// Until nothing runs, with the last word of the update.
+fn rests(rig: &mut Rig) {
+    rig.settles();
+    for message in rig.inbox.take() {
+        rig.say(message);
+    }
+    rig.settles();
+}
+
+fn install(rig: &mut Rig) {
+    rig.press(|pages| pages.install_update());
+}
+
+/// The calls of the install and of the end, without all others.
+fn steps(rig: &Rig) -> Vec<String> {
+    let ours = ["check update", "prepare", "install", "stop", "start again"];
+    let mut calls = rig.core.calls();
+    calls.retain(|call| ours.iter().any(|one| call.starts_with(one)));
+    calls
+}
+
+const WHOLE: [&str; 4] = [
+    "prepare update 9.0.0",
+    "install update",
+    "stop",
+    "start again",
+];
+
+#[test]
+fn an_update_is_installed_and_the_app_starts_again() {
+    let mut rig = with_update();
+    install(&mut rig);
+    // A second click.
+    install(&mut rig);
+    rig.until(|rig| rig.state.has_ended);
+    // The windows and the socket go first, then the programs, and the new one starts at the very end.
+    assert_eq!(rig.did(), ["HideAll", "Dock off", "End"]);
+    assert_eq!(steps(&rig), WHOLE);
+}
+
+#[test]
+fn a_new_app_that_does_not_start_is_told_before_the_end() {
+    let mut rig = with_update();
+    rig.core.fails("start again", "macOS did not start it");
+    install(&mut rig);
+    rig.until(|rig| rig.state.has_ended);
+    let Some(Effect::EndAfter { title, text }) = rig.out.last() else {
+        panic!("{:?}", rig.out);
+    };
+    assert_eq!(*title, "Notedown did not start again");
+    let words = "The update is installed, but the new Notedown did not start: macOS did not start it. \
+                 Open Notedown again in the Finder.";
+    assert_eq!(text, words);
+    assert!(!rig.did().contains(&"End".to_owned()));
+}
+
+#[test]
+fn a_running_job_is_asked_about_before_the_swap() {
+    let mut rig = with_update();
+    rig.core.works.store(true, Ordering::SeqCst);
+    install(&mut rig);
+    rests(&mut rig);
+    let question = rig.pages().about.question();
+    assert_eq!(question.as_deref(), Some("Install Notedown 9.0.0 now?"));
+    assert_eq!(steps(&rig), ["prepare update 9.0.0"]);
+    // Not now: nothing happens, and the button is there again.
+    rig.press(|pages| pages.answer_update(false));
+    rests(&mut rig);
+    assert!(rig.pages().about.can_install());
+    assert!(steps(&rig).is_empty() && !rig.state.is_quitting);
+    install(&mut rig);
+    rests(&mut rig);
+    rig.press(|pages| pages.answer_update(true));
+    rig.until(|rig| rig.state.has_ended);
+    assert_eq!(steps(&rig), WHOLE);
+}
+
+#[test]
+fn an_import_is_asked_about_too() {
+    let mut rig = with_update();
+    rig.events.library(job(JobState::Running));
+    rig.until(|rig| rig.state.work.is_busy());
+    install(&mut rig);
+    rests(&mut rig);
+    assert!(rig.pages().about.question().is_some());
+    assert_eq!(steps(&rig), ["prepare update 9.0.0"]);
+}
+
+#[test]
+fn an_install_that_fails_says_why_and_can_be_tried_again() {
+    for call in ["prepare update", "install update"] {
+        let mut rig = with_update();
+        rig.core.fails(call, "the server did not answer");
+        install(&mut rig);
+        rests(&mut rig);
+        let line = "Notedown 9.0.0 could not be installed: the server did not answer.";
+        assert_eq!(update_line(&rig).as_deref(), Some(line), "{call}");
+        assert!(rig.pages().about.can_install() && rig.pages().about.offers_page());
+        assert!(!rig.state.is_quitting && !steps(&rig).contains(&"stop".to_owned()));
+        assert_eq!(rig.did(), NOTHING);
+    }
+}
+
+#[test]
+fn an_app_that_nobody_can_change_leads_to_the_page() {
+    let mut rig = with_update();
+    rig.core.is_fixed.store(true, Ordering::SeqCst);
+    install(&mut rig);
+    rests(&mut rig);
+    let about = &rig.pages().about;
+    assert!(about.offers_page() && !about.can_install());
+    let line = about.update_line().unwrap();
+    assert!(line.contains("you have no right"), "{line}");
+    assert_eq!(steps(&rig), ["prepare update 9.0.0"]);
+}
+
+/// It is known from an earlier run, but not where the file is.
+#[test]
+fn a_remembered_version_is_looked_up_first() {
+    let rig = with_update();
+    rig.file_says(|memory| memory.update.is_some());
+    let mut rig = rig.again();
+    rig.core.has_update(Ok(Some("9.0.1")));
+    rig.open_settings(SettingsPage::About);
+    install(&mut rig);
+    rig.until(|rig| rig.state.has_ended);
+    let mut wanted = vec!["check update", "prepare update 9.0.1"];
+    wanted.extend(&WHOLE[1..]);
+    assert_eq!(steps(&rig), wanted);
+}
+
+#[test]
+fn a_remembered_version_that_is_not_there_any_more_installs_nothing() {
+    for (update, line) in [
+        (Ok(None), "Notedown is up to date."),
+        (Err("no"), "The update could not be checked: no."),
+    ] {
+        let rig = with_update();
+        rig.file_says(|memory| memory.update.is_some());
+        let mut rig = rig.again();
+        rig.core.has_update(update);
+        rig.open_settings(SettingsPage::About);
+        install(&mut rig);
+        rests(&mut rig);
+        assert_eq!(update_line(&rig).as_deref(), Some(line));
+        // Nor does a search that comes later.
+        rig.core.has_update(Ok(Some("9.0.0")));
+        rig.press(|pages| pages.check_update());
+        rests(&mut rig);
+        assert_eq!(steps(&rig), ["check update"; 2]);
+    }
+}
+
+/// The menu can do it at any time.
+#[test]
+fn a_search_during_an_install_changes_nothing() {
+    let mut rig = with_update();
+    rig.core.works.store(true, Ordering::SeqCst);
+    install(&mut rig);
+    rests(&mut rig);
+    rig.state.search(true);
+    rig.after(CHECK_EVERY_MS);
+    rests(&mut rig);
+    assert!(rig.pages().about.question().is_some());
+    assert_eq!(steps(&rig), ["prepare update 9.0.0"]);
+}
+
+/// Its thread died.
+#[test]
+fn an_install_that_gets_lost_does_not_run_for_ever() {
+    for lost in [Message::Prepared(None), Message::Installed(None)] {
+        let mut rig = with_update();
+        assert!(rig.state.search.updates.start_install().is_some());
+        rig.state.asked += 1;
+        rig.say(lost);
+        rests(&mut rig);
+        let line = "Notedown 9.0.0 could not be installed: the update ended early.";
+        assert_eq!(update_line(&rig).as_deref(), Some(line));
+    }
+}
+
+/// It says how far it is some times each second.
+#[test]
+fn a_download_does_not_make_the_small_window_again() {
+    let mut rig = with_update();
+    rig.say(Message::Seen(Window::Settings, true));
+    rig.settle();
+    let loads = |done| {
+        Message::Update(UpdateState::Downloading {
+            version: "9.0.0".to_owned(),
+            done,
+            total: None,
+        })
+    };
+    rig.say(loads(1));
+    rig.settle();
+    assert_eq!(rig.state.view.update, None);
+    let views = rig.state.views.asked;
+    assert!(rig.draws_settings(|rig| rig.say(loads(2))));
+    assert_eq!(rig.state.views.asked, views);
+    rig.say(Message::Seen(Window::Settings, false));
+    assert!(
+        !rig.draws_settings(|rig| rig.say(loads(3))),
+        "nobody sees it"
+    );
+}
+
+#[test]
+fn a_download_is_told_some_times_each_second() {
+    let told = std::cell::RefCell::new(Vec::new());
+    let tell =
+        super::super::install::some_times(|done, total| told.borrow_mut().push((done, total)));
+    for done in 0..=100_000 {
+        tell(done, Some(100_000));
+    }
+    let told = told.borrow();
+    assert!(told.len() < 100, "{}", told.len());
+    // The first word and the last one always.
+    assert_eq!(told.first(), Some(&(0, Some(100_000))));
+    assert_eq!(told.last(), Some(&(100_000, Some(100_000))));
+}
+
+/// Each message is a turn that asks for the time of the next one.
 #[test]
 fn a_busy_day_does_not_put_the_search_off() {
     let mut rig = Rig::new();

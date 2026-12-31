@@ -28,7 +28,9 @@ use notedown_app_core::status::{
     Connection, DeviceStatus, OcrStatus, PipelineStatus, ServerStatus, Setup, Status,
 };
 use notedown_app_core::supervisor::{ChildState, Clock};
+use notedown_app_core::update::install::InstallError;
 use notedown_app_core::update::latest::Download;
+use notedown_app_core::update::place::NotWritable;
 use notedown_app_core::update::{Checked, UpdateInfo};
 
 use crate::files::{FileCore, FindInBin};
@@ -69,6 +71,8 @@ pub struct FakeCore {
     said: Mutex<Said>,
     /// A backup runs.
     pub works: AtomicBool,
+    /// Nobody can change the app where it is.
+    pub is_fixed: AtomicBool,
     /// This is the first start of the app.
     pub is_new: AtomicBool,
 }
@@ -183,6 +187,7 @@ impl FakeCore {
                 folders: Vec::new(),
             }),
             works: AtomicBool::new(false),
+            is_fixed: AtomicBool::new(false),
             is_new: AtomicBool::new(false),
         }
     }
@@ -909,6 +914,31 @@ impl Engine for FakeCore {
 
     fn update_checked(&self, at_ms: u64) {
         self.said().config.last_update_check_ms = Some(at_ms);
+    }
+
+    fn prepare_update(
+        &self,
+        version: &str,
+        _: &Download,
+        progress: &dyn Fn(u64, Option<u64>),
+    ) -> Result<(), InstallError> {
+        let done = self.call("prepare update", version);
+        if self.is_fixed.load(Ordering::SeqCst) {
+            return Err(InstallError::NotWritable(NotWritable::NoRight));
+        }
+        progress(12_000_000, Some(34_000_000));
+        done.map_err(InstallError::Failed)?;
+        progress(34_000_000, Some(34_000_000));
+        Ok(())
+    }
+
+    fn install_update(&self) -> Result<(), InstallError> {
+        self.call("install update", "")
+            .map_err(InstallError::Failed)
+    }
+
+    fn start_again(&self) -> Result<(), String> {
+        self.call("start again", "")
     }
 
     fn take_first_start(&self) -> bool {

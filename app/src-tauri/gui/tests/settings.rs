@@ -548,6 +548,43 @@ fn about() {
             settings
         },
     );
+    let version = || "9.0.0".to_owned();
+    for (name, state) in [
+        ("about-loading", loads(12_400_000)),
+        (
+            "about-installing",
+            UpdateState::Installing { version: version() },
+        ),
+        ("about-question", UpdateState::Asks { version: version() }),
+        (
+            "about-not-installed",
+            UpdateState::InstallFailed {
+                version: version(),
+                reason: "the server did not answer in time".to_owned(),
+            },
+        ),
+        (
+            "about-not-writable",
+            UpdateState::NotWritable {
+                version: version(),
+                reason: "you have no right to change the folder of Notedown".to_owned(),
+            },
+        ),
+    ] {
+        pictures(&mut results, name, SETTINGS_SIZE, &config, None, || {
+            let mut settings = page();
+            settings.update(state.clone(), Some(version()));
+            settings
+        });
+    }
+}
+
+fn loads(done: u64) -> UpdateState {
+    UpdateState::Downloading {
+        version: "9.0.0".to_owned(),
+        done,
+        total: Some(34_000_000),
+    }
 }
 
 // What the mouse and the keyboard do.
@@ -929,8 +966,100 @@ fn the_links_and_the_buttons_of_the_updates() {
     };
     shown.settings.borrow_mut().update(found, None);
     shown.window.run();
-    shown.click("Update");
+    shown.tab_to("Install");
+    press(&mut shown.window, Key::Enter);
+    assert_eq!(shown.asked(), ["InstallUpdate"]);
+}
+
+/// The focus stays at the button, whatever it says meanwhile.
+#[test]
+fn an_update_loads_installs_and_fails() {
+    let config = config();
+    let mut shown = Shown::at(open(&config, SettingsPage::About), &config);
+    let version = || "9.0.0".to_owned();
+    let say = |shown: &mut Shown, state: UpdateState| {
+        shown.settings.borrow_mut().update(state, Some(version()));
+        shown.window.run();
+    };
+    say(&mut shown, UpdateState::Idle);
+    shown.tab_to("Install");
+    press(&mut shown.window, Key::Enter);
+    assert_eq!(shown.asked(), ["InstallUpdate"]);
+    say(&mut shown, loads(3_400_000));
+    let bar = shown
+        .window
+        .get_by_role_and_label(Role::ProgressIndicator, "Download of the update");
+    assert_eq!(bar.accesskit_node().numeric_value(), Some(10.0));
+    assert!(heard(&shown).contains("Downloading, 3 of 34 MB"));
+    // Not each MB.
+    assert_eq!(read_out(&shown), ["Downloading Notedown 9.0.0."]);
+    let install = |shown: &Shown| focused(&shown.window);
+    assert_eq!(install(&shown).as_deref(), Some("Installing..."));
+    press(&mut shown.window, Key::Enter);
+    say(&mut shown, UpdateState::Installing { version: version() });
+    press(&mut shown.window, Key::Enter);
+    assert!(shown.asked().is_empty(), "it runs already");
+    let line = "Installing Notedown 9.0.0. Notedown starts again after the update.";
+    assert_eq!(read_out(&shown), [line]);
+    let reason = || "the server did not answer in time".to_owned();
+    let failed = UpdateState::InstallFailed {
+        version: version(),
+        reason: reason(),
+    };
+    say(&mut shown, failed);
+    assert_eq!(install(&shown).as_deref(), Some("Install"));
+    shown.click("Open Download Page");
+    shown.click("Install");
+    assert_eq!(shown.asked(), ["Open(Download)", "InstallUpdate"]);
+    let closed = UpdateState::NotWritable {
+        version: version(),
+        reason: reason(),
+    };
+    say(&mut shown, closed);
+    shown.tab_to("Open Download Page");
+    press(&mut shown.window, Key::Enter);
     assert_eq!(shown.asked(), ["Open(Download)"]);
+    let has = |name: &str| shown.window.query_by_label(name).is_some();
+    assert!(!has("Install") && !has("Installing..."));
+}
+
+#[test]
+fn a_running_job_asks_about_the_update() {
+    let config = config();
+    let asks = || UpdateState::Asks {
+        version: "9.0.0".to_owned(),
+    };
+    for (key, answer) in [
+        (Key::Enter, "AnswerUpdate(false)"),
+        (Key::Escape, "AnswerUpdate(false)"),
+    ] {
+        let mut shown = Shown::at(open(&config, SettingsPage::About), &config);
+        shown.settings.borrow_mut().update(asks(), None);
+        shown.window.run();
+        assert!(heard(&shown).contains("Install Notedown 9.0.0 now?"));
+        // The safe one has the focus.
+        assert_eq!(focused(&shown.window).as_deref(), Some("Not Now"));
+        press(&mut shown.window, key);
+        assert_eq!(shown.asked(), [answer], "{key:?}");
+    }
+    let mut shown = Shown::at(open(&config, SettingsPage::About), &config);
+    shown
+        .settings
+        .borrow_mut()
+        .update(UpdateState::Idle, Some("9.0.0".to_owned()));
+    shown.window.run();
+    shown.tab_to("Install");
+    shown.settings.borrow_mut().update(asks(), None);
+    shown.window.run();
+    assert_eq!(focused(&shown.window).as_deref(), Some("Not Now"));
+    shown.click("Install");
+    assert_eq!(shown.asked(), ["AnswerUpdate(true)"]);
+    // After the question the focus is where it was.
+    shown.settings.borrow_mut().update(loads(1), None);
+    shown.window.run();
+    shown.window.run();
+    let name = focused(&shown.window);
+    assert_eq!(name.as_deref(), Some("Installing..."));
 }
 
 #[test]

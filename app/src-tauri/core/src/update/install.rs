@@ -522,6 +522,8 @@ impl Installer {
     /// Removes what an update left behind that was cut off, for example by a power cut. Call it at the start,
     /// when no other Notedown of this user runs.
     pub fn clean(&self) {
+        // An update of this one makes no folder meanwhile.
+        let _work = self.work();
         let place = AppPlace::of(&self.program).ok();
         let beside = place.as_ref().and_then(|place| place.app.parent());
         for folder in [Some(self.temp.as_path()), beside].into_iter().flatten() {

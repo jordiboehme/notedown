@@ -163,6 +163,21 @@ fn a_large_one_is_laid_out_for_its_view() {
             assert_eq!(zoomed.fit, large.fit, "{name}");
         }
     }
+    // Whatever was chosen before.
+    let source = find("20-lr12");
+    let [narrow, wide] = [metrics::DIAGRAM_NARROW, 3_000.0].map(|width| {
+        let large = Large {
+            view: vec2(1_100.0, 640.0),
+            zoom: 1.0,
+            laid: Some(width),
+        };
+        let look = Look {
+            large: Some(large),
+            ..usual()
+        };
+        draw(&ctx, &source, &look).unwrap().fit.whole.x
+    });
+    assert!(narrow < wide * 0.5, "{narrow} {wide}");
     println!("{others} of {all} have larger words than in the arrangement of the text");
     assert!(others > 0);
 }

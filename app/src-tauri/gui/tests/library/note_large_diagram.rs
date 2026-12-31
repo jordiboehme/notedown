@@ -455,6 +455,7 @@ fn it_gets_larger_than_in_the_text() {
         assert!(close_to(app.large().width(), size.x));
         cmd(&mut app.window, Key::Minus);
         assert!(app.large().width() < size.x);
+        assert!(!app.node(Role::Button, "Zoom In").is_disabled());
         // A larger window shows more of it, so the end comes earlier.
         cmd(&mut app.window, Key::Plus);
         app.window.set_size(WIDE * 2.0);
@@ -463,6 +464,59 @@ fn it_gets_larger_than_in_the_text() {
         assert!(app.large().width() < most);
         assert!(app.node(Role::Button, "Zoom In").is_disabled());
     }
+}
+
+/// Also when it has another arrangement there, whose own size in the text would be a smaller one.
+#[test]
+fn its_words_get_larger_than_in_the_text() {
+    let one = app(&with("graph LR\na1[Bed 1]")).pictures()[0].height();
+    let row = |count: usize| {
+        (2..count)
+            .map(|n| format!(" --> a{n}[Bed {n}]"))
+            .collect::<String>()
+    };
+    for count in 8..16 {
+        let mut app = app(&with(&format!("graph LR\na1[Bed 1]{}", row(count))));
+        let small = app.pictures()[0];
+        app.click_text(small.left_top() + vec2(20.0, 20.0));
+        app.settle();
+        for _ in 0..20 {
+            cmd(&mut app.window, Key::Plus);
+        }
+        let large = app.large().size();
+        println!("{count}: {small} {large} {one}");
+        if large.x > large.y * 8.0 {
+            assert!(large.y >= one * 1.98, "{count}: {large} {one}");
+        }
+    }
+}
+
+/// What it was laid out for is no reason to draw it once more.
+#[test]
+fn it_is_drawn_once() {
+    let mut app = app(&with(LITTLE));
+    app.click_diagram();
+    for _ in 0..2_000 {
+        if app.on_the_card().len() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        app.window.step();
+    }
+    app.window.step();
+    assert_eq!(app.on_the_card().len(), 2);
+    assert!(!app.draws());
+    // Nor is another zoom, when there are no more pixels for it.
+    let mut app = self::app(&with(&tall()));
+    let top = app.pictures()[0].left_top();
+    app.click_text(top + vec2(20.0, 20.0));
+    for _ in 0..6 {
+        cmd(&mut app.window, Key::Plus);
+    }
+    app.settle();
+    cmd(&mut app.window, Key::Minus);
+    app.window.step();
+    assert!(!app.draws());
 }
 
 /// It has the whole window, so it is laid out for that and not for the side with the text.
@@ -482,6 +536,13 @@ fn it_is_laid_out_for_the_window() {
     app.settle();
     let zoomed = app.large().size();
     assert!(close_to(zoomed.x, large.x * 1.25) && close_to(zoomed.y, large.y * 1.25));
+    // A window that is high has another one.
+    app.window.set_size(vec2(500.0, 900.0));
+    app.settle();
+    let high = app.large().size();
+    assert!(high.x / high.y < large.x / large.y / 1.2, "{large} {high}");
+    app.window.set_size(WIDE);
+    app.settle();
     // The one in the text stays as it is.
     app.key(Key::Escape);
     app.settle();

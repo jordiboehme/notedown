@@ -127,8 +127,8 @@ impl Fit {
     /// The zoom that a picture in the large view is made for. When it cannot have all the pixels that it
     /// needs there, it is a smaller one that is stretched, so another zoom needs no other picture.
     pub fn sharp_zoom(self, view: Vec2, zoom: f32, pixels: f32, limit: usize) -> f32 {
-        let size = self.whole * self.in_view(view) * zoom;
-        zoom * (sharpness(size, pixels, limit) / pixels)
+        let size = self.whole * self.in_view(view);
+        sharpness(size, pixels * zoom, limit) / pixels
     }
 
     /// Its size in points when it has this room.

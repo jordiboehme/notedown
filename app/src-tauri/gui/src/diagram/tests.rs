@@ -225,3 +225,60 @@ fn the_time_ends_in_each_step() {
     assert_eq!(why, Some(Why::Late));
     assert!(short < all / 3, "{short:?} of {all:?}");
 }
+
+/// The places of the signs of a text, from left to right.
+fn signs(ctx: &Context, source: &str) -> Vec<(String, f32)> {
+    let work = Work {
+        faces: Faces::of(ctx).unwrap(),
+        control: OperationControl::default(),
+        end: Instant::now() + LONGEST,
+    };
+    let (diagram, _) = accepted(source, &work.control).expect("a diagram");
+    let tree = tree(&drawn(ctx, &diagram).unwrap(), &work).unwrap();
+    let mut all = Vec::new();
+    let mut groups = vec![tree.root()];
+    while let Some(group) = groups.pop() {
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(group) => groups.push(group),
+                usvg::Node::Text(text) => {
+                    let glyphs = text
+                        .layouted()
+                        .iter()
+                        .flat_map(|one| &one.positioned_glyphs);
+                    all.extend(glyphs.map(|one| (one.text.clone(), one.transform().tx)));
+                }
+                _ => {}
+            }
+        }
+    }
+    all
+}
+
+/// The font puts some signs on the letter before them, as if `e` and "`" were an accent.
+#[test]
+fn a_sign_stands_beside_its_letter() {
+    let ctx = Context::default();
+    crate::theme::install(&ctx);
+    ctx.run_ui(Default::default(), |_| {})
+        .textures_delta
+        .clear();
+    for sign in "`\u{b4}\u{a8}\u{af}\u{b8}\u{2c6}\u{2da}\u{2dc}^~".chars() {
+        for source in [
+            format!("graph TD\nA[use {sign}code{sign} now]"),
+            format!("graph TD\nA[\"one{sign}\"]"),
+            format!("sequenceDiagram\nA->>B: use one{sign} now"),
+            format!("sequenceDiagram\nactor A\nA->>B: use one{sign} now"),
+        ] {
+            let signs = signs(&ctx, &source);
+            let is_it = |pair: &&[(String, f32)]| pair[0].0 == "e";
+            let at = signs.iter().rposition(|one| one.0 == sign.to_string());
+            let at = at.unwrap_or_else(|| panic!("{source}"));
+            let letter = signs[..at].windows(1).rfind(is_it).unwrap()[0].1;
+            assert!(
+                signs[at].1 > letter + metrics::SPACE_4,
+                "{source}: {signs:?}"
+            );
+        }
+    }
+}

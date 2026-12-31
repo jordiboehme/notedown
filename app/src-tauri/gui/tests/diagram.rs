@@ -258,6 +258,35 @@ fn the_words_are_in_the_middle_of_their_box() {
     }
 }
 
+/// Whether the renderer writes a sequence in the one way or in the other.
+#[test]
+fn the_words_of_a_sequence_are_at_their_height() {
+    let ctx = context();
+    let gaps = ["participant", "actor"].map(|who| {
+        let source = format!("sequenceDiagram\n{who} A\nA->>B: HH");
+        let drawn = draw(&ctx, &source, &usual()).unwrap();
+        let [width, height] = drawn.image.resolution();
+        // Between the two who take part there is only the message.
+        let row = |y: usize| &drawn.image.pixels()[y * width..][width / 2 - 80..width / 2 + 80];
+        let words = (0..height).rfind(|y| row(*y).contains(&LIGHT.ink));
+        let is_line = |y: &usize| row(*y).iter().all(|pixel| pixel.r() < 128);
+        let (words, line) = (words.unwrap(), (0..height).find(is_line).unwrap());
+        line - words
+    });
+    assert!(gaps[0].abs_diff(gaps[1]) <= 1, "{gaps:?}");
+    for who in ["participant", "actor"] {
+        let source = format!("sequenceDiagram\n{who} A\nnote over A: HH");
+        let drawn = draw(&ctx, &source, &usual()).unwrap();
+        let [width, _] = drawn.image.resolution();
+        let rows: Vec<_> = drawn.image.pixels().chunks(width).collect();
+        let rows = rows.iter().filter(|row| row.contains(&LIGHT.tint));
+        let has_words: Vec<_> = rows.map(|row| row.contains(&LIGHT.ink)).collect();
+        let above = has_words.iter().position(|has| *has).unwrap();
+        let below = has_words.iter().rev().position(|has| *has).unwrap();
+        assert!(above.abs_diff(below) <= 4, "{who}: {above} {below}");
+    }
+}
+
 /// Where the middle of the words is and the one of the box, in rows of pixels.
 fn middles(ctx: &Context, source: &str) -> (f32, f32) {
     let drawn = draw(ctx, source, &usual()).unwrap();
@@ -324,12 +353,21 @@ fn no_line_goes_through_the_words_of_a_message() {
         "sequenceDiagram\nA->>A: HH HH",
         "sequenceDiagram\nautonumber\nA->>A: HH HH",
         "sequenceDiagram\nloop H\nA->>A: HH HH\nend",
+        "sequenceDiagram\nloop H\nA->>A: HH HH\nend\nopt H\nA->>A: HH HH\nend",
+        // With one of these the renderer writes a sequence in another way.
+        "sequenceDiagram\nactor A\nA->>A: HH HH",
+        "sequenceDiagram\nautonumber\nactor A\nA->>A: HH HH",
+        "sequenceDiagram\nactor A\nloop H\nA->>A: HH HH\nend\nopt H\nA->>A: HH HH\nend",
+        "sequenceDiagram\nbox Home\nparticipant A\nend\nA->>A: HH HH",
+        // The title of a block too.
+        "sequenceDiagram\nloop HH HH HH HH HH\nA->>A: HH HH\nend",
+        "sequenceDiagram\nactor A\nloop HH HH HH HH HH\nA->>A: HH HH\nend",
     ] {
         let drawn = draw(&ctx, source, &usual()).unwrap();
         let [width, height] = drawn.image.resolution();
         let rows = drawn.image.pixels().chunks(width);
         // Between the boxes at both ends.
-        let rows = rows.skip(140).take(height - 280);
+        let rows = rows.skip(170).take(height - 340);
         // From the first letter to the last.
         let has = |row: &[Color32], colour: Color32| {
             let is_ink = |pixel: &Color32| *pixel == LIGHT.ink;
@@ -547,6 +585,13 @@ fn a_tag_in_a_label_is_said_as_it_is_drawn() {
         ("graph TD\nA[<b>x</b> &amp; y]", "<b>x</b> & y"),
         ("graph TD\nsubgraph a[\"<i>x</i>\"]\nA\nend", "<i>x</i>, A"),
         ("graph TD\nA[\"one<br>two<br/>three\"]", "one two three"),
+    ]);
+    // Those who take part have it with marks of the renderer.
+    let who = |name: &str| format!("sequenceDiagram\nparticipant A as {name}\nA->>B: x");
+    is_said(&[
+        (&who("Al; Bo"), "Al; Bo, B"),
+        (&who("Al #35; Bo"), "Al # Bo, B"),
+        (&who("a #lt; b"), "a < b, B"),
     ]);
     are_same(&[("A[`d`]", "A[\"#96;d#96;\"]")]);
 }

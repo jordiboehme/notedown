@@ -253,7 +253,7 @@ impl Meaning {
                 let boxes = it.actor_order.iter().filter_map(|name| {
                     let one = it.actors.get(name)?;
                     let kind = one.actor_type.clone();
-                    Some([name.clone(), one.description.clone(), kind])
+                    Some([name.clone(), without_marks(&one.description), kind])
                 });
                 let groups = it.boxes.iter();
                 let groups =
@@ -302,6 +302,13 @@ impl Meaning {
         let all: Vec<_> = all.filter(|one| !one.is_empty()).collect();
         all.join(", ")
     }
+}
+
+/// The renderer has marks of its own in the place of `#59;` and `#lt;`, and does not always take them back.
+fn without_marks(label: &str) -> String {
+    let label = label.replace("\u{fb02}\u{b0}\u{b0}", "#");
+    let label = label.replace("\u{fb02}\u{b0}", "#");
+    label.replace("\u{b6}\u{df}", ";")
 }
 
 /// The source that is drawn, and its words for VoiceOver. A source that the renderer takes says what it
@@ -516,7 +523,7 @@ fn svg(diagram: &Diagram, palette: &Palette, width: f32, work: &Work) -> Option<
     if svg.len() > MOST_SVG {
         return None;
     }
-    let svg = polish::words_in_the_middle(&svg);
+    let svg = polish::signs_beside_letters(&polish::words_in_the_middle(&svg));
     if diagram.can_be_narrower() {
         return Some(svg);
     }

@@ -7,6 +7,16 @@ use std::path::{Path, PathBuf};
 /// any more fails the test.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
+        "note/diagrams.rs",
+        "const RESTS: f64 = 0.2",
+        "seconds, not a size",
+    ),
+    (
+        "note/diagrams.rs",
+        "const LEFT_ALONE: f64 = 30.0",
+        "seconds, not a size",
+    ),
+    (
         "page_picture.rs",
         "self.pixels.push(Color32::from_rgb(r, g, b));",
         "a pixel of the page",

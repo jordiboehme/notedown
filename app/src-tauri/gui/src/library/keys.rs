@@ -17,7 +17,7 @@ impl Frame<'_> {
         let ctx = ui.ctx();
         if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
             self.window.wants = Some(Part::Search);
-            if self.page_alone().is_some() {
+            if self.has_large_view() {
                 self.end_alone();
             }
         }
@@ -42,7 +42,7 @@ impl Frame<'_> {
             typed: focused.is_some()
                 && focused == self.window.search_id
                 && !self.library.search().text.is_empty(),
-            large_view: self.page_alone().is_some(),
+            large_view: self.has_large_view(),
             in_note: focused.is_some() && self.window.note.in_body() && list_is_there,
             note: self.library.place().note().is_some(),
             searching: self.is_searching(),
@@ -97,7 +97,7 @@ impl Frame<'_> {
         }
         // What was asked for in this frame can change which parts are there. Then the next one knows.
         // The large view has a focus of its own.
-        if !self.acted && self.page_alone().is_none() {
+        if !self.acted && !self.has_large_view() {
             let to = match self.window.wants.take() {
                 // The list is folded, so the note is the next best place.
                 Some(Part::List) if places.list.is_none() => Some(self.side_id()),
@@ -105,7 +105,10 @@ impl Frame<'_> {
                 Some(Part::Tree) if places.sidebar.is_none() => Some(self.list_id()),
                 Some(Part::Tree) => Some(self.tree_id()),
                 Some(Part::Note) if places.note.is_none() => Some(self.list_id()),
-                Some(Part::Note) => Some(self.side_id()),
+                Some(Part::Note) => {
+                    let back = self.window.note.back.take();
+                    Some(back.unwrap_or_else(|| self.side_id()))
+                }
                 Some(Part::Search) => {
                     if let Some(id) = self.window.search_id {
                         widgets::select_all(ui, id, self.library.search().text);

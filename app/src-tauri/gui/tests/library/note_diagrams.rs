@@ -11,20 +11,20 @@ use super::notes::*;
 use super::*;
 
 const NOT_DRAWN: &str = "This diagram cannot be drawn.";
-const SEEDS: &str = "graph TD\nA[Order seeds (new)] --> B[Fill the beds]";
+pub(super) const SEEDS: &str = "graph TD\nA[Order seeds (new)] --> B[Fill the beds]";
 
 /// A diagram between two lines.
-fn with(source: &str) -> String {
+pub(super) fn with(source: &str) -> String {
     format!("Before it\n\n```mermaid\n{source}\n```\n\nAfter it")
 }
 
 /// A paragraph for each number.
-fn lines(count: usize, name: &str) -> String {
+pub(super) fn lines(count: usize, name: &str) -> String {
     (0..count).map(|n| format!("{name} {n}\n\n")).collect()
 }
 
 /// It takes some time: it is almost as long as it may be.
-fn slow() -> String {
+pub(super) fn slow() -> String {
     format!("sequenceDiagram\n{}", "A->>B: hello\n".repeat(1_500))
 }
 
@@ -41,7 +41,7 @@ fn app(source: &str) -> App {
 }
 
 /// Before any thread can have ended.
-fn just_opened(source: &str) -> App {
+pub(super) fn just_opened(source: &str) -> App {
     let model = garden_with(Ok(page_of(source)));
     let mut app = App::with_frames_of(0.05, Theme::Light, WIDE, model);
     app.state.borrow_mut().ticks_ms = 50;
@@ -52,7 +52,7 @@ fn just_opened(source: &str) -> App {
 
 impl App {
     /// What VoiceOver says of the diagrams that are in view, and where they are.
-    fn diagrams(&self) -> Vec<(String, Rect)> {
+    pub(super) fn diagrams(&self) -> Vec<(String, Rect)> {
         let images = self
             .window
             .query_all(by().predicate(|node| node.role() == Role::Image));
@@ -66,7 +66,7 @@ impl App {
     }
 
     /// Where their pictures are painted.
-    fn pictures(&self) -> Vec<Rect> {
+    pub(super) fn pictures(&self) -> Vec<Rect> {
         let textures = self.window.ctx.tex_manager();
         let shapes = &self.window.output().shapes;
         let places = shapes.iter().filter_map(|shape| {
@@ -78,7 +78,7 @@ impl App {
     }
 
     /// How many pixels their pictures have on the graphics card.
-    fn on_the_card(&self) -> Vec<[usize; 2]> {
+    pub(super) fn on_the_card(&self) -> Vec<[usize; 2]> {
         let textures = self.window.ctx.tex_manager();
         let textures = textures.read();
         let all = textures.allocated();
@@ -86,7 +86,7 @@ impl App {
         all.map(|(_, meta)| meta.resolution).collect()
     }
 
-    fn draws(&self) -> bool {
+    pub(super) fn draws(&self) -> bool {
         self.state.borrow().ui.draws_a_diagram()
     }
 
@@ -502,14 +502,9 @@ fn a_mark_takes_the_source_of_a_diagram() {
         "{copied}"
     );
     assert!(!copied.contains("After it"));
-    // A click alone marks nothing, and two mark it as a whole.
-    app.click_text(picture.center());
-    assert_eq!(app.copy(), None);
-    for _ in 0..12 {
-        app.window.step();
-    }
-    app.double_click_at(picture.center());
-    assert_eq!(app.copy().as_deref(), Some(SEEDS));
+    // Cmd+A marks it too, and clicks do not.
+    app.cmd_a();
+    assert!(app.copy().unwrap().contains(SEEDS));
 }
 
 #[test]
@@ -529,6 +524,40 @@ fn a_hit_in_a_diagram_marks_it() {
         app.found_parts(),
         ["Diagram: Order seeds (new), Fill the beds"]
     );
+}
+
+/// The frame does not touch the words of the heading, and its left line is clearly the strong one.
+#[test]
+fn the_frame_of_a_hit_has_room() {
+    for heading in ["#", "##", "###"] {
+        let source = with(SEEDS).replace("Before it", &format!("{heading} Before it"));
+        let mut app = App::noted(WIDE, found(&source, "beds", "Fill the beds"));
+        app.settle();
+        let (words, picture) = (app.painted("Before it")[0], app.pictures()[0]);
+        let shapes = app.window.output().shapes.iter();
+        let shapes = shapes.filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(it) => Some((it.rect, it.stroke.width)),
+            _ => None,
+        });
+        let shapes: Vec<_> = shapes.collect();
+        let around = |place: &Rect| place.contains_rect(picture) && place.height() < 400.0;
+        let frame = shapes
+            .iter()
+            .find(|(place, line)| *line > 0.0 && around(place));
+        let (frame, line) = *frame.expect("the frame");
+        assert!(
+            frame.top() - words.bottom() >= 6.0,
+            "{heading}: {words} {frame}"
+        );
+        let is_bar =
+            |place: &Rect| place.right() <= frame.left() && place.height() >= frame.height();
+        let bar = shapes
+            .iter()
+            .map(|(place, _)| place)
+            .rfind(|place| is_bar(place) && place.width() < 9.0);
+        let bar = bar.expect("the line on its left");
+        assert!(bar.width() >= line * 4.0, "{bar}");
+    }
 }
 
 // Pictures

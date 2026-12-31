@@ -5,6 +5,7 @@
 mod diagrams;
 mod drawing;
 mod head;
+mod large_diagram;
 mod large_view;
 mod layout;
 mod page_menu;
@@ -98,21 +99,25 @@ impl Scroll {
     }
 
     fn keys(&mut self, keys: &[Key]) {
-        let page = (self.view.y - metrics::SPACE_24).max(metrics::SCROLL_STEP);
         for key in keys {
-            let step = match key {
-                Key::ArrowUp => vec2(0.0, -metrics::SCROLL_STEP),
-                Key::ArrowDown => vec2(0.0, metrics::SCROLL_STEP),
-                Key::ArrowLeft => vec2(-metrics::SCROLL_STEP, 0.0),
-                Key::ArrowRight => vec2(metrics::SCROLL_STEP, 0.0),
-                Key::PageUp => vec2(0.0, -page),
-                Key::PageDown => vec2(0.0, page),
-                Key::Home => vec2(0.0, -self.content.y),
-                _ => vec2(0.0, self.content.y),
-            };
             self.to_end = *key == Key::End;
-            self.go_to(self.at + step);
+            self.go_to(self.at + scroll_step(*key, self.view));
         }
+    }
+}
+
+/// How far one of [`SCROLL_KEYS`] scrolls. The caller stops at the ends.
+fn scroll_step(key: Key, view: Vec2) -> Vec2 {
+    let page = (view.y - metrics::SPACE_24).max(metrics::SCROLL_STEP);
+    match key {
+        Key::ArrowUp => vec2(0.0, -metrics::SCROLL_STEP),
+        Key::ArrowDown => vec2(0.0, metrics::SCROLL_STEP),
+        Key::ArrowLeft => vec2(-metrics::SCROLL_STEP, 0.0),
+        Key::ArrowRight => vec2(metrics::SCROLL_STEP, 0.0),
+        Key::PageUp => vec2(0.0, -page),
+        Key::PageDown => vec2(0.0, page),
+        Key::Home => vec2(0.0, f32::NEG_INFINITY),
+        _ => vec2(0.0, f32::INFINITY),
     }
 }
 
@@ -137,6 +142,10 @@ pub(crate) struct NoteUi {
     shows: Side,
     chosen: Side,
     alone: Option<large_view::Alone>,
+    /// The diagram that covers the window.
+    large: Option<large_diagram::Large>,
+    /// What gets the focus instead of a side when the note gets it next.
+    pub(crate) back: Option<Id>,
     menu: Option<page_menu::Open>,
     more: Option<head::More>,
     is_split: bool,
@@ -181,7 +190,9 @@ impl NoteUi {
 
     /// Whether a diagram is being drawn.
     pub(crate) fn is_drawing(&self) -> bool {
-        self.diagrams.is_drawing()
+        // Nothing of the text is drawn below the large view.
+        let large = self.large.as_ref();
+        large.map_or_else(|| self.diagrams.is_drawing(), |large| large.is_drawing())
     }
 
     pub(crate) fn in_body(&self) -> bool {
@@ -491,6 +502,7 @@ impl Frame<'_> {
         let fresh = self.library.take_picture();
         let images = self.library.note().map(Note::images);
         self.window.note.textures.take(ui.ctx(), fresh, images);
+        self.check_large();
     }
 
     /// The open note in `place`.
@@ -847,6 +859,9 @@ impl Frame<'_> {
 
     /// Closes the large view. The page that it showed last is the one that the note goes to.
     pub(crate) fn end_alone(&mut self) {
+        if self.end_large_diagram() {
+            return;
+        }
         self.library.end_alone();
         self.acted = true;
         if self.window.wants != Some(Part::Search) {

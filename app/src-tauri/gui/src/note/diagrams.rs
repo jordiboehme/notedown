@@ -17,9 +17,11 @@ use crate::diagram::{Fit, Look, Why};
 use crate::metrics;
 
 /// How long a room stays the same before a picture is made for it, in seconds.
-const RESTS: f64 = 0.2;
+pub(super) const RESTS: f64 = 0.2;
 /// How long one that came too late is left alone, in seconds.
 const LEFT_ALONE: f64 = 30.0;
+
+const NAME: &str = "Diagram";
 
 /// What stands in the place of a diagram.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +40,15 @@ struct Shown {
     texture: TextureHandle,
 }
 
+/// A picture that is there.
+pub(super) struct Picture {
+    pub texture: TextureHandle,
+    pub fit: Fit,
+    pub words: String,
+    /// The room that it was laid out for.
+    pub room: f32,
+}
+
 /// The last time that it was not drawn.
 struct Failed {
     why: Why,
@@ -49,7 +60,7 @@ struct Failed {
 
 struct One {
     state: State,
-    /// What VoiceOver says of it.
+    /// The words in its boxes.
     words: String,
     /// How large it is in another room. `None` without a picture.
     fit: Option<Fit>,
@@ -179,14 +190,29 @@ impl Diagrams {
         self.known.get(source).map_or(State::Waits, |one| one.state)
     }
 
+    /// What the large view begins with.
+    pub fn picture(&self, source: &str) -> Option<Picture> {
+        let one = self.known.get(source)?;
+        let (shown, fit) = one.shown.as_ref().zip(one.fit)?;
+        Some(Picture {
+            texture: shown.texture.clone(),
+            fit,
+            words: self.said(source),
+            room: shown.look.width,
+        })
+    }
+
+    /// What VoiceOver says of it.
+    pub fn said(&self, source: &str) -> String {
+        match self.known.get(source).map_or("", |one| &one.words) {
+            "" => NAME.to_owned(),
+            words => format!("{NAME}: {words}"),
+        }
+    }
+
     pub fn texture(&self, source: &str) -> Option<&TextureHandle> {
         let shown = self.known.get(source)?.shown.as_ref();
         shown.map(|shown| &shown.texture)
-    }
-
-    /// The words in its boxes.
-    pub fn words(&self, source: &str) -> &str {
-        self.known.get(source).map_or("", |one| &one.words)
     }
 
     /// Whether one is drawn, or will be without anything that the user does.

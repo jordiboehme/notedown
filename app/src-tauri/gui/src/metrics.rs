@@ -154,6 +154,10 @@ pub const DIAGRAM_ARROW: f32 = 1.25;
 pub const DIAGRAM_NARROW: f32 = 340.0;
 /// A smaller picture has nothing in it.
 pub const DIAGRAM_MIN: f32 = 20.0;
+/// How many times as large a diagram is in the large view at most, before anybody zooms.
+pub const DIAGRAM_LARGEST: f32 = 2.0;
+/// The sign that a diagram gets large.
+pub const DIAGRAM_SIGN: f32 = SPACE_20;
 /// The room below a diagram for the bar that scrolls it.
 pub const DIAGRAM_BAR: f32 = SPACE_12;
 /// The dot before an item of a list.

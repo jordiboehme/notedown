@@ -104,6 +104,13 @@ impl Fit {
         Self { whole, words }
     }
 
+    /// The width that a picture in the large view is made for. When it cannot have all the pixels that it
+    /// needs there, it is a smaller one that is stretched, so another zoom needs no other picture.
+    pub fn large(self, width: f32, pixels: f32, limit: usize) -> f32 {
+        let size = self.whole * (width / self.whole.x);
+        width * (sharpness(size, pixels, limit) / pixels)
+    }
+
     /// Its size in points when it has this room.
     pub fn size(self, width: f32) -> Vec2 {
         self.whole * self.scale(width)
@@ -606,6 +613,13 @@ impl FontResolver for Work {
     }
 }
 
+/// How many pixels a point can have in a picture of this size, and `pixels` at most.
+fn sharpness(size: Vec2, pixels: f32, limit: usize) -> f32 {
+    let sides = limit as f32 / size.max_elem();
+    let area = (MOST_PIXELS / size.x / size.y).sqrt();
+    pixels.min(sides).min(area)
+}
+
 /// The pixels, and the size in points.
 fn picture(laid: &Laid, look: &Look) -> Result<(ColorImage, Vec2), Why> {
     let whole = laid.fit.whole;
@@ -614,9 +628,7 @@ fn picture(laid: &Laid, look: &Look) -> Result<(ColorImage, Vec2), Why> {
         |width| whole * (width / whole.x),
     );
     // A long one is less sharp, but not so much that it cannot be read.
-    let sides = look.limit as f32 / size.max_elem();
-    let area = (MOST_PIXELS / size.x / size.y).sqrt();
-    let pixels = look.pixels.min(sides).min(area);
+    let pixels = sharpness(size, look.pixels, look.limit);
     if look.large.is_none() && pixels < WHOLE.min(look.pixels) {
         return Err(Why::TooLarge);
     }

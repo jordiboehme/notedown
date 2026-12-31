@@ -207,8 +207,8 @@ fn the_time_ends_in_each_step() {
         .clear();
     let look = Look {
         palette: &LIGHT,
-        width: 456.0,
-        pixels: 1.0,
+        width: metrics::READING_W,
+        pixels: WHOLE,
         limit: 16_384,
         large: None,
     };

@@ -159,9 +159,9 @@ impl Frame<'_> {
             .rect_filled(all, 0.0, theme::palette(ui).background);
         self.live(ui);
         self.start_note(ui);
-        if let Some(page) = self.page_alone() {
+        if self.has_large_view() {
             self.window.drop.drag.stop();
-            self.large_view(ui, all, page);
+            self.large_view(ui, all);
             self.page_menu(ui);
             self.end(ui, places);
             return;
@@ -225,7 +225,7 @@ impl Frame<'_> {
             let is_there = match column {
                 Column::Sidebar => places.sidebar.is_some(),
                 Column::List => places.list.is_some() && places.note.is_some(),
-                Column::Pages => self.window.note.is_split() && self.page_alone().is_none(),
+                Column::Pages => self.window.note.is_split() && !self.has_large_view(),
             };
             if !is_there {
                 self.window.dragged = None;

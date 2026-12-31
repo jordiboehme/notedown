@@ -164,7 +164,7 @@ impl App {
         self.window.run_steps(30);
     }
 
-    fn pinch(&mut self, at: Pos2, factor: f32) {
+    pub(super) fn pinch(&mut self, at: Pos2, factor: f32) {
         self.window.event(Event::PointerMoved(at));
         self.window.event(Event::Zoom(factor));
         self.window.run();

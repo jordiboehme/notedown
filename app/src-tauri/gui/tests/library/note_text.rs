@@ -155,7 +155,7 @@ impl App {
         self.copied()
     }
 
-    fn copied(&self) -> Option<String> {
+    pub(super) fn copied(&self) -> Option<String> {
         let commands = &self.window.output().platform_output.commands;
         commands.iter().find_map(|command| match command {
             egui::OutputCommand::CopyText(text) => Some(text.clone()),
@@ -163,7 +163,7 @@ impl App {
         })
     }
 
-    fn cmd_a(&mut self) {
+    pub(super) fn cmd_a(&mut self) {
         cmd(&mut self.window, Key::A);
         self.window.run();
     }
@@ -172,7 +172,7 @@ impl App {
         self.click_at(at, PointerButton::Primary);
     }
 
-    fn click_with(&mut self, at: Pos2, modifiers: Modifiers) {
+    pub(super) fn click_with(&mut self, at: Pos2, modifiers: Modifiers) {
         self.window.event(Event::PointerMoved(at));
         for pressed in [true, false] {
             let event = Event::PointerButton {

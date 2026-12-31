@@ -740,12 +740,17 @@ fn gap(doc: &Doc, before: &Piece, piece: &Piece) -> f32 {
             .iter()
             .any(|level| is_list(level) && levels.contains(level))
     };
+    let is_diagram = piece
+        .group
+        .is_some_and(|group| doc.diagram(group).is_some());
     match (before.kind, piece.kind) {
         _ if piece.goes_on || piece.group.is_some() && piece.group == before.group => 0.0,
         (_, Kind::Raw) => 0.0,
         (_, Kind::Heading(1)) => metrics::SPACE_24,
         (_, Kind::Heading(2)) => metrics::SPACE_20,
         (_, Kind::Heading(_) | Kind::Rule) | (Kind::Rule, _) => metrics::SPACE_16,
+        // The frame of a hit needs some room.
+        (Kind::Heading(_), Kind::Code) if is_diagram => metrics::SPACE_12,
         (Kind::Heading(1 | 2), _) => metrics::SPACE_8,
         (Kind::Heading(_), Kind::Code | Kind::Row { .. }) => metrics::SPACE_8,
         (Kind::Heading(_), _) => metrics::SPACE_4,

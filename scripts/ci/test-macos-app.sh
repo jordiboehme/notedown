@@ -255,7 +255,8 @@ exit 0
 STUB
 # The script renames with perl. $STUB_DIR/rename-<n> says what happens at the
 # n-th rename: "fail", "term" and "kill" (a signal to the script, after and
-# instead of the rename), "fill" (another run puts its app there first).
+# instead of the rename), "fill" (another run puts its app there first),
+# "lose" (the new app is gone from the work folder).
 cat >"$tmp/bin/perl" <<'STUB'
 #!/bin/bash
 case "$*" in
@@ -267,6 +268,7 @@ case "$*" in
       term) /usr/bin/perl "$@"; kill -TERM "$PPID"; exit 0 ;;
       kill) kill -KILL "$PPID"; exit 1 ;;
       fill) mkdir "$last"; echo other >"$last/other" ;;
+      lose) mv "${@:$#-1:1}" "$STUB_DIR/lost" ;;
     esac
     ;;
 esac
@@ -711,6 +713,8 @@ between fail 1 1 "could not"
 is "the old app is still there" "$(cd "$tmp/kept" && find . | LC_ALL=C sort)" "$kept"
 between fail 2 1 "could not"
 is "the old app is back after a failed move" "$(cd "$tmp/kept" && find . | LC_ALL=C sort)" "$kept"
+between lose 2 1 "is back"
+is "the old app is back when the new one is lost" "$(cd "$tmp/kept" && find . | LC_ALL=C sort)" "$kept"
 between term 1 143 "is back"
 is "the old app is back after a signal" "$(cd "$tmp/kept" && find . | LC_ALL=C sort)" "$kept"
 between kill 2 137 ""

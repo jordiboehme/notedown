@@ -86,7 +86,7 @@ cleanup() {
   local status=$?
   if [ -n "$volume" ]; then hdiutil detach -quiet -force "$volume" 2>/dev/null || true; fi
   if [ -n "$old" ] && [ -d "$old" ]; then
-    if [ ! -e "$work/$app_name.app" ]; then
+    if [ ! -e "$work/$app_name.app" ] && [ -e "$place" ]; then
       # The new app has its place already, so the old one goes.
       rename "$old" "$work/old" || echo "error: could not remove the old app $old" >&2
     elif [ ! -e "$place" ] && rename "$old" "$place"; then

@@ -688,6 +688,16 @@ jobs:
           command: check
           arguments: --all-features --locked
 
+      # The tool that signs the update in a release. It is in the same
+      # workspace, but never in the app, so the checks above do not see it.
+      - name: cargo-deny for the tool that signs the update
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          rust-version: '1.100.1'
+          manifest-path: app/src-tauri/sign-update/Cargo.toml
+          command: check
+          arguments: --all-features --locked
+
   # The Mac app in app/: its frontend checks and its own Cargo workspace in
   # app/src-tauri. The root workspace jobs do not see it. tauri-build needs
   # the sidecar file to exist, so a stub stands in for the notedown program

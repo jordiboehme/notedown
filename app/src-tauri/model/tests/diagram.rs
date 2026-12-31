@@ -163,7 +163,22 @@ fn colours_links_and_settings_are_dropped() {
         ("%%{ a %%{b}%% B[c]", "B[\"c\"]"),
         // Taking one out makes no other one.
         ("A %%%{x}%%%{init: 1}%% B", "A"),
+        // What stands behind one of them stays.
+        (
+            "A\nclick A \"https://example.com/a;b\"; B --> C",
+            "A\nB --> C",
+        ),
+        ("A\nclick A callback;B --> C", "A\nB --> C"),
+        ("A:::red-->B", "A-->B"),
+        ("A:::red---B", "A---B"),
+        ("A:::big-one-.->B", "A-.->B"),
+        ("accTitle: a\nA\naccDescr : b", "A"),
+        ("accDescr {a}\nA\naccDescr {\nb\n}\nB", "A\nB"),
         // The same words as names.
+        (
+            "accTitle[a (b)] --> accDescr[c]",
+            "accTitle[\"a (b)\"] --> accDescr[\"c\"]",
+        ),
         ("style --> class[a]", "style --> class[\"a\"]"),
         ("click -- a --> B", "click -- \"a\" --> B"),
     ] {

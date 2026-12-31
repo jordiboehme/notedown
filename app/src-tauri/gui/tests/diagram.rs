@@ -699,6 +699,29 @@ fn settings_take_nothing_with_them() {
     );
 }
 
+/// What the app leaves out ends where the renderer ends it, and a box can have such a name.
+#[test]
+fn what_is_left_out_takes_nothing_with_it() {
+    is_said(&[
+        (
+            "graph TD\nA[a (b)]; click A \"https://x.de\"; B --> C",
+            "a (b), B, C",
+        ),
+        ("graph TD\nA[a (b)]:::red---B", "a (b), B"),
+        ("graph TD\nA[a (b)]:::red-->B", "a (b), B"),
+        ("graph TD\naccTitle[a (b)] --> B", "a (b), B"),
+        ("graph TD\naccDescr[a (b)] --> B", "a (b), B"),
+    ]);
+    let ctx = context();
+    for source in [
+        "graph TD\nA[a (b)]; accDescr { x }; B --> C",
+        // Is it the address, or a statement behind it?
+        "graph TD\nA[a (b)]\nclick A href https://example.com/a;B --> C",
+    ] {
+        assert!(draw(&ctx, source, &usual()).is_none(), "{source}");
+    }
+}
+
 /// A repair that gives something else is none.
 #[test]
 fn a_repair_that_changes_the_diagram_is_refused() {

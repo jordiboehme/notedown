@@ -246,15 +246,31 @@ fn look(text: &str) -> usize {
         return 0;
     }
     let line = text.find('\n').unwrap_or(text.len());
-    // An address can have a `;` in it. In `fill:#f9f;` it ends no sign.
-    let end = match text[..line].find(';') {
-        Some(end) if word != "click" => end,
-        _ => line,
-    };
+    if word == "click" {
+        return click_end(&text[..line]);
+    }
+    // In `fill:#f9f;` it ends no sign.
+    let end = text[..line].find(';').unwrap_or(line);
     // `A -- wait; style me --> B` are words on an arrow.
     let has_arrow = ["-->", "---", "==>", "===", ".->"];
     let has_arrow = has_arrow.iter().any(|arrow| text[..end].contains(arrow));
-    if has_arrow && word != "click" { 0 } else { end }
+    if has_arrow { 0 } else { end }
+}
+
+/// Where a link ends, or 0 when it is not sure. An address can have a `;` in it.
+fn click_end(line: &str) -> usize {
+    let end = statement_end(line);
+    let (link, behind) = line.split_at(end);
+    let is_address = link
+        .split_whitespace()
+        .next_back()
+        .is_some_and(|last| !last.starts_with('"') && last.contains("://"));
+    let goes_on = behind[behind.len().min(1)..].starts_with(|sign: char| !sign.is_whitespace());
+    match is_address && goes_on {
+        false => end,
+        true if behind.contains(char::is_whitespace) => 0,
+        true => line.len(),
+    }
 }
 
 /// The same for a sequence, whose labels have only one line.
@@ -302,25 +318,33 @@ fn plain_part(part: &str) -> Cow<'_, str> {
     }
 }
 
-/// Without `accDescr { ... }`, which is only for VoiceOver on a web page. `None` when it has no end.
+/// Without each `accDescr { ... }`, which is only for VoiceOver on a web page. `None` when one has no end.
 fn without_description(source: &str) -> Option<Cow<'_, str>> {
-    let is_one = |at: &usize| {
-        let rest = source[*at + "accDescr".len()..].trim_start();
-        let is_line = source[..*at].trim_end_matches([' ', '\t']).ends_with('\n');
+    let mut out = String::new();
+    let (mut from, mut quotes) = (0, 0);
+    let mut seen = 0;
+    for (at, word) in source.match_indices("accDescr") {
+        // What stands in one is none.
+        if at < from {
+            continue;
+        }
+        quotes += source[seen..at].matches('"').count();
+        seen = at;
+        let is_line = source[from..at].trim_end_matches([' ', '\t']);
+        let is_line = is_line.ends_with('\n') || is_line.is_empty() && from > 0;
+        let is_one = source[at + word.len()..].trim_start().starts_with('{');
         // A label can have several lines.
-        let in_quotes = || source[..*at].matches('"').count() % 2 == 1;
-        is_line && rest.starts_with('{') && !in_quotes()
-    };
-    let mut all = source.match_indices("accDescr").map(|(at, _)| at);
-    let Some(start) = all.find(is_one) else {
+        if is_line && is_one && quotes % 2 == 0 {
+            out.push_str(&source[from..at]);
+            from = at + source[at..].find('}')? + 1;
+            seen = from;
+        }
+    }
+    if from == 0 {
         return Some(Cow::Borrowed(source));
-    };
-    let end = start + source[start..].find('}')? + 1;
-    Some(Cow::Owned(format!(
-        "{}{}",
-        &source[..start],
-        &source[end..]
-    )))
+    }
+    out.push_str(&source[from..]);
+    Some(Cow::Owned(out))
 }
 
 /// The lines of a flowchart. One in which a label in quotes begins and does not end goes on until it ends.
@@ -736,7 +760,7 @@ impl Writer {
             rest = match word {
                 _ if look(rest) > 0 => &rest[look(rest)..],
                 // Only for VoiceOver on a web page.
-                "accTitle" | "accDescr" => "",
+                "accTitle" | "accDescr" if after.trim_start().starts_with(':') => "",
                 "subgraph" if one.len() == word.len() || after.starts_with(char::is_whitespace) => {
                     self.group(one[word.len()..].trim());
                     &rest[end..]
@@ -821,8 +845,7 @@ impl Writer {
                 to += 1;
                 rest = after;
             } else if let Some(class) = rest.strip_prefix(":::") {
-                let end = class.find(|sign| !is_name(sign) && sign != '-');
-                rest = &class[end.unwrap_or(class.len())..];
+                rest = &class[name_of(class).len()..];
                 is_box = before;
             } else if sign == '|' {
                 let words = &rest[1..];

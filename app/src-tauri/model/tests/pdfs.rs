@@ -369,9 +369,10 @@ fn of_two_failures_both_are_said() {
         both.act(|w| w.pdf_saved(ask, Err("No.".to_owned())));
     }
     both.binds(true, "another");
-    both.w.library.dismiss_notice();
-    both.tell();
-    assert_eq!(says(&mut both), None);
+    for _ in 0..2 {
+        assert_eq!(says(&mut both), None);
+        both.tell();
+    }
 }
 
 #[test]

@@ -36,8 +36,7 @@ use super::real::{copy_image, share};
 use super::script::{copy_image, share};
 use super::single::Guard;
 use super::state::{
-    Effect, LIBRARY_TITLE, SETTINGS_TITLE, SMALL_TITLE, State, World, hear_closed, library_id,
-    lock, settings_id,
+    Effect, LIBRARY_TITLE, SETTINGS_TITLE, SMALL_TITLE, State, World, library_id, lock, settings_id,
 };
 use super::tray::{Tray, area};
 use super::turns::{Macos, Turns};
@@ -388,9 +387,8 @@ impl Mac {
         self.root.request_redraw();
     }
 
-    /// Call it for each frame of the small window, before it is drawn, and also when it is not.
+    /// Call it for each frame of the small window, before it is drawn.
     pub fn begins_frame(&self) {
-        hear_closed(&self.ctx, &self.inbox);
         if self.again.take() {
             self.root.request_redraw();
         }

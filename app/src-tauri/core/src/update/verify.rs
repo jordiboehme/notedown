@@ -123,14 +123,18 @@ fn team_in(said: &str) -> Option<Option<String>> {
     is_team.then(|| Some(team.to_owned()))
 }
 
+/// What codesign asks of the certificate: Apple gave it, and to this team.
+fn rule(team: &str) -> String {
+    format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"")
+}
+
 /// Whether nothing in `app` changed since it was signed, and with a `team`, whether a certificate of Apple
 /// for this team signed it. The name of a team alone proves nothing: everybody can write it there.
 pub fn seal(app: &Path, team: Option<&str>) -> Result<(), String> {
     let mut codesign = Command::new(CODESIGN);
     codesign.args(["--verify", "--deep", "--strict"]);
     if let Some(team) = team {
-        let rule = format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
-        codesign.arg("-R").arg(rule);
+        codesign.arg("-R").arg(rule(team));
     }
     let said = codesign.arg(app).output();
     if said.as_ref().is_ok_and(|said| said.status.success()) {

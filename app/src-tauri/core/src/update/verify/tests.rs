@@ -161,6 +161,13 @@ fn a_team_needs_a_certificate_of_apple() {
     assert!(team(Path::new("/nowhere.app")).is_err());
 }
 
+/// Without Apple in it, a certificate that somebody made at home would do. That needs a Keychain to try.
+#[test]
+fn the_rule_for_a_certificate_names_apple_and_the_team() {
+    let wanted = "=anchor apple generic and certificate leaf[subject.OU] = \"77PA95K95V\"";
+    assert_eq!(rule("77PA95K95V"), wanted);
+}
+
 #[test]
 fn the_team_is_read_from_its_line() {
     let said = |team: &str| format!("Identifier=TeamIdentifier=X\nTeamIdentifier={team}\nSealed=2");

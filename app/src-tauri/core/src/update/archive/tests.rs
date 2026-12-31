@@ -129,7 +129,7 @@ fn there_is_one_app_and_nothing_else() {
         ),
         (
             "two apps",
-            &[APP, PLIST, ("Other.app/Contents/Info.plist", Regular, "x")],
+            &[APP, PLIST, ("Other.app/Contents/other", Regular, "x")],
         ),
         (
             "a file beside it",

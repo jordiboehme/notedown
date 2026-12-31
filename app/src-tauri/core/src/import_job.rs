@@ -663,8 +663,10 @@ impl ExitGate {
 struct Run {
     /// The running job, from its start (an import: before the server stops) to its event.
     kind: Option<JobKind>,
-    /// The next one may start, but the event of this one is not out yet.
-    tells: Option<JobKind>,
+    /// These ended, so the next one may start, but their end is not told yet. Each has its number.
+    tells: Vec<(u64, JobKind)>,
+    /// How many ended.
+    ended: u64,
     /// The process group of the running job, until it ended. Its leader is not reaped while
     /// this is set, so the number cannot belong to another process.
     pgid: Option<u32>,
@@ -861,7 +863,7 @@ impl ImportJobs {
     /// The running job, until its end was told.
     pub fn state(&self) -> Option<JobKind> {
         let run = lock(&self.inner.run);
-        run.kind.or(run.tells)
+        run.kind.or(run.tells.last().map(|(_, kind)| *kind))
     }
 
     /// The guard of the commands that start the children or change the login, held for the
@@ -1208,18 +1210,21 @@ impl Inner {
             self.restart(kind);
         }
         drop(hold);
-        let quitting = {
+        let (own, quitting) = {
             let mut run = lock(&self.run);
             run.kind = None;
-            run.tells = Some(kind);
-            run.quitting
+            run.ended += 1;
+            let own = run.ended;
+            run.tells.push((own, kind));
+            (own, run.quitting)
         };
         if !stopped || (final_read && !quitting) {
             (self.sink)(&event);
         } else if !quitting {
             (self.sink)(&JobEvent::Paused { kind });
         }
-        lock(&self.run).tells = None;
+        // The next one can have ended meanwhile.
+        lock(&self.run).tells.retain(|(number, _)| *number != own);
     }
 
     fn read_line(&self, kind: JobKind, line: &str, last: &Mutex<Option<serde_json::Value>>) {

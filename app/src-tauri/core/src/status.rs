@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{AppConfig, ExistingSetup, Mode};
+use crate::config::{AppConfig, ExistingSetup, Mode, without_userinfo};
 use crate::notify::store::SyncCount;
 use crate::pause;
 use crate::supervisor::ChildState;
@@ -210,7 +210,7 @@ pub enum Attention {
 }
 
 /// The place and the account that an answer is about.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Subject {
     mode: Mode,
     data_dir: PathBuf,
@@ -226,6 +226,19 @@ impl Subject {
             account: config.account.clone(),
             server_url: config.server_url.clone(),
         }
+    }
+}
+
+/// Without a login in the address.
+impl std::fmt::Debug for Subject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let url = self.server_url.as_deref().map(without_userinfo);
+        f.debug_struct("Subject")
+            .field("mode", &self.mode)
+            .field("data_dir", &self.data_dir)
+            .field("account", &self.account)
+            .field("server_url", &url)
+            .finish()
     }
 }
 

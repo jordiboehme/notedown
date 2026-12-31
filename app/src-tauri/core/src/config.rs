@@ -1,6 +1,7 @@
 //! The app config: a small JSON file in the app config dir.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -35,7 +36,7 @@ pub enum StartView {
     Columns,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
     /// The file format, 1 for now. Nothing checks it yet; a later format change will.
@@ -100,7 +101,7 @@ impl Default for NotificationChoices {
 
 /// What the setup checklist keeps: the backup and import choices, what was shown or offered
 /// once, and the first sync after the import.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SetupRecord {
     /// The address of the Supernote's Browse & Access page the backup reads from.
@@ -132,7 +133,7 @@ impl SetupRecord {
 
 /// What the settings window may change of the [`SetupRecord`]. A field that is left out stays
 /// as it is; `null` clears it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct SetupChange {
     #[serde(deserialize_with = "present")]
@@ -497,6 +498,40 @@ pub fn without_userinfo(url: &str) -> String {
     match authority.rsplit_once('@') {
         Some((_, host)) => format!("{scheme}://{host}{tail}"),
         None => url.to_owned(),
+    }
+}
+
+fn clean(url: &Option<String>) -> Option<String> {
+    url.as_deref().map(without_userinfo)
+}
+
+/// As in the file, but without a login in an address: an old version saved one, and somebody can type one.
+fn shown(f: &mut fmt::Formatter<'_>, name: &str, value: &impl Serialize) -> fmt::Result {
+    let text = serde_json::to_string(value).unwrap_or_default();
+    write!(f, "{name} {text}")
+}
+
+impl fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut own = self.clone();
+        own.server_url = clean(&own.server_url);
+        own.setup.backup_url = clean(&own.setup.backup_url);
+        shown(f, "AppConfig", &own)
+    }
+}
+
+impl fmt::Debug for SetupRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut own = self.clone();
+        own.backup_url = clean(&own.backup_url);
+        shown(f, "SetupRecord", &own)
+    }
+}
+
+/// Without what is in it: an address and paths.
+impl fmt::Debug for SetupChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SetupChange")
     }
 }
 

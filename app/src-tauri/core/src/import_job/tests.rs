@@ -1389,3 +1389,60 @@ fn a_job_is_known_until_its_end_was_told() {
     assert_eq!(*seen.lock().unwrap(), [(Some(kind), false)]);
     *known.lock().unwrap() = None;
 }
+
+/// The end of the first one is still told when the second one ends.
+#[test]
+fn the_end_of_one_job_does_not_hide_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let (says, heard) = mpsc::channel();
+    let gates: Arc<Mutex<VecDeque<mpsc::Receiver<()>>>> = Arc::default();
+    let mut opens = Vec::new();
+    for _ in 0..2 {
+        let (open, gate) = mpsc::channel();
+        opens.push(open);
+        gates.lock().unwrap().push_back(gate);
+    }
+    let sink = move |event: &JobEvent| {
+        if is_end(event) {
+            let gate = gates.lock().unwrap().pop_front().unwrap();
+            says.send(()).unwrap();
+            let _ = gate.recv_timeout(WAIT);
+        }
+    };
+    let host = FakeHost::new(dir.path());
+    let jobs = ImportJobs::new(sidecar(dir.path(), "exit 1"), GRACE, Arc::new(sink), host);
+    jobs.app_data_dry_run(None, false).unwrap();
+    heard.recv_timeout(WAIT).unwrap();
+    jobs.import_dry_run(&backup_dir(dir.path()), false, false)
+        .unwrap();
+    heard.recv_timeout(WAIT).unwrap();
+    assert_eq!(jobs.state(), Some(JobKind::ImportDryRun));
+    opens[0].send(()).unwrap();
+    let told = |n: usize| {
+        let start = Instant::now();
+        while lock(&jobs.inner.run).tells.len() > n {
+            assert!(start.elapsed() < WAIT, "it is told for ever");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    told(1);
+    assert_eq!(jobs.state(), Some(JobKind::ImportDryRun));
+    opens[1].send(()).unwrap();
+    told(0);
+    assert_eq!(jobs.state(), None);
+}
+
+/// Two looks at a file that nobody can read are no proof that it is the same.
+#[test]
+fn what_cannot_be_read_is_not_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = AppConfig::default();
+    let gone = || Checked::backup(&config, dir.path());
+    assert!(gone() == gone());
+    assert_eq!(
+        gone().or(&gone(), BACKUP_CHANGED),
+        Err(BACKUP_CHANGED.into())
+    );
+    let nothing = Checked::snbak(&config, None);
+    assert_eq!(nothing.or(&nothing, SNBAK_CHANGED), Ok(()));
+}

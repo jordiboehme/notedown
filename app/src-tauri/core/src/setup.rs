@@ -10,7 +10,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize as _;
 
-use crate::config::{AppConfig, Mode, SyncCheck, existing_setup, pipeline_server_url};
+use crate::config::{
+    AppConfig, Mode, SyncCheck, existing_setup, pipeline_server_url, without_userinfo,
+};
 use crate::import_job::{BackupFolder, backup_folder_state};
 use crate::library::Library;
 use crate::login::{self, LoginGate, Password};
@@ -209,10 +211,18 @@ pub struct ExistingAccount {
 
 /// The pipeline part of a folder: the server it reads from (`[server] url` of
 /// `pipeline.toml`), when the file names one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineFolder {
     pub url: Option<String>,
+}
+
+/// Without a login in the address.
+impl std::fmt::Debug for PipelineFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let url = self.url.as_deref().map(without_userinfo);
+        f.debug_struct("PipelineFolder").field("url", &url).finish()
+    }
 }
 
 /// What each folder holds: only folders with a server or a pipeline, each path once.

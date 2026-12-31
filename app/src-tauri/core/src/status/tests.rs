@@ -1,6 +1,40 @@
 //! `status_from` on fixture JSON of `pipeline status` and `GET /account`.
 
 use super::*;
+
+/// An old config can have a login in its address, and the address of the Supernote can have one too.
+#[test]
+fn no_debug_shows_a_login_in_an_address() {
+    let url = "http://mia:geheim@192.168.1.20:19072";
+    let mut config = AppConfig {
+        mode: Mode::Remote,
+        server_url: Some(url.to_owned()),
+        account: Some("mia".to_owned()),
+        ..AppConfig::default()
+    };
+    config.setup.backup_url = Some(url.to_owned());
+    let change = crate::config::SetupChange {
+        backup_url: Some(Some(url.to_owned())),
+        ..Default::default()
+    };
+    let ocr = crate::setup::PipelineFolder {
+        url: Some(url.to_owned()),
+    };
+    for (text, address) in [
+        (format!("{:?}", Subject::of(&config)), true),
+        (format!("{config:?}"), true),
+        (format!("{:?}", config.setup), true),
+        (format!("{change:?}"), false),
+        (format!("{ocr:?}"), true),
+    ] {
+        assert!(!text.contains("geheim"), "{text}");
+        assert_eq!(
+            text.contains("http://192.168.1.20:19072"),
+            address,
+            "{text}"
+        );
+    }
+}
 use crate::notify::store::SyncCount;
 
 const MIN: u64 = 60_000;

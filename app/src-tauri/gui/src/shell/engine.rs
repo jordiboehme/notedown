@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use notedown_app_core::actions::{LoggedIn, ProcessLogs};
 use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
+use notedown_app_core::hand::{HandInfo, HandJob, Practice, Written};
 use notedown_app_core::login::Password;
+use notedown_app_core::model::{LicenceFile, ModelState};
 use notedown_app_core::notes::{NoteSummary, ReadNew};
 use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::pause::{OcrPause, PauseChoice};
@@ -29,6 +31,8 @@ pub struct Shown {
 pub enum Saves {
     Text,
     Image,
+    /// The model of a handwriting. Its dialog always opens in Downloads.
+    Handwriting,
 }
 
 pub trait Engine: Core + FileCore {
@@ -42,7 +46,7 @@ pub trait Engine: Core + FileCore {
     fn library_again(&self);
     /// The Mac woke up, or somebody set its clock.
     fn clock_moved(&self);
-    /// A backup, an import or the download of the model runs.
+    /// A backup, an import, the download of the model or a step of the handwriting runs.
     fn is_working(&self) -> bool;
     fn pause(&self) -> Option<OcrPause>;
     fn config(&self) -> AppConfig;
@@ -69,6 +73,8 @@ pub trait Engine: Core + FileCore {
     fn keep_save_folder(&self, what: Saves, folder: &Path);
     /// Puts the file for a share where macOS can read it.
     fn share_file(&self, name: &str, png: &[u8]) -> Result<PathBuf, String>;
+    /// Opens one of our links or the page of a model in the browser. No other one is opened.
+    fn open_own_link(&self, url: &str) -> Result<(), String>;
     /// Opens a page in the browser. The caller made sure that it may be opened.
     fn open_link(&self, url: &str) -> Result<(), String>;
     /// What macOS allows, without a question.
@@ -93,6 +99,37 @@ pub trait Engine: Core + FileCore {
     fn stop_programs(&self);
     /// What the two programs said last.
     fn process_logs(&self) -> ProcessLogs;
+    /// Connects the OCR again, which lost its login.
+    fn connect_ocr(&self, password: Password) -> Result<(), String>;
+    fn set_markdown_folder(&self, folder: PathBuf) -> Result<(), String>;
+    /// Opens it in the Finder, and makes it before when it is not there.
+    fn show_markdown_folder(&self) -> Result<(), String>;
+    /// The minutes after which the OCR model leaves the memory.
+    fn set_model_idle(&self, minutes: u32) -> Result<(), String>;
+
+    // The files of the OCR model. How far a download is comes as an event.
+    fn model(&self) -> ModelState;
+    fn model_licences(&self) -> Result<Vec<LicenceFile>, String>;
+    fn pull_model(&self) -> Result<(), String>;
+    /// Stops the download. What was loaded stays.
+    fn pause_model(&self) -> ModelState;
+    fn remove_model(&self) -> Result<ModelState, String>;
+    /// Deletes the files of Notedown 0.1.
+    fn clean_old_model(&self) -> Result<ModelState, String>;
+
+    // The handwriting. How far a step is and how it ends comes as an event.
+    fn hand(&self) -> Result<HandInfo, String>;
+    fn start_hand(&self, job: HandJob) -> Result<(), String>;
+    fn stop_hand(&self) -> Result<HandInfo, String>;
+    /// Keeps the answer for a line. Without a text and without `leave_out` it is taken back.
+    fn answer_hand(&self, id: &str, text: Option<&str>, leave_out: bool) -> Result<(), String>;
+    fn practise(&self, count: usize) -> Result<Practice, String>;
+    fn write_by_hand(&self, text: &str, seed: u64) -> Result<Written, String>;
+    fn swap_hand(&self) -> Result<HandInfo, String>;
+    /// `target` waits for the dialog, and gives nothing after Cancel.
+    fn export_hand(&self, target: &dyn Fn() -> Option<PathBuf>) -> Result<Option<PathBuf>, String>;
+    fn delete_hand(&self) -> Result<HandInfo, String>;
+
     /// Asks the server for the newest version.
     fn check_update(&self) -> Checked<Download>;
     /// It answered at this time.

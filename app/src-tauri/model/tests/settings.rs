@@ -9,8 +9,14 @@ mod agents;
 mod common;
 #[path = "settings/general.rs"]
 mod general;
+#[path = "settings/hand.rs"]
+mod hand;
+#[path = "settings/model_files.rs"]
+mod model_files;
 #[path = "settings/notifications.rs"]
 mod notifications;
+#[path = "settings/ocr.rs"]
+mod ocr;
 #[path = "settings/pages.rs"]
 mod pages;
 #[path = "settings/server.rs"]

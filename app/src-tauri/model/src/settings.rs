@@ -6,12 +6,16 @@
 //!
 //! What a page needs of the core comes out as an [`Ask`]. Each has one [`Answer`], also when it could not
 //! be done ([`Ask::lost`]). Before each answer the caller gives the newest config to [`Settings::know`].
+//! What goes on without an answer comes with [`Settings::hear_model`] and [`Hand::hear`].
 
 pub mod about;
 pub mod account;
 pub mod agents;
 pub mod general;
+pub mod hand;
+pub mod model_files;
 pub mod notifications;
+pub mod ocr;
 pub mod pages;
 pub mod server;
 pub mod supernote;
@@ -21,7 +25,7 @@ use std::path::PathBuf;
 
 use notedown_app_core::actions::{LoggedIn, ProcessLogs};
 use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
-use notedown_app_core::links::{ABOUT_LINKS, DOWNLOAD_PAGE, NOTIFICATIONS_PANE};
+use notedown_app_core::links::{ABOUT_LINKS, DOWNLOAD_PAGE, FLATCRAFT, NOTIFICATIONS_PANE};
 use notedown_app_core::login::Password;
 use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::status::Status;
@@ -35,7 +39,10 @@ use about::About;
 use account::{Account, Doing};
 use agents::Agents;
 use general::General;
+use hand::{Hand, HandAnswer, HandAsk, HandView};
+use model_files::{ModelAnswer, ModelAsk, ModelFiles};
 use notifications::{Choice, Notifications};
+use ocr::{Ocr, OcrAnswer, OcrAsk, Queue};
 use server::{Run, Server};
 
 /// How a line below a title is meant.
@@ -55,14 +62,17 @@ pub enum Link {
     Download,
     /// What macOS allows Notedown to show.
     NotificationSettings,
+    /// The app that writes with a plotter in the learned hand.
+    FlatCraft,
 }
 
 impl Link {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Support,
         Self::GitHub,
         Self::Download,
         Self::NotificationSettings,
+        Self::FlatCraft,
     ];
 
     pub fn title(self) -> &'static str {
@@ -71,6 +81,7 @@ impl Link {
             Self::GitHub => "GitHub",
             Self::Download => "Update",
             Self::NotificationSettings => "Open System Settings",
+            Self::FlatCraft => "Get FlatCraft",
         }
     }
 
@@ -80,6 +91,7 @@ impl Link {
             Self::GitHub => ABOUT_LINKS[1],
             Self::Download => DOWNLOAD_PAGE,
             Self::NotificationSettings => NOTIFICATIONS_PANE,
+            Self::FlatCraft => FLATCRAFT,
         }
     }
 }
@@ -94,7 +106,7 @@ pub struct Place {
 
 silent!(Place);
 
-/// What the caller has to do. All of it can block but [`ChooseFolder`](Self::ChooseFolder).
+/// What the caller has to do. All of it can block but the two dialogs.
 pub enum Ask {
     /// Whether Notedown starts at login. The answer has the same number.
     AtLogin(u64),
@@ -115,8 +127,16 @@ pub enum Ask {
     LogOut,
     CheckUpdate,
     Open(Link),
-    /// Opens the dialog for a folder, which begins at this one.
+    /// Opens the dialog for the folder of the notes, which begins at this one.
     ChooseFolder(String),
+    /// The same for the folder of the Markdown.
+    ChooseMarkdown(String),
+    /// Opens the page of a model that a licence names.
+    OpenPage(String),
+    Ocr(OcrAsk),
+    Model(ModelAsk),
+    /// For the handwriting of the place with this number. The answer has the same one.
+    Hand(u64, HandAsk),
 }
 
 /// Without what is in it: an e-mail, a path.
@@ -136,6 +156,11 @@ impl std::fmt::Debug for Ask {
             Self::LogOut => "LogOut",
             Self::CheckUpdate => "CheckUpdate",
             Self::ChooseFolder(_) => "ChooseFolder",
+            Self::ChooseMarkdown(_) => "ChooseMarkdown",
+            Self::OpenPage(_) => "OpenPage",
+            Self::Ocr(ask) => ask.name(),
+            Self::Model(ask) => ask.name(),
+            Self::Hand(_, ask) => ask.name(),
         };
         f.write_str(name)
     }
@@ -158,9 +183,52 @@ pub enum Answer {
     NotOpened(String),
     /// The folder that somebody picked. Nothing comes after Cancel.
     Folder(PathBuf),
+    MarkdownFolder(PathBuf),
+    Ocr(OcrAnswer),
+    Model(ModelAnswer),
+    Hand(u64, HandAnswer),
     /// The read of this did not work. The page shows what it showed.
     NotRead,
     LogsNotRead,
+}
+
+impl Answer {
+    /// Every text that came from outside or can have letters of any script. Give them to `fonts::ensure`
+    /// on the worker before the window draws them.
+    pub fn texts(&self) -> Vec<&str> {
+        match self {
+            Self::AtLoginSet(_, Some(why))
+            | Self::Notifications(Err(why))
+            | Self::Place(Ok(Some(why)) | Err(why))
+            | Self::Ran(Err(why))
+            | Self::LoggedIn(Err(why))
+            | Self::LoggedOut(Err(why))
+            | Self::NotOpened(why) => vec![why],
+            Self::Logs(logs) => logs
+                .server
+                .iter()
+                .chain(&logs.pipeline)
+                .map(String::as_str)
+                .collect(),
+            Self::Folder(folder) | Self::MarkdownFolder(folder) => {
+                folder.to_str().into_iter().collect()
+            }
+            Self::Ocr(answer) => answer.texts(),
+            Self::Model(answer) => answer.texts(),
+            Self::Hand(_, answer) => answer.texts(),
+            Self::AtLogin(..)
+            | Self::AtLoginSet(_, None)
+            | Self::Permission(..)
+            | Self::Notifications(Ok(_))
+            | Self::HasLogin(..)
+            | Self::Place(Ok(None))
+            | Self::Ran(Ok(()))
+            | Self::LoggedIn(Ok(_))
+            | Self::LoggedOut(Ok(()))
+            | Self::NotRead
+            | Self::LogsNotRead => Vec::new(),
+        }
+    }
 }
 
 const DID_NOT_WORK: &str = "That did not work.";
@@ -177,12 +245,16 @@ impl Ask {
             Self::Run(_) => Answer::Ran(Err(why())),
             Self::LogIn { .. } => Answer::LoggedIn(Err(why())),
             Self::LogOut => Answer::LoggedOut(Err(why())),
-            Self::Open(_) => Answer::NotOpened(why()),
+            Self::Open(_) | Self::OpenPage(_) => Answer::NotOpened(why()),
+            Self::Ocr(ask) => Answer::Ocr(ask.lost()),
+            Self::Model(ask) => Answer::Model(ask.lost()),
+            Self::Hand(place, ask) => Answer::Hand(*place, ask.lost()),
             Self::AtLogin(_)
             | Self::Permission(_)
             | Self::HasLogin(_)
             | Self::CheckUpdate
-            | Self::ChooseFolder(_) => Answer::NotRead,
+            | Self::ChooseFolder(_)
+            | Self::ChooseMarkdown(_) => Answer::NotRead,
         }
     }
 }
@@ -229,6 +301,12 @@ impl Row {
             ..self
         }
     }
+
+    fn texts(&self) -> impl Iterator<Item = &String> {
+        [Some(&self.title), self.note.as_ref(), self.value.as_ref()]
+            .into_iter()
+            .flatten()
+    }
 }
 
 /// What the pages say of the status.
@@ -247,6 +325,8 @@ pub struct Words {
     pub programs: Vec<Row>,
     /// There is something to stop.
     pub something_runs: bool,
+    /// The page OCR. `None` until the first status.
+    pub ocr: Option<Queue>,
     /// When the words change only because time goes by.
     pub next_change_ms: Option<u64>,
     /// What the pages show of the config.
@@ -268,6 +348,8 @@ impl Words {
         let urls: Vec<_> = urls.iter().map(|url| one_line(url, NAME)).collect();
         let shown = [&config.account, &config.email, &config.server_url];
         let shown = shown.into_iter().flatten().cloned();
+        let folders = [Some(config.data_dir.clone()), config.markdown_dir()];
+        let folders = folders.into_iter().flatten();
         Self {
             supernote: supernote::rows(status, &mut times),
             import: supernote::import(status.and_then(|status| status.account.as_ref())),
@@ -276,9 +358,10 @@ impl Words {
             agents: agents::rows(status, &mut times),
             programs: server::rows(status, config.mode),
             something_runs: status.is_some_and(server::something_runs),
+            ocr: status.map(|status| Queue::new(status, config, &mut times)),
             next_change_ms: times.next_ms(),
             config: shown
-                .chain([config.data_dir.display().to_string()])
+                .chain(folders.map(|folder| folder.display().to_string()))
                 .collect(),
         }
     }
@@ -287,12 +370,10 @@ impl Words {
     /// `fonts::ensure` on the worker before the window draws them.
     pub fn texts(&self) -> impl Iterator<Item = &str> {
         let rows = [&self.supernote, &self.connect, &self.agents, &self.programs];
-        let rows = rows.into_iter().flatten().flat_map(|row| {
-            let more = [&row.note, &row.value].into_iter().flatten();
-            std::iter::once(&row.title).chain(more)
-        });
+        let rows = rows.into_iter().flatten().flat_map(Row::texts);
         let others = self.device_urls.iter().chain(&self.config);
-        rows.chain(others).map(String::as_str)
+        let queue = self.ocr.iter().flat_map(Queue::texts);
+        rows.chain(others).chain(queue).map(String::as_str)
     }
 }
 
@@ -308,6 +389,9 @@ pub struct Settings {
     pub server: Server,
     pub account: Account,
     pub about: About,
+    pub ocr: Ocr,
+    pub model: ModelFiles,
+    pub hand: Hand,
     not_opened: Option<String>,
 }
 
@@ -322,6 +406,9 @@ impl Settings {
             server: Server::new(&config),
             account: Account::new(&config),
             about: About::default(),
+            ocr: Ocr::default(),
+            model: ModelFiles::default(),
+            hand: Hand::default(),
             not_opened: None,
             config,
             program,
@@ -341,13 +428,24 @@ impl Settings {
         self.notifications.opened();
         self.server.opened(&self.config);
         self.account.opened(&self.config);
+        self.ocr.opened();
         let mut asks = self.front();
         match page {
             SettingsPage::Server => asks.extend(self.logs()),
             SettingsPage::Account => asks.push(Ask::HasLogin(self.account.read())),
+            SettingsPage::Ocr => asks.extend(self.model.opened()),
+            SettingsPage::Handwriting => asks.extend(self.hand.open()),
             _ => {}
         }
+        if page != SettingsPage::Handwriting {
+            self.hand.close();
+        }
         asks
+    }
+
+    /// The window is gone. What runs goes on.
+    pub fn closed(&mut self) {
+        self.hand.close();
     }
 
     /// Goes to `page`. When it is there already, nothing changes.
@@ -374,8 +472,17 @@ impl Settings {
     }
 
     /// The config is another one now, or the same.
-    pub fn know(&mut self, config: AppConfig) {
+    pub fn know(&mut self, config: AppConfig) -> Vec<Ask> {
+        let is_other = self.config.account != config.account;
+        let is_other_place = is_other || self.config.data_dir != config.data_dir;
         self.config = config;
+        if is_other {
+            self.ocr.another_account();
+        }
+        match is_other_place {
+            true => self.hand.another_place(),
+            false => Vec::new(),
+        }
     }
 
     pub fn answer(&mut self, answer: Answer, now_ms: u64) -> Vec<Ask> {
@@ -399,6 +506,10 @@ impl Settings {
             Answer::LoggedOut(answer) => self.account.logged_out(answer),
             Answer::NotOpened(why) => self.not_opened = Some(why),
             Answer::Folder(folder) => self.server.form.folder = folder.display().to_string(),
+            Answer::MarkdownFolder(folder) => return self.save_markdown(folder),
+            Answer::Ocr(answer) => self.ocr.answer(answer),
+            Answer::Model(answer) => self.model.answer(answer),
+            Answer::Hand(place, answer) => return self.hand.answer(place, answer),
             Answer::NotRead => {}
         }
         Vec::new()
@@ -577,6 +688,17 @@ impl Settings {
         }
         self.account.begin(Doing::LogOut);
         vec![Ask::LogOut]
+    }
+
+    // The handwriting.
+
+    pub fn hand_view(&self) -> HandView {
+        self.hand.view(self.config.account.is_some())
+    }
+
+    /// What VoiceOver says when a step ends or fails.
+    pub fn hand_said(&self) -> String {
+        self.hand.said(&self.hand_view())
     }
 
     // About.

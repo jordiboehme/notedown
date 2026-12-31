@@ -2,6 +2,7 @@
 //! for what the dialog was opened with.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use egui::Pos2;
 use notedown_app_core::library::CHANGED;
@@ -13,6 +14,7 @@ use notedown_app_model::actions::{FolderAt, Item};
 use notedown_app_model::page_images::Png;
 use notedown_app_model::pdfs::PdfPlace;
 use notedown_app_model::settings::Answer;
+use notedown_app_model::settings::ocr::OcrAnswer;
 
 use super::super::engine::Saves;
 use super::super::inbox::{Message, Window};
@@ -41,6 +43,20 @@ enum Asked {
     Files(FolderAt),
     /// The folder with the notes, for the page Server.
     DataFolder,
+    /// The folder for the Markdown, for the page OCR.
+    MarkdownFolder,
+    /// Where the model of the handwriting goes. A thread waits for it.
+    Export(mpsc::Sender<PathBuf>),
+}
+
+impl Asked {
+    /// Its dialog hangs on the settings.
+    fn is_of_settings(&self) -> bool {
+        matches!(
+            self,
+            Self::DataFolder | Self::MarkdownFolder | Self::Export(_)
+        )
+    }
 }
 
 const NOT_SAVED: &str = "The file was not saved.";
@@ -202,7 +218,8 @@ impl State {
         self.save_item(out);
     }
 
-    pub(super) fn ask_folder(&mut self, from: String, out: &mut Vec<Effect>) {
+    /// For the folder of the notes, or for the one of the Markdown.
+    pub(super) fn ask_folder(&mut self, from: String, markdown: bool, out: &mut Vec<Effect>) {
         if self.ask.is_some() {
             let text = SAVE_OPEN.to_owned();
             return out.push(Effect::Alert {
@@ -212,18 +229,45 @@ impl State {
         }
         // A folder that is no whole path begins where macOS wants.
         let from = expand_home(Path::new(&from)).unwrap_or_default();
-        let number = self.begin(Asked::DataFolder);
+        let (what, says) = match markdown {
+            true => (Asked::MarkdownFolder, Some("Choose the Markdown folder")),
+            false => (Asked::DataFolder, None),
+        };
+        let number = self.begin(what);
         out.push(Effect::Ask(Dialog {
             number,
-            what: DialogKind::Folder(from),
+            what: DialogKind::Folder { from, says },
+        }));
+        self.save_item(out);
+    }
+
+    /// The model of the handwriting goes into a file. When `to` is dropped, nothing is saved and nothing
+    /// is said, as after Cancel.
+    pub(super) fn ask_export(
+        &mut self,
+        folder: PathBuf,
+        to: mpsc::Sender<PathBuf>,
+        out: &mut Vec<Effect>,
+    ) {
+        if self.ask.is_some() || self.settings.is_none() {
+            return;
+        }
+        let number = self.begin(Asked::Export(to));
+        out.push(Effect::Ask(Dialog {
+            number,
+            what: DialogKind::Save {
+                name: "my-hand.fchw".to_owned(),
+                folder,
+                kind: "fchw",
+                on: Window::Settings,
+            },
         }));
         self.save_item(out);
     }
 
     /// The settings close, and a dialog on them too.
-    pub(super) fn drop_folder_dialog(&mut self) {
-        self.ask
-            .take_if(|ask| matches!(ask.what, Asked::DataFolder));
+    pub(super) fn drop_settings_dialog(&mut self) {
+        self.ask.take_if(|ask| ask.what.is_of_settings());
     }
 
     /// The dialog closed, with nothing in `paths` after Cancel.
@@ -239,11 +283,20 @@ impl State {
         };
         self.save_item(out);
         let Ask { account, what, .. } = ask;
-        if matches!(what, Asked::DataFolder) {
-            if let Some(folder) = paths.pop() {
-                self.answered(Answer::Folder(folder), now_ms, out);
-            }
-            return;
+        if what.is_of_settings() {
+            let Some(path) = paths.pop() else {
+                return;
+            };
+            return match what {
+                // The core looks itself whether somebody else is logged in now.
+                Asked::Export(to) => drop(to.send(path)),
+                Asked::MarkdownFolder if account != self.engine.account() => {
+                    let why = Err(CHANGED.to_owned());
+                    self.answered(Answer::Ocr(OcrAnswer::FolderSet(why)), now_ms, out);
+                }
+                Asked::MarkdownFolder => self.answered(Answer::MarkdownFolder(path), now_ms, out),
+                _ => self.answered(Answer::Folder(path), now_ms, out),
+            };
         }
         // It would be a note of somebody else, or go to them. The core can know it before a message says so.
         if !paths.is_empty() && account != self.engine.account() {
@@ -278,7 +331,8 @@ impl State {
                 });
             }
             (Asked::Text { .. }, true) => self.saves_text(false),
-            (Asked::DataFolder, _) | (_, true) => {}
+            (_, true) => {}
+            (Asked::DataFolder | Asked::MarkdownFolder | Asked::Export(_), _) => {}
         }
         self.ctx.request_repaint_of(library_id());
     }
@@ -323,6 +377,11 @@ impl State {
 fn save_dialog(number: u64, name: String, folder: PathBuf, kind: &'static str) -> Effect {
     Effect::Ask(Dialog {
         number,
-        what: DialogKind::Save { name, folder, kind },
+        what: DialogKind::Save {
+            name,
+            folder,
+            kind,
+            on: Window::Library,
+        },
     })
 }

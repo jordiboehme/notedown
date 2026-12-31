@@ -7,6 +7,17 @@ use std::path::{Path, PathBuf};
 /// any more fails the test.
 const ALLOWED: &[(&str, &str, &str)] = &[
     ("shell/mac.rs", "setAlphaValue(1.0)", "all of the colour"),
+    ("shell/told.rs", "*value >= 1.0", "a share, all is done"),
+    (
+        "fake.rs",
+        "handwriting::written(",
+        "how high made-up ink is",
+    ),
+    (
+        "settings/ink.rs",
+        "const SAME_PLACE: f32 = 0.01",
+        "nothing that is seen",
+    ),
     ("shell/script.rs", "const MOST_CPU: f64 = 1.0", "percent"),
     ("shell/script.rs", "const KEPT: f64 = 0.6", "memory"),
     ("shell/script.rs", "const MB: f64 = 1_000_000.0", "memory"),
@@ -451,8 +462,12 @@ fn files(folder: &Path, ending: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Whether the file is the tests of the module that its folder is for.
+/// Whether the file is the tests of the module that its folder is for, or a part of such tests.
 fn is_tests(path: &Path) -> bool {
+    let part_of = path.parent().filter(|folder| folder.ends_with("tests"));
+    if part_of.is_some_and(|folder| is_tests(&folder.with_extension("rs"))) {
+        return true;
+    }
     path.ends_with("tests.rs")
         && path.parent().is_some_and(|folder| {
             let module = std::fs::read_to_string(folder.with_extension("rs"));

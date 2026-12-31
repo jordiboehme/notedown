@@ -4,53 +4,21 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use egui::{Ui, ViewportBuilder, ViewportCommand};
+#[cfg(feature = "fake")]
 use notedown_app_core::app::Event;
-use notedown_app_core::library::LibraryEvent;
 use notedown_app_core::supervisor::Clock;
 use objc2::MainThreadMarker;
 
 use super::autostart::AtLogin;
 use super::engine::Engine;
-use super::inbox::{Inbox, Message};
+use super::inbox::Message;
 use super::single::{First, Own, Place, WAITS, start_as_one};
 use super::start::{Build, Places, Start, what_to_start};
 use super::state::{Parts, SMALL_TITLE, State};
+use super::told::Told;
 use super::{dialogs, mac};
 use crate::worker::{Events, quiet_all_panics};
 use crate::{metrics, motion, theme};
-
-/// Where the core tells what happens.
-pub struct Told {
-    pub events: Events,
-    pub inbox: Inbox,
-}
-
-impl Told {
-    pub fn tell(&self, event: Event) {
-        let message = match event {
-            Event::Status(status) => Message::Status(status),
-            Event::Library(event) => {
-                let is_bound = matches!(event, LibraryEvent::Relist { .. });
-                self.events.library(event);
-                if !is_bound {
-                    return;
-                }
-                Message::Bound
-            }
-            Event::Notes(changed) => {
-                self.events.notes(changed);
-                Message::NotesChanged
-            }
-            Event::PauseChanged => Message::PauseChanged,
-            Event::SetupRecord => Message::ConfigChanged,
-            // The status that follows says it for the page Server.
-            Event::Process { .. } => return,
-            // Of pages that are not made yet.
-            Event::Model(_) | Event::Hand(_) | Event::Job(_) => return,
-        };
-        self.inbox.send(message);
-    }
-}
 
 type StartEngine = Box<dyn FnOnce(Told) -> Result<Arc<dyn Engine>, String>>;
 
@@ -180,10 +148,7 @@ impl App {
         let to = inbox.clone();
         let guard = own.listen(move || to.send(Message::SecondStart));
         let events = Events::default();
-        let engine = (launch.engine)(Told {
-            events: events.clone(),
-            inbox: inbox.clone(),
-        })?;
+        let engine = (launch.engine)(Told::new(ctx.clone(), events.clone(), inbox.clone()))?;
         let state = State::new(Parts {
             ctx: ctx.clone(),
             engine,
@@ -249,39 +214,5 @@ impl eframe::App for App {
         state.end_now();
         // Now the next start may begin.
         mac::with(mac::Mac::has_ended);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    use notedown_app_core::library::Binding;
-
-    use super::*;
-
-    #[test]
-    fn the_shell_hears_of_another_account() {
-        let wakes = Arc::new(AtomicU32::new(0));
-        let count = wakes.clone();
-        let told = Told {
-            events: Events::default(),
-            inbox: Inbox::new(move || {
-                count.fetch_add(1, Ordering::SeqCst);
-            }),
-        };
-        told.tell(Event::Library(LibraryEvent::Relist {
-            leave: true,
-            binding: Binding::default(),
-        }));
-        assert_eq!(wakes.load(Ordering::SeqCst), 1);
-        let messages: Vec<_> = told.inbox.take().into();
-        assert!(matches!(messages[..], [Message::Bound]));
-        // All else about the library goes to its window and to the jobs.
-        told.tell(Event::Library(LibraryEvent::Recycle));
-        assert!(told.inbox.take().is_empty());
-        told.tell(Event::SetupRecord);
-        let messages: Vec<_> = told.inbox.take().into();
-        assert!(matches!(messages[..], [Message::ConfigChanged]));
     }
 }

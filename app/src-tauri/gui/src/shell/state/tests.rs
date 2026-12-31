@@ -1131,6 +1131,7 @@ fn the_text_of_a_note_is_saved_where_the_user_says() {
                 name: "Garden plan.md".to_owned(),
                 folder: folder.to_owned(),
                 kind: "md",
+                on: Window::Library,
             }
     };
     assert!(is_right(&dialog.what, &downloads));

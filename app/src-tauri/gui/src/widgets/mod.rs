@@ -17,6 +17,7 @@ mod button;
 mod code_box;
 mod field;
 mod focus;
+mod linked_text;
 mod note_rows;
 mod password;
 mod picker;
@@ -33,14 +34,15 @@ use egui::{
 };
 
 pub use button::{Button, Kind, button, icon_button, link};
-pub use code_box::{code_box, notes_box};
+pub use code_box::{code_box, notes_box, text_box};
 pub use field::{TextField, entered, labelled, text_field};
 pub(crate) use field::{forget_typing, select, select_all};
 pub use focus::name_clashes;
 pub(crate) use focus::{
-    escape, focus_is_in, focus_is_lost, focus_place, forget_focus, install, keep_view, look_again,
-    paint_ring, scrolls_to,
+    escape, focus_is_gone, focus_is_in, focus_is_lost, focus_place, forget_focus, install,
+    keep_view, look_again, paint_ring, scrolls_to,
 };
+pub(crate) use linked_text::linked_text;
 pub use note_rows::{NoteLine, note_rows};
 pub use password::{Secret, password_field};
 pub(crate) use picker::{

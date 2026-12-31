@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use notedown_app_core::actions::{LoggedIn, ProcessLogs, ShownListing};
 use notedown_app_core::config::{AppConfig, ExistingSetup, Mode, NotificationChoices};
+use notedown_app_core::hand::{HandInfo, HandJob, HandLine, HandLook, Practice, Written};
 use notedown_app_core::info::{Info, Wanted};
 use notedown_app_core::library::{
     Binding, CHANGED, Choice, Entry, EntryKind, FolderState, Found, Job, JobKind, JobState, Key,
     LibraryError, LibraryState, Listed, RecyclePage, StateView, UploadAsk, Which,
 };
 use notedown_app_core::login::Password;
+use notedown_app_core::model::{LicenceFile, ModelState};
 use notedown_app_core::notes::{NOTE_GONE, NoteSummary, ReadLists, ReadNew};
 use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::page_image::write_share;
@@ -32,6 +34,9 @@ use crate::files::{FileCore, FindInBin};
 use crate::shell::engine::{Engine, Saves, Shown};
 use crate::shell::start::Places;
 use crate::worker::Core;
+
+#[path = "../tests/common/handwriting.rs"]
+mod handwriting;
 
 const MINUTE: u64 = 60_000;
 /// The pixels of a page of a Nomad.
@@ -78,11 +83,57 @@ struct Said {
     update: Result<Option<&'static str>, &'static str>,
     update_notes: &'static str,
     pause: Option<OcrPause>,
+    model: ModelState,
+    hand: HandInfo,
     /// What was called, in words.
     calls: Vec<String>,
     /// These calls fail with this reason.
     fails: Vec<(&'static str, &'static str)>,
     folders: Vec<(Saves, PathBuf)>,
+}
+
+fn no_model() -> ModelState {
+    ModelState {
+        installed: false,
+        size_bytes: 0,
+        folder: Some("/Users/somebody/models".to_owned()),
+        files: Vec::new(),
+        pulling: false,
+        progress: None,
+        problem: None,
+        old_files: false,
+        old_bytes: 0,
+    }
+}
+
+/// A handwriting that was learned, with two lines to look at.
+fn hand() -> HandInfo {
+    let texts = ["Water the tomatoes", "Buy new seeds"];
+    let lines = texts.iter().zip(1..).map(|(text, page)| HandLine {
+        id: format!("line {page}"),
+        text: (*text).to_owned(),
+        note: "NOTE/Note/Garden plan.note".to_owned(),
+        page,
+        strokes: handwriting::written(text, 30.0),
+    });
+    HandInfo {
+        base: true,
+        model: true,
+        before: false,
+        look: Some(HandLook {
+            good: 64,
+            ask: lines.collect(),
+            left_out: 3,
+            waiting: 0,
+            unreadable: 0,
+            landscape: 0,
+            rare: "JQ".to_owned(),
+        }),
+        learning: false,
+        stored: true,
+        problem: None,
+        running: None,
+    }
 }
 
 impl FakeCore {
@@ -124,6 +175,8 @@ impl FakeCore {
                 update: Ok(None),
                 update_notes: "What is new.",
                 pause: None,
+                model: no_model(),
+                hand: hand(),
                 calls: Vec::new(),
                 fails: Vec::new(),
                 folders: Vec::new(),
@@ -191,6 +244,11 @@ impl FakeCore {
     /// What macOS allows from now on.
     pub fn allows(&self, allowed: Authorization) {
         self.said().allowed = allowed;
+    }
+
+    /// What there is of the handwriting from now on.
+    pub fn has_hand(&self, change: impl FnOnce(&mut HandInfo)) {
+        change(&mut self.said().hand);
     }
 
     /// The server says it.
@@ -601,6 +659,10 @@ impl Engine for FakeCore {
         write_share(&self.places.cache, name, png)
     }
 
+    fn open_own_link(&self, url: &str) -> Result<(), String> {
+        self.call("open own link", url)
+    }
+
     fn open_link(&self, url: &str) -> Result<(), String> {
         self.call("open link", url)
     }
@@ -675,6 +737,122 @@ impl Engine for FakeCore {
             server: vec![self.said().output.to_owned()],
             pipeline: Vec::new(),
         }
+    }
+
+    fn connect_ocr(&self, _: Password) -> Result<(), String> {
+        self.call("connect ocr", "")
+    }
+
+    fn set_markdown_folder(&self, folder: PathBuf) -> Result<(), String> {
+        self.call("markdown folder", &folder.display().to_string())?;
+        let mut said = self.said();
+        if let Some(account) = said.account.clone() {
+            said.config.markdown_dirs.insert(account, folder);
+        }
+        Ok(())
+    }
+
+    fn show_markdown_folder(&self) -> Result<(), String> {
+        self.call("show markdown folder", "")
+    }
+
+    fn set_model_idle(&self, minutes: u32) -> Result<(), String> {
+        self.call("model idle", &minutes.to_string())?;
+        self.said().config.model_idle_minutes = minutes;
+        Ok(())
+    }
+
+    fn model(&self) -> ModelState {
+        self.said().model.clone()
+    }
+
+    fn model_licences(&self) -> Result<Vec<LicenceFile>, String> {
+        self.call("licences", "")?;
+        Ok(vec![LicenceFile {
+            model: "Qwen3.5-4B".to_owned(),
+            page: "https://huggingface.co/Qwen/Qwen3.5-4B".to_owned(),
+            licence: "Apache-2.0".to_owned(),
+            licensor: "Qwen team".to_owned(),
+        }])
+    }
+
+    fn pull_model(&self) -> Result<(), String> {
+        self.call("pull model", "")?;
+        self.said().model.pulling = true;
+        Ok(())
+    }
+
+    fn pause_model(&self) -> ModelState {
+        let _ = self.call("pause model", "");
+        let model = &mut self.said().model;
+        model.pulling = false;
+        model.clone()
+    }
+
+    fn remove_model(&self) -> Result<ModelState, String> {
+        self.call("remove model", "")?;
+        self.said().model = no_model();
+        Ok(no_model())
+    }
+
+    fn clean_old_model(&self) -> Result<ModelState, String> {
+        self.call("clean old model", "")?;
+        Ok(self.model())
+    }
+
+    fn hand(&self) -> Result<HandInfo, String> {
+        self.call("hand", "")?;
+        Ok(self.said().hand.clone())
+    }
+
+    fn start_hand(&self, job: HandJob) -> Result<(), String> {
+        self.call("start hand", &format!("{job:?}"))
+    }
+
+    fn stop_hand(&self) -> Result<HandInfo, String> {
+        self.call("stop hand", "")?;
+        Ok(self.said().hand.clone())
+    }
+
+    fn answer_hand(&self, id: &str, text: Option<&str>, leave_out: bool) -> Result<(), String> {
+        self.call("answer hand", &format!("{id} {text:?} {leave_out}"))
+    }
+
+    fn practise(&self, count: usize) -> Result<Practice, String> {
+        self.call("practise", &count.to_string())?;
+        let sentences = vec!["Quick jays vex a big fox.".to_owned(); count];
+        Ok(Practice { sentences })
+    }
+
+    fn write_by_hand(&self, text: &str, seed: u64) -> Result<Written, String> {
+        self.call("write by hand", &format!("{text} {seed}"))?;
+        Ok(Written {
+            strokes: handwriting::written(text, 1.0),
+            hard_to_read: false,
+        })
+    }
+
+    fn swap_hand(&self) -> Result<HandInfo, String> {
+        self.call("swap hand", "")?;
+        Ok(self.said().hand.clone())
+    }
+
+    fn export_hand(&self, target: &dyn Fn() -> Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+        self.call("export hand", "")?;
+        Ok(target())
+    }
+
+    fn delete_hand(&self) -> Result<HandInfo, String> {
+        self.call("delete hand", "")?;
+        let mut said = self.said();
+        said.hand = HandInfo {
+            model: false,
+            before: false,
+            look: None,
+            stored: false,
+            ..said.hand.clone()
+        };
+        Ok(said.hand.clone())
     }
 
     fn check_update(&self) -> Checked<Download> {

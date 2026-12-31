@@ -2,12 +2,17 @@
 //! version, which goes on without the window.
 
 use notedown_app_core::config::Mode;
+use notedown_app_core::hand::{HandJob, RunningJob};
+use notedown_app_core::library::CHANGED;
 use notedown_app_core::login::Password;
+use notedown_app_core::model::{ModelEvent, Progress};
 use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::state::NEEDS_ADDRESS;
 use notedown_app_core::update::CHECK_EVERY_MS;
 use notedown_app_model::memory::OpensWith;
 use notedown_app_model::place::At;
+use notedown_app_model::settings::hand::HandNews;
+use notedown_app_model::settings::model_files::Step;
 use notedown_app_model::settings::notifications::Choice;
 use notedown_app_model::settings::server::{Run, Where};
 use notedown_app_model::settings::{Link, Settings, Tone};
@@ -318,7 +323,7 @@ fn a_folder_is_picked_on_the_settings() {
     rig.open_settings(SettingsPage::Server);
     rig.press(|pages| pages.choose_folder());
     let dialog = rig.dialog();
-    let DialogKind::Folder(from) = &dialog.what else {
+    let DialogKind::Folder { from, says: None } = &dialog.what else {
         panic!()
     };
     assert_eq!(from, &rig.state.engine.config().data_dir);
@@ -345,9 +350,9 @@ fn a_link_opens_in_the_browser() {
     rig.open_settings(SettingsPage::About);
     rig.press(|pages| pages.open_link(Link::GitHub));
     rig.settles();
-    let call = "open link https://github.com/jordiboehme/notedown";
+    let call = "open own link https://github.com/jordiboehme/notedown";
     assert_eq!(rig.core.calls(), [call]);
-    rig.core.fails("open link", NOT_OPENED);
+    rig.core.fails("open own link", NOT_OPENED);
     rig.press(|pages| pages.open_link(Link::GitHub));
     rig.settles();
     assert_eq!(rig.pages().not_opened(), Some(NOT_OPENED));
@@ -688,7 +693,7 @@ fn the_dialog_begins_at_the_typed_folder() {
         rig.open_settings(SettingsPage::Server);
         rig.state.pages.server.form.folder = typed.to_owned();
         rig.press(|pages| pages.choose_folder());
-        let DialogKind::Folder(from) = rig.dialog().what else {
+        let DialogKind::Folder { from, says: None } = rig.dialog().what else {
             panic!()
         };
         assert_eq!(from, begins, "{typed}");
@@ -739,4 +744,271 @@ fn the_fonts_are_there_before_the_page_draws() {
     rig.say(Message::TimeChanged);
     rig.settles();
     assert!(fonts::loaded(&rig.ctx).len() > notes);
+}
+
+// The pages OCR and Handwriting.
+
+#[test]
+fn the_ocr_page_does_what_it_says() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Ocr);
+    assert_eq!(rig.pages().model.step(), Step::Missing);
+    let hour = notedown_app_core::pause::PauseChoice::OneHour;
+    rig.press(|pages| pages.pause_ocr(hour));
+    rig.settles();
+    assert!(rig.state.engine.pause().is_some());
+    rig.press(Settings::resume_ocr);
+    rig.settles();
+    assert!(rig.state.engine.pause().is_none());
+    rig.press(|pages| pages.set_idle(3));
+    rig.settles();
+    assert_eq!(rig.pages().idle(), 3);
+    rig.press(Settings::show_markdown);
+    rig.press(|pages| pages.connect_ocr(Password::new("korrekt-pferd")));
+    rig.settles();
+    let calls = rig.core.calls();
+    let has = |call: &str| calls.iter().any(|one| one == call);
+    assert!(has("show markdown folder") && has("model idle 60"));
+    // Without this the status still says that the login is refused.
+    assert!(has("connect ocr") && has("check again"));
+    assert!(calls.iter().all(|call| !call.contains("korrekt")));
+    rig.core.fails("connect ocr", "Wrong password.");
+    rig.press(|pages| pages.connect_ocr(Password::new("x")));
+    rig.settles();
+    assert!(!rig.core.calls().iter().any(|one| one == "check again"));
+}
+
+#[test]
+fn the_model_is_loaded_paused_and_removed() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Ocr);
+    rig.press(Settings::download_model);
+    rig.settles();
+    assert!(matches!(rig.pages().model.step(), Step::Loads { .. }));
+    rig.press(Settings::pause_download);
+    rig.settles();
+    assert_eq!(rig.pages().model.step(), Step::Missing);
+    rig.press(|pages| pages.open_model_page("https://huggingface.co/Qwen/Qwen3.5-4B"));
+    rig.settles();
+    let calls = rig.core.calls();
+    let page = "open own link https://huggingface.co/Qwen/Qwen3.5-4B";
+    assert_eq!(calls, ["pull model", "pause model", page]);
+}
+
+/// The two folders have the same dialog, and each answer goes to its own page.
+#[test]
+fn a_folder_for_the_markdown_is_picked() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Ocr);
+    let before = rig.pages().server.form.folder.clone();
+    rig.press(Settings::choose_markdown);
+    let dialog = rig.dialog();
+    let DialogKind::Folder { from, says } = &dialog.what else {
+        panic!()
+    };
+    assert_eq!(*says, Some("Choose the Markdown folder"));
+    assert_eq!(
+        Some(from),
+        rig.state.engine.config().markdown_dir().as_ref()
+    );
+    rig.say(Message::Picked(dialog.number, vec!["/picked".into()]));
+    rig.settles();
+    let folder = |rig: &Rig| rig.pages().markdown(None);
+    assert_eq!(folder(&rig).path.as_deref(), Some("/picked"));
+    assert_eq!(rig.pages().server.form.folder, before);
+    // It would be the folder of somebody else.
+    rig.press(Settings::choose_markdown);
+    let dialog = rig.dialog();
+    rig.core.log_in(Some("else"));
+    rig.core.calls();
+    rig.say(Message::Picked(dialog.number, vec!["/theirs".into()]));
+    rig.settles();
+    assert_eq!(folder(&rig).note, (CHANGED.to_owned(), Tone::Bad));
+    assert!(!rig.core.calls().iter().any(|call| call.contains("theirs")));
+    // The window goes with its dialog.
+    rig.press(Settings::choose_markdown);
+    rig.dialog();
+    rig.close_settings();
+    assert!(rig.state.ask.is_none());
+}
+
+fn progress(done: u64) -> Message {
+    Message::Model(Box::new(ModelEvent::Progress(Progress {
+        file: "a.gguf".to_owned(),
+        done,
+        total: 10,
+    })))
+}
+
+fn step(value: f64) -> Message {
+    let job = HandJob::Look;
+    Message::Hand(Box::new(HandNews::Progress { job, value }))
+}
+
+#[test]
+fn progress_draws_only_the_page_that_shows_it() {
+    for (page, own, other) in [
+        (SettingsPage::Ocr, progress as fn(u64) -> Message, step(0.5)),
+        (SettingsPage::Handwriting, |_| step(0.25), progress(1)),
+    ] {
+        let mut rig = Rig::new();
+        rig.core.has_hand(|hand| {
+            let job = HandJob::Look;
+            hand.running = Some(RunningJob { job, value: 0.0 });
+        });
+        rig.open_settings(page);
+        assert!(rig.draws_settings(|rig| rig.say(own(1))), "{page:?}");
+        assert!(!rig.draws_settings(|rig| rig.say(other)), "{page:?}");
+        rig.say(Message::Seen(Window::Settings, false));
+        assert!(!rig.draws_settings(|rig| rig.say(own(2))), "nobody sees it");
+        // It is known all the same.
+        rig.say(Message::Seen(Window::Settings, true));
+        match page {
+            SettingsPage::Ocr => {
+                assert!(
+                    matches!(rig.pages().model.step(), Step::Loads { share: Some(share), .. } if share == 0.2)
+                );
+            }
+            _ => assert_eq!(rig.pages().hand_view().running, Some((HandJob::Look, 0.25))),
+        }
+    }
+}
+
+#[test]
+fn the_handwriting_is_read_and_answered() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Handwriting);
+    assert!(rig.pages().hand_view().result);
+    assert!(rig.pages().hand.sample().is_some());
+    rig.press(|pages| pages.hand.right());
+    rig.press(|pages| pages.hand.start(HandJob::Look));
+    rig.press(|pages| pages.hand.practise());
+    rig.settles();
+    let calls = rig.core.calls();
+    let saves = "answer hand line 1 Some(\"Water the tomatoes\") false";
+    for call in [saves, "start hand Look", "practise 10"] {
+        assert!(calls.iter().any(|one| one == call), "{call}");
+    }
+    rig.press(|pages| pages.hand.stop());
+    rig.press(|pages| pages.hand.swap());
+    rig.settles();
+    rig.press(|pages| {
+        pages.hand.ask_delete();
+        pages.hand.delete()
+    });
+    rig.settles();
+    let calls = rig.core.calls();
+    assert!(
+        ["stop hand", "delete hand"].map(|call| calls.iter().any(|one| one == call)) == [true; 2]
+    );
+    assert!(!rig.pages().hand_view().remove);
+}
+
+#[test]
+fn an_export_waits_for_its_dialog() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Handwriting);
+    let exported = |rig: &Rig| rig.pages().hand.exported().map(str::to_owned);
+    let ended = |rig: &Rig| rig.pages().hand.busy_with().is_none();
+    rig.press(|pages| pages.hand.export());
+    let dialog = rig.dialog();
+    let downloads = rig.folder.path().join("downloads");
+    let right = DialogKind::Save {
+        name: "my-hand.fchw".to_owned(),
+        folder: downloads.clone(),
+        kind: "fchw",
+        on: Window::Settings,
+    };
+    assert!(dialog.what == right);
+    assert!(!ended(&rig));
+    let target = PathBuf::from("/picked/my-hand.fchw");
+    rig.say(Message::Picked(dialog.number, vec![target]));
+    rig.until(ended);
+    assert_eq!(exported(&rig).as_deref(), Some("/picked/my-hand.fchw"));
+    // The next one opens in Downloads again. Cancel says nothing.
+    rig.press(|pages| pages.hand.export());
+    let dialog = rig.dialog();
+    assert!(dialog.what == right);
+    rig.say(Message::Picked(dialog.number, Vec::new()));
+    rig.until(ended);
+    assert!(exported(&rig).is_none() && rig.pages().hand.problems().next().is_none());
+    // Another dialog is open.
+    rig.press(Settings::choose_markdown);
+    let folder = rig.dialog();
+    rig.press(|pages| pages.hand.export());
+    rig.until(ended);
+    assert!(rig.pages().hand.problems().next().is_none());
+    assert!(rig.state.ask.is_some(), "the first one stays");
+    rig.say(Message::Picked(folder.number, Vec::new()));
+    // The window goes with its dialog, and no thread waits for ever.
+    rig.press(|pages| pages.hand.export());
+    rig.dialog();
+    rig.close_settings();
+    assert!(rig.state.ask.is_none());
+    rig.until(ended);
+}
+
+#[test]
+fn the_ink_goes_with_the_window() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Handwriting);
+    assert!(rig.pages().hand.points() > 0);
+    rig.close_settings();
+    assert_eq!(rig.pages().hand.points(), 0);
+    rig.open_settings(SettingsPage::Handwriting);
+    assert!(rig.pages().hand.points() > 0);
+}
+
+/// egui keeps the cursor of a field and what an undo brings back, also when the window is gone.
+#[test]
+fn what_was_typed_goes_with_the_window() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Handwriting);
+    rig.settings_frame(false);
+    let open = rig.state.settings.as_ref().unwrap();
+    let fields = open.window().hand_fields().to_vec();
+    assert!(!fields.is_empty());
+    for field in &fields {
+        let mut state = egui::text_edit::TextEditState::default();
+        let all = egui::text::CCursorRange::one(egui::text::CCursor::new(1));
+        state.cursor.set_char_range(Some(all));
+        state.store(&rig.ctx, *field);
+    }
+    rig.close_settings();
+    for field in fields {
+        let state = egui::TextEdit::load_state(&rig.ctx, field);
+        assert!(state.is_none_or(|state| state.cursor.is_empty()));
+    }
+}
+
+#[test]
+fn another_account_reads_its_own_handwriting() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Handwriting);
+    rig.core.log_in(Some("else"));
+    rig.core.fails("hand", "Log in first.");
+    rig.say(Message::ConfigChanged);
+    assert!(rig.pages().hand.info().is_none());
+    rig.settles();
+    assert!(
+        rig.pages()
+            .hand_view()
+            .notice
+            .is_some_and(|notice| notice.retries)
+    );
+}
+
+/// Letters that IBM Plex does not have are looked up before a page draws them.
+#[test]
+fn the_fonts_of_an_answer_are_there_before_it() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::General);
+    let before = fonts::loaded(&rig.ctx).len();
+    rig.core.has_hand(|hand| {
+        let look = hand.look.as_mut().unwrap();
+        look.ask[1].text = "\u{0e01}\u{0e02}".to_owned();
+    });
+    rig.press(|pages| pages.show(SettingsPage::Handwriting));
+    rig.settles();
+    assert!(fonts::loaded(&rig.ctx).len() > before);
 }

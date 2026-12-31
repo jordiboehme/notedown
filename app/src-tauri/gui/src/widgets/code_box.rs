@@ -72,6 +72,20 @@ pub fn notes_box(ui: &mut Ui, name: &str, text: &str) -> Response {
     frame.inner
 }
 
+/// A short text to read, to select and to copy, always with all of its lines.
+pub fn text_box(ui: &mut Ui, name: &str, text: &str) -> Response {
+    let p = theme::palette(ui);
+    let id = id_of(ui, name);
+    let frame = Frame::new()
+        .fill(p.field)
+        .stroke(Stroke::new(metrics::LINE, p.rule))
+        .corner_radius(CornerRadius::same(metrics::RADIUS))
+        .inner_margin(Margin::same(metrics::SPACE_2 as i8))
+        .show(ui, |ui| read(ui, id, name, text, metrics::secondary()));
+    focus_ring(ui, &frame.inner, frame.response.rect, metrics::RADIUS);
+    frame.inner
+}
+
 fn read(ui: &mut Ui, id: egui::Id, name: &str, text: &str, font: FontId) -> Response {
     let mut buffer = text;
     let menu = text_menu::before(ui, id, &mut buffer, text_menu::Access::Read);

@@ -100,6 +100,11 @@ fn every_link_is_one_that_the_core_opens() {
         let url = link.url();
         assert!(notedown_app_core::links::allowed_link(url, &[]), "{url}");
     }
+    let flatcraft = Link::ALL
+        .into_iter()
+        .find(|link| link.title() == "Get FlatCraft");
+    let url = flatcraft.map(Link::url);
+    assert_eq!(url, Some("https://flatcraft.diy/"));
 }
 
 #[test]

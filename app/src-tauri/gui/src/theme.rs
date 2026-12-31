@@ -116,6 +116,11 @@ impl Palette {
         self.tint.lerp_to_gamma(self.ink, SECOND)
     }
 
+    /// The pen on `sheet`. The paper is light in both themes, so its ink is dark in both.
+    pub fn pen(&self) -> Color32 {
+        LIGHT.ink
+    }
+
     /// What lies over a folder that takes what is dragged onto it.
     pub fn drop_mark(&self) -> Color32 {
         self.ink.gamma_multiply(HOVER)
@@ -172,6 +177,19 @@ pub fn palette(ui: &Ui) -> &'static Palette {
 /// The colours of one theme.
 pub fn palette_for(theme: Theme) -> &'static Palette {
     Palette::of(theme)
+}
+
+/// The scroll bar of `ui` lies on `sheet`, which is light in both themes, so the bar has the colour of its pen.
+pub(crate) fn bar_on_sheet(ui: &mut Ui) {
+    let pen = palette(ui).pen();
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.fg_stroke.color = pen;
+    }
 }
 
 /// Nothing gets weaker at the edge of what scrolls in `ui`. The fade of egui lies over the row there,

@@ -723,7 +723,8 @@ fn agents(status: &Status) -> (Vec<String>, Option<String>) {
     (lines, more)
 }
 
-fn pause(status: &Status) -> Pause {
+/// Whether a pause of the OCR can begin.
+pub(crate) fn pause(status: &Status) -> Pause {
     match status.pipeline.state {
         _ if status.ocr.paused => Pause::Hidden,
         ChildState::NotConnected => Pause::Off("The OCR is not connected yet"),

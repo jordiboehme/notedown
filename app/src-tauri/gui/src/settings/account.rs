@@ -1,11 +1,11 @@
 use egui::Ui;
 use notedown_app_model::settings::account::{QUESTION, QUESTION_LINE, WRITE_NOTE};
 
-use super::{Page, line, part, rows, says};
+use super::{Page, line, part, rows, says, value};
+use crate::metrics;
 use crate::widgets::{
     Answer, Button, Kind, password_field, question_in, rule, settings_row, text_field,
 };
-use crate::{bidi, metrics, theme};
 
 pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     rows(ui, page.settings.account_rows(), |ui, (title, text)| {
@@ -19,11 +19,6 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     log_in(ui, page);
     ui.add_space(metrics::SPACE_20);
     log_out(ui, page);
-}
-
-fn value(ui: &mut Ui, text: &str) {
-    let ink = theme::palette(ui).ink;
-    bidi::sentence(ui, text, metrics::secondary(), ink);
 }
 
 fn log_in(ui: &mut Ui, page: &mut Page<'_>) {

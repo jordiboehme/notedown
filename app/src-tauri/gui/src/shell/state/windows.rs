@@ -44,6 +44,13 @@ pub struct SettingsWindow {
     is_new: bool,
 }
 
+impl SettingsWindow {
+    #[cfg(test)]
+    pub fn window(&self) -> &settings::Window {
+        &self.window
+    }
+}
+
 impl LibraryWindow {
     #[cfg(test)]
     pub fn library(&self) -> &Library {
@@ -143,7 +150,7 @@ impl State {
         out: &mut Vec<Effect>,
     ) {
         self.hide_small(false, world.now, out);
-        self.config_changed();
+        self.config_changed(out);
         if self.settings.is_some() {
             let page = page.unwrap_or(self.pages.page());
             let asks = self.pages.show(page);
@@ -212,9 +219,11 @@ impl State {
     }
 
     pub(super) fn close_settings(&mut self) {
-        if let Some(open) = self.settings.take() {
+        if let Some(mut open) = self.settings.take() {
+            open.window.close(&self.ctx);
             self.memory.settings_frame = open.frame.or(self.memory.settings_frame);
-            self.drop_folder_dialog();
+            self.drop_settings_dialog();
+            self.pages.closed();
         }
     }
 

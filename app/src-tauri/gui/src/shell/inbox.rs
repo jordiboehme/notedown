@@ -3,15 +3,17 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
 
 use egui::Pos2;
+use notedown_app_core::model::ModelEvent;
 use notedown_app_core::notes::NoteSummary;
 use notedown_app_core::notify::Target;
 use notedown_app_core::status::Status;
 use notedown_app_core::update::UpdateState;
 use notedown_app_model::panel::{self, NewNotes, PanelView};
+use notedown_app_model::settings::hand::HandNews;
 use notedown_app_model::settings::{Answer, Words};
 
 use crate::panel::Height;
@@ -44,6 +46,10 @@ pub enum Message {
     PauseChanged,
     /// The core saved something in its config.
     ConfigChanged,
+    /// The download of the OCR model goes on, or it ended.
+    Model(Box<ModelEvent>),
+    /// The same for a step of the handwriting.
+    Hand(Box<HandNews>),
 
     // macOS.
     /// The mouse button went down on the icon.
@@ -105,6 +111,9 @@ pub enum Message {
     NoteToSave(u64, Result<(NoteSummary, PathBuf), String>),
     /// Where the dialog with this number opens.
     SaveFolder(u64, PathBuf),
+    /// The model of the handwriting goes into a file. Its dialog opens in this folder, and what somebody
+    /// picks goes to the thread that waits for it. It gets nothing when this is dropped.
+    Export(PathBuf, mpsc::Sender<PathBuf>),
     /// How a save ended, and whether somebody asked for it in the File menu.
     Saved(Result<(), String>, bool),
     Share(Result<PathBuf, String>, Pos2),

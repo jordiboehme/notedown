@@ -267,9 +267,11 @@ fn the_same_one_twice_is_drawn_once() {
 #[test]
 fn the_same_one_twice_has_its_room_twice() {
     let source = "graph TD\na[Sow] --> b[Water] --> c[Wait]";
-    let app = app(&format!("{}\n\n{}", with(source), with(source)));
+    let mut app = just_opened(&format!("{}\n\n{}", with(source), with(source)));
+    app.settle();
     let (pictures, after) = (app.pictures(), app.painted("After it"));
     assert_eq!((pictures.len(), after.len()), (2, 2));
+    assert_eq!(pictures[0].size(), pictures[1].size());
     for (picture, after) in pictures.iter().zip(after) {
         let gap = after.top() - picture.bottom();
         assert!((8.0..20.0).contains(&gap), "{picture} {after}");

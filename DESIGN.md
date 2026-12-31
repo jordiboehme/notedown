@@ -312,6 +312,25 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
 - A note counts as seen when its text or the picture of a page was on the screen for one second, also in the
   large view.
 
+## The settings
+
+- The window opens with 780 x 500 points and is never smaller than 640 x 480. The sidebar has the pages in
+  three groups, and the row of the open page has the stronger ground. Both sides scroll by themselves.
+- A page is one column, 640 points wide at most, that starts with its name. Only About stands in the
+  middle and starts with the icon of the app.
+- One row for each setting: its name, a line that explains it, and the control at the right edge. A thin
+  line stands between two rows. A row with a line of explanation is 76 points high at least, one without
+  56. The next part of a page has its name in small letters and more room above it than below.
+- A change takes effect at once. The switch shows the new value while it is saved. When that fails, it goes
+  back and the line below its name says why, with the red mark. What went well has the green mark. Only a
+  new place for the server and a login have a button, because they need more than one field.
+- A button that works says so ("Saving...") and keeps its place and the focus. The controls that wait for
+  it are off.
+- What deletes the login asks first, right below its button. "Cancel" has the focus, and Escape is Cancel.
+- The field of a password is empty after each try and when another page opens. After a mistake it has the
+  focus again.
+- A page that waits for the status says "Looking at the status..." and nothing moves in it.
+
 ## Motion
 
 Short and rare: a tenth of a second when a control changes. No blinking text cursor and nothing that

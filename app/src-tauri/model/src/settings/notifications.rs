@@ -140,7 +140,7 @@ impl Notifications {
     }
 
     pub(super) fn was_read(&mut self, number: u64, permission: Authorization) {
-        if self.read() == Some(number) {
+        if number == self.changes {
             self.permission = Some(permission);
         }
     }

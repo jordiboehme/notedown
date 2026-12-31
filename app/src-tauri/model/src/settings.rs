@@ -395,11 +395,7 @@ impl Settings {
             Answer::LoggedIn(answer) => self.account.logged_in(answer),
             Answer::LoggedOut(answer) => self.account.logged_out(answer),
             Answer::NotOpened(why) => self.not_opened = Some(why),
-            Answer::Folder(folder) => {
-                if self.page == SettingsPage::Server {
-                    self.server.form.folder = folder.display().to_string();
-                }
-            }
+            Answer::Folder(folder) => self.server.form.folder = folder.display().to_string(),
             Answer::NotRead => {}
         }
         Vec::new()

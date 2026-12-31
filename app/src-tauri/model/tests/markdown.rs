@@ -665,3 +665,18 @@ fn the_markdown_itself_is_the_same_text() {
     assert_eq!(styled(&doc), []);
     assert!(raw("").pieces().is_empty());
 }
+
+/// Each line of code is as wide as its text, so a long one is cut shorter than a paragraph. The
+/// letters of a whole screen of them have to be cheap to draw.
+#[test]
+fn a_long_line_of_code_is_cut_short() {
+    let line = "let word = 1; ".repeat(5_000);
+    let doc = parse(&format!("```\n{line}\n```"));
+    assert!(doc.pieces().iter().all(|piece| piece.text.len() <= 1_000));
+    assert!(doc.pieces().iter().skip(1).all(|piece| piece.goes_on));
+    assert_eq!(doc.text(), line);
+    let Of::Code { widest, .. } = &doc.groups()[0].of else {
+        panic!("no code");
+    };
+    assert!((900..=1_000).contains(&widest.len()), "{widest:?}");
+}

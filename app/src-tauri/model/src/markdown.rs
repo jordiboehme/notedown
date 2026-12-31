@@ -25,8 +25,10 @@ use crate::text::silent;
 
 /// The most of a page that shows, in bytes. A page of handwriting has a few thousand.
 pub const LONGEST: usize = 1 << 20;
-/// A longer paragraph, or line of code, goes on in another piece. It is laid out as a whole.
+/// A longer paragraph goes on in another piece. A piece is laid out as a whole.
 const PIECE: usize = 4_000;
+/// The same for a line of code, which does not wrap.
+const CODE_PIECE: usize = 1_000;
 /// How many lists and quotes can stand in each other. What is deeper shows as it was written.
 pub const DEEPEST: usize = 8;
 /// A table with more columns shows as it was written.
@@ -318,7 +320,7 @@ impl Doc {
     fn add(&mut self, piece: Piece, source: impl Fn(usize) -> usize) {
         let mut rest = piece;
         loop {
-            let end = rest.text.start + piece_end(&self.text[rest.text.clone()]);
+            let end = rest.text.start + piece_end(&self.text[rest.text.clone()], rest.kind);
             if end == rest.text.end {
                 self.pieces.push(rest);
                 return;
@@ -337,12 +339,16 @@ impl Doc {
 }
 
 /// Where a piece of a long text ends: behind a word if there is one, and never inside a sign.
-fn piece_end(text: &str) -> usize {
-    if text.len() <= PIECE {
+fn piece_end(text: &str, kind: Kind) -> usize {
+    let most = match kind {
+        Kind::Code => CODE_PIECE,
+        _ => PIECE,
+    };
+    if text.len() <= most {
         return text.len();
     }
-    let most = text.floor_char_boundary(PIECE);
-    let least = text.floor_char_boundary(PIECE / 2);
+    let least = text.floor_char_boundary(most / 2);
+    let most = text.floor_char_boundary(most);
     let near = &text[least..most];
     if let Some(at) = near.rfind('\n').or_else(|| near.rfind(char::is_whitespace)) {
         let sign = near[at..].chars().next().map_or(0, char::len_utf8);
@@ -630,9 +636,11 @@ impl<'a> Reader<'a> {
             let start = self.doc.text.len();
             self.put(line, &(*from..end), true);
             let text = start..self.doc.text.len();
-            let room = room(&self.doc.text[text.clone()]);
+            // A line that is cut is as wide as its first part.
+            let text_end = start + piece_end(&self.doc.text[text.clone()], Kind::Code);
+            let room = room(&self.doc.text[start..text_end]);
             if number == 0 || room > widest.0 {
-                widest = (room, text.clone());
+                widest = (room, start..text_end);
             }
             self.piece(Kind::Code, text, *from..end, Some(group));
         }

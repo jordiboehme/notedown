@@ -35,8 +35,9 @@
 # becomes Notedown.app.old, then the new one gets the name. A failure or a
 # signal between the two puts the old app back. After kill -9 or a power cut
 # just there, Notedown.app is missing and Notedown.app.old is the old app: the
-# next run puts it back. Anything else with that name stops the run. The hidden
-# folder of a killed run stays and can be deleted.
+# next run puts it back. Anything else with one of the two names stops the run
+# and stays as it is. The hidden folder of a killed run stays and can be
+# deleted.
 #
 # Nothing is written to /Applications or ~/Applications. Exit 2 on a usage
 # error, 1 on any other failure.
@@ -309,14 +310,19 @@ not_a_folder() {
   [ ! -d "$1" ] || die "$1 is a folder"
 }
 
+# our_app <path>: a real folder with our bundle id. Nothing else is replaced or
+# taken for the old app.
+our_app() {
+  local id
+  if [ -L "$1" ] || [ ! -d "$1" ]; then return 1; fi
+  id="$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null)" || return 1
+  [ "$id" = "$app_id" ]
+}
+
 # find_old_app: what a killed run left between its two renames.
 find_old_app() {
-  local id
   if [ ! -e "$place.old" ] && [ ! -L "$place.old" ]; then return 0; fi
-  id="$(plutil -extract CFBundleIdentifier raw "$place.old/Contents/Info.plist" 2>/dev/null)" || id=""
-  if [ -L "$place.old" ] || [ ! -d "$place.old" ] || [ "$id" != "$app_id" ]; then
-    die "$place.old is not an old $app_name.app, so nothing was changed. Move it away first"
-  fi
+  our_app "$place.old" || die "$place.old is not an old $app_name.app, so nothing was changed. Move it away first"
   if [ -e "$place" ]; then
     die "$place and $place.old are both there. Another run is at work, or one was stopped: delete the one you do not need"
   fi
@@ -350,8 +356,8 @@ make_app() {
 
   go_to "$out"
   place="$folder/$app_name.app"
-  if [ -L "$place" ] || { [ -e "$place" ] && [ ! -d "$place" ]; }; then
-    die "$place is not an app, so it is not replaced"
+  if [ -e "$place" ] || [ -L "$place" ]; then
+    our_app "$place" || die "$place is not our $app_name.app, so nothing was changed. Move it away first"
   fi
   find_old_app
   work_in_folder

@@ -723,6 +723,8 @@ if [ -e "$tmp/kept/Notedown.app.old" ]; then fail "and only one is there"; else 
 between fill 2 1 "Notedown.app.old"
 is "the app of another run stays as it is" "$(cd "$tmp/kept/Notedown.app" && find .)" $'.\n./other'
 is "and the old app is beside it" "$(cat "$tmp/kept/Notedown.app.old/old")" old
+remove "$tmp/kept/Notedown.app"
+old_app "$tmp/kept/Notedown.app"
 expect "two apps stop the next run" 1 "are both there" run app "$gui" "$cli" "$notices" "$tmp/kept"
 # A signal when the new app is in place already.
 old_app "$tmp/late/Notedown.app"
@@ -753,10 +755,25 @@ for with in with without; do
   not_old "an empty folder" "$with" 'mkdir "$odd"'
   not_old "another app" "$with" 'old_app "$odd" com.example.notes'
 done
+# The same for what has the name of the app itself. All of it is in $tmp/odd.
+# not_ours <what> <command that makes $odd>
+not_ours() {
+  local before
+  remove "$tmp/odd"
+  mkdir "$tmp/odd"
+  eval "$2"
+  before="$(ls -lAR "$tmp/odd")"
+  expect "$1 is not replaced" 1 "is not our Notedown.app" run app "$gui" "$cli" "$notices" "$tmp/odd"
+  is "and it stays, $1" "$(ls -lAR "$tmp/odd")" "$before"
+}
+# shellcheck disable=SC2034 # the commands below use it
+odd="$tmp/odd/Notedown.app"
+not_ours "a file" 'echo text >"$odd"'
+not_ours "a link to an app" 'ln -s "$tmp/real-old" "$odd"'
+not_ours "a link to nowhere" 'ln -s "$tmp/none" "$odd"'
+not_ours "an empty folder" 'mkdir "$odd"'
+not_ours "another app" 'old_app "$odd" com.example.notes'
 is "the target of the link stays too" "$(cat "$tmp/real-old/old")" old
-mkdir "$tmp/link-target" "$tmp/out-link"
-ln -s "$tmp/link-target" "$tmp/out-link/Notedown.app"
-expect "app does not replace a link" 1 "is not an app" run app "$gui" "$cli" "$notices" "$tmp/out-link"
 
 # seen <name> <what the signature shows> <text>
 seen() {

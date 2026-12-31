@@ -12,9 +12,10 @@
 # - `version` of the Mac app crate in app/src-tauri/Cargo.toml (its own
 #   workspace, not linked to the root), of its core crate in
 #   app/src-tauri/core/Cargo.toml and of the new app in
-#   app/src-tauri/model/Cargo.toml and app/src-tauri/gui/Cargo.toml, and of
-#   all four in app/src-tauri/Cargo.lock. The app bundle and its updater
-#   take the one of the app crate
+#   app/src-tauri/model/Cargo.toml and app/src-tauri/gui/Cargo.toml, of the
+#   tool that signs the update in app/src-tauri/sign-update/Cargo.toml, and of
+#   all five in app/src-tauri/Cargo.lock. The app bundle and its updater
+#   take the one of the app crate, the signature the one of the tool
 # - `version` in app/package.json, and both places in app/package-lock.json
 #   (the top `version` and `packages[""].version`)
 #
@@ -75,7 +76,8 @@ if [ "$crates" = 0 ]; then
   problem Cargo.toml "no crate found in crates/, so there is nothing to check against $version."
 fi
 
-# The Mac app crate, its core crate and the two crates of the new app.
+# The Mac app crate, its core crate, the two crates of the new app and the
+# tool that signs the update.
 package_field() {
   # The field $2 of [package] in the manifest $1.
   awk -v f="$2" '
@@ -84,7 +86,7 @@ package_field() {
       sub(/^[a-z]+[[:space:]]*=[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit
     }' "$1"
 }
-for rel in app/src-tauri/Cargo.toml app/src-tauri/core/Cargo.toml app/src-tauri/model/Cargo.toml app/src-tauri/gui/Cargo.toml; do
+for rel in app/src-tauri/Cargo.toml app/src-tauri/core/Cargo.toml app/src-tauri/model/Cargo.toml app/src-tauri/gui/Cargo.toml app/src-tauri/sign-update/Cargo.toml; do
   if [ ! -f "$root/$rel" ]; then
     problem "$rel" "$rel is missing."
     continue
@@ -116,4 +118,4 @@ if [ "$top" != "$version" ] || [ "$inner" != "$version" ]; then
 fi
 
 [ "$bad" = "0" ] || exit 1
-echo "version pins: $version (Cargo.toml, $crates crates, Cargo.lock, app/src-tauri, app/src-tauri/core, app/src-tauri/model, app/src-tauri/gui, app/package.json, app/package-lock.json)"
+echo "version pins: $version (Cargo.toml, $crates crates, Cargo.lock, app/src-tauri, app/src-tauri/core, app/src-tauri/model, app/src-tauri/gui, app/src-tauri/sign-update, app/package.json, app/package-lock.json)"

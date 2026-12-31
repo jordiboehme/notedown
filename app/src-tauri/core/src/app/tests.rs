@@ -529,6 +529,29 @@ fn a_core_that_is_only_dropped_stops_too() {
     ));
 }
 
+/// It costs Quit its time once, and the children end all the same.
+#[test]
+fn a_save_that_hangs_holds_the_end_up_once() {
+    let rig = Rig::new();
+    let target = rig.dir.path().join("Plan.pdf");
+    let Started { core, told: _told } = rig.start(&rig.config(Mode::Local));
+    running_pid(core.processes.server());
+    core.review.hang_a_save(&target);
+    core.stop_for_good();
+    assert!(gone(rig.dir.path()), "{}", left_in(rig.dir.path()));
+    let start = Instant::now();
+    drop(core);
+    let again = start.elapsed();
+    assert!(again < crate::review::pdf::QUIT_WAIT / 2, "{again:?}");
+    // One that is only dropped.
+    let rig = Rig::new();
+    let Started { core, told: _told } = rig.start(&rig.config(Mode::Local));
+    running_pid(core.processes.server());
+    core.review.hang_a_save(&target);
+    drop(core);
+    assert!(gone(rig.dir.path()), "{}", left_in(rig.dir.path()));
+}
+
 /// Senders never wait: with a sink that hangs at its first event the children start and stop.
 #[test]
 fn a_sink_that_hangs_holds_nobody_up_and_loses_nothing() {

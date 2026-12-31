@@ -3,6 +3,7 @@
 use super::*;
 use crate::library::{CHANGED as OTHER_BINDING, LibraryEvent, Which};
 use crate::review::pdf::*;
+use std::sync::mpsc::{Receiver, Sender};
 use std::thread::JoinHandle;
 
 const OLD: &[u8] = b"the PDF of last week";
@@ -310,10 +311,13 @@ fn a_save_that_comes_after_quit_does_not_begin() {
     let target = Target::new();
     let begin = || {
         let place = Place::of(&target.path()).unwrap();
-        s.review.inner.begin_save(&md5_hex(BYTES), None, place)
+        s.review.inner.begin_save(None, place)
     };
-    drop(begin().unwrap());
+    let waits = begin().unwrap();
     s.review.quit();
+    // Nor does one go on that the server answers late.
+    assert_eq!(waits.has_note("late").unwrap_err(), QUITTING);
+    drop(waits);
     assert_eq!(begin().err().as_deref(), Some(QUITTING));
     assert_eq!(s.review.saves(), 0);
 }
@@ -334,12 +338,15 @@ fn quit_waits_for_the_saves_but_not_for_long() {
     assert!(target.is_untouched() && !s.has_temp());
     // One that hangs does not hold the app up.
     let s = ready(0);
-    let place = Place::of(&target.path()).unwrap();
-    let _hangs = s.review.inner.begin_save(&md5_hex(BYTES), None, place);
+    s.review.hang_a_save(&target.path());
     let start = Instant::now();
     s.review.quit();
     let waited = start.elapsed();
     assert!(waited >= QUIT_WAIT && waited < QUIT_WAIT * 4, "{waited:?}");
+    // The end of the core comes here once more.
+    let start = Instant::now();
+    s.review.quit();
+    assert!(start.elapsed() < QUIT_WAIT / 2);
 }
 
 #[test]
@@ -409,11 +416,12 @@ fn a_new_binding_during_the_download_says_try_again() {
 
 #[test]
 fn two_notes_are_not_saved_to_one_file() {
-    let s = ready(4);
+    // The server is not asked for a save that is refused.
+    let s = ready(1);
     let target = Target::new();
     // The first one does not end yet.
     let place = Place::of(&target.path()).unwrap();
-    let first = s.review.inner.begin_save("another", None, place).unwrap();
+    let first = s.review.inner.begin_save(None, place).unwrap();
     // The same file by other ways: in lower case, and through a link to the folder.
     let elsewhere = tempfile::tempdir().unwrap();
     let link = elsewhere.path().join("link");
@@ -430,6 +438,86 @@ fn two_notes_are_not_saved_to_one_file() {
     // Then it is free again.
     drop(first);
     s.save(&target).unwrap();
+}
+
+/// A route whose answer waits. The first part says that the call is there, the second lets it go.
+fn held(route: String, answer: String) -> ((String, Act), Receiver<()>, Sender<()>) {
+    let (arrived, asked) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel();
+    let hold = Act::Hold {
+        answer,
+        arrived,
+        go: wait,
+    };
+    ((route, hold), asked, go)
+}
+
+/// The server can be slow to say what the note is.
+#[test]
+fn a_save_has_its_place_while_it_waits_for_the_server() {
+    let Act::Answer(answer) = entry() else {
+        unreachable!()
+    };
+    let (first, asked, go) = held(look(NOTE), answer);
+    let file = (FILE.to_owned(), bytes_of(BYTES));
+    let s = setup(vec![first, (look(NOTE), entry()), file]);
+    s.info(&[("P0", false)]);
+    let target = Target::new();
+    let saving = s.saving(&target);
+    asked.recv_timeout(WAIT).unwrap();
+    assert_eq!(s.save(&target).unwrap_err(), SAME_PLACE);
+    assert!(target.names().is_empty());
+    go.send(()).unwrap();
+    saving.join().unwrap().unwrap();
+    assert_eq!(target.names(), ["Plan.pdf"]);
+}
+
+/// Or nothing could be saved there until the app ends.
+#[test]
+fn a_look_that_finds_nothing_frees_the_place() {
+    let target = Target::new();
+    let is_free = |s: &Setup| {
+        let place = Place::of(&target.path()).unwrap();
+        s.review.saves() == 0 && s.review.inner.begin_save(None, place).is_ok()
+    };
+    // The server fails.
+    let s = ready(0);
+    assert!(s.save(&target).is_err());
+    assert!(is_free(&s));
+    // The library binds again.
+    let (first, asked, go) = held(look(NOTE), String::new());
+    let s = setup(vec![first]);
+    let saving = s.saving(&target);
+    asked.recv_timeout(WAIT).unwrap();
+    s.review.library().relogin();
+    let _ = go.send(());
+    assert!(saving.join().unwrap().is_err());
+    assert!(is_free(&s));
+    // A fault in the code.
+    let (review, of, path) = (s.review.clone(), s.of(), target.path());
+    let look = || panic!("the test ends the look");
+    let saving = std::thread::spawn(move || review.save_pdf_of(PDF_TIMEOUT, of, look, &path));
+    assert!(saving.join().is_err());
+    assert!(is_free(&s));
+}
+
+/// Quit has nothing to wait for then: the save has no file yet.
+#[test]
+fn a_save_that_waits_for_the_server_does_not_hold_quit_up() {
+    let Act::Answer(answer) = entry() else {
+        unreachable!()
+    };
+    let (first, asked, go) = held(look(NOTE), answer);
+    let s = setup(vec![first]);
+    let target = Target::with_old();
+    let saving = s.saving(&target);
+    asked.recv_timeout(WAIT).unwrap();
+    let start = Instant::now();
+    s.review.quit();
+    assert!(start.elapsed() < QUIT_WAIT / 2);
+    go.send(()).unwrap();
+    assert_eq!(saving.join().unwrap().unwrap_err(), QUITTING);
+    assert!(s.calls().is_empty() && target.is_untouched());
 }
 
 #[test]
@@ -469,14 +557,17 @@ fn the_pdf_moves_to_its_place_or_is_copied_to_another_volume() {
         assert_eq!((now.ino() == id, made.exists()), (moves, !moves));
     }
     // A stop comes before it, and another fault is no reason to copy.
+    let slot = Slot::default();
     let target = Target::with_old();
     let cache = tempfile::tempdir().unwrap();
     let made = cache.path().join("made.pdf");
     fs::write(&made, pdf_of(BYTES)).unwrap();
-    let full: Rename = |_, _| Err(io::Error::from_raw_os_error(libc::ENOSPC));
-    let why = put(&made, &target.path(), &Slot::default(), full).unwrap_err();
-    assert_eq!(why.raw_os_error(), Some(libc::ENOSPC));
-    let slot = Slot::default();
+    for code in [libc::ENOSPC, libc::EACCES, libc::EPERM, libc::EIO] {
+        let fails = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(code));
+        let why = put(&made, &target.path(), &slot, fails).unwrap_err();
+        assert_eq!(why.raw_os_error(), Some(code));
+        assert!(target.is_untouched());
+    }
     stop(&mut lock(&slot.state), QUITTING);
     assert!(put(&made, &target.path(), &slot, same).is_err());
     assert!(target.is_untouched());

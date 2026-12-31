@@ -64,8 +64,8 @@ pub fn file_name(title: &str) -> String {
 
 /// One save that runs or waits.
 pub(super) struct Save {
-    /// Of the bytes of the note.
-    pub(super) md5: String,
+    /// Of the bytes of the note. `None` until the server said it: until then the save has no file.
+    pub(super) md5: Option<String>,
     /// Whose note it is, as [`Binding`](crate::library::Binding) has it.
     account: Option<String>,
     place: Place,
@@ -126,6 +126,22 @@ pub(super) struct Saving<'a> {
     slot: Arc<Slot>,
 }
 
+impl Saving<'_> {
+    /// The server said which bytes the note has, so the save has files from now on. An error when it was
+    /// stopped before.
+    pub(super) fn has_note(&self, md5: &str) -> Result<(), String> {
+        let mut table = lock(&self.inner.table);
+        if let Some(why) = lock(&self.slot.state).stopped {
+            return Err(why.to_owned());
+        }
+        let mut saves = table.saves.iter_mut();
+        if let Some(save) = saves.find(|one| Arc::ptr_eq(&one.slot, &self.slot)) {
+            save.md5 = Some(md5.to_owned());
+        }
+        Ok(())
+    }
+}
+
 impl Drop for Saving<'_> {
     fn drop(&mut self) {
         let mut table = lock(&self.inner.table);
@@ -183,27 +199,49 @@ impl Review {
         which: &Which,
         target: &Path,
     ) -> Result<(), String> {
+        let look = || self.inner.library.within(of).entry(which);
+        self.save_pdf_of(limit, of, look, target)
+    }
+
+    /// `look` asks the server for the note.
+    pub(super) fn save_pdf_of(
+        &self,
+        limit: Duration,
+        of: u64,
+        look: impl FnOnce() -> Result<Entry, String>,
+        target: &Path,
+    ) -> Result<(), String> {
         let inner = &self.inner;
-        if lock(&inner.table).quitting {
-            return Err(QUITTING.to_owned());
-        }
         let binding = inner.library.binding();
-        let entry = inner.library.within(of).entry(which)?;
-        // Checked before it is part of any path.
-        let md5 = entry.md5.clone().filter(|md5| is_md5(md5));
-        let md5 = md5.ok_or_else(|| NO_MD5.to_owned())?;
         let place = Place::of(target)?;
         let target = place.path.clone();
-        let saving = inner.begin_save(&md5, binding.account.clone(), place)?;
+        // Before the server is asked: another save to this place must not end meanwhile unseen.
+        let saving = inner.begin_save(binding.account.clone(), place)?;
         // Another account that came before the save was in the table did not end it.
         if binding.generation != of || inner.library.binding().account != binding.account {
             return Err(CHANGED.to_owned());
         }
-        let saved = inner.save_pdf(of, &entry, &md5, &saving.slot, limit, &target);
-        // While the save is still in the table, so its own note stays.
-        inner.trim();
+        let saved = look().and_then(|entry| {
+            // Checked before it is part of any path.
+            let md5 = entry.md5.clone().filter(|md5| is_md5(md5));
+            let md5 = md5.ok_or_else(|| NO_MD5.to_owned())?;
+            saving.has_note(&md5)?;
+            let saved = inner.save_pdf(of, &entry, &md5, &saving.slot, limit, &target);
+            // While the save is still in the table, so its own note stays.
+            inner.trim();
+            saved
+        });
         let stopped = lock(&saving.slot.state).stopped;
         outcome(saved, stopped)
+    }
+
+    /// A save that never ends, for the tests of Quit.
+    #[cfg(test)]
+    pub(crate) fn hang_a_save(&self, target: &Path) {
+        let place = Place::of(target).unwrap();
+        let saving = self.inner.begin_save(None, place).unwrap();
+        saving.has_note("a hanging one").unwrap();
+        std::mem::forget(saving);
     }
 
     /// How many saves run or wait.
@@ -216,7 +254,6 @@ impl Review {
 impl Inner {
     pub(super) fn begin_save(
         &self,
-        md5: &str,
         account: Option<String>,
         place: Place,
     ) -> Result<Saving<'_>, String> {
@@ -229,7 +266,7 @@ impl Inner {
             return Err(SAME_PLACE.to_owned());
         }
         table.saves.push(Save {
-            md5: md5.to_owned(),
+            md5: None,
             account,
             place,
             slot: slot.clone(),

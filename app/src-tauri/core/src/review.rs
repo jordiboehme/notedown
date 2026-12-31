@@ -56,7 +56,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use md5::{Digest as _, Md5};
@@ -425,6 +425,8 @@ struct Runs {
 #[derive(Default)]
 struct Table {
     quitting: bool,
+    /// So long Quit waits for the saves, also when it comes twice.
+    quit_until: Option<Instant>,
     /// How often each review was closed, and how often all of them were.
     closes: HashMap<String, u64>,
     all_closes: u64,
@@ -487,7 +489,7 @@ impl Table {
     fn used(&self) -> impl Iterator<Item = &str> {
         let jobs = self.jobs.keys().map(|(md5, _)| md5);
         let opens = self.opens.values().flatten().map(|(md5, _)| md5);
-        let saves = self.saves.iter().map(|save| &save.md5);
+        let saves = self.saves.iter().filter_map(|save| save.md5.as_ref());
         jobs.chain(opens).chain(saves).map(String::as_str)
     }
 }
@@ -971,12 +973,14 @@ impl Review {
     }
 
     /// Quit: every render is killed and nothing starts after it. It waits only for the saves as a PDF
-    /// that were stopped, and at most [`pdf::QUIT_WAIT`]: what they have half done beside a file of the
-    /// user goes, or the file is whole.
+    /// that were stopped, and at most [`pdf::QUIT_WAIT`] after the first call: what they have half done
+    /// beside a file of the user goes, or the file is whole.
     pub fn quit(&self) {
         {
             let mut table = lock(&self.inner.table);
             table.quitting = true;
+            let until = || Instant::now() + pdf::QUIT_WAIT;
+            table.quit_until.get_or_insert_with(until);
             for slot in table.jobs.values() {
                 let mut state = lock(&slot.state);
                 stop(&mut state, QUITTING);
@@ -991,10 +995,15 @@ impl Review {
         }
         self.inner.wake_runs();
         let table = lock(&self.inner.table);
+        let until = table.quit_until.unwrap_or_else(Instant::now);
+        let left = until.saturating_duration_since(Instant::now());
         let _ = self
             .inner
             .save_ended
-            .wait_timeout_while(table, pdf::QUIT_WAIT, |table| !table.saves.is_empty());
+            .wait_timeout_while(table, left, |table| {
+                // One that still waits for the server has no file, and gets none any more.
+                table.saves.iter().any(|save| save.md5.is_some())
+            });
     }
 
     /// A handle that does not keep the review alive, for the callback of the review's own library:

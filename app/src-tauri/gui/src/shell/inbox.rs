@@ -13,6 +13,7 @@ use notedown_app_core::notes::NoteSummary;
 use notedown_app_core::notify::Target;
 use notedown_app_core::status::Status;
 use notedown_app_core::update::UpdateState;
+use notedown_app_core::update::install::InstallError;
 use notedown_app_model::panel::{self, NewNotes, PanelView};
 use notedown_app_model::settings::hand::HandNews;
 use notedown_app_model::settings::{Answer, Words};
@@ -110,6 +111,10 @@ pub enum Message {
     Update(UpdateState),
     /// The search ended, with the version that it found. `None` stands for a search without an answer.
     Checked(Option<Option<String>>),
+    /// The new version is loaded and checked. `None` when nobody knows how that ended.
+    Prepared(Option<Result<(), InstallError>>),
+    /// It is in the place of this one.
+    Installed(Option<Result<(), InstallError>>),
     Did(panel::Action, Result<(), String>),
     NoteToSave(u64, Result<(NoteSummary, PathBuf), String>),
     /// Where the dialog with this number opens.
@@ -123,6 +128,10 @@ pub enum Message {
     FirstStart,
     /// All has ended. Now the app may go.
     Stopped,
+    /// The place of this app is free, for the new one after an update.
+    StartAgain,
+    /// The same after an update. The error says why the new version did not start.
+    StartedAgain(Result<(), String>),
 }
 
 /// Without what is in it: names of notes and folders.

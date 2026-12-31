@@ -11,6 +11,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use super::single::Place;
+
 /// Starts the app with made-up notes in this folder.
 const FAKE: &str = "--fake";
 /// After [`FAKE`]: runs through everything by itself, measures, and quits.
@@ -123,6 +125,14 @@ pub struct Places {
 }
 
 impl Places {
+    /// Where the starts of this app find each other.
+    pub fn starts(&self) -> Place {
+        Place {
+            socket: self.socket.clone(),
+            lock: self.config.join("app.lock"),
+        }
+    }
+
     /// All of them below `folder`.
     pub fn within(folder: &Path) -> Self {
         Self {

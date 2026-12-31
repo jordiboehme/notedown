@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use notedown_app_core::library::{Ask, Choice, Job, JobKind, JobState, UploadAsk};
+use notedown_app_core::starts::INSTALLING;
 
 use crate::actions::FolderAt;
 use crate::format::size;
@@ -503,7 +504,8 @@ impl Jobs {
         kept.job.state = JobState::Failed;
         kept.job.text = Some(why.to_owned());
         kept.job.question = None;
-        kept.is_stuck = true;
+        // For a moment only: the core still has the job as it was.
+        kept.is_stuck = why != INSTALLING;
         self.changed();
         self.settle_open(false);
         true

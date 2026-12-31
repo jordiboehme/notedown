@@ -27,3 +27,7 @@ base64 = "=0.23.1"
 tempfile = "=3.27.0"
 # Overwrites the key and the password in memory.
 zeroize = "=1.9.2"
+
+[dev-dependencies]
+# Installs what the tool signs, as the app does: tests/update.rs.
+notedown-app-core = { path = "../core" }

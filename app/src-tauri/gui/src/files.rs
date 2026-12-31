@@ -21,6 +21,7 @@ use notedown_app_core::library::{
     Binding, Choice, EntryKind, Job, LibraryError, RecyclePage, UploadAsk, Which,
 };
 use notedown_app_core::name_order::places;
+use notedown_app_core::starts::Starting;
 use notedown_app_model::bin::BinPage;
 use notedown_app_model::file_command::{
     BinAsk, ChangeAsk, Doing, DownloadAsk, Ended, EntryAsk, FileCommand, Files, LookAsk, PdfAsk,
@@ -39,6 +40,8 @@ pub type FindInBin = Box<dyn FnOnce() -> Option<String> + Send>;
 ///
 /// `of` is the binding of the library that the window showed: nothing is done in another one.
 pub trait FileCore: Send + Sync + 'static {
+    /// Ask it before something of this starts, and hold the answer until it runs. The error is for the user.
+    fn may_start(&self) -> Result<Starting, String>;
     /// The binding now.
     fn binding(&self) -> Binding;
     fn new_folder(&self, of: u64, parent: &str, name: &str) -> Job;
@@ -73,6 +76,10 @@ pub trait FileCore: Send + Sync + 'static {
 }
 
 impl FileCore for AppCore {
+    fn may_start(&self) -> Result<Starting, String> {
+        self.may_start()
+    }
+
     fn binding(&self) -> Binding {
         self.library.binding()
     }
@@ -289,7 +296,7 @@ impl Desk {
                 self.say(Finding::Pressed(ask, answer));
             }
             FileCommand::Retry(ask) => {
-                let answer = attempt(|| core.retry(ask.job()));
+                let answer = self.starts(|| core.retry(ask.job()));
                 let answer = answer.unwrap_or_else(|| Err(ask.failed()));
                 self.say(Finding::Pressed(ask, answer));
             }
@@ -300,9 +307,10 @@ impl Desk {
                 attempt(|| core.cancel_drop(drop));
             }
             FileCommand::Change(ask) => self.alone(ask, |desk, ask| {
-                let Some((job, find)) = attempt(|| desk.change(&ask)) else {
-                    let why = ask.failed();
-                    return Finding::Changed(ask, Err(why));
+                let changed = desk.starts(|| Ok(desk.change(&ask)));
+                let (job, find) = match changed.unwrap_or_else(|| Err(ask.failed())) {
+                    Ok(changed) => changed,
+                    Err(why) => return Finding::Changed(ask, Err(why)),
                 };
                 let looks = find.is_some();
                 let look = ask.look(&job);
@@ -320,7 +328,8 @@ impl Desk {
                 Finding::LookedUp(ask, answer)
             }),
             FileCommand::Download(ask) => self.alone(ask, |desk, ask| {
-                let answer = attempt(|| desk.core.download(ask.generation(), &ask.item().which()));
+                let answer =
+                    desk.starts(|| desk.core.download(ask.generation(), &ask.item().which()));
                 let answer = answer.unwrap_or_else(|| Err(ask.failed()));
                 Finding::Downloaded(ask, answer)
             }),
@@ -330,7 +339,7 @@ impl Desk {
             }),
             FileCommand::SavePdf(ask) => self.alone(ask, |desk, ask| {
                 let (of, which) = (ask.generation(), ask.item().which());
-                let answer = attempt(|| desk.core.save_pdf(of, &which, ask.target()));
+                let answer = desk.starts(|| desk.core.save_pdf(of, &which, ask.target()));
                 let answer = answer.unwrap_or_else(|| Err(ask.failed()));
                 Finding::PdfSaved(ask, answer)
             }),
@@ -351,6 +360,14 @@ impl Desk {
                 Finding::Listed(ask, answer)
             }),
         }
+    }
+
+    /// Calls something that starts a job, when one may start. `None` after a panic.
+    fn starts<T>(&self, call: impl FnOnce() -> Result<T, String>) -> Option<Result<T, String>> {
+        attempt(|| {
+            let _start = self.core.may_start()?;
+            call()
+        })
     }
 
     /// Runs `call` on a thread of its own. When the system gives none it runs here: then the next
@@ -393,7 +410,7 @@ impl Desk {
         };
         let drop = drop.unwrap_or_else(|| Err(ask.failed()))?;
         let upload = || core.upload(of, drop, ask.folder(), ask.many(), ask.packages());
-        let answer = attempt(upload).unwrap_or_else(|| Err(ask.failed()));
+        let answer = self.starts(upload).unwrap_or_else(|| Err(ask.failed()));
         if answer.is_err() {
             attempt(|| core.cancel_drop(drop));
         }

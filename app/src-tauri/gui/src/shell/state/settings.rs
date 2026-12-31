@@ -137,8 +137,8 @@ impl State {
     }
 
     pub(super) fn words(&mut self, number: u64, words: Option<Box<Words>>) {
-        let (counts, next) = self.wordings.ended(number);
-        if let Some(words) = words.filter(|_| counts) {
+        let (_, next) = self.wordings.ended(number);
+        if let Some(words) = words {
             self.words = Arc::new(*words);
             self.ctx.request_repaint_of(settings_id());
         }

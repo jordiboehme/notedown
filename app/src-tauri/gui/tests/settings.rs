@@ -666,7 +666,10 @@ fn return_in_the_form_logs_in_and_the_password_is_gone() {
     press(&mut shown.window, Key::Enter);
     assert!(shown.asked().is_empty());
     type_into(&mut shown, "Password", "second");
-    press(&mut shown.window, Key::Enter);
+    // The button does the same, and the focus goes to the field again.
+    shown.tab_to("Log in");
+    press(&mut shown.window, Key::Space);
+    assert_eq!(focused(&shown.window).as_deref(), Some("Password"));
     let asked = shown.asked.borrow_mut().pop();
     let Some(Action::Ask(Ask::LogIn { password, .. })) = asked else {
         panic!()
@@ -816,14 +819,17 @@ fn the_links_and_the_buttons_of_the_updates() {
     assert_eq!(shown.asked(), ["Open(Support)", "Open(GitHub)"]);
     shown.answer(Answer::NotOpened("The browser did not open.".to_owned()));
     assert!(heard(&shown).contains("The browser did not open."));
-    shown.click("Check for Updates");
+    shown.tab_to("Check for Updates");
+    press(&mut shown.window, Key::Enter);
     assert_eq!(shown.asked(), ["CheckUpdate"]);
     shown
         .settings
         .borrow_mut()
         .update(UpdateState::Checking, None);
     shown.window.run();
-    shown.click("Check for Updates");
+    let name = focused(&shown.window);
+    assert_eq!(name.as_deref(), Some("Check for Updates"), "it stays");
+    press(&mut shown.window, Key::Enter);
     assert!(shown.asked().is_empty());
     let found = UpdateState::Found {
         version: "9.0.0".to_owned(),

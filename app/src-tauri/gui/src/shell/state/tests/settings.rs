@@ -454,6 +454,13 @@ fn a_search_that_fails_is_quiet_and_comes_again_in_an_hour() {
     rig.settles();
     assert_eq!(update_line(&rig), None);
     assert_eq!(rig.did(), NOTHING);
+    // It does not count as the one of today.
+    let checked = rig.state.engine.config().last_update_check_ms;
+    assert_ne!(checked, Some(rig.world.now_ms));
+    assert_eq!(
+        rig.state.next_wake(&rig.world),
+        Some(Duration::from_millis(HOUR))
+    );
     rig.after(HOUR - 1_000);
     assert_eq!(rig.state.asked, 0);
     rig.core.has_update(Ok(None));
@@ -468,6 +475,18 @@ fn a_search_that_fails_is_quiet_and_comes_again_in_an_hour() {
 fn a_search_that_somebody_asked_for_says_why_it_failed() {
     let mut rig = Rig::new();
     rig.core.has_update(Err("the server did not answer"));
+    rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
+    rig.settles();
+    let line = "The update could not be checked: the server did not answer.";
+    assert_eq!(update_line(&rig).as_deref(), Some(line));
+}
+
+/// Somebody asks while the quiet one of the day runs, and gets an answer of their own.
+#[test]
+fn a_search_that_somebody_asked_for_waits_for_the_quiet_one() {
+    let mut rig = Rig::new();
+    rig.core.has_update(Err("the server did not answer"));
+    rig.after(CHECK_EVERY_MS);
     rig.say(Message::Menu(CHECK_UPDATES_ID.to_owned()));
     rig.settles();
     let line = "The update could not be checked: the server did not answer.";

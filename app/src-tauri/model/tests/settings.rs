@@ -21,7 +21,9 @@ mod supernote;
 use common::NOW;
 use notedown_app_core::config::{AppConfig, Mode};
 use notedown_app_model::SettingsPage;
-use notedown_app_model::settings::{Ask, Settings};
+use notedown_app_model::settings::notifications::Choice;
+use notedown_app_model::settings::server::Run;
+use notedown_app_model::settings::{Answer, Ask, Link, Settings, Tone};
 
 const PROGRAM: &str = "/Applications/Notedown.app/Contents/MacOS/notedown";
 
@@ -66,3 +68,53 @@ fn said(asks: &[Ask]) -> Vec<String> {
 }
 
 const NOTHING: [&str; 0] = [];
+
+/// Whatever goes wrong while the app does something: the page is free again, and says so.
+#[test]
+fn what_gets_lost_leaves_no_page_busy() {
+    let lost = |settings: &mut Settings, asks: Vec<Ask>| {
+        assert_eq!(asks.len(), 1);
+        settings.answer(asks[0].lost(), NOW);
+    };
+    let mut settings = open(local(), SettingsPage::General);
+    settings.answer(Answer::AtLogin(false), NOW);
+    let asks = settings.set_at_login(true);
+    lost(&mut settings, asks);
+    assert_eq!(settings.general.at_login(), (false, true));
+    assert_eq!(settings.general.note().1, Tone::Bad);
+    assert_eq!(settings.set_at_login(true).len(), 1);
+
+    let asks = settings.set_notification(Choice::Show, true);
+    lost(&mut settings, asks);
+    assert_eq!(settings.notification(Choice::Show), (false, true));
+    assert!(settings.notifications.problem().is_some());
+
+    settings.open(SettingsPage::Server);
+    let asks = vec![Ask::Logs];
+    lost(&mut settings, asks);
+    assert!(settings.next_ms(NOW).is_some(), "it reads them again");
+    let asks = settings.run(Run::Start);
+    lost(&mut settings, asks);
+    assert!(settings.server.can_run() && settings.server.run_note().is_some());
+    settings.server.form.folder = "/Users/mia/other".to_owned();
+    settings.save_place();
+    let asks = settings.leave_server();
+    lost(&mut settings, asks);
+    assert!(!settings.server.saves());
+    assert_eq!(settings.server.save_note().1, Tone::Bad);
+
+    let password = notedown_app_core::login::Password::new("x");
+    let asks = settings.log_in(password);
+    lost(&mut settings, asks);
+    assert!(!settings.account.logs_in());
+    assert_eq!(settings.login_note().1, Tone::Bad);
+    settings.log_out();
+    let asks = settings.leave_account();
+    lost(&mut settings, asks);
+    assert!(!settings.account.logs_out());
+    assert_eq!(settings.logout_note().1, Tone::Bad);
+
+    let asks = settings.open_link(Link::GitHub);
+    lost(&mut settings, asks);
+    assert!(settings.not_opened().is_some());
+}

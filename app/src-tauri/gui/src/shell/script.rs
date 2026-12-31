@@ -5,6 +5,9 @@
 //!
 //! The first run in a folder ends with Quit while a message of macOS is open. The second one is short and ends
 //! with a log out while a menu is open.
+//!
+//! It needs a display that is on and not locked. Without one macOS never says that a window is hidden, and a
+//! fault with hidden windows stays unseen.
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
@@ -17,7 +20,11 @@ use dispatch2::DispatchQueue;
 use notedown_app_core::menu_model::{OPEN_LIBRARY_ID, SETTINGS_ID};
 use notedown_app_core::notify::{LibraryAt, Target};
 use notedown_app_model::panel::Action;
+use objc2::msg_send;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSScreen, NSView, NSWindow};
+use objc2_foundation::ns_string;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use super::dialogs;
@@ -82,12 +89,62 @@ pub fn is_quiet() -> bool {
     IS_QUIET.load(Ordering::SeqCst)
 }
 
+/// Why this run says nothing.
+fn why_void(is_asleep: bool, is_locked: Option<bool>) -> Option<&'static str> {
+    match (is_asleep, is_locked) {
+        (true, _) => Some("the display is off"),
+        (_, None) => Some("nobody is logged in at the display"),
+        (_, Some(true)) => Some("the Mac is locked"),
+        (false, Some(false)) => None,
+    }
+}
+
+fn is_asleep() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayIsAsleep(display: u32) -> u32;
+    }
+    // SAFETY: both are in CGDirectDisplay.h, take only numbers and may be called on any thread.
+    unsafe { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+}
+
+/// `None` without a session at the display.
+fn is_locked() -> Option<bool> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> *mut AnyObject;
+    }
+    // SAFETY: the call is in CGSession.h. It gives a new CFDictionary or null, and the caller releases it. A
+    // CFDictionary is an NSDictionary too.
+    let session = unsafe { Retained::from_raw(CGSessionCopyCurrentDictionary()) }?;
+    let key = ns_string!("CGSSessionScreenIsLocked");
+    // SAFETY: `session` is an NSDictionary. The value is a boolean number, and is there only while the Mac
+    // is locked.
+    let is_locked: Option<Retained<AnyObject>> = unsafe { msg_send![&session, objectForKey: key] };
+    Some(is_locked.is_some_and(|is| unsafe { msg_send![&is, boolValue] }))
+}
+
+/// Ends the run when nobody could see its windows. It is no failure of the app, and no success.
+fn ends_when_void() {
+    if let Some(why) = why_void(is_asleep(), is_locked()) {
+        println!("VOID: {why}, so this run says nothing. Start it again with the display on.");
+        std::process::exit(5);
+    }
+}
+
 pub fn start(places: Places, core: Arc<FakeCore>) {
+    ends_when_void();
     // The run before wrote it at its end.
     let is_first = !places.config.join("windows.json").exists();
     let socket = places.socket;
     std::thread::spawn(|| {
-        std::thread::sleep(LIMIT);
+        let from = Instant::now();
+        while from.elapsed() < LIMIT {
+            wait(Duration::from_secs(1));
+            // It can go off in between.
+            ends_when_void();
+        }
         println!("FAIL: the script took too long");
         std::process::exit(3);
     });
@@ -420,6 +477,7 @@ fn ends(how: &str, event: Sent) {
 }
 
 fn says_result() {
+    ends_when_void();
     let is_well = !HAS_FAILED.load(Ordering::SeqCst);
     println!(
         "{}",
@@ -454,4 +512,19 @@ fn close_library() {
         "the library closes",
         !on_main(|mac| is_open(mac, LIBRARY_TITLE)),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_display_that_is_on_and_not_locked_counts() {
+        assert_eq!(why_void(false, Some(false)), None);
+        assert_eq!(why_void(true, Some(false)), Some("the display is off"));
+        assert_eq!(why_void(true, Some(true)), Some("the display is off"));
+        assert_eq!(why_void(false, Some(true)), Some("the Mac is locked"));
+        let nobody = "nobody is logged in at the display";
+        assert_eq!(why_void(false, None), Some(nobody));
+    }
 }

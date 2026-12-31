@@ -3,9 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use eframe::egui_glow::CallbackFn;
-use egui::{
-    Context, Id, PaintCallback, Rect, RichText, Sense, Ui, Vec2, ViewportBuilder, ViewportCommand,
-};
+use egui::{Context, Id, PaintCallback, Rect, Sense, Ui, Vec2, ViewportBuilder, ViewportCommand};
 use notedown_app_core::notify::LibraryAt;
 use notedown_app_model::SettingsPage;
 use notedown_app_model::actions::Item;
@@ -20,7 +18,7 @@ use super::super::script;
 use super::super::windows::Wanted;
 use super::{Effect, State, World, library_id, lock, settings_id};
 use crate::library::{Action, Around, Columns, Saved, pointer_in_window};
-use crate::{library, metrics, theme};
+use crate::{library, metrics, settings};
 
 pub const SMALL_TITLE: &str = "Notedown";
 pub const LIBRARY_TITLE: &str = "Notedown Library";
@@ -39,6 +37,7 @@ pub struct LibraryWindow {
 }
 
 pub struct SettingsWindow {
+    window: settings::Window,
     place: Option<Frame>,
     frame: Option<Frame>,
     pub is_seen: bool,
@@ -124,7 +123,6 @@ impl State {
             saved: self.memory.library_frame,
             first: metrics::LIBRARY_SIZE,
             least: metrics::LIBRARY_MIN,
-            title: 0.0,
         };
         self.library = Some(LibraryWindow {
             window,
@@ -145,25 +143,32 @@ impl State {
         out: &mut Vec<Effect>,
     ) {
         self.hide_small(false, world.now, out);
-        if let Some(page) = page {
-            self.memory.settings_page = page;
-        }
+        self.config_changed();
         if self.settings.is_some() {
+            let page = page.unwrap_or(self.pages.page());
+            let asks = self.pages.show(page);
+            self.memory.settings_page = page;
+            self.do_asks(asks, out);
             self.ctx.request_repaint_of(settings_id());
             return out.push(Effect::Front(Window::Settings));
         }
+        let page = page.unwrap_or(self.memory.settings_page);
+        self.memory.settings_page = page;
+        let asks = self.pages.open(page);
+        self.do_asks(asks, out);
         let wanted = Wanted {
             saved: self.memory.settings_frame,
             first: metrics::SETTINGS_SIZE,
-            least: metrics::SETTINGS_SIZE,
-            title: metrics::TITLE_BAR,
+            least: metrics::SETTINGS_MIN,
         };
         self.settings = Some(SettingsWindow {
+            window: settings::Window::default(),
             place: place(wanted, world),
             frame: None,
             is_seen: true,
             is_new: true,
         });
+        self.look_at_settings();
         self.opened(out);
     }
 
@@ -209,6 +214,7 @@ impl State {
     pub(super) fn close_settings(&mut self) {
         if let Some(open) = self.settings.take() {
             self.memory.settings_frame = open.frame.or(self.memory.settings_frame);
+            self.drop_folder_dialog();
         }
     }
 
@@ -227,8 +233,10 @@ impl State {
                 }
             }
             Window::Settings => {
-                if let Some(open) = &mut self.settings {
-                    open.is_seen = is_seen;
+                if let Some(open) = &mut self.settings
+                    && !std::mem::replace(&mut open.is_seen, is_seen)
+                {
+                    self.look_at_settings();
                 }
             }
         }
@@ -256,18 +264,12 @@ impl State {
 
     /// The windows that have to be there, for the frame of the small one.
     pub fn viewports(&self) -> [Option<ViewportBuilder>; 2] {
-        let library = self.library.as_ref().map(|open| {
-            // The app draws below the bar of macOS, whose three buttons stay.
-            placed(open.place, metrics::LIBRARY_MIN)
-                .with_title(LIBRARY_TITLE)
-                .with_fullsize_content_view(true)
-                .with_titlebar_shown(false)
-                .with_title_shown(false)
-        });
-        let settings = self
-            .settings
-            .as_ref()
-            .map(|open| placed(open.place, metrics::SETTINGS_SIZE).with_title(SETTINGS_TITLE));
+        let library = self.library.as_ref();
+        let library =
+            library.map(|open| placed(open.place, metrics::LIBRARY_MIN).with_title(LIBRARY_TITLE));
+        let settings = self.settings.as_ref();
+        let settings = settings
+            .map(|open| placed(open.place, metrics::SETTINGS_MIN).with_title(SETTINGS_TITLE));
         [library, settings]
     }
 
@@ -326,7 +328,6 @@ impl State {
         }
     }
 
-    /// Until its pages are made, the window has only its name.
     pub fn draw_settings(&mut self, ui: &mut Ui) {
         #[cfg(feature = "fake")]
         script::count(script::Drawn::Settings);
@@ -337,12 +338,16 @@ impl State {
             return self.inbox.send(Message::Closed(Window::Settings));
         }
         open.frame = frame(ui).or(open.frame);
-        let place = ui.max_rect();
-        let background = theme::palette(ui).background;
-        ui.painter().rect_filled(place, 0.0, background);
-        ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Settings").font(metrics::display()));
-        });
+        moves_window(ui);
+        let around = settings::Around {
+            words: &self.words,
+            opens_with: self.memory.opens_with,
+        };
+        for action in open.window.show(ui, &mut self.pages, &around) {
+            self.inbox.send(Message::Settings(action));
+        }
+        // It comes back there.
+        self.memory.settings_page = self.pages.page();
         if std::mem::take(&mut open.is_new) {
             when_painted(ui, &self.inbox, Message::Painted, Window::Settings);
         }
@@ -430,7 +435,11 @@ fn place(wanted: Wanted, world: &World) -> Option<Frame> {
 }
 
 fn placed(place: Option<Frame>, least: Vec2) -> ViewportBuilder {
-    let builder = ViewportBuilder::default();
+    // The app draws below the bar of macOS, whose three buttons stay.
+    let builder = ViewportBuilder::default()
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
     let Some(place) = place else {
         return builder.with_inner_size(least);
     };

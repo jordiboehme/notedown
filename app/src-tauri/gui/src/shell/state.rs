@@ -5,6 +5,7 @@
 //! block runs on the [`Worker`].
 
 mod save;
+mod settings;
 mod windows;
 
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use egui::{Context, Pos2, ViewportId};
+use notedown_app_core::config::AppConfig;
 use notedown_app_core::menu_model::{
     CHECK_UPDATES_ID, OPEN_LIBRARY_ID, QUIT_ID, RESUME_OCR_ID, SETTINGS_ID, TrayEntry,
     TrayIconKind, pause_choice, tray_entries, tray_icon_for,
@@ -23,11 +25,14 @@ use notedown_app_core::status::Status;
 use notedown_app_core::supervisor::Clock;
 use notedown_app_core::update::UpdateState;
 use notedown_app_model::SettingsPage;
-use notedown_app_model::memory::WindowMemory;
+use notedown_app_model::memory::{OpensWith, WindowMemory};
 use notedown_app_model::page_images::Png;
 use notedown_app_model::panel::{self, Action, Failed, Known, NewNotes, PanelView, ready_version};
+use notedown_app_model::place::At;
+use notedown_app_model::settings::{Settings, Words};
 use notedown_app_model::work::Work;
 
+use super::autostart::AtLogin;
 use super::engine::{Engine, Shown};
 use super::inbox::{Edit, Inbox, Message, Window};
 use super::panel_place::{Area, Screen, Spot, Why, spot};
@@ -38,6 +43,7 @@ use crate::panel::{Height, Panel};
 use crate::worker::Events;
 use crate::{fonts, metrics};
 use save::Ask;
+use settings::Search;
 pub use windows::{LIBRARY_TITLE, NOT_OPENED, SETTINGS_TITLE, SMALL_TITLE, show_windows};
 use windows::{LibraryWindow, SettingsWindow};
 
@@ -88,6 +94,18 @@ pub enum DialogKind {
     },
     /// Files and folders that are there.
     Open,
+    /// A folder, new or there. The dialog begins at this one.
+    Folder(PathBuf),
+}
+
+impl DialogKind {
+    /// The window that it hangs on.
+    pub fn window(&self) -> Window {
+        match self {
+            Self::Save { .. } | Self::Open => Window::Library,
+            Self::Folder(_) => Window::Settings,
+        }
+    }
 }
 
 /// What macOS has to do.
@@ -171,6 +189,7 @@ pub struct Parts {
     pub clock: Clock,
     /// The folder of `windows.json`.
     pub config: PathBuf,
+    pub at_login: AtLogin,
 }
 
 /// Calls that answer one after the other. While one runs, all that ask again get one more.
@@ -248,6 +267,15 @@ pub struct State {
 
     library: Option<LibraryWindow>,
     settings: Option<SettingsWindow>,
+    /// What the settings show and what they wait for. It is there without the window too.
+    pages: Settings,
+    config: AppConfig,
+    words: Arc<Words>,
+    wordings: Rounds,
+    /// The calls for the settings that have no answer yet.
+    asked: usize,
+    at_login: AtLogin,
+    search: Search,
     in_front: Option<Window>,
     /// The last of the two that was in front.
     was_in_front: Option<Window>,
@@ -302,13 +330,20 @@ impl State {
             inbox,
             clock,
             config,
+            at_login,
         } = parts;
         let mut memory = WindowMemory::read(&config);
         // It is installed now.
         if memory.update.as_deref() == Some(env!("CARGO_PKG_VERSION")) {
             memory.update = None;
         }
+        if memory.opens_with == OpensWith::New {
+            (memory.library.at, memory.library.note) = (At::New, None);
+        }
         let account = engine.account();
+        let saved = engine.config();
+        let mut pages = Settings::new(saved.clone(), engine.program());
+        pages.update(UpdateState::Idle, memory.update.clone());
         let to = inbox.clone();
         let wake = move || to.send(Message::Files);
         let files = FileWorker::start(engine.clone(), &events, ctx.clone(), wake)?;
@@ -316,7 +351,15 @@ impl State {
         let local = MacTime::follow(move || changed.send(Message::TimeChanged));
         let notes = Arc::new(NewNotes::default());
         let view = panel::view(&nothing_known(&notes), clock(), &local);
+        let words = Words::new(None, &saved, clock(), &local);
         Ok(Self {
+            search: Search::new(&inbox, saved.last_update_check_ms),
+            pages,
+            config: saved,
+            words: Arc::new(words),
+            wordings: Rounds::default(),
+            asked: 0,
+            at_login,
             worker: Worker::new(engine.clone(), inbox.clone()),
             work: Work::new(account.as_deref()),
             file: Arc::new(MemoryFile {
@@ -390,8 +433,10 @@ impl State {
                     out.push(Effect::Icon(has_dot));
                 }
                 self.look_if_seen();
+                self.look_at_settings();
             }
             Message::Bound => self.bound(world.now_ms),
+            Message::ConfigChanged => self.config_changed(),
             Message::NotesChanged => self.read_notes(),
             Message::PauseChanged => out.push(self.icon_menu(world.now_ms)),
 
@@ -425,10 +470,12 @@ impl State {
             Message::Woke => {
                 self.engine.clock_moved();
                 self.look_if_seen();
+                self.look_at_settings();
             }
             Message::TimeChanged => {
                 self.engine.clock_moved();
                 self.look_if_seen();
+                self.look_at_settings();
                 self.act(|library| {
                     library.words_changed();
                     Vec::new()
@@ -437,6 +484,10 @@ impl State {
             Message::InFront(window) => {
                 self.in_front = window;
                 self.was_in_front = window.or(self.was_in_front);
+                if window == Some(Window::Settings) && self.settings.is_some() {
+                    let asks = self.pages.front();
+                    self.do_asks(asks, out);
+                }
                 self.save_item(out);
             }
             Message::Seen(window, is_seen) => self.seen(window, is_seen, world),
@@ -460,6 +511,7 @@ impl State {
                 }
             }
             Message::Library(action) => self.library_asks(action, world, out),
+            Message::Settings(action) => self.settings_ask(action, out),
             Message::CanSave(can_save) => {
                 self.can_save = can_save;
                 self.save_item(out);
@@ -508,6 +560,18 @@ impl State {
                 }
                 self.look_if_seen();
             }
+            Message::Words(number, words) => self.words(number, words),
+            Message::Answer(answer) => {
+                self.asked -= 1;
+                if let Some(answer) = answer {
+                    self.answered(*answer, world.now_ms, out);
+                }
+            }
+            Message::Update(state) => {
+                self.search.state = state;
+                self.update_changed();
+            }
+            Message::Checked(answer) => self.searched(answer, world),
             Message::NoteToSave(number, note) => self.note_to_save(number, note, out),
             Message::SaveFolder(number, folder) => self.save_folder(number, folder, out),
             Message::Saved(answer, from_menu) => self.saved(answer, from_menu, out),
@@ -539,6 +603,7 @@ impl State {
         if self.view_is_old(world.now_ms) {
             self.look();
         }
+        self.tick_settings(world, out);
     }
 
     /// How long nothing has to be done, when nothing happens. `None` is for ever.
@@ -551,7 +616,8 @@ impl State {
         // A round that runs brings its own message.
         let change = change.filter(|_| !self.views.is_running);
         let change = change.map(|at| Duration::from_millis(at.saturating_sub(world.now_ms)));
-        reveal.into_iter().chain(change).min()
+        let settings = self.settings_wake(world);
+        [reveal, change, settings].into_iter().flatten().min()
     }
 
     // What the windows show.
@@ -584,13 +650,14 @@ impl State {
         let (ctx, clock, local) = (self.ctx.clone(), self.clock.clone(), self.local.clone());
         let (status, notes) = (self.status.clone(), self.notes.clone());
         let (running, failed) = (self.running.clone(), self.failed.clone());
-        let (update, quit_asked) = (self.memory.update.clone(), self.quit_asked);
+        let (state, quit_asked) = (self.search.state.clone(), self.quit_asked);
+        let update = self.memory.update.clone();
         self.worker.run(
             move || Message::View(number, None),
             move |_| {
                 let known = Known {
                     status: status.as_deref(),
-                    update: ready_version(&UpdateState::Idle, update.as_deref()),
+                    update: ready_version(&state, update.as_deref()),
                     notes: &notes,
                     quit_asked,
                     running: &running,
@@ -631,6 +698,7 @@ impl State {
     }
 
     fn bound(&mut self, now_ms: u64) {
+        self.config_changed();
         let account = self.engine.account();
         if account != self.account {
             self.account = account;
@@ -790,8 +858,11 @@ impl State {
         match id {
             OPEN_LIBRARY_ID => self.open_library(None, world, out),
             SETTINGS_ID => self.open_settings(None, world, out),
-            ABOUT_ID | CHECK_UPDATES_ID => {
+            ABOUT_ID => self.open_settings(Some(SettingsPage::About), world, out),
+            CHECK_UPDATES_ID => {
                 self.open_settings(Some(SettingsPage::About), world, out);
+                let asks = self.pages.check_update();
+                self.do_asks(asks, out);
             }
             RESUME_OCR_ID => self.worker.go(|engine| {
                 if let Err(why) = engine.resume_ocr() {

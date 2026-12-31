@@ -42,12 +42,11 @@ impl Told {
                 Message::NotesChanged
             }
             Event::PauseChanged => Message::PauseChanged,
-            // Of the settings, which have no pages yet.
-            Event::Process { .. }
-            | Event::Model(_)
-            | Event::Hand(_)
-            | Event::Job(_)
-            | Event::SetupRecord => return,
+            Event::SetupRecord => Message::ConfigChanged,
+            // The status that follows says it for the page Server.
+            Event::Process { .. } => return,
+            // Of pages that are not made yet.
+            Event::Model(_) | Event::Hand(_) | Event::Job(_) => return,
         };
         self.inbox.send(message);
     }
@@ -192,6 +191,7 @@ impl App {
             inbox: inbox.clone(),
             clock: launch.clock.clone(),
             config: launch.places.config.clone(),
+            at_login: launch.at_login.clone(),
         })?;
         let state = Arc::new(Mutex::new(state));
         mac::start(before, ctx, root, state.clone(), inbox, launch.clock, guard)?;
@@ -280,5 +280,8 @@ mod tests {
         // All else about the library goes to its window and to the jobs.
         told.tell(Event::Library(LibraryEvent::Recycle));
         assert!(told.inbox.take().is_empty());
+        told.tell(Event::SetupRecord);
+        let messages: Vec<_> = told.inbox.take().into();
+        assert!(matches!(messages[..], [Message::ConfigChanged]));
     }
 }

@@ -14,6 +14,7 @@ use notedown_app_model::memory::Frame;
 use super::*;
 use crate::fake::FakeCore;
 use crate::library::{Action as Asks, PageDo};
+use crate::shell::autostart::AtLogin;
 use crate::shell::engine::Saves;
 use crate::shell::start::Places;
 use notedown_app_core::page_image::{PageAction, SAVE_OPEN};
@@ -22,6 +23,8 @@ use notedown_app_core::save_markdown::ERROR_TITLE;
 const NOW: u64 = 1_790_000_000_000;
 /// Only ends a test that would hang.
 const GUARD: Duration = Duration::from_secs(10);
+
+mod settings;
 
 struct Rig {
     state: State,
@@ -69,6 +72,11 @@ impl Rig {
         let own = time.clone();
         let clock: Clock = Arc::new(move || own.load(Ordering::SeqCst));
         let core = Arc::new(FakeCore::new(places.clone(), clock.clone(), 12));
+        let program = folder
+            .path()
+            .join("Notedown.app/Contents/MacOS/notedown-app");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "").unwrap();
         let ctx = Context::default();
         crate::theme::install(&ctx);
         let events = Events::default();
@@ -79,6 +87,7 @@ impl Rig {
             inbox: inbox.clone(),
             clock,
             config: places.config,
+            at_login: AtLogin::new(&places.agents, program),
         });
         let screen = Screen {
             frame: area(0.0, 0.0, 1512.0, 982.0),
@@ -586,7 +595,9 @@ fn the_words_change_with_the_time_only_while_somebody_can_see_them() {
     let mut rig = Rig::new();
     let status = rig.core.status();
     rig.say(Message::Status(Box::new(status)));
-    assert_eq!(rig.state.next_wake(&rig.world), None);
+    // Only the search for a new version of the next day.
+    let is_far = |rig: &Rig| rig.state.next_wake(&rig.world) > Some(Duration::from_secs(80_000));
+    assert!(is_far(&rig));
     rig.open_small();
     let wait = rig.state.next_wake(&rig.world).expect("minutes go by");
     assert!(
@@ -599,10 +610,10 @@ fn the_words_change_with_the_time_only_while_somebody_can_see_them() {
     rig.after(1);
     assert_eq!(rig.state.views.asked, before + 1);
     // Until the new words are there nothing else has to wake.
-    assert_eq!(rig.state.next_wake(&rig.world), None);
+    assert!(is_far(&rig));
     rig.settle();
     rig.click();
-    assert_eq!(rig.state.next_wake(&rig.world), None);
+    assert!(is_far(&rig));
     let before = rig.state.views.asked;
     let status = rig.core.status();
     rig.say(Message::Status(Box::new(status)));

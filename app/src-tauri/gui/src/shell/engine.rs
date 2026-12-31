@@ -3,9 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
+use notedown_app_core::actions::{LoggedIn, ProcessLogs};
+use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
+use notedown_app_core::login::Password;
 use notedown_app_core::notes::{NoteSummary, ReadNew};
+use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::pause::{OcrPause, PauseChoice};
 use notedown_app_core::process::ChildKind;
+use notedown_app_core::update::Checked;
+use notedown_app_core::update::latest::Download;
 
 use crate::files::FileCore;
 use crate::worker::Core;
@@ -39,6 +45,9 @@ pub trait Engine: Core + FileCore {
     /// A backup, an import or the download of the model runs.
     fn is_working(&self) -> bool;
     fn pause(&self) -> Option<OcrPause>;
+    fn config(&self) -> AppConfig;
+    /// The path of the program that an agent starts.
+    fn program(&self) -> String;
 
     // All others can block.
 
@@ -62,6 +71,32 @@ pub trait Engine: Core + FileCore {
     fn share_file(&self, name: &str, png: &[u8]) -> Result<PathBuf, String>;
     /// Opens a page in the browser. The caller made sure that it may be opened.
     fn open_link(&self, url: &str) -> Result<(), String>;
+    /// What macOS allows, without a question.
+    fn notification_permission(&self) -> Authorization;
+    /// Saves them, and asks macOS for the permission when somebody turned them on.
+    fn set_notifications(&self, choices: NotificationChoices) -> Result<Authorization, String>;
+    /// Whether the Keychain has a login for the account.
+    fn has_login(&self) -> bool;
+    /// Logs in, and connects the OCR where it needs a login of its own.
+    fn log_in_and_connect(&self, email: &str, password: Password) -> Result<LoggedIn, String>;
+    fn log_out(&self) -> Result<(), String>;
+    /// Saves where the server runs, and starts everything for it. `at_login` is called when the app
+    /// should start at login from now on. Gives what the Keychain did not do.
+    fn set_place(
+        &self,
+        mode: Mode,
+        folder: &str,
+        address: Option<String>,
+        at_login: &dyn Fn(),
+    ) -> Result<Option<String>, String>;
+    fn start_programs(&self) -> Result<(), String>;
+    fn stop_programs(&self);
+    /// What the two programs said last.
+    fn process_logs(&self) -> ProcessLogs;
+    /// Asks the server for the newest version.
+    fn check_update(&self) -> Checked<Download>;
+    /// It answered at this time.
+    fn update_checked(&self, at_ms: u64);
     /// Whether this is the first start, which opens the setup. Once.
     fn take_first_start(&self) -> bool;
     /// Ends all that runs, and returns when it is gone. The second time there is nothing left to do.

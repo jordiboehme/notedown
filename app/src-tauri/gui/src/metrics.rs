@@ -50,6 +50,8 @@ pub const JOBS_MAX_H: f32 = 220.0;
 pub const CARD: f32 = 96.0;
 /// The row of a setting.
 pub const SETTING_ROW: f32 = 76.0;
+/// The same for one without a line below its title.
+pub const SETTING_LINE: f32 = 56.0;
 /// A button, a field, a drop-down.
 pub const CONTROL: f32 = 28.0;
 /// The room left and right of the text on a button.
@@ -188,11 +190,15 @@ pub const TRAY_DOT: Pos2 = pos2(14.2, 3.8);
 pub const TRAY_DOT_RADIUS: f32 = 3.5;
 /// The pixels of its pictures for each point.
 pub const TRAY_SCALE: f64 = 2.0;
-/// The bar of macOS above the settings, or a little more.
-pub const TITLE_BAR: f32 = 32.0;
-/// The settings window and its sidebar.
+/// The settings when they open for the first time, their smallest size and their sidebar.
 pub const SETTINGS_SIZE: Vec2 = vec2(780.0, 500.0);
+pub const SETTINGS_MIN: Vec2 = vec2(640.0, 480.0);
 pub const SETTINGS_SIDEBAR_W: f32 = 200.0;
+/// The room around a page of the settings. In a wide window its rows are not wider than the second.
+pub const SETTINGS_PAD: Vec2 = vec2(32.0, SPACE_24);
+pub const SETTINGS_ROW_W: f32 = 640.0;
+/// The icon of the app on the page About.
+pub const APP_ICON: f32 = 96.0;
 /// The bar on top of a column: the path, the search field.
 pub const TOP_BAR: f32 = 50.0;
 /// The bar at the foot of a column.

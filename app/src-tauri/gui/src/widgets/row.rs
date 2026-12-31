@@ -74,7 +74,10 @@ pub fn settings_row<'a, R>(
     let pad = metrics::SPACE_16;
     let height = if beside {
         let content = words.height.max(known.y) + pad + pad;
-        content.max(metrics::SETTING_ROW)
+        content.max(match words.line {
+            Some(_) => metrics::SETTING_ROW,
+            None => metrics::SETTING_LINE,
+        })
     } else {
         pad + words.height + metrics::SPACE_8 + known.y + pad
     };

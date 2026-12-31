@@ -379,7 +379,6 @@ fn wanted(saved: Option<Frame>) -> Wanted {
         saved,
         first: FIRST,
         least: LEAST,
-        title: 0.0,
     }
 }
 
@@ -471,14 +470,6 @@ fn a_window_is_never_too_small_nor_larger_than_its_screen() {
         .place(&screens()[..1], 0)
         .unwrap();
     assert_eq!(rect(place), seen(0));
-    // The bar with the title needs its room as well.
-    let settings = Wanted {
-        title: 28.0,
-        ..wanted(Some(frame(0.0, 0.0, 9000.0, 9000.0)))
-    };
-    let place = settings.place(&screens()[..1], 0).unwrap();
-    assert_eq!(place.height, 875.0 - 28.0);
-    assert_eq!(place.y, 37.0);
 }
 
 // One app at a time. Every socket here is in a folder of the test.

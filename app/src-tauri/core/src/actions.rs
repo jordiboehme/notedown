@@ -148,6 +148,7 @@ impl AppCore {
     /// password and the token never come back. Then the library binds to the new login, the
     /// pipeline starts again with the account's folder and the status polls again.
     pub fn log_in(&self, email: &str, password: Password) -> Result<ConfigAnswer, String> {
+        let _start = self.may_start()?;
         self.log_in_with(email, &password)
     }
 
@@ -155,6 +156,8 @@ impl AppCore {
     /// password where the OCR needs a login of its own ([`needs_connection`]). The error is the one of
     /// the login; nothing is connected then.
     pub fn log_in_and_connect(&self, email: &str, password: Password) -> Result<LoggedIn, String> {
+        // For both: a restart between them would leave the OCR without its login.
+        let _start = self.may_start()?;
         // As it is before the login: that one makes the status new.
         let status = self.poller.status();
         let config = self.config.current();
@@ -163,7 +166,7 @@ impl AppCore {
         let connects = needs_connection(config.mode, is_connected, status.ocr.token_refused);
         let ConfigAnswer { config, keychain } = self.log_in_with(email, &password)?;
         let connected = match connects {
-            true => self.connect_pipeline(password).map(|answer| answer.config),
+            true => self.connect_with(password).map(|answer| answer.config),
             false => Ok(config.clone()),
         };
         let (config, not_connected) = match connected {
@@ -229,6 +232,7 @@ impl AppCore {
         email: &str,
         password: Password,
     ) -> Result<ConfigAnswer, String> {
+        let _start = self.may_start()?;
         let server = self.jobs.use_server()?;
         let serve_info = self.processes.serve_info();
         let answer = setup::create_and_log_in(
@@ -258,6 +262,11 @@ impl AppCore {
     /// config's address, folder and e-mail; then the pipeline starts and the status polls again.
     /// The password goes to the sidecar over stdin only.
     pub fn connect_pipeline(&self, password: Password) -> Result<ConfigAnswer, String> {
+        let _start = self.may_start()?;
+        self.connect_with(password)
+    }
+
+    fn connect_with(&self, password: Password) -> Result<ConfigAnswer, String> {
         let server = self.jobs.use_server()?;
         setup::connect_configured(&self.sidecar, &self.config.current(), &password)?;
         drop(password);
@@ -364,6 +373,7 @@ impl AppCore {
     /// ([`backup_start`](Self::backup_start)). While another job runs nothing is saved: the folder of the
     /// record belongs to that job.
     pub fn backup_new(&self, url: &str, dir: &Path) -> Result<(), String> {
+        let _start = self.may_start()?;
         if self.jobs.busy() {
             return Err(ANOTHER_RUNS.to_owned());
         }
@@ -372,7 +382,8 @@ impl AppCore {
             backup_dir: Some(Some(dir.to_owned())),
             ..SetupChange::default()
         })?;
-        self.backup_start(url, dir, false)
+        // Not by `backup_start`: the door can be closed since then, and the record is saved.
+        self.jobs.backup(url, &expand_home(dir)?, false)
     }
 
     /// Goes on with the backup of the setup record, which did not finish.
@@ -600,8 +611,8 @@ impl AppCore {
         }
     }
 
-    /// Whether something runs that a quit would cut off: an import or a push, the download of the
-    /// OCR model or a step of the handwriting.
+    /// Whether something runs that a quit would cut off: a backup, an import or a check of one, a new
+    /// account or a login, the download of the OCR model or a step of the handwriting.
     pub fn is_working(&self) -> bool {
         self.starts.is_starting()
             || self.jobs.busy()

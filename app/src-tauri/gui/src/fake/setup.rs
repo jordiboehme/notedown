@@ -275,6 +275,7 @@ impl FakeCore {
 
     /// What the page asks for in the made-up app, by the names of [`Engine`].
     pub(super) fn make_account(&self, name: &str, email: &str) -> Result<LoggedIn, String> {
+        let _start = self.starts.may()?;
         self.call("create account", &format!("{name} {email}"))?;
         let mut said = self.said();
         said.account = Some(name.to_owned());
@@ -304,6 +305,7 @@ impl FakeCore {
     }
 
     pub(super) fn begin(&self, run: &Run) -> Result<(), String> {
+        let _start = self.starts.may()?;
         let what = match run {
             Run::Backup { address, .. } => format!("Backup {address}"),
             Run::Resume => "Resume".to_owned(),

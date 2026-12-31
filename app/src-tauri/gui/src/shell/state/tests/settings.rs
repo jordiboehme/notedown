@@ -15,10 +15,12 @@ use notedown_app_core::update::CHECK_EVERY_MS;
 use notedown_app_model::memory::OpensWith;
 use notedown_app_model::place::At;
 use notedown_app_model::settings::hand::HandNews;
-use notedown_app_model::settings::model_files::Step;
+use notedown_app_model::settings::import_flow::Command;
+use notedown_app_model::settings::model_files::{ModelAsk, Step};
 use notedown_app_model::settings::notifications::Choice;
+use notedown_app_model::settings::ocr::OcrAsk;
 use notedown_app_model::settings::server::{Run, Where};
-use notedown_app_model::settings::{Link, Settings, Tone};
+use notedown_app_model::settings::{Ask, Link, Settings, Tone};
 
 use super::*;
 use crate::settings::Action as Asks;
@@ -1112,6 +1114,118 @@ fn a_question_does_not_stop_the_search_for_updates() {
     install(&mut rig);
     rests(&mut rig);
     assert_eq!(steps(&rig), ["check update", "prepare update 9.0.1"]);
+}
+
+/// All that the page Setup begins, with the call of the core that it is.
+fn jobs_of_the_setup() -> Vec<(&'static str, Ask)> {
+    use notedown_app_core::import_job::Checked;
+    use notedown_app_model::settings::import_flow::Run as Job;
+    let config = notedown_app_core::config::AppConfig::default();
+    let checked = Arc::new(Checked::backup(&config, "/x".as_ref()));
+    let import = |job| Ask::Import(Command::Run(1, job));
+    let (empty, replace, allow_empty) = (true, false, false);
+    let password = || Password::new("korrekt-pferd");
+    let email = "mia@example.com".to_owned();
+    vec![
+        (
+            "job Backup",
+            import(Job::Backup {
+                address: "http://192.168.1.50:8089".to_owned(),
+                folder: "/x".into(),
+            }),
+        ),
+        ("job Resume", import(Job::Resume)),
+        ("job Check", import(Job::Check)),
+        (
+            "job Import",
+            import(Job::Import {
+                replace,
+                allow_empty,
+                checked: checked.clone(),
+            }),
+        ),
+        (
+            "job CheckDigests",
+            import(Job::CheckDigests { empty, replace }),
+        ),
+        (
+            "job ImportDigests",
+            import(Job::ImportDigests {
+                empty,
+                replace,
+                checked,
+            }),
+        ),
+        ("pull model", Ask::Model(ModelAsk::Download)),
+        (
+            "create account",
+            Ask::CreateAccount {
+                name: "mia".to_owned(),
+                email: email.clone(),
+                password: password(),
+            },
+        ),
+        (
+            "log in",
+            Ask::LogIn {
+                email,
+                password: password(),
+            },
+        ),
+        ("connect ocr", Ask::Ocr(OcrAsk::Connect(password()))),
+    ]
+}
+
+#[test]
+fn nothing_of_the_setup_begins_while_an_update_is_installed() {
+    for (call, ask) in jobs_of_the_setup() {
+        let mut rig = Rig::new();
+        rig.open_settings(SettingsPage::Setup);
+        rig.core.starts.refuse(true);
+        rig.say(Message::Settings(Asks::Ask(ask)));
+        rests(&mut rig);
+        let calls = rig.core.calls();
+        assert!(!calls.iter().any(|one| one.starts_with(call)), "{calls:?}");
+    }
+}
+
+/// The accounts are through at once in the made-up core. The test of the real one looks at them.
+#[test]
+fn what_the_setup_began_is_asked_about() {
+    for (call, ask) in jobs_of_the_setup() {
+        let mut rig = with_update();
+        let let_in = rig.core.starts.let_in();
+        rig.say(Message::Settings(Asks::Ask(ask)));
+        rests(&mut rig);
+        let calls = rig.core.calls();
+        assert!(calls.iter().any(|one| one.starts_with(call)), "{calls:?}");
+        assert_eq!(rig.core.starts.let_in(), let_in + 1, "{call}");
+        if !call.starts_with("job") && call != "pull model" {
+            continue;
+        }
+        install(&mut rig);
+        rests(&mut rig);
+        assert!(rig.pages().about.question().is_some(), "{call}");
+        rig.did();
+        rig.say(Message::Menu(QUIT_ID.to_owned()));
+        assert_eq!(rig.did(), ["ShowPanel"], "{call}");
+        assert!(!rig.state.is_quitting);
+    }
+}
+
+/// The step says why, and the same press works a moment later.
+#[test]
+fn a_refused_account_says_that_an_update_is_installed() {
+    let mut rig = Rig::new();
+    rig.open_settings(SettingsPage::Setup);
+    rig.core.starts.refuse(true);
+    let (_, ask) = jobs_of_the_setup().swap_remove(7);
+    rig.say(Message::Settings(Asks::Ask(ask)));
+    rests(&mut rig);
+    assert_eq!(
+        rig.pages().account_note(),
+        (INSTALLING.to_owned(), Tone::Bad)
+    );
 }
 
 #[test]

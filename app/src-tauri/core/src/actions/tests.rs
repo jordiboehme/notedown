@@ -1116,6 +1116,15 @@ fn no_job_starts_while_an_update_is_installed() {
         core.backup_start("http://127.0.0.1:1", &folder, false),
         refused
     );
+    let before = core.config.current();
+    assert_eq!(core.backup_new("http://127.0.0.1:1", &folder), refused);
+    // Else the next one would go on with a backup that never began.
+    assert_eq!(core.config.current(), before);
+    let made = core.create_account("new", "me@example.org", password());
+    assert_eq!(made.unwrap_err(), INSTALLING);
+    let logged_in = core.log_in_and_connect("me@example.org", password());
+    assert_eq!(logged_in.unwrap_err(), INSTALLING);
+    assert_eq!(core.connect_pipeline(password()).unwrap_err(), INSTALLING);
     assert_eq!(core.import_dry_run(false, false), refused);
     assert_eq!(core.import_run(false, false, None), refused);
     assert_eq!(core.app_data_dry_run(true, false), refused);
@@ -1129,4 +1138,68 @@ fn no_job_starts_while_an_update_is_installed() {
     let start = core.may_start().unwrap();
     assert!(core.is_working());
     drop(start);
+}
+
+/// All that the setup begins, each until its end. An update and Quit ask about it.
+#[test]
+fn each_job_of_the_setup_counts_as_running() {
+    type Begin = fn(&AppCore, &Rig) -> Result<(), String>;
+    let all: [(&str, Mode, Begin); 8] = [
+        ("cloud backup-device", Mode::Local, |core, rig| {
+            core.backup_new("http://127.0.0.1:1", &rig.path("new"))
+        }),
+        ("cloud import", Mode::Local, |core, _| {
+            core.import_dry_run(false, false)
+        }),
+        ("cloud import", Mode::Local, |core, _| {
+            core.import_run(false, false, None)
+        }),
+        ("cloud import-app-data", Mode::Local, |core, _| {
+            core.app_data_dry_run(true, false)
+        }),
+        ("cloud import-app-data", Mode::Local, |core, _| {
+            core.app_data_run(true, false, None)
+        }),
+        ("model pull", Mode::Local, |core, _| core.pull_model()),
+        ("cloud account", Mode::Local, |core, _| {
+            let made = core.create_account("new", "me@example.org", password());
+            made.map(drop)
+        }),
+        ("connect http", Mode::Remote, |core, _| {
+            core.connect_pipeline(password()).map(drop)
+        }),
+    ];
+    for (n, (call, mode, begin)) in all.into_iter().enumerate() {
+        let rig = Rig::new();
+        rig.also(
+            r#"case "$1 $2" in
+  "cloud account"|"cloud backup-device"|"cloud import"|"cloud import-app-data"|"model pull"|"connect "*)
+    exec "$dir/sleep" 351 ;;
+esac"#,
+        );
+        let backup = rig.path("backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        let time = rfc3339(now_ms() / 1000);
+        let done = format!(r#"{{"time":"{time}","complete":true}}"#);
+        std::fs::write(backup.join("backup.json"), done).unwrap();
+        let mut config = rig.config(mode);
+        config.email = Some("me@example.org".to_owned());
+        config.setup.backup_dir = Some(backup);
+        let started = rig.start(&config);
+        started.first_start_is_over();
+        let core = started.core.clone();
+        assert!(!core.is_working(), "{n} {call}");
+        let let_in = core.jobs_let_in();
+        std::thread::scope(|scope| {
+            let begins = scope.spawn(|| begin(&core, &rig));
+            let runs = wait_until(|| !rig.called(call).is_empty());
+            let works = core.is_working();
+            let was_let_in = core.jobs_let_in() > let_in;
+            kill_in(&rig.path(""));
+            let answer = begins.join().unwrap();
+            assert!(runs, "{n} {call}: {answer:?}");
+            assert!(works && was_let_in, "{n} {call}");
+        });
+        assert!(wait_until(|| !core.is_working()), "{n} {call}");
+    }
 }

@@ -655,7 +655,7 @@ impl Engine for FakeCore {
 
     fn is_working(&self) -> bool {
         let works = self.works.load(Ordering::SeqCst) || self.starts.is_starting();
-        let works = works || self.has_job().is_some();
+        let works = works || self.has_job().is_some() || self.said().model.pulling;
         self.begins("look");
         works
     }
@@ -814,6 +814,7 @@ impl Engine for FakeCore {
     }
 
     fn log_in_and_connect(&self, email: &str, _: Password) -> Result<LoggedIn, String> {
+        let _start = self.starts.may()?;
         self.call("log in", email)?;
         let mut said = self.said();
         said.account = email.split('@').next().map(str::to_owned);
@@ -873,6 +874,7 @@ impl Engine for FakeCore {
     }
 
     fn connect_ocr(&self, _: Password) -> Result<(), String> {
+        let _start = self.starts.may()?;
         self.call("connect ocr", "")
     }
 

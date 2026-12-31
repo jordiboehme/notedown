@@ -13,15 +13,13 @@ use objc2_app_kit::{
 use objc2_foundation::{NSNotificationCenter, NSString};
 
 use super::{
-    MOMENT, check, close, close_library, in_use, is_open, library_to_dock, menu, on_main, rest,
-    soon, wait,
+    KEPT, MOMENT, check, close, close_library, in_use, is_open, library_to_dock, menu, on_main,
+    rest, soon, wait,
 };
 use crate::shell::mac::{self, Mac};
 use crate::shell::spoken::{elements, find, focused};
 use crate::shell::state::{LIBRARY_TITLE, SETTINGS_TITLE};
 
-/// What ten openings may keep, in MB, as in the run without VoiceOver.
-const KEPT: f64 = 0.6;
 const COVER: &str = "Cover of the scripted run";
 
 pub fn run() {

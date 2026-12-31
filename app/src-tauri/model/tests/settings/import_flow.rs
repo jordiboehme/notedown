@@ -84,7 +84,12 @@ pub fn done(kind: JobKind, ok: bool, mut json: Value, error: Option<&str>) -> Jo
     if let Some(error) = error {
         json["error"] = error.into();
     }
-    JobEvent::Done(JobResult { kind, ok, json })
+    JobEvent::Done(JobResult {
+        kind,
+        ok,
+        json,
+        checked: None,
+    })
 }
 
 fn failed(kind: JobKind, text: &str) -> JobEvent {

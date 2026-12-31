@@ -26,7 +26,9 @@ pub fn ask(dialog: Dialog, window: Option<&NSWindow>, inbox: &Inbox, mtm: MainTh
     };
     let inbox = inbox.clone();
     match dialog.what {
-        DialogKind::Save { name, folder, kind } => {
+        DialogKind::Save {
+            name, folder, kind, ..
+        } => {
             let panel = NSSavePanel::savePanel(mtm);
             panel.setNameFieldStringValue(&NSString::from_str(&name));
             begins_at(&panel, &folder);
@@ -54,11 +56,13 @@ pub fn ask(dialog: Dialog, window: Option<&NSWindow>, inbox: &Inbox, mtm: MainTh
             panel.setAllowsMultipleSelection(true);
             open(&panel, window, number, inbox);
         }
-        DialogKind::Folder(from) => {
+        DialogKind::Folder { from, says } => {
             let panel = NSOpenPanel::openPanel(mtm);
             panel.setCanChooseFiles(false);
             panel.setCanChooseDirectories(true);
             panel.setCanCreateDirectories(true);
+            // A dialog that hangs on a window does not show its title.
+            panel.setMessage(says.map(NSString::from_str).as_deref());
             begins_at(&panel, &from);
             open(&panel, window, number, inbox);
         }

@@ -222,6 +222,17 @@ pub const SETTINGS_SIDEBAR_W: f32 = 200.0;
 /// The room around a page of the settings. In a wide window its rows are not wider than the second.
 pub const SETTINGS_PAD: Vec2 = vec2(32.0, SPACE_24);
 pub const SETTINGS_ROW_W: f32 = 640.0;
+/// The paper below the ink of a line, and the higher one with a bar to scroll it. The room around the ink
+/// is inside of it.
+pub const INK_H: f32 = 70.0;
+pub const INK_SCROLLS_H: f32 = 86.0;
+pub const INK_PAD: Vec2 = vec2(10.0, SPACE_8);
+/// The pen, however large the ink is drawn.
+pub const PEN: f32 = 1.75;
+/// How high a capital letter is at least that the model wrote. A long line of them scrolls.
+pub const INK_LETTER: f32 = 20.0;
+/// The field for an own line. It leaves the room for "Write" beside the words of its row.
+pub const OWN_LINE_W: f32 = 200.0;
 /// The icon of the app on the page About.
 pub const APP_ICON: f32 = 96.0;
 /// The bar on top of a column: the path, the search field.

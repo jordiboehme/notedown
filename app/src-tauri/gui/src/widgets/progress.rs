@@ -6,8 +6,8 @@ use crate::{bidi, metrics, theme};
 /// How far something is. `share` goes from 0 to 1, `None` means that nobody knows. `text` says what
 /// is going on, the percent stand in front of it.
 ///
-/// The bar moves for a moment when `share` changes. It never moves on its own: while nobody knows
-/// the share, it shows three still dots.
+/// Nothing in it moves by itself: the bar goes to a new share at once, or a download that tells it ten times
+/// a second would draw all the time. While nobody knows the share, there are three still dots.
 pub fn progress(ui: &mut Ui, name: &str, share: Option<f32>, text: &str) -> Response {
     let share = share
         .filter(|share| share.is_finite())
@@ -19,7 +19,7 @@ pub fn progress(ui: &mut Ui, name: &str, share: Option<f32>, text: &str) -> Resp
     };
     let row = ui.horizontal_wrapped(|ui| {
         let (rect, response) = ui.allocate_exact_size(metrics::PROGRESS, Sense::hover());
-        paint(ui, &response, rect, share);
+        paint(ui, rect, share);
         let colour = theme::palette(ui).muted;
         bidi::sentence(ui, words.trim(), metrics::secondary(), colour);
         response
@@ -45,7 +45,7 @@ pub fn progress(ui: &mut Ui, name: &str, share: Option<f32>, text: &str) -> Resp
 const WHOLE: f32 = 1.0;
 const PERCENT: f32 = 100.0;
 
-fn paint(ui: &Ui, response: &Response, rect: Rect, share: Option<f32>) {
+fn paint(ui: &Ui, rect: Rect, share: Option<f32>) {
     let p = theme::palette(ui);
     let radius = CornerRadius::same((rect.height() * 0.5) as u8);
     ui.painter().rect_filled(rect, radius, p.tint);
@@ -59,8 +59,6 @@ fn paint(ui: &Ui, response: &Response, rect: Rect, share: Option<f32>) {
         }
         return;
     };
-    let time = ui.style().animation_time;
-    let share = ui.ctx().animate_value_with_time(response.id, share, time);
     if share > 0.0 {
         // The ends are round, so less than one circle cannot be drawn.
         let width = (rect.width() * share).max(rect.height());

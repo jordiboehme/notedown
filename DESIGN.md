@@ -132,7 +132,8 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   tooltip has all of it. In a narrow window the control of a setting goes below its text.
 - Each state has a shape of its own: a full dot is fine, a ring that is half full waits, a triangle
   is a problem, an empty ring is off.
-- A progress without a known share is three still dots.
+- A progress shows its share and does not move between two shares. Without a known share it is three
+  still dots.
 
 ## The small window
 
@@ -369,6 +370,16 @@ Every window uses the controls in `app/src-tauri/gui/src/widgets`.
   that is surely another one the card has the empty mark and no advice. A sync or a login after the change
   proves the address, and then there is no card.
 - A button that opens something outside of Notedown and fails says so in its own row.
+- What runs for a long time has its progress and its Stop or Pause where the button was that started it.
+  Both are one control, so the focus stays when it starts or stops. When the control with the focus goes
+  away, the next step of the page gets the focus, but never a button that deletes.
+- Handwriting is ink on paper: dark on light, also in the dark look, because that is how it was written. A
+  line fits the width of the page. When its letters would get too small, the paper scrolls sideways, also
+  with the arrows.
+- The ink of a line, its text and its answers stand close together, so that all of it is on the screen at
+  once, also in the smallest window. "Right" is the main button at the right end, "Undo" stands alone at the
+  left.
+- The licence of a model stands above its download, and there is no download before the licence is there.
 
 ## Motion
 

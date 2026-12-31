@@ -3,11 +3,15 @@
 mod common;
 #[path = "../../model/tests/common/mod.rs"]
 mod facts;
+#[path = "settings/handwriting.rs"]
+mod handwriting;
+#[path = "settings/ocr.rs"]
+mod ocr;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use common::{THEMES, focused, press, window};
+use common::{THEMES, cmd, focused, press, window};
 use egui::accesskit::{Live, Role};
 use egui::{Key, Theme, Vec2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable, by};
@@ -92,6 +96,7 @@ fn agent(name: &str, read: Option<u64>, behind: &str) -> AgentStatus {
 struct Shown {
     settings: Rc<RefCell<Settings>>,
     asked: Rc<RefCell<Vec<Action>>>,
+    words: Rc<RefCell<Words>>,
     window: Harness<'static>,
 }
 
@@ -104,14 +109,15 @@ impl Shown {
         config: &AppConfig,
     ) -> Self {
         let words = Words::new(status, config, NOW, &Utc);
+        let words = Rc::new(RefCell::new(words));
         let settings = Rc::new(RefCell::new(settings));
         let asked = Rc::new(RefCell::new(Vec::new()));
-        let (own, asks) = (settings.clone(), asked.clone());
+        let (own, asks, says) = (settings.clone(), asked.clone(), words.clone());
         let mut open = Window::default();
         let opens_with = Cell::new(OpensWith::Last);
         let window = window(theme, size, move |ui| {
             let around = Around {
-                words: &words,
+                words: &says.borrow(),
                 opens_with: opens_with.get(),
             };
             for action in open.show(ui, &mut own.borrow_mut(), &around) {
@@ -124,6 +130,7 @@ impl Shown {
         Self {
             settings,
             asked,
+            words,
             window,
         }
     }
@@ -170,6 +177,31 @@ impl Shown {
         self.settings.borrow_mut().answer(answer, NOW);
         self.window.run();
     }
+
+    /// Another status comes.
+    fn status(&mut self, status: &Status, config: &AppConfig) {
+        *self.words.borrow_mut() = Words::new(Some(status), config, NOW, &Utc);
+        self.window.run();
+    }
+
+    fn focused(&self) -> Option<String> {
+        focused(&self.window)
+    }
+
+    /// Whether there is a button with this name that can be pressed.
+    fn has(&self, name: &str) -> bool {
+        let mut all = self.window.query_all_by(|node| {
+            node.role() == Role::Button && node.label().as_deref() == Some(name)
+        });
+        all.any(|node| !node.accesskit_node().is_disabled())
+    }
+
+    /// Where a text stands.
+    fn place(&self, text: &str) -> egui::Rect {
+        let shown = self.window.query_by_label(text);
+        let shown = shown.or_else(|| self.window.query_by_value(text));
+        shown.expect("a text on the page").rect()
+    }
 }
 
 /// The settings, open at `page` with the answers of a Mac where all is well.
@@ -195,6 +227,8 @@ fn well_done(ask: &Ask, config: &AppConfig) -> Answer {
             ],
             pipeline: vec!["the store is up to date".to_owned()],
         }),
+        Ask::Model(ask) => Answer::Model(ocr::well(ask)),
+        Ask::Hand(place, ask) => Answer::Hand(*place, handwriting::well(ask)),
         _ => ask.lost(),
     }
 }
@@ -610,6 +644,37 @@ fn every_control_has_a_name_and_a_stop_for_tab() {
                 "Copy",
             ],
         ),
+        (
+            SettingsPage::Ocr,
+            vec![
+                "Pause OCR",
+                "Choose...",
+                "Show in Finder",
+                "Qwen3.5-4B",
+                "PP-DocLayoutV3",
+                "PP-OCRv6",
+                "Remove...",
+                "Free memory after",
+            ],
+        ),
+        (
+            SettingsPage::Handwriting,
+            vec![
+                "Look for Lines",
+                "Text of the line",
+                "Skip",
+                "Leave Out",
+                "Right",
+                "Show Sentences",
+                "Learn My Handwriting",
+                "Text to write in your handwriting",
+                "Write",
+                "Export...",
+                "Get FlatCraft",
+                "Use the One Before",
+                "Delete...",
+            ],
+        ),
         (SettingsPage::Account, vec!["E-mail", "Password", "Log out"]),
         (
             SettingsPage::About,
@@ -931,13 +996,14 @@ fn a_page_that_waits_draws_nothing() {
     settings.log_in(notedown_app_core::login::Password::new("x"));
     let mut shown = Shown::at(settings, &config);
     shown.window.run();
-    let wait = shown
-        .window
-        .output()
-        .viewport_output
-        .values()
-        .map(|one| one.repaint_delay);
-    assert_eq!(wait.min(), Some(std::time::Duration::MAX));
+    assert_eq!(next_frame(&shown), std::time::Duration::MAX);
+}
+
+/// How long until egui wants the next frame.
+fn next_frame(shown: &Shown) -> std::time::Duration {
+    let windows = shown.window.output().viewport_output.values();
+    let waits = windows.map(|one| one.repaint_delay);
+    waits.min().expect("a window")
 }
 
 /// What VoiceOver reads out by itself when it changes.

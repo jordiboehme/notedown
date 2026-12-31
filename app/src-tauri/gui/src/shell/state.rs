@@ -93,19 +93,27 @@ pub enum DialogKind {
         folder: PathBuf,
         /// The ending of the name.
         kind: &'static str,
+        /// The window that it hangs on.
+        on: Window,
     },
     /// Files and folders that are there.
     Open,
-    /// A folder, new or there. The dialog begins at this one.
-    Folder(PathBuf),
+    /// A folder, new or there.
+    Folder {
+        /// Where the dialog begins.
+        from: PathBuf,
+        /// What the folder is for.
+        says: Option<&'static str>,
+    },
 }
 
 impl DialogKind {
     /// The window that it hangs on.
     pub fn window(&self) -> Window {
         match self {
-            Self::Save { .. } | Self::Open => Window::Library,
-            Self::Folder(_) => Window::Settings,
+            Self::Save { on, .. } => *on,
+            Self::Open => Window::Library,
+            Self::Folder { .. } => Window::Settings,
         }
     }
 }
@@ -445,8 +453,16 @@ impl State {
                 self.look_at_settings();
             }
             Message::Address(address) => self.has_address(*address),
-            Message::Bound => self.bound(world.now_ms),
-            Message::ConfigChanged => self.config_changed(),
+            Message::Bound => self.bound(world.now_ms, out),
+            Message::ConfigChanged => self.config_changed(out),
+            Message::Model(event) => {
+                let asks = self.pages.hear_model(*event);
+                self.heard(SettingsPage::Ocr, asks, out);
+            }
+            Message::Hand(news) => {
+                let asks = self.pages.hand.hear(*news);
+                self.heard(SettingsPage::Handwriting, asks, out);
+            }
             Message::NotesChanged => self.read_notes(),
             Message::PauseChanged => out.push(self.icon_menu(world.now_ms)),
 
@@ -586,6 +602,7 @@ impl State {
             Message::Checked(answer) => self.searched(answer, world),
             Message::NoteToSave(number, note) => self.note_to_save(number, note, out),
             Message::SaveFolder(number, folder) => self.save_folder(number, folder, out),
+            Message::Export(folder, to) => self.ask_export(folder, to, out),
             Message::Saved(answer, from_menu) => self.saved(answer, from_menu, out),
             Message::Share(file, at) => match file {
                 Ok(file) => out.push(Effect::Share(file, at)),
@@ -711,8 +728,8 @@ impl State {
         });
     }
 
-    fn bound(&mut self, now_ms: u64) {
-        self.config_changed();
+    fn bound(&mut self, now_ms: u64, out: &mut Vec<Effect>) {
+        self.config_changed(out);
         let account = self.engine.account();
         if account != self.account {
             self.account = account;

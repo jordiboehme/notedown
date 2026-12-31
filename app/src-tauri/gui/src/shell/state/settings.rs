@@ -1,16 +1,20 @@
 //! The settings: what their pages ask for and what comes back, the words of the status in them, and the
 //! search for a new version.
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use notedown_app_core::update::latest::Download;
 use notedown_app_core::update::{CHECK_EVERY_MS, UpdateState, Updates, WAKE_EVERY, should_check};
+use notedown_app_model::SettingsPage;
+use notedown_app_model::settings::hand::{HandAnswer, HandAsk};
+use notedown_app_model::settings::model_files::{ModelAnswer, ModelAsk};
+use notedown_app_model::settings::ocr::{OcrAnswer, OcrAsk};
 use notedown_app_model::settings::server::Run;
 use notedown_app_model::settings::{Answer, Ask, Link, Words};
 
 use super::super::autostart::AtLogin;
-use super::super::engine::Engine;
+use super::super::engine::{Engine, Saves};
 use super::super::inbox::{Inbox, Message};
 use super::{Effect, State, World, settings_id};
 use crate::fonts;
@@ -21,6 +25,8 @@ pub(super) struct Search {
     updates: Arc<Updates<Download>>,
     pub state: UpdateState,
     is_running: bool,
+    /// Somebody waits for the one that runs.
+    is_asked: bool,
     /// Somebody asked for one while a quiet one ran.
     asked_again: bool,
     /// When the server answered last.
@@ -37,6 +43,7 @@ impl Search {
             updates: Arc::new(Updates::new(Arc::new(listener))),
             state: UpdateState::Idle,
             is_running: false,
+            is_asked: false,
             asked_again: false,
             answered_ms,
             not_before: None,
@@ -81,15 +88,23 @@ impl State {
     pub(super) fn do_asks(&mut self, asks: Vec<Ask>, out: &mut Vec<Effect>) {
         for ask in asks {
             match ask {
-                Ask::ChooseFolder(from) => self.ask_folder(from, out),
+                Ask::ChooseFolder(from) => self.ask_folder(from, false, out),
+                Ask::ChooseMarkdown(from) => self.ask_folder(from, true, out),
                 Ask::CheckUpdate => self.search(true),
                 ask => {
                     self.asked += 1;
                     let lost = ask.lost();
-                    let at_login = self.at_login.clone();
+                    let (at_login, ctx) = (self.at_login.clone(), self.ctx.clone());
+                    let inbox = self.inbox.clone();
                     self.worker.run(
                         move || Message::Answer(Some(Box::new(lost))),
-                        move |engine| Message::Answer(answer(ask, engine, &at_login).map(Box::new)),
+                        move |engine| {
+                            let answer = answer(ask, engine, &at_login, &inbox);
+                            for text in answer.iter().flat_map(Answer::texts) {
+                                fonts::ensure(&ctx, text);
+                            }
+                            Message::Answer(answer.map(Box::new))
+                        },
                     );
                 }
             }
@@ -97,19 +112,28 @@ impl State {
     }
 
     pub(super) fn answered(&mut self, answer: Answer, now_ms: u64, out: &mut Vec<Effect>) {
-        self.config_changed();
+        self.config_changed(out);
         let asks = self.pages.answer(answer, now_ms);
         self.do_asks(asks, out);
         self.ctx.request_repaint_of(settings_id());
     }
 
     /// The config can be another one now.
-    pub(super) fn config_changed(&mut self) {
+    pub(super) fn config_changed(&mut self, out: &mut Vec<Effect>) {
         let config = self.engine.config();
         if self.config != config {
             self.config = config.clone();
-            self.pages.know(config);
+            let asks = self.pages.know(config);
+            self.do_asks(asks, out);
             self.look_at_settings();
+            self.ctx.request_repaint_of(settings_id());
+        }
+    }
+
+    /// The core told something that `page` shows. Nobody draws it while the page is not to be seen.
+    pub(super) fn heard(&mut self, page: SettingsPage, asks: Vec<Ask>, out: &mut Vec<Effect>) {
+        self.do_asks(asks, out);
+        if self.settings_are_seen() && self.pages.page() == page {
             self.ctx.request_repaint_of(settings_id());
         }
     }
@@ -195,6 +219,7 @@ impl State {
             return;
         }
         self.search.is_running = true;
+        self.search.is_asked = asked;
         self.asked += 1;
         let (updates, clock) = (self.search.updates.clone(), self.clock.clone());
         let ctx = self.ctx.clone();
@@ -224,6 +249,7 @@ impl State {
     pub(super) fn searched(&mut self, answer: Option<Option<String>>, world: &World) {
         self.asked -= 1;
         self.search.is_running = false;
+        let is_lost = answer.is_none();
         match answer {
             None => self.search.not_before = Some(world.now + WAKE_EVERY),
             Some(found) => {
@@ -237,11 +263,17 @@ impl State {
             }
         }
         if std::mem::take(&mut self.search.asked_again) {
-            self.search(true);
-        } else if self.search.state == UpdateState::Checking {
-            // It got lost, so nobody else says how it ended.
-            let reason = "the search ended early".to_owned();
-            self.search.state = UpdateState::Failed { reason };
+            return self.search(true);
+        }
+        if is_lost {
+            let has_failed = matches!(self.search.state, UpdateState::Failed { .. });
+            let was_asked = self.search.is_asked && !has_failed;
+            if was_asked || self.search.state == UpdateState::Checking {
+                // It got lost, so nobody else says how it ended.
+                let reason = "the search ended early".to_owned();
+                self.search.state = UpdateState::Failed { reason };
+            }
+            // Also when nothing of it was ever said: the page may still say that it checks.
             self.update_changed();
         }
     }
@@ -260,7 +292,7 @@ impl State {
 }
 
 /// Does what was asked for. It can block. `None` when there is nothing to say.
-fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin) -> Option<Answer> {
+fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin, inbox: &Inbox) -> Option<Answer> {
     Some(match ask {
         Ask::AtLogin(number) => Answer::AtLogin(number, at_login.is_on()),
         Ask::SetAtLogin(on) => {
@@ -291,14 +323,89 @@ fn answer(ask: Ask, engine: &dyn Engine, at_login: &AtLogin) -> Option<Answer> {
             Answer::LoggedIn(engine.log_in_and_connect(&email, password).map(Box::new))
         }
         Ask::LogOut => Answer::LoggedOut(engine.log_out()),
-        Ask::Open(link) => match (engine.open_link(&link.url()), link) {
+        Ask::Open(link) => match (open(link, engine), link) {
             (Ok(()), _) => return None,
             (Err(_), Link::NotificationSettings | Link::WifiSettings) => {
                 Answer::NotOpened(link, "System Settings did not open.".to_owned())
             }
             (Err(why), _) => Answer::NotOpened(link, why),
         },
+        Ask::OpenPage(page) => match engine.open_own_link(&page) {
+            Ok(()) => return None,
+            Err(why) => Answer::PageNotOpened(why),
+        },
+        Ask::Ocr(ask) => Answer::Ocr(ocr_answer(ask, engine)),
+        Ask::Model(ask) => Answer::Model(model_answer(&ask, engine)),
+        Ask::Hand(place, ask) => Answer::Hand(place, hand_answer(ask, engine, inbox)),
         // They need no thread of their own.
-        Ask::CheckUpdate | Ask::ChooseFolder(_) => return None,
+        Ask::CheckUpdate | Ask::ChooseFolder(_) | Ask::ChooseMarkdown(_) => return None,
     })
+}
+
+fn open(link: Link, engine: &dyn Engine) -> Result<(), String> {
+    match link {
+        // The core knows no page of a router. `Link::router` made sure that it is one at home.
+        Link::Router(_) => engine.open_link(&link.url()),
+        _ => engine.open_own_link(&link.url()),
+    }
+}
+
+fn ocr_answer(ask: OcrAsk, engine: &dyn Engine) -> OcrAnswer {
+    match ask {
+        OcrAsk::Pause(choice) => OcrAnswer::Paused(engine.pause_ocr(choice)),
+        OcrAsk::Resume => OcrAnswer::Resumed(engine.resume_ocr()),
+        OcrAsk::Connect(password) => {
+            let answer = engine.connect_ocr(password);
+            if answer.is_ok() {
+                // Else the page still says for a while that the login is refused.
+                engine.check_again();
+            }
+            OcrAnswer::Connected(answer)
+        }
+        OcrAsk::SetFolder(folder) => OcrAnswer::FolderSet(engine.set_markdown_folder(folder)),
+        OcrAsk::ShowFolder => OcrAnswer::FolderShown(engine.show_markdown_folder()),
+        OcrAsk::SetIdle(minutes) => OcrAnswer::Idle(engine.set_model_idle(minutes)),
+    }
+}
+
+fn model_answer(ask: &ModelAsk, engine: &dyn Engine) -> ModelAnswer {
+    match ask {
+        ModelAsk::Read(number) => ModelAnswer::Read(*number, Some(engine.model())),
+        ModelAsk::Licences => ModelAnswer::Licences(engine.model_licences()),
+        ModelAsk::Download => ModelAnswer::Started(engine.pull_model()),
+        ModelAsk::Pause => ModelAnswer::Is(Ok(engine.pause_model())),
+        ModelAsk::Remove => ModelAnswer::Is(engine.remove_model()),
+        ModelAsk::CleanOld => ModelAnswer::Is(engine.clean_old_model()),
+    }
+}
+
+fn hand_answer(ask: HandAsk, engine: &dyn Engine, inbox: &Inbox) -> HandAnswer {
+    match ask {
+        HandAsk::Read(number) => HandAnswer::Read(number, engine.hand()),
+        HandAsk::Start(job) => HandAnswer::Started(job, engine.start_hand(job)),
+        HandAsk::Stop => HandAnswer::Stopped(engine.stop_hand()),
+        HandAsk::Save {
+            id,
+            text,
+            leave_out,
+        } => HandAnswer::Saved(engine.answer_hand(&id, text.as_deref(), leave_out)),
+        HandAsk::Practise(number, count) => {
+            let practice = engine.practise(count);
+            HandAnswer::Practice(number, practice.map(|practice| practice.sentences))
+        }
+        HandAsk::Write { number, text, seed } => {
+            HandAnswer::Written(number, engine.write_by_hand(&text, seed))
+        }
+        HandAsk::Swap => HandAnswer::Swapped(engine.swap_hand()),
+        HandAsk::Export => {
+            // The core looks at the account before the dialog and after it, so this thread waits for it.
+            let target = || {
+                let (to, picked) = mpsc::channel();
+                inbox.send(Message::Export(engine.save_folder(Saves::Handwriting), to));
+                picked.recv().ok()
+            };
+            HandAnswer::Exported(engine.export_hand(&target))
+        }
+        HandAsk::Delete => HandAnswer::Deleted(engine.delete_hand()),
+    }
 }

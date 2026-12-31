@@ -43,7 +43,7 @@ pub fn allowed_link(url: &str, model_pages: &[String]) -> bool {
 }
 
 /// A model's page on Hugging Face: https://huggingface.co/<owner>/<model>, plain names only.
-fn model_page(url: &str) -> bool {
+pub fn model_page(url: &str) -> bool {
     let Some(path) = url.strip_prefix("https://huggingface.co/") else {
         return false;
     };

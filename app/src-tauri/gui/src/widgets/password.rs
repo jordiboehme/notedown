@@ -71,7 +71,7 @@ pub fn password_field(ui: &mut Ui, name: &str, secret: &mut Secret) -> Response 
         icon: None,
         width: metrics::FIELD_W,
         longest: usize::MAX,
-        secret: true,
+        access: super::text_menu::Access::Secret,
     };
     let id = id_of(ui, name);
     let hidden = &mut secret.0;

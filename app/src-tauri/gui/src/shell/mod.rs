@@ -19,6 +19,7 @@ mod script;
 pub mod single;
 pub mod start;
 pub mod state;
+pub mod told;
 mod tray;
 mod turns;
 pub mod windows;

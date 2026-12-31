@@ -1,6 +1,7 @@
 //! The real app: its folders, its socket, the Keychain, the notices and the programs that it starts. This
 //! is the only file that names them, and a build with the feature `fake` does not have it.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock, mpsc};
@@ -8,9 +9,11 @@ use std::sync::{Arc, OnceLock, mpsc};
 use notedown_app_core::actions::{LoggedIn, ProcessLogs};
 use notedown_app_core::app::{AppCore, Outside, Paths};
 use notedown_app_core::config::{AppConfig, Mode, NotificationChoices};
+use notedown_app_core::hand::{HandInfo, HandJob, HandState, Practice, Written};
 use notedown_app_core::identifier;
 use notedown_app_core::library::CHANGED;
 use notedown_app_core::login::Password;
+use notedown_app_core::model::{LicenceFile, ModelState};
 use notedown_app_core::notes::{NOTE_GONE, NoteSummary, ReadNew};
 use notedown_app_core::notify::deliver::Authorization;
 use notedown_app_core::notify::macos::MacDeliver;
@@ -18,18 +21,20 @@ use notedown_app_core::page_image::{self, write_share};
 use notedown_app_core::pause::{OcrPause, PauseChoice};
 use notedown_app_core::process::{ChildKind, sidecar_path};
 use notedown_app_core::save_markdown::{NO_TEXT, markdown_of, start_folder};
+use notedown_app_core::state::NEEDS_ACCOUNT;
 use notedown_app_core::supervisor::system_clock;
 use notedown_app_core::token::{KeychainStore, token_key};
 use notedown_app_core::update::Checked;
 use notedown_app_core::update::latest::{self, Download};
 use objc2_app_kit::NSView;
 
-use super::app::{Launch, Told};
+use super::app::Launch;
 use super::autostart::AtLogin;
 use super::engine::{Engine, Saves, Shown};
 use super::inbox::Message;
 use super::start::Places;
 use super::state::NOT_OPENED;
+use super::told::Told;
 
 /// The one of the released app, so that it and this one never run at the same time.
 const SOCKET: &str = "/tmp/io_github_jordiboehme_notedown_si.sock";
@@ -108,6 +113,16 @@ fn places() -> Result<&'static Places, String> {
     PLACES.get().ok_or_else(|| "Notedown did not start.".into())
 }
 
+/// Whether macOS opened this folder or page.
+fn opens(what: &OsStr) -> bool {
+    let status = Command::new("/usr/bin/open").arg("--").arg(what).status();
+    status.is_ok_and(|status| status.success())
+}
+
+fn info(state: Result<HandState, String>) -> Result<HandInfo, String> {
+    state.and_then(|state| state.info())
+}
+
 /// What `read` gives, when `account` is the one of `config`.
 fn text_for(
     config: &AppConfig,
@@ -142,7 +157,7 @@ impl Engine for AppCore {
     }
 
     fn is_working(&self) -> bool {
-        self.jobs.busy() || self.model.is_pulling()
+        self.jobs.busy() || self.model.is_pulling() || self.hand.is_running()
     }
 
     fn pause(&self) -> Option<OcrPause> {
@@ -206,6 +221,7 @@ impl Engine for AppCore {
         let last = match what {
             Saves::Text => config.last_markdown_save_dir,
             Saves::Image => config.last_image_save_dir,
+            Saves::Handwriting => None,
         };
         let downloads = places().map(|places| places.downloads.as_path());
         start_folder(last.as_deref(), downloads.unwrap_or(Path::new("/")))
@@ -216,6 +232,7 @@ impl Engine for AppCore {
         let kept = match what {
             Saves::Text => self.config.set_last_markdown_save_dir(folder),
             Saves::Image => self.config.set_last_image_save_dir(folder),
+            Saves::Handwriting => return,
         };
         if let Err(why) = kept {
             eprintln!("notedown: the folder of the save was not kept: {why}");
@@ -226,11 +243,17 @@ impl Engine for AppCore {
         write_share(&places()?.cache, name, png)
     }
 
+    fn open_own_link(&self, url: &str) -> Result<(), String> {
+        match self.may_open(url) {
+            true => Engine::open_link(self, url),
+            false => Err(NOT_OPENED.to_owned()),
+        }
+    }
+
     fn open_link(&self, url: &str) -> Result<(), String> {
-        let status = Command::new("/usr/bin/open").arg(url).status();
-        match status {
-            Ok(status) if status.success() => Ok(()),
-            _ => Err(NOT_OPENED.to_owned()),
+        match opens(url.as_ref()) {
+            true => Ok(()),
+            false => Err(NOT_OPENED.to_owned()),
         }
     }
 
@@ -277,6 +300,90 @@ impl Engine for AppCore {
 
     fn process_logs(&self) -> ProcessLogs {
         self.process_logs()
+    }
+
+    fn connect_ocr(&self, password: Password) -> Result<(), String> {
+        self.connect_pipeline(password).map(|_| ())
+    }
+
+    fn set_markdown_folder(&self, folder: PathBuf) -> Result<(), String> {
+        self.set_markdown_dir(folder).map(|_| ())
+    }
+
+    fn show_markdown_folder(&self) -> Result<(), String> {
+        let folder = self.config.current().markdown_dir();
+        let folder = folder.ok_or(NEEDS_ACCOUNT)?;
+        std::fs::create_dir_all(&folder)
+            .map_err(|why| format!("The folder could not be made: {why}"))?;
+        match opens(folder.as_os_str()) {
+            true => Ok(()),
+            false => Err("The Finder did not open.".to_owned()),
+        }
+    }
+
+    fn set_model_idle(&self, minutes: u32) -> Result<(), String> {
+        self.set_model_idle(minutes).map(|_| ())
+    }
+
+    fn model(&self) -> ModelState {
+        self.model.state()
+    }
+
+    fn model_licences(&self) -> Result<Vec<LicenceFile>, String> {
+        self.model.licences()
+    }
+
+    fn pull_model(&self) -> Result<(), String> {
+        self.model.pull()
+    }
+
+    fn pause_model(&self) -> ModelState {
+        self.model.pause();
+        self.model.state()
+    }
+
+    fn remove_model(&self) -> Result<ModelState, String> {
+        self.model.remove()
+    }
+
+    fn clean_old_model(&self) -> Result<ModelState, String> {
+        self.model.clean_old()
+    }
+
+    fn hand(&self) -> Result<HandInfo, String> {
+        info(self.hand.status())
+    }
+
+    fn start_hand(&self, job: HandJob) -> Result<(), String> {
+        self.hand.start(job)
+    }
+
+    fn stop_hand(&self) -> Result<HandInfo, String> {
+        info(self.hand.stop())
+    }
+
+    fn answer_hand(&self, id: &str, text: Option<&str>, leave_out: bool) -> Result<(), String> {
+        self.hand.answer(id, text, leave_out)
+    }
+
+    fn practise(&self, count: usize) -> Result<Practice, String> {
+        Practice::read(&self.hand.practice(count)?)
+    }
+
+    fn write_by_hand(&self, text: &str, seed: u64) -> Result<Written, String> {
+        Written::read(&self.hand.write(text, seed)?)
+    }
+
+    fn swap_hand(&self) -> Result<HandInfo, String> {
+        info(self.hand.swap())
+    }
+
+    fn export_hand(&self, target: &dyn Fn() -> Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+        self.hand.export(target)
+    }
+
+    fn delete_hand(&self) -> Result<HandInfo, String> {
+        info(self.hand.delete())
     }
 
     fn check_update(&self) -> Checked<Download> {

@@ -10,12 +10,16 @@ mod account;
 pub mod address;
 mod agents;
 mod general;
+mod handwriting;
+mod ink;
+mod model_files;
 mod notifications;
+mod ocr;
 mod server;
 mod server_form;
 mod supernote;
 
-use egui::{Rect, ScrollArea, TextureHandle, Ui, UiBuilder, vec2};
+use egui::{Context, Rect, Response, ScrollArea, TextureHandle, Ui, UiBuilder, vec2};
 use notedown_app_model::SettingsPage;
 use notedown_app_model::memory::OpensWith;
 use notedown_app_model::panel::Mark;
@@ -24,8 +28,8 @@ use notedown_app_model::settings::{Ask, Link, Row, Settings, Tone, Words};
 
 use crate::icons::Icon;
 use crate::widgets::{
-    Line, Secret, State, group_name, live_text_unseen, nav_row, page_title, rule, settings_row,
-    state_line,
+    self, Line, Secret, State, group_name, live_text_unseen, nav_row, page_title, rule,
+    settings_row, state_line, state_mark,
 };
 use crate::{bidi, metrics, theme};
 
@@ -50,6 +54,11 @@ pub struct Window {
     /// The field of the password takes the focus with the next frame.
     to_password: bool,
     icon: Option<TextureHandle>,
+    /// The frame in which the page opened.
+    opened_at: u64,
+    /// How far below the top of the page the control stands that had the focus last.
+    focus_at: f32,
+    hand: handwriting::Seen,
 }
 
 /// What a page draws with.
@@ -58,6 +67,8 @@ struct Page<'a> {
     words: &'a Words,
     opens_with: OpensWith,
     window: &'a mut Window,
+    /// Where the page begins, which moves when it scrolls.
+    top: f32,
     actions: Vec<Action>,
 }
 
@@ -91,15 +102,13 @@ impl Window {
             asks = settings.show(page);
         }
         let open = settings.page();
-        if self.page.replace(open) != Some(open) {
-            self.password.clear();
-            self.to_password = false;
-        }
+        self.opens(ui.ctx(), open);
         let mut page = Page {
             settings,
             words: around.words,
             opens_with: around.opens_with,
             window: self,
+            top: 0.0,
             actions: Vec::new(),
         };
         page.asks(asks);
@@ -116,6 +125,7 @@ impl Window {
                 .show(ui, |ui| {
                     let width = (place.width() - metrics::SETTINGS_PAD.x - metrics::SETTINGS_PAD.x)
                         .min(metrics::SETTINGS_ROW_W);
+                    page.top = ui.max_rect().top();
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.add_space(metrics::SETTINGS_PAD.x);
@@ -133,6 +143,34 @@ impl Window {
                 });
         });
         page.actions
+    }
+
+    /// Looks whether `page` is another one than in the last frame.
+    fn opens(&mut self, ctx: &Context, page: SettingsPage) {
+        let frame = ctx.cumulative_frame_nr();
+        let before = self.page.replace(page);
+        if before != Some(page) {
+            self.opened_at = frame;
+            self.close(ctx);
+        }
+        // What had the focus on the page before is no control that this one misses.
+        let is_new = frame <= self.opened_at + 1;
+        if before.is_none() || (is_new && widgets::focus_is_gone(ctx)) {
+            widgets::forget_focus(ctx);
+        }
+    }
+
+    /// The fields for handwriting that were drawn.
+    #[cfg(test)]
+    pub(crate) fn hand_fields(&self) -> &[egui::Id] {
+        self.hand.fields()
+    }
+
+    /// Nothing that somebody typed stays when the page or the window goes.
+    pub fn close(&mut self, ctx: &Context) {
+        self.password.clear();
+        self.to_password = false;
+        self.hand.forget(ctx);
     }
 }
 
@@ -200,8 +238,10 @@ fn draw(ui: &mut Ui, open: SettingsPage, page: &mut Page<'_>) {
         SettingsPage::Server => server::show(ui, page),
         SettingsPage::Account => account::show(ui, page),
         SettingsPage::About => about::show(ui, page),
-        // These pages have only their name until they are made.
-        SettingsPage::Ocr | SettingsPage::Handwriting | SettingsPage::Setup => {}
+        SettingsPage::Ocr => ocr::show(ui, page),
+        SettingsPage::Handwriting => handwriting::show(ui, page),
+        // It has only its name until it is made.
+        SettingsPage::Setup => {}
     }
 }
 
@@ -232,12 +272,38 @@ fn row(ui: &mut Ui, row: &Row) {
         let value = row.value.as_deref().unwrap_or_default();
         match row.mark {
             Some(mark) => state_line(ui, state(mark), value),
-            None => {
-                let ink = theme::palette(ui).ink;
-                bidi::sentence(ui, value, metrics::secondary(), ink);
-            }
+            None => self::value(ui, value),
         }
     });
+}
+
+/// What stands at the right of a row that only says something.
+fn value(ui: &mut Ui, text: &str) {
+    let ink = theme::palette(ui).ink;
+    bidi::sentence(ui, text, metrics::secondary(), ink);
+}
+
+/// A state that stands beside a button: in the middle of its height.
+fn state_beside(ui: &mut Ui, state: State, text: &str) {
+    state_mark(ui, state);
+    value(ui, text);
+}
+
+/// Gives the focus to the next of these controls when the one that had it is gone or off. They stand in the
+/// order of the page.
+fn next_focus(ui: &Ui, page: &mut Page<'_>, controls: &[Response]) {
+    if let Some(place) = widgets::focus_place(ui.ctx()) {
+        page.window.focus_at = place.top() - page.top;
+        return;
+    }
+    if !widgets::focus_is_gone(ui.ctx()) {
+        return;
+    }
+    let on = || controls.iter().filter(|control| control.enabled());
+    let below = |control: &&Response| control.rect.bottom() - page.top > page.window.focus_at;
+    if let Some(next) = on().find(below).or(on().next_back()) {
+        next.request_focus();
+    }
 }
 
 fn state(mark: Mark) -> State {

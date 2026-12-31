@@ -647,7 +647,8 @@ impl Installer {
         }
     }
 
-    /// The app quits. Ends a download and a look of macOS at a signature, waits for a swap that runs, and deletes what waited for one.
+    /// The app quits. Ends a download and a look of macOS at a signature, waits for a swap that runs, and
+    /// deletes what waited for one.
     pub fn stop(&self) {
         self.stops.store(true, Ordering::SeqCst);
         let mut work = self.work();

@@ -542,6 +542,12 @@ fn hostile_sources_end() {
             None,
             "{part:?}"
         );
+        // A refusal would be quick too.
+        for kind in ["graph TD", "sequenceDiagram"] {
+            let source = format!("{kind}\n{}", part.repeat((LONGEST - 20) / part.len()));
+            assert!(Diagram::written(&source).is_some(), "{part:?} {kind}");
+            assert!(Diagram::read(&source).is_some(), "{part:?} {kind}");
+        }
     }
     let lines = "A->>B: a; b\n".repeat(1_500);
     assert!(Diagram::read(&format!("sequenceDiagram\n{lines}")).is_some());

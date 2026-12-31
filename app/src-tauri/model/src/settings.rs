@@ -61,7 +61,7 @@ pub enum Link {
     NotificationSettings,
     /// The networks, each with its private address.
     WifiSettings,
-    /// The page of the router with this address.
+    /// The page of the router with this address, see [`Link::router`].
     Router(Ipv4Addr),
 }
 
@@ -75,6 +75,11 @@ impl Link {
         Self::WifiSettings,
         Self::Router(Ipv4Addr::new(192, 168, 1, 1)),
     ];
+
+    /// `None` for an address that no router at home has.
+    pub fn router(ip: Ipv4Addr) -> Option<Self> {
+        ip.is_private().then_some(Self::Router(ip))
+    }
 
     pub fn title(self) -> &'static str {
         match self {

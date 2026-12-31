@@ -1,7 +1,5 @@
 //! The links the app opens in the browser or in System Settings; nothing else opens.
 
-use std::net::Ipv4Addr;
-
 /// The two links of the About page; nothing else opens.
 pub const ABOUT_LINKS: [&str; 2] = [
     "https://ko-fi.com/V7V31T6CL9",
@@ -27,12 +25,13 @@ pub const NOTIFICATIONS_PANE: &str =
     "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
 /// The Wi-Fi pane of System Settings, with the private address of each network. This is the bundle id
-/// of the pane, which allows this kind of link in its Info.plist (`allowsXAppleSystemPreferencesURLScheme`).
+/// of the pane, which allows this kind of link in its Info.plist
+/// (`allowsXAppleSystemPreferencesURLScheme`).
 pub const WIFI_PANE: &str = "x-apple.systempreferences:com.apple.wifi-settings-extension";
 
-/// Whether `open_link` opens `url`: an About or setup link, the download page, FlatCraft's website, the
-/// Notifications pane, the Wi-Fi pane, the page of a router at home, or one of `model_pages`, the pages of the models the licences named (only
-/// when it is a model page on Hugging Face).
+/// Whether `open_link` opens `url`: an About or setup link, the download page, FlatCraft's website,
+/// the Notifications pane, the Wi-Fi pane, or one of `model_pages`, the pages of the models the
+/// licences named (only when it is a model page on Hugging Face).
 pub fn allowed_link(url: &str, model_pages: &[String]) -> bool {
     ABOUT_LINKS.contains(&url)
         || SETUP_LINKS.contains(&url)
@@ -40,14 +39,7 @@ pub fn allowed_link(url: &str, model_pages: &[String]) -> bool {
         || url == FLATCRAFT
         || url == NOTIFICATIONS_PANE
         || url == WIFI_PANE
-        || router_page(url)
         || (model_page(url) && model_pages.iter().any(|page| page == url))
-}
-
-/// The page of a router at home: a private IPv4 address and nothing else.
-fn router_page(url: &str) -> bool {
-    let ip = url.strip_prefix("http://").map(str::parse::<Ipv4Addr>);
-    matches!(ip, Some(Ok(ip)) if ip.is_private())
 }
 
 /// A model's page on Hugging Face: https://huggingface.co/<owner>/<model>, plain names only.
@@ -100,35 +92,6 @@ mod tests {
             "x-apple.systempreferences:com.apple.preference.security",
             &[]
         ));
-    }
-
-    #[test]
-    fn only_the_page_of_a_router_at_home_opens() {
-        for url in [
-            "http://192.168.1.1",
-            "http://10.0.0.138",
-            "http://172.16.0.1",
-        ] {
-            assert!(allowed_link(url, &[]), "{url}");
-        }
-        for url in [
-            "http://203.0.113.1",
-            "http://127.0.0.1",
-            "http://0.0.0.0",
-            "http://169.254.1.1",
-            "http://100.64.0.1",
-            "https://192.168.1.1",
-            "http://192.168.1.1/",
-            "http://192.168.1.1:19072",
-            "http://192.168.1.1/reboot",
-            "http://192.168.1.1@example.org",
-            "http://192.168.1.01",
-            "http://192.168.257",
-            "http://[fd00::1]",
-            "http://router.home.example",
-        ] {
-            assert!(!allowed_link(url, &[]), "{url}");
-        }
     }
 
     #[test]

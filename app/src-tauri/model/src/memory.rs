@@ -39,6 +39,26 @@ pub struct Frame {
     pub height: f32,
 }
 
+/// What the library shows when it opens after a start of the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpensWith {
+    New,
+    /// The folder, the list or the bin that was open last.
+    #[default]
+    Last,
+}
+
+impl OpensWith {
+    pub const ALL: [Self; 2] = [Self::New, Self::Last];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::New => "New",
+            Self::Last => "Last folder",
+        }
+    }
+}
+
 /// How the user made the parts of the library window. `None` is as it comes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ColumnsMemory {
@@ -52,6 +72,7 @@ pub struct ColumnsMemory {
 #[derive(Clone, PartialEq)]
 pub struct WindowMemory {
     pub library: Memory,
+    pub opens_with: OpensWith,
     pub library_frame: Option<Frame>,
     pub columns: ColumnsMemory,
     pub settings_page: SettingsPage,
@@ -66,6 +87,7 @@ impl Default for WindowMemory {
     fn default() -> Self {
         Self {
             library: Memory::default(),
+            opens_with: OpensWith::default(),
             library_frame: None,
             columns: ColumnsMemory::default(),
             settings_page: SettingsPage::General,
@@ -100,6 +122,10 @@ impl WindowMemory {
                 open: folders(&library["open"]),
                 note: words(&library["note"]),
                 sorts: sorts(&library["sorts"]),
+            },
+            opens_with: match library["opensWith"].as_str() {
+                Some("new") => OpensWith::New,
+                _ => OpensWith::Last,
             },
             library_frame: frame(&library["frame"]),
             columns: ColumnsMemory {
@@ -142,9 +168,14 @@ impl WindowMemory {
             pages,
             markdown,
         } = self.columns;
+        let opens_with = match self.opens_with {
+            OpensWith::New => "new",
+            OpensWith::Last => "last",
+        };
         let json = json!({
             "version": VERSION,
             "library": {
+                "opensWith": opens_with,
                 "frame": self.library_frame.map(frame_json),
                 "columns": {
                     "sidebar": sidebar,

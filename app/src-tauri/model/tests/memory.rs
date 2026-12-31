@@ -2,7 +2,7 @@
 
 use notedown_app_model::SettingsPage;
 use notedown_app_model::library::Memory;
-use notedown_app_model::memory::{ColumnsMemory, FILE, Frame, WindowMemory};
+use notedown_app_model::memory::{ColumnsMemory, FILE, Frame, OpensWith, WindowMemory};
 use notedown_app_model::place::At;
 use notedown_app_model::sort::{Column, ListKind, Sort, Sorts};
 
@@ -28,6 +28,7 @@ fn full() -> WindowMemory {
             note: Some("NOTE/Note/Work/Plan.note".to_owned()),
             sorts,
         },
+        opens_with: OpensWith::New,
         library_frame: Some(FRAME),
         columns: ColumnsMemory {
             sidebar: Some(240.0),
@@ -100,6 +101,11 @@ fn bad_values_fall_back_one_by_one() {
     check("/library/at/folder", json!("../../etc"), &|m| {
         m.library.at = At::New
     });
+    for bad in [json!("elsewhere"), json!(1)] {
+        check("/library/opensWith", bad, &|m| {
+            m.opens_with = OpensWith::Last
+        });
+    }
     check("/library/open", json!("NOTE"), &|m| m.library.open.clear());
     check("/library/open/0", json!(5), &|m| {
         drop(m.library.open.remove(0))
@@ -153,7 +159,7 @@ fn bad_values_fall_back_one_by_one() {
     check("/update", json!("a version\nof two lines"), &|m| {
         m.update = None
     });
-    assert_eq!(cases, 36);
+    assert_eq!(cases, 38);
 }
 
 #[test]

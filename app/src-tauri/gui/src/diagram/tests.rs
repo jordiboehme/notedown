@@ -378,3 +378,20 @@ fn a_comment_takes_nothing_with_it() {
     println!("{same} the same, {refused} refused, {with_one} with a comment");
     assert!(same > SOURCES / 12 && with_one > 40, "{same} {with_one}");
 }
+
+/// The circle of a number has the same size in both ways of the renderer: 10 points.
+#[test]
+fn a_number_leaves_room_for_the_words() {
+    let ctx = Context::default();
+    crate::theme::install(&ctx);
+    ctx.run_ui(Default::default(), |_| {})
+        .textures_delta
+        .clear();
+    // The second one is drawn twice as large.
+    for (who, right, large) in [("participant", 10, 12), ("actor", 5, 6)] {
+        let source = format!("sequenceDiagram\nautonumber\n{who} A\nA->>B: x");
+        let svg = drawn(&ctx, &Diagram::read(&source).unwrap()).unwrap();
+        let has = |radius: i32| svg.contains(&format!(" r=\"{radius}\""));
+        assert!(has(right) && !has(large), "{who}");
+    }
+}

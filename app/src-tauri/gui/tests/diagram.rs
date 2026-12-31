@@ -395,6 +395,38 @@ fn no_line_goes_through_the_words_of_a_message() {
     }
 }
 
+/// The title of a block stands beside the corner that names its kind, over the lines of the others.
+#[test]
+fn no_line_goes_through_the_title_of_a_block() {
+    let ctx = context();
+    let titles = ["HH HH HH HH HH HH", "HH HH HH HH H H H"];
+    for (who, title) in ["participant", "actor"]
+        .into_iter()
+        .flat_map(|who| titles.map(|one| (who, one)))
+    {
+        let lines = format!("{who} A\nparticipant B\nloop {title}\nA->>C: x\nend");
+        let source = format!("sequenceDiagram\n{lines}");
+        // It is not made smaller, so the colours are whole.
+        let drawn = draw(&ctx, &source, &look(&LIGHT, 2_000.0)).unwrap();
+        let [width, _] = drawn.image.resolution();
+        let mut with_title = 0;
+        for row in drawn.image.pixels().chunks(width) {
+            let Some(corner) = row.iter().rposition(|pixel| *pixel == LIGHT.tint) else {
+                continue;
+            };
+            let beside = &row[corner + 1..];
+            let is_ink = |pixel: &Color32| *pixel == LIGHT.ink;
+            let ends = beside.iter().position(is_ink);
+            let Some((from, to)) = ends.zip(beside.iter().rposition(is_ink)) else {
+                continue;
+            };
+            with_title += 1;
+            assert!(!beside[from..to].contains(&LIGHT.edge), "{who}");
+        }
+        assert!(with_title > 10, "{who}: {with_title}");
+    }
+}
+
 #[test]
 fn voiceover_hears_the_boxes() {
     let ctx = context();

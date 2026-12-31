@@ -198,6 +198,43 @@ fn colours_links_and_settings_are_dropped() {
     }
 }
 
+/// `%%` is only a comment where nothing else can be meant.
+#[test]
+fn a_comment_that_can_be_something_else_is_refused() {
+    let right = |lines: &str| Diagram::put_right(&format!("graph TD\n{lines}"));
+    for doubtful in [
+        // Something is open before it.
+        "A[Text [a] %% note",
+        "A>Text %% note",
+        "A -->|yes %% no",
+        "A -- yes %% no",
+        "A -. yes %% no",
+        "A --> %% no",
+        "A & %% no",
+        "A --x %% no",
+        // Something ends behind it.
+        "A --> B %% see [x]",
+        "A --> B %% a --> b",
+        "A --> B %% a \" b",
+        // These are no settings.
+        "A %%{x --> B}%% C",
+        "A[50 %%{x]\nB",
+        "A\naccDescr {\nB",
+    ] {
+        assert!(right(doubtful).is_none(), "{doubtful}");
+    }
+    for (written, kept) in [
+        ("A[a [b]] --> B %% note", "A[\"a [b]\"] --> B"),
+        ("A -- yes --> B>c] %% note", "A -- \"yes\" --> B>\"c\"]"),
+        ("A -->|yes| back-end; %% note", "A -->|\"yes\"| back-end"),
+        ("A -. yes .-> B %% note", "A -. \"yes\" .-> B"),
+        ("A[\"50 %% [x\"] %% note (", "A[\"50 %% [x\"]"),
+        ("A[\"b\naccDescr {c}\"]", "A[\"b\naccDescr {c}\"]"),
+    ] {
+        assert_eq!(put_right(written), kept, "{written}");
+    }
+}
+
 #[test]
 fn only_a_flowchart_can_be_narrower() {
     let can = |source: &str| Diagram::read(source).unwrap().can_be_narrower();

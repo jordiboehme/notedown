@@ -618,15 +618,40 @@ fn a_notedown_that_answers_too_late_is_still_outside() {
     other.fall_silent();
     p.reprobe(&rig.config());
     p.try_again_with(ChildKind::Server, || rig.config());
-    let started = lock(&states)
-        .iter()
-        .any(|state| matches!(state, ChildState::Starting | ChildState::Running { .. }));
-    assert!(!started, "{:?}", lock(&states));
-    assert!(matches!(p.server().state(), ChildState::Outside { .. }));
+    // Not even stopped for a moment: an import that begins then would not see it.
+    assert_eq!(*lock(&states), []);
     // Its end is noticed all the same.
     drop(other);
     p.reprobe(&rig.config());
     running_pid(p.server());
+    p.stop_all();
+}
+
+/// Another program can have taken the port of the Notedown that was there: it does not count as one
+/// for good.
+#[test]
+fn what_stays_silent_is_outside_for_three_looks_in_a_row() {
+    let rig = Rig::new();
+    let other = TestServer::start(Some(notedown_401()));
+    rig.listen_on(other.port);
+    let mut p = rig.processes(Path::new("/bin/sleep"));
+    p.start_all(&rig.config());
+    let states = server_states(&p);
+    let look = |p: &mut Processes, first, count| {
+        (p.ask.first, p.ask.again) = (first, SHORT);
+        (0..count).for_each(|_| p.reprobe(&rig.config()));
+    };
+    other.fall_silent();
+    look(&mut p, SHORT, 3);
+    // An answer in between begins the count again.
+    other.speak_again();
+    look(&mut p, WAIT, 1);
+    other.fall_silent();
+    look(&mut p, SHORT, 3);
+    assert_eq!(*lock(&states), []);
+    look(&mut p, SHORT, 1);
+    running_pid(p.server());
+    assert!(!p.is_undecided());
     p.stop_all();
 }
 
@@ -689,14 +714,55 @@ fn a_notedown_that_wakes_up_later_is_found_by_a_later_try() {
     p.start_all(&rig.config());
     assert!(wait_until(|| {
         let asks = p.is_undecided();
-        lock(&undecided).push((asks, other.questions()));
+        lock(&undecided).push((asks, other.questions(), p.server().state()));
         is_outside(&p.server().state())
     }));
     let failed = |state: &ChildState| matches!(state, ChildState::Backoff { last_error, .. } if last_error == "the port is taken");
     assert!(lock(&states).iter().any(failed), "{:?}", lock(&states));
-    // Also while a later try asks: the third question gets no answer.
-    assert!(lock(&undecided).contains(&(true, 3)));
+    // Also while a later try asks: the third question gets no answer. The error can still be read.
+    let asks_again = |(asks, questions, state): &(bool, usize, ChildState)| {
+        *asks && *questions == 3 && failed(state)
+    };
+    assert!(lock(&undecided).iter().any(asks_again));
     assert!(wait_until(|| !p.is_undecided()));
+    p.stop_all();
+}
+
+/// It came after the first look: each later try looks again.
+#[test]
+fn a_notedown_that_starts_later_is_found_by_a_later_try() {
+    let rig = Rig::new();
+    let port = free_port();
+    rig.listen_on(port);
+    std::fs::write(rig.dir.path().join("serve.sh"), "echo boom >&2\nexit 3").unwrap();
+    let p = rig.processes(Path::new("/bin/sleep"));
+    p.start_all(&rig.config());
+    wait_for(p.server(), |state| {
+        matches!(state, ChildState::Backoff { .. })
+    });
+    let _other = TestServer::start_on(&format!("127.0.0.1:{port}"), Some(notedown_401()));
+    assert_eq!(wait_for(p.server(), is_outside), outside("server"));
+    p.stop_all();
+}
+
+/// Who asks for both reads "undecided" first: there is no moment with neither of them.
+#[test]
+fn a_found_notedown_is_outside_before_the_question_ends() {
+    let rig = Rig::new();
+    let other = TestServer::slow(|_| Some(LATE));
+    rig.listen_on(other.port);
+    rig.ask_for(SHORT, WAIT);
+    let p = Arc::new(rig.processes(Path::new("/bin/sleep")));
+    let (weak, asked) = (Arc::downgrade(&p), Arc::new(Mutex::new(Vec::new())));
+    let saw = asked.clone();
+    p.server().on_change(move |state| {
+        if let Some(p) = weak.upgrade().filter(|_| is_outside(state)) {
+            lock(&saw).push(p.is_undecided());
+        }
+    });
+    p.start_all(&rig.config());
+    assert!(wait_until(|| !p.is_undecided()));
+    assert_eq!(*lock(&asked), [true]);
     p.stop_all();
 }
 
@@ -731,6 +797,7 @@ fn a_free_port_costs_no_wait() {
     std::fs::write(rig.dir.path().join("serve.sh"), SERVE).unwrap();
     running_pid(p.server());
     assert!(start.elapsed() < WAIT / 4, "{:?}", start.elapsed());
+    assert!(!p.is_undecided());
     p.stop_all();
 }
 

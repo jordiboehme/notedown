@@ -192,8 +192,9 @@ impl ProcessSupervisor {
     }
 
     /// [`start`](Self::start) that asks before each restart whether another Notedown does the job
-    /// by now, with `first` also before the first start. The child is `Starting` during it, and
-    /// `Outside` after a yes.
+    /// by now, with `first` also before the first start. The child is `Starting` during the first
+    /// one and in `Backoff` during a later one, so that its error can still be read. After a yes it
+    /// is `Outside`.
     pub(crate) fn start_asking(&self, args: Vec<String>, ask: Option<Ask>, first: bool) {
         let _control = lock(&self.inner.control);
         self.inner.stop();
@@ -419,10 +420,13 @@ impl Inner {
     /// Asks before a start. `true`: another Notedown does the job, and the state says so.
     fn is_outside(&self, generation: u64, ask: &Ask) -> bool {
         let outside = ask(&|| lock(&self.shared).generation != generation);
-        if outside {
+        let state = if outside {
             let what = self.kind.name().to_string();
-            self.set_if(generation, ChildState::Outside { what });
-        }
+            ChildState::Outside { what }
+        } else {
+            ChildState::Starting
+        };
+        self.set_if(generation, state);
         self.asking.store(false, Ordering::SeqCst);
         outside
     }
@@ -472,8 +476,11 @@ impl Inner {
                 }
                 let left_ms = until_ms.saturating_sub((self.clock)());
                 if left_ms == 0 {
-                    self.asking.store(ask.is_some(), Ordering::SeqCst);
-                    self.set(s, ChildState::Starting);
+                    if ask.is_some() {
+                        self.asking.store(true, Ordering::SeqCst);
+                    } else {
+                        self.set(s, ChildState::Starting);
+                    }
                     break;
                 }
                 drop(s);

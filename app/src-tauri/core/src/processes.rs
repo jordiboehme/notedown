@@ -3,7 +3,7 @@
 //! stop of both at once.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -110,6 +110,8 @@ pub struct Processes {
     /// Starts and stops that wait for `ops`. They end the question of the one that holds it: what
     /// it finds does not count any more.
     newer: AtomicUsize,
+    /// How many looks in a row got no answer from the server outside. Changed only under `ops`.
+    silent_looks: AtomicU32,
     /// Whether anybody started or stopped the children yet. Changed only under `ops`.
     touched: AtomicBool,
     /// What the pipeline was last told to do; `None` before the first start and after a stop.
@@ -118,6 +120,9 @@ pub struct Processes {
     /// The time for the plan: whether an OCR pause holds.
     clock: Clock,
 }
+
+/// So many looks in a row a server outside can stay silent and still counts as a Notedown.
+const SILENT_LOOKS: u32 = 3;
 
 type ServeListeners = Arc<Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>>;
 
@@ -188,6 +193,7 @@ impl Processes {
             listening,
             ops: Mutex::new(()),
             newer: AtomicUsize::new(0),
+            silent_looks: AtomicU32::new(0),
             touched: AtomicBool::new(false),
             pipeline_launch: Mutex::new(None),
             quitting: AtomicBool::new(false),
@@ -403,8 +409,10 @@ impl Processes {
             return;
         }
         // Its wait can end right now: the probe would take the app's own child for another
-        // Notedown.
-        sup.stop();
+        // Notedown. What is outside has none, and stays outside during the look.
+        if !was_outside {
+            sup.stop();
+        }
         // As in a relaunch: a Quit that came during the stop.
         if self.quitting.load(Ordering::SeqCst) {
             return;
@@ -506,9 +514,17 @@ impl Processes {
         let kind = sup.kind();
         let looks = matches!(launch, Launch::Start(_) | Launch::Paused);
         let found = looks.then(|| self.look(kind, config));
+        if kind == ChildKind::Server {
+            let is_silent = was_outside && found == Some(Found::Undecided);
+            let before = self.silent_looks.load(Ordering::SeqCst);
+            let looks = if is_silent { before + 1 } else { 0 };
+            self.silent_looks.store(looks, Ordering::SeqCst);
+        }
+        let was_outside = was_outside && self.silent_looks.load(Ordering::SeqCst) <= SILENT_LOOKS;
         match (launch, found) {
             (_, Some(Found::Notedown)) => sup.outside(kind.name()),
-            // A server that was a Notedown until now and answers too late still is one.
+            // A server that was a Notedown until now and answers too late still is one, but not for
+            // good: another program can have taken its port.
             (_, Some(Found::Undecided)) if was_outside => sup.outside(kind.name()),
             (Launch::Start(args), found) => {
                 let ask = (kind == ChildKind::Server).then(|| self.ask_again(config));

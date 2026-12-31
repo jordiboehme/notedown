@@ -20,8 +20,8 @@ pub enum ServerProbe {
     Notedown,
     /// Something else listens there.
     Other,
-    /// Something listens there, but did not answer in time: a Notedown on a busy Mac, or another
-    /// program.
+    /// Something is there, but did not take the connection or answer in time: a Notedown on a busy
+    /// Mac, or another program.
     Slow,
 }
 
@@ -33,12 +33,15 @@ const STEP: Duration = Duration::from_millis(50);
 const MAX_ANSWER: usize = 16 * 1024;
 
 /// Asks `addr` whether it is a Notedown server: `GET /rest/v1/account` without a token must
-/// give 401 with the error code `token_refused`. The whole probe takes at most the connect
+/// give 401 with the error code `token_refused`. An answer that begins with something else than a 401
+/// is not waited for: it can have no end. The whole probe takes at most the connect
 /// timeout plus `limit`, however slowly the other side answers. When `ended` says that nobody
 /// waits for the answer any more, it is [`ServerProbe::Slow`] at once.
 pub fn server_at(addr: SocketAddr, limit: Duration, ended: &dyn Fn() -> bool) -> ServerProbe {
     let mut stream = match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
         Ok(s) => s,
+        // Only a refused connection says that nothing listens.
+        Err(e) if is_timeout(&e) => return ServerProbe::Slow,
         Err(_) => return ServerProbe::None,
     };
     let deadline = Instant::now() + limit;
@@ -81,7 +84,7 @@ fn is_notedown(
     let mut buf = [0u8; 4096];
     // Each read waits at most the time left, so a peer that sends a byte now and then cannot
     // stretch the probe.
-    while answer.len() < MAX_ANSWER && !complete(&answer) {
+    while answer.len() < MAX_ANSWER && !complete(&answer) && can_be_401(&answer) {
         if ended() {
             return Err(std::io::ErrorKind::TimedOut.into());
         }
@@ -94,6 +97,21 @@ fn is_notedown(
         }
     }
     Ok(token_refused(&answer))
+}
+
+/// Whether an answer that began like this can still be a 401.
+fn can_be_401(answer: &[u8]) -> bool {
+    match answer.iter().position(|sign| *sign == b'\n') {
+        Some(end) => is_401(&String::from_utf8_lossy(&answer[..end])),
+        None => answer.iter().zip(b"HTTP/").all(|(one, other)| one == other),
+    }
+}
+
+/// Whether the first line of an answer is the one of a 401.
+fn is_401(line: &str) -> bool {
+    let mut parts = line.split_whitespace();
+    let http = parts.next().is_some_and(|v| v.starts_with("HTTP/"));
+    http && parts.next() == Some("401")
 }
 
 /// Whether `answer` holds the head and, by its `Content-Length`, the whole body. Without a
@@ -119,10 +137,7 @@ fn token_refused(answer: &[u8]) -> bool {
     let Some((head, body)) = text.split_once("\r\n\r\n") else {
         return false;
     };
-    let status = head.lines().next().unwrap_or("");
-    let mut parts = status.split_whitespace();
-    let http = parts.next().is_some_and(|v| v.starts_with("HTTP/"));
-    if !http || parts.next() != Some("401") {
+    if !is_401(head.lines().next().unwrap_or("")) {
         return false;
     }
     // The JSON object of the body; a chunked body has its sizes around it.
@@ -209,18 +224,25 @@ pub(crate) mod test_server {
 
         /// [`start`](Self::start) on another address, such as `[::1]:0`.
         pub fn start_on(addr: &str, response: Option<String>) -> Self {
-            Self::start_with(addr, response, |_| Some(Duration::ZERO))
+            Self::start_with(addr, response, false, |_| Some(Duration::ZERO))
+        }
+
+        /// Answers with `response` and keeps the connection open, as a program that has more to say.
+        pub fn staying(response: &str) -> Self {
+            let response = Some(response.to_owned());
+            Self::start_with("127.0.0.1:0", response, true, |_| Some(Duration::ZERO))
         }
 
         /// A Notedown that waits before its answer to each question, counted from 0. `None`: it
         /// never answers that one.
         pub fn slow(wait: impl Fn(usize) -> Option<Duration> + Send + 'static) -> Self {
-            Self::start_with("127.0.0.1:0", Some(notedown_401()), wait)
+            Self::start_with("127.0.0.1:0", Some(notedown_401()), false, wait)
         }
 
         fn start_with(
             addr: &str,
             response: Option<String>,
+            stays: bool,
             wait: impl Fn(usize) -> Option<Duration> + Send + 'static,
         ) -> Self {
             let listener = TcpListener::bind(addr).unwrap();
@@ -234,6 +256,7 @@ pub(crate) mod test_server {
             let thread = std::thread::spawn(move || {
                 // Open until the server ends, each with the time of its answer.
                 let mut waiting: Vec<(Option<Instant>, TcpStream)> = Vec::new();
+                let mut open = Vec::new();
                 while !flag.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((stream, _)) => {
@@ -246,8 +269,9 @@ pub(crate) mod test_server {
                     let is_due = |(at, _): &mut (Option<Instant>, _)| {
                         at.is_some_and(|at| at <= Instant::now())
                     };
-                    for (_, stream) in waiting.extract_if(.., is_due) {
-                        answer(stream, response.as_deref());
+                    for (_, mut stream) in waiting.extract_if(.., is_due) {
+                        answer(&mut stream, response.as_deref());
+                        open.extend(stays.then_some(stream));
                     }
                 }
             });
@@ -269,9 +293,14 @@ pub(crate) mod test_server {
         pub fn fall_silent(&self) {
             self.silent.store(true, Ordering::SeqCst);
         }
+
+        /// The end of [`fall_silent`](Self::fall_silent).
+        pub fn speak_again(&self) {
+            self.silent.store(false, Ordering::SeqCst);
+        }
     }
 
-    fn answer(mut stream: TcpStream, response: Option<&str>) {
+    fn answer(stream: &mut TcpStream, response: Option<&str>) {
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let mut seen = Vec::new();
@@ -294,42 +323,6 @@ pub(crate) mod test_server {
             self.stop.store(true, Ordering::SeqCst);
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
-            }
-        }
-    }
-
-    /// A port on `127.0.0.1` that a test holds without listening on it: a connection to it is
-    /// refused, and no other process can take the port while the holder lives.
-    pub struct HeldPort {
-        pub port: u16,
-        _socket: std::os::fd::OwnedFd,
-    }
-
-    /// Binds a socket to `127.0.0.1:0` and never listens on it.
-    pub fn held_port() -> HeldPort {
-        use std::os::fd::{FromRawFd, OwnedFd};
-        // SAFETY: plain socket calls on a socket this function owns; the address structs are
-        // zeroed, filled in and sized as the calls expect.
-        unsafe {
-            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
-            assert!(fd >= 0, "no socket: {}", std::io::Error::last_os_error());
-            let socket = OwnedFd::from_raw_fd(fd);
-            let mut addr: libc::sockaddr_in = std::mem::zeroed();
-            addr.sin_len = std::mem::size_of::<libc::sockaddr_in>() as u8;
-            addr.sin_family = libc::AF_INET as libc::sa_family_t;
-            addr.sin_port = 0;
-            addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
-            let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-            let bound = libc::bind(fd, (&raw const addr).cast::<libc::sockaddr>(), len);
-            assert_eq!(bound, 0, "no bind: {}", std::io::Error::last_os_error());
-            let mut got: libc::sockaddr_in = std::mem::zeroed();
-            let mut got_len = len;
-            let named =
-                libc::getsockname(fd, (&raw mut got).cast::<libc::sockaddr>(), &mut got_len);
-            assert_eq!(named, 0, "no name: {}", std::io::Error::last_os_error());
-            HeldPort {
-                port: u16::from_be(got.sin_port),
-                _socket: socket,
             }
         }
     }
@@ -381,9 +374,51 @@ mod tests {
 
     #[test]
     fn a_free_port_is_none() {
-        // Held, not let go: no other process can start to listen there during the probe.
-        let held = held_port();
-        assert_eq!(server(held.port), ServerProbe::None);
+        assert_eq!(server(free_port()), ServerProbe::None);
+    }
+
+    /// Nobody takes the connections, so that the Mac lets the next ones wait too. A program is there
+    /// all the same.
+    #[test]
+    fn a_port_that_does_not_take_the_connection_in_time_is_slow() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connect = || TcpStream::connect_timeout(&addr, Duration::from_millis(200));
+        let open: Vec<_> = (0..1_000).map_while(|_| connect().ok()).collect();
+        assert!(open.len() < 1_000, "each connection was taken");
+        assert_eq!(ask(addr), ServerProbe::Slow);
+    }
+
+    /// The first line says it, so nobody waits for the end of an answer that has none.
+    #[test]
+    fn another_program_that_keeps_the_connection_open_is_known_at_once() {
+        for answer in [
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: 1\n\n",
+            "HTTP/1.1 404 Not Found\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n",
+            "HTTP/1.1 404 Not Found\r\n",
+            "220 mail.example.com ready\r\n",
+            // Without the end of its line.
+            "220 ",
+            "\r\n",
+        ] {
+            let other = TestServer::staying(answer);
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, other.port));
+            let limit = crate::test_procs::HANG_GUARD / 4;
+            let started = Instant::now();
+            assert_eq!(
+                server_at(addr, limit, &|| false),
+                ServerProbe::Other,
+                "{answer}"
+            );
+            assert!(started.elapsed() < limit / 2, "{answer}");
+        }
+        // What can still become the answer of a Notedown is waited for.
+        for answer in ["HTT", "HTTP/1.1 4", "HTTP/1.1 401 Unauthorized\r\n"] {
+            let other = TestServer::staying(answer);
+            assert_eq!(server(other.port), ServerProbe::Slow, "{answer}");
+        }
+        let notedown = TestServer::staying(&notedown_401());
+        assert_eq!(server(notedown.port), ServerProbe::Notedown);
     }
 
     #[test]

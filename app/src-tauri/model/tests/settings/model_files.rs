@@ -346,6 +346,18 @@ fn the_model_goes_only_after_a_question() {
     assert!(page.model.question().is_none());
 }
 
+/// Newer files can be loaded while the ones before are in use.
+#[test]
+fn nothing_is_removed_while_it_is_loaded() {
+    let mut page = page(ModelState {
+        pulling: true,
+        ..installed()
+    });
+    assert!(!page.model.can_delete(Question::Remove));
+    page.ask_model(Question::Remove);
+    assert!(page.model.question().is_none());
+}
+
 #[test]
 fn the_old_files_name_their_size() {
     let old = |old_bytes: u64| {

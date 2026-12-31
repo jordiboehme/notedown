@@ -64,9 +64,9 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
             let main = |name: &'static str| Button::new(name, Kind::Main).id("the way on");
             let page = Link::Download.title();
             if about.is_installing() {
-                main("Installing...").busy(true).show(ui);
+                main(about.install_button()).busy(true).show(ui);
             } else if about.can_install() {
-                installs = main("Install").show(ui).clicked();
+                installs = main(about.install_button()).show(ui).clicked();
                 if about.offers_page() && button(ui, page, Kind::Plain).clicked() {
                     opens = Some(Link::Download);
                 }

@@ -181,7 +181,8 @@ fn a_check_waits_for_the_one_that_runs_and_for_an_install() {
         (failed("x"), true, false),
         (installing(), false, false),
         (loads(1, None), false, false),
-        (asks(), false, false),
+        // A question that nobody sees does not stop the search.
+        (asks(), true, false),
         // The same place would say no again.
         (not_writable(), true, false),
         (not_installed("x"), true, true),
@@ -208,6 +209,22 @@ fn a_found_version_shows_its_notes() {
     assert_eq!(settings.about.notes(), Some("Faster sync."));
     settings.update(UpdateState::UpToDate, None);
     assert_eq!(settings.about.notes(), None);
+}
+
+#[test]
+fn the_button_says_what_it_does() {
+    for (state, name, is_installing) in [
+        (found(), "Install", false),
+        (loads(1, None), "Downloading...", true),
+        (installing(), "Installing...", true),
+        (asks(), "Install", false),
+        (not_installed("x"), "Try Again", false),
+    ] {
+        let mut settings = open(local(), SettingsPage::About);
+        settings.update(state.clone(), None);
+        assert_eq!(settings.about.install_button(), name);
+        assert_eq!(settings.about.is_installing(), is_installing, "{state:?}");
+    }
 }
 
 /// The way on when Notedown cannot do it itself.

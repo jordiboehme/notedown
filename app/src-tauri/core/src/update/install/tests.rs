@@ -127,9 +127,11 @@ fn a_good_update_takes_the_place_of_the_app() {
     assert_eq!(ticket, TICKET);
     assert_eq!(rig.beside(), ["Notedown.app"], "nothing is left behind");
     let told = told.into_inner().unwrap();
+    // The first word comes before the server answers, which can take a while.
+    assert_eq!(told[0], (0, None));
     let (last, total) = *told.last().unwrap();
     assert_eq!(Some(last), total);
-    assert!(told.is_sorted() && told.iter().all(|one| one.1 == total));
+    assert!(told.is_sorted() && told[1..].iter().all(|one| one.1 == total));
 }
 
 #[test]
@@ -320,7 +322,14 @@ fn a_download_has_an_end() {
     assert!(failed(rig.update(&download)).contains("too large"));
     assert_eq!(rig.beside(), ["Notedown.app"]);
     rig.installer.limits.download += 1;
-    rig.update(&download).unwrap();
+    let told = Mutex::new(Vec::new());
+    let progress = |done, total| told.lock().unwrap().push((done, total));
+    rig.installer.prepare(NEW, &download, &progress).unwrap();
+    rig.installer.install().unwrap();
+    // At the end everybody knows it, so nobody says for ever that it loads.
+    let (all, told) = (archive.len() as u64, told.into_inner().unwrap());
+    assert_eq!(told.last(), Some(&(all, Some(all))));
+    assert_eq!(told[told.len() - 2], (all, None));
 }
 
 #[test]
@@ -424,7 +433,10 @@ fn a_file_that_is_there_is_not_loaded_again() {
     let rig = Rig::new();
     let (download, server) = good();
     rig.prepare(&download).unwrap();
-    rig.prepare(&download).unwrap();
+    let nothing_loads = |_, _| panic!("it loads");
+    rig.installer
+        .prepare(NEW, &download, &nothing_loads)
+        .unwrap();
     assert_eq!(server.calls.load(Ordering::SeqCst), 1);
     assert_eq!(whole(&rig.app()), OLD);
     rig.installer.install().unwrap();

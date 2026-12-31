@@ -62,12 +62,22 @@ impl About {
         let is_ready = ready_version(&self.state, self.found.as_deref()).is_some();
         // The same place would say no again.
         let is_closed = matches!(self.state, UpdateState::NotWritable { .. });
-        is_ready && !is_closed && !self.state.is_installing()
+        is_ready && !is_closed && !self.state.is_under_way()
     }
 
     /// Whether it loads or installs one now.
     pub fn is_installing(&self) -> bool {
-        self.state.is_installing() && self.question().is_none()
+        self.state.is_installing()
+    }
+
+    /// The name of the button that installs, for what it does now or would do next.
+    pub fn install_button(&self) -> &'static str {
+        match self.state {
+            UpdateState::Downloading { .. } => "Downloading...",
+            UpdateState::Installing { .. } => "Installing...",
+            UpdateState::InstallFailed { .. } => "Try Again",
+            _ => "Install",
+        }
     }
 
     /// Whether the page with the download is the way on, because the install failed.

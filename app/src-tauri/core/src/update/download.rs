@@ -29,7 +29,8 @@ pub struct Rules<'a> {
 }
 
 /// Writes what is at `url` into `file`. `progress` gets the bytes that are there, and all of them when the
-/// server said how many there are.
+/// server said how many there are. The first word comes before the server answers, and the last one always
+/// says that this is all.
 pub fn load(
     url: &str,
     file: &mut File,
@@ -67,6 +68,7 @@ async fn get(
     rules: &Rules<'_>,
     progress: &dyn Fn(u64, Option<u64>),
 ) -> Result<(), InstallError> {
+    progress(0, None);
     let client = client(url).map_err(|_| failed(NO_ANSWER))?;
     let answer = waits(client.get(url).send(), rules).await?;
     let mut answer = answer.map_err(|_| failed(NO_ANSWER))?;
@@ -91,6 +93,9 @@ async fn get(
             .and_then(|()| file.write_all(&piece))
             .map_err(|why| disk(&why))?;
         progress(done, total);
+    }
+    if total != Some(done) {
+        progress(done, Some(done));
     }
     Ok(())
 }

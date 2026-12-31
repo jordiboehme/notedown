@@ -994,9 +994,10 @@ fn an_update_loads_installs_and_fails() {
     // Not each MB.
     assert_eq!(read_out(&shown), ["Downloading Notedown 9.0.0."]);
     let install = |shown: &Shown| focused(&shown.window);
-    assert_eq!(install(&shown).as_deref(), Some("Installing..."));
+    assert_eq!(install(&shown).as_deref(), Some("Downloading..."));
     press(&mut shown.window, Key::Enter);
     say(&mut shown, UpdateState::Installing { version: version() });
+    assert_eq!(install(&shown).as_deref(), Some("Installing..."));
     press(&mut shown.window, Key::Enter);
     assert!(shown.asked().is_empty(), "it runs already");
     let line = "Installing Notedown 9.0.0. Notedown starts again after the update.";
@@ -1007,9 +1008,9 @@ fn an_update_loads_installs_and_fails() {
         reason: reason(),
     };
     say(&mut shown, failed);
-    assert_eq!(install(&shown).as_deref(), Some("Install"));
+    assert_eq!(install(&shown).as_deref(), Some("Try Again"));
     shown.click("Open Download Page");
-    shown.click("Install");
+    shown.click("Try Again");
     assert_eq!(shown.asked(), ["Open(Download)", "InstallUpdate"]);
     let closed = UpdateState::NotWritable {
         version: version(),
@@ -1020,7 +1021,8 @@ fn an_update_loads_installs_and_fails() {
     press(&mut shown.window, Key::Enter);
     assert_eq!(shown.asked(), ["Open(Download)"]);
     let has = |name: &str| shown.window.query_by_label(name).is_some();
-    assert!(!has("Install") && !has("Installing..."));
+    let others = ["Install", "Try Again", "Downloading...", "Installing..."];
+    assert!(!others.into_iter().any(has));
 }
 
 #[test]
@@ -1059,7 +1061,7 @@ fn a_running_job_asks_about_the_update() {
     shown.window.run();
     shown.window.run();
     let name = focused(&shown.window);
-    assert_eq!(name.as_deref(), Some("Installing..."));
+    assert_eq!(name.as_deref(), Some("Downloading..."));
 }
 
 #[test]

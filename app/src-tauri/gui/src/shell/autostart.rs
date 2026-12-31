@@ -37,12 +37,12 @@ impl AtLogin {
         if on {
             let program = self.lasting_program()?;
             if let Some(folder) = self.file.parent() {
-                std::fs::create_dir_all(folder).map_err(|why| why.to_string())?;
+                std::fs::create_dir_all(folder).map_err(refused)?;
             }
-            return write_atomically(&self.file, text(&program));
+            return write_atomically(&self.file, text(&program)).map_err(refused);
         }
         match std::fs::remove_file(&self.file) {
-            Err(why) if why.kind() != ErrorKind::NotFound => Err(why.to_string()),
+            Err(why) if why.kind() != ErrorKind::NotFound => Err(refused(why)),
             _ => Ok(()),
         }
     }
@@ -72,6 +72,12 @@ impl AtLogin {
         }
         Ok(program.to_owned())
     }
+}
+
+/// What the user reads. The error of the system is for the log.
+fn refused(why: impl std::fmt::Display) -> String {
+    eprintln!("notedown: the file for the start at login was not changed: {why}");
+    "macOS did not let Notedown change the start at login.".to_owned()
 }
 
 /// The program that the file starts.

@@ -833,6 +833,29 @@ fn a_wrong_path_in_the_file_is_written_again() {
 }
 
 /// The app can be on a disk that is not there or in a folder that nobody may read. Then it is not gone.
+/// The page General shows it, so it is a sentence and no error of the system.
+#[test]
+fn a_file_for_the_login_that_cannot_be_written_or_removed_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder
+        .path()
+        .join("Notedown.app/Contents/MacOS/notedown-app");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "").unwrap();
+    // A file stands where the folder should be.
+    std::fs::write(folder.path().join("agents"), "").unwrap();
+    let at_login = AtLogin::new(&folder.path().join("agents"), program.clone());
+    let why = "macOS did not let Notedown change the start at login.";
+    assert_eq!(at_login.set(true), Err(why.to_owned()));
+    // A folder has the name of the file.
+    let agents = folder.path().join("other");
+    std::fs::create_dir_all(agents.join("Notedown.plist")).unwrap();
+    assert_eq!(
+        AtLogin::new(&agents, program).set(false),
+        Err(why.to_owned())
+    );
+}
+
 #[test]
 fn a_program_that_macos_cannot_look_for_stays_in_the_file() {
     use std::os::unix::fs::PermissionsExt;

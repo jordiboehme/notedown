@@ -354,8 +354,29 @@ fn an_address_is_one_of_the_web() {
         "http://a\u{202e}b",
         "http://a\u{200b}b",
         "http://\"a",
+        // In front of the @ is not where it leads to.
+        "https://bank.example:a@evil.example/",
+        "https://bank.example@evil.example",
+        "http://@a",
+        "http://\\a",
     ] {
         assert!(Address::new(bad).is_none(), "{bad:?}");
+    }
+    // Behind the host an @ is only a sign.
+    for good in [
+        "https://a.example/@mia",
+        "https://a.example?to=a@b",
+        "https://a.example#a@b",
+        "https://a.example\\@b",
+    ] {
+        assert!(Address::new(good).is_some(), "{good}");
+    }
+    // A sign that nobody sees.
+    let hidden = "\u{34f}\u{115f}\u{1160}\u{17b4}\u{180b}\u{180f}\u{2800}\u{3164}\u{fe00}\u{fe0f}\
+        \u{ffa0}\u{fff9}\u{fffb}\u{1d173}\u{1d17a}\u{e0001}\u{e0041}\u{e01ef}";
+    for sign in hidden.chars() {
+        let bad = format!("https://a.example/b{sign}c");
+        assert!(Address::new(&bad).is_none(), "{}", sign.escape_unicode());
     }
     // It is not in a log.
     let shown = format!("{:?}", Address::new("https://secret.example"));
@@ -713,6 +734,54 @@ fn the_markdown_itself_is_the_same_text() {
     );
     assert_eq!(styled(&doc), []);
     assert!(raw("").pieces().is_empty());
+}
+
+/// Each change of the look costs time to lay out, so a piece has only some of them.
+#[test]
+fn a_piece_has_not_too_many_looks() {
+    let link = "[some words](https://b.example/x) and ";
+    let doc = parse(&link.repeat(100));
+    assert_eq!(doc.pieces().len(), 1);
+    let doc = parse(&link.repeat(1_000));
+    let looks = |piece: &Piece| doc.styles(&piece.text).count();
+    assert!(doc.pieces().iter().all(|piece| looks(piece) <= 100));
+    let ends = |piece: &Piece| text(&doc, piece).ends_with(' ');
+    let (_, others) = doc.pieces().split_last().unwrap();
+    assert!((9..15).contains(&others.len()) && others.iter().all(ends));
+    let all: String = doc.pieces().iter().map(|piece| text(&doc, piece)).collect();
+    assert_eq!(all, "some words and ".repeat(1_000).trim_end());
+    // Links that touch look like one.
+    assert_eq!(parse(&"[a](http://b)".repeat(3_000)).pieces().len(), 1);
+}
+
+/// A long address is no link, and the host of a long one is never cut away.
+#[test]
+fn a_long_address_shows_its_host() {
+    let of = |length: usize| {
+        let start = "https://a.example/";
+        format!("{start}{}", "b".repeat(length - start.len()))
+    };
+    assert!(Address::new(&of(2_000)).is_some());
+    assert!(Address::new(&of(2_001)).is_none());
+    let long = of(2_001);
+    let doc = parse(&format!("[a]({long})"));
+    assert_eq!(doc.text(), format!("a ({long})"));
+    // No host of the web is that long.
+    let host = format!("https://{}.example", "a".repeat(300));
+    assert!(Address::new(&host).is_none());
+
+    let short = |address: &str| Address::new(address).unwrap().short().into_owned();
+    assert_eq!(short("https://a.example/b?c"), "https://a.example/b?c");
+    let seen = short(&format!("{}end", of(1_900)));
+    assert!(seen.chars().count() <= 210, "{seen}");
+    assert!(seen.starts_with("https://a.example/bb") && seen.ends_with("bbend"));
+    assert!(seen.contains("..."));
+    let host = format!("https://{}.example", "\u{e4}b.".repeat(60));
+    let seen = short(&format!("{host}/{}", "\u{65e5}".repeat(400)));
+    assert!(
+        seen.starts_with(&format!("{host}/")) && seen.contains("..."),
+        "{seen}"
+    );
 }
 
 /// Each line of code is as wide as its text, so a long one is cut shorter than a paragraph. The

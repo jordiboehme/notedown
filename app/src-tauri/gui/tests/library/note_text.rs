@@ -136,6 +136,18 @@ impl App {
         self.window.run_steps(10);
     }
 
+    /// The bar below the first table or code that scrolls sideways.
+    fn sideways_bar(&self) -> Rect {
+        let shapes = self.window.output().shapes.iter();
+        let bars = shapes.filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(it) if (1.5..3.0).contains(&it.rect.height()) => Some(it.rect),
+            _ => None,
+        });
+        let side = self.side(TEXT);
+        let mut bars = bars.filter(|bar| side.contains_rect(*bar) && bar.width() > 30.0);
+        bars.next().expect("a bar")
+    }
+
     /// What Cmd+C puts on the clipboard.
     pub(super) fn copy(&mut self) -> Option<String> {
         self.window.event(Event::Copy);
@@ -460,6 +472,31 @@ fn the_end_of_each_line_of_code_can_be_reached() {
     assert!(line.right() < side.right(), "{line} {side}");
 }
 
+/// A tab is as wide as some letters, and a line with many of them has more than one line.
+#[test]
+fn lines_with_tabs_do_not_lie_over_each_other() {
+    let line = format!("{}end", "\t".repeat(13));
+    let mut app = shown(&format!("{line}\nnext"));
+    app.toggle_markdown();
+    let (tabs, next) = (app.painted(&line)[0], app.painted("next")[0]);
+    assert!(tabs.height() > metrics::CODE_LINE * 1.5, "{tabs}");
+    assert!(tabs.bottom() <= next.top() + 0.5, "{tabs} {next}");
+}
+
+/// The bar has room below the last row, and in code it begins where the words begin.
+#[test]
+fn the_sideways_bar_is_no_line_below_a_word() {
+    let app = shown(TABLES);
+    let words = app.painted("Lettuce")[0];
+    let below = app.sideways_bar().top() - words.bottom();
+    assert!((8.0..18.0).contains(&below), "{below}");
+    let next = app.painted("A small one below it:")[0].top() - app.sideways_bar().bottom();
+    assert!(next > 8.0, "{next}");
+    let app = shown(CODE);
+    let words = app.painted("import time")[0];
+    assert!((app.sideways_bar().left() - words.left()).abs() < 1.0);
+}
+
 /// The words of a head are strong and wider than others.
 #[test]
 fn the_head_of_a_narrow_column_has_one_line() {
@@ -686,6 +723,117 @@ fn the_menu_copies() {
     assert_eq!(copied.as_deref(), Some("one two\n\nthree"));
 }
 
+/// What was marked in the old text is another part of the new one.
+#[test]
+fn the_mark_goes_when_the_text_changes() {
+    let mut app = shown("one two three");
+    app.double_click_at(app.letter("one two three", "wo"));
+    assert_eq!(app.copy().as_deref(), Some("two"));
+    app.changed(Ok(page_of("nothing of it is here")));
+    app.window.run_steps(10);
+    assert!(app.has("nothing of it is here"));
+    assert_eq!(app.copy(), None);
+}
+
+/// Without the mouse, whose click would take the mark away on its own.
+#[test]
+fn the_switch_takes_the_mark_away() {
+    let mut app = shown("one two three");
+    app.double_click_at(app.letter("one two three", "wo"));
+    app.window
+        .get_by_role_and_label(Role::Switch, SHOW_MARKDOWN)
+        .focus();
+    app.window.run();
+    assert_eq!(app.copy().as_deref(), Some("two"));
+    app.key(Key::Space);
+    assert!(app.markdown());
+    assert_eq!(app.copy(), None);
+}
+
+/// Below and beside the words of a cell is still that cell.
+#[test]
+fn a_mark_in_a_table_goes_by_the_cell() {
+    let long = "word ".repeat(40);
+    let long = long.trim();
+    let mut app = shown(&format!("|a|b|\n|-|-|\n|{long}|short one|"));
+    let (cell, words) = (app.painted(long)[0], app.painted("short one")[0]);
+    let below = egui::pos2(words.right() - 2.0, cell.bottom() - 2.0);
+    assert!(below.y > words.bottom() + 20.0);
+    app.double_click_at(below);
+    assert_eq!(app.copy().as_deref(), Some("one"));
+    app.window.run_steps(20);
+    app.mark(words.left_center() + vec2(0.5, 0.0), below);
+    assert_eq!(app.copy().as_deref(), Some("short one"));
+    // Between two columns too.
+    app.window.run_steps(20);
+    app.mark(
+        words.left_center() + vec2(0.5, 0.0),
+        egui::pos2(words.left() - 5.0, words.center().y),
+    );
+    assert_eq!(app.copy(), None);
+}
+
+/// A cell without words is one too, also at the end of a row, where the text leaves it out.
+#[test]
+fn a_cell_without_words_has_its_own_place() {
+    let mut app = shown("|one|two|three|four|\n|-|-|-|-|\n|first||last one||\n|a|b|c|d|");
+    let below = |app: &App, head: &str, row: &str| {
+        let (head, row) = (app.painted(head)[0], app.painted(row)[0]);
+        egui::pos2(head.center().x, row.center().y)
+    };
+    let empty = below(&app, "two", "first");
+    let end = below(&app, "four", "first");
+    for at in [empty, end] {
+        app.double_click_at(app.letter("first", "irs"));
+        assert_eq!(app.copy().as_deref(), Some("first"));
+        app.window.run_steps(20);
+        app.double_click_at(at);
+        assert_eq!(app.copy(), None);
+        app.window.run_steps(20);
+    }
+    let (first, last) = (app.painted("first")[0], app.painted("last one")[0]);
+    let (first, last) = (first.left_center(), last.right_center());
+    for (from, to, copy) in [
+        (first, empty, "first\t"),
+        (last, empty, "\tlast one"),
+        (first, last, "first\t\tlast one"),
+        (last, first, "first\t\tlast one"),
+        // The text of a row ends with its last word.
+        (first, end, "first\t\tlast one"),
+        (empty, end, "\tlast one"),
+    ] {
+        app.mark(from, to);
+        assert_eq!(app.copy().as_deref(), Some(copy));
+        app.window.run_steps(20);
+    }
+}
+
+/// Nothing is left to scroll, so nothing has to be drawn again.
+#[test]
+fn a_held_pointer_below_the_end_lets_the_window_rest() {
+    let source: String = (0..60).map(|n| format!("Line {n}\n\n")).collect();
+    let mut app = shown(&source);
+    let side = app.side(TEXT);
+    app.window.drag_at(app.painted("Line 2")[0].left_center());
+    app.window.step();
+    app.window.hover_at(side.center_bottom() + vec2(0.0, 60.0));
+    let rests = (0..600).any(|_| {
+        app.window.step();
+        app.has("Line 59") && !app.asks_again()
+    });
+    assert!(rests, "it still asks for frames");
+}
+
+/// A drag from there upwards takes the text along in which it began.
+#[test]
+fn a_drag_up_from_a_text_from_the_right_marks_it() {
+    let hebrew = "\u{5e8}\u{5e9}\u{5d9}\u{5de}\u{5ea}";
+    let mut app = shown(&format!("before\n\n{hebrew}\n\nafter"));
+    let from = app.painted("after")[0].left_top() - vec2(-10.0, 20.0);
+    app.mark(from, app.letter("before", "fore"));
+    assert_eq!(app.copy(), Some(format!("fore\n\n{hebrew}")));
+}
+
 /// egui draws such a line in the order of the eye, so only the whole of it can be marked. The copy has
 /// it as it was written.
 #[test]
@@ -790,6 +938,156 @@ fn the_mark_is_only_for_the_text() {
     assert_eq!(app.copy(), None, "the keys belong to the other side");
 }
 
+/// The tooltip has a few lines at most, and the host is in it.
+#[test]
+fn a_long_address_does_not_fill_the_window() {
+    let address = format!("https://a.example/{}", "b".repeat(1_900));
+    let mut app = shown(&format!("[a link]({address})"));
+    let at = app.letter("a link", "link");
+    let texts = app.texts_after_a_rest_at(at);
+    let tip = texts
+        .iter()
+        .find(|text| text.starts_with("https://a.example/b"));
+    let place = app.painted(tip.expect("the tooltip"))[0];
+    assert!(place.height() < 100.0, "{place}");
+}
+
+#[test]
+fn a_link_with_a_strong_word_is_one_link() {
+    let app = shown("[one **two** three](https://a.example) [four](https://b.example)");
+    let nodes = app.nodes().filter(|(_, node)| node.role() == Role::Link);
+    let names: Vec<_> = nodes.filter_map(|(_, node)| said(node)).collect();
+    assert_eq!(names, ["one two three", "four"]);
+}
+
+/// The ring stands around the words, and Space opens the link.
+#[test]
+fn a_link_with_the_focus_has_a_ring_and_opens_with_space() {
+    let mut app = shown(LINKED);
+    let link = |app: &App| {
+        let node = app.window.get_by_role_and_label(Role::Link, "seed list");
+        node.rect()
+    };
+    let rings = |app: &App| {
+        let around = link(app).expand(metrics::FOCUS_GAP);
+        let shapes = app.window.output().shapes.iter();
+        let is_ring = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(it) => {
+                it.stroke.width == metrics::FOCUS_LINE && it.rect.distance_to_pos(around.min) < 1.0
+            }
+            _ => false,
+        };
+        shapes.filter(|shape| is_ring(&shape.shape)).count()
+    };
+    assert_eq!(rings(&app), 0);
+    app.window
+        .get_by_role_and_label(Role::Link, "seed list")
+        .focus();
+    app.window.run();
+    assert_eq!(rings(&app), 1);
+    app.key(Key::Space);
+    assert_eq!(app.opened(), ["https://example.org/seeds"]);
+}
+
+/// The lines above the view count for the place of a link, also those that end with a `<br>`.
+#[test]
+fn a_link_below_many_lines_keeps_its_place() {
+    let below: String = (0..60).map(|n| format!("\n\nLine {n}")).collect();
+    let above = "x<br>".repeat(60);
+    let mut app = shown(&format!("{above}a [link](https://a.example) b{below}"));
+    let text = format!("{}a link b", "x\n".repeat(60));
+    let to_middle = app.letter(&text, "link").y - app.side(TEXT).center().y;
+    app.wheel(
+        app.side(TEXT).center(),
+        vec2(0.0, -to_middle),
+        Modifiers::NONE,
+    );
+    let at = app.letter(&text, "ink");
+    assert!(app.side(TEXT).contains(at));
+    app.click_text(at);
+    assert_eq!(app.opened(), ["https://a.example"]);
+}
+
+/// What stands before a link in its first line is not the link.
+#[test]
+fn a_link_in_two_lines_is_only_its_words() {
+    let link = "a link with so many words that it has to go on in the line below this one";
+    let mut app = shown(&format!("Before it [{link}](https://a.example)"));
+    let text = format!("Before it {link}");
+    let (before, end) = (app.letter(&text, "efore"), app.letter(&text, "ne"));
+    assert!(end.y > before.y + 10.0);
+    app.click_text(before);
+    assert!(app.opened().is_empty());
+    app.window.run_steps(20);
+    app.click_text(app.letter(&text, "link"));
+    assert_eq!(app.opened(), ["https://a.example"]);
+}
+
+/// Without a space between them they are one word for the eye. The first one stands on the right.
+#[test]
+fn two_links_from_the_right_that_touch_are_two() {
+    let (first, second) = ("https://a.example", "https://b.example");
+    for (one, two) in [
+        ("\u{5d7}\u{5dc}\u{5d1}", "\u{5e9}\u{5dc}"),
+        ("\u{645}\u{62d}\u{636}\u{631}", "\u{628}\u{64a}\u{62a}"),
+    ] {
+        let mut app = shown(&format!("[{one}]({first})[{two}]({second})"));
+        let of = |app: &App, name: &str| {
+            let node = app.window.get_by_role_and_label(Role::Link, name);
+            node.rect()
+        };
+        let (right, left) = (of(&app, one), of(&app, two));
+        assert!(left.right() <= right.left() + 0.5, "{left} {right}");
+        let word = app.painted(&format!("{one}{two}"))[0];
+        app.click_text(word.right_center() - vec2(3.0, 0.0));
+        assert_eq!(app.opened(), [first]);
+        app.window.run_steps(20);
+        app.click_text(word.left_center() + vec2(3.0, 0.0));
+        assert_eq!(app.opened(), [second]);
+        app.window.get_by_role_and_label(Role::Link, one).focus();
+        app.window.run();
+        app.key(Key::Enter);
+        app.key(Key::Tab);
+        app.key(Key::Enter);
+        assert_eq!(app.opened(), [first, second]);
+    }
+}
+
+/// What cannot be seen of a link is no place to click or to point at.
+#[test]
+fn a_link_ends_where_its_side_or_its_table_ends() {
+    let link = "[a link with some words](https://a.example)";
+    let row = format!("|{}|", [link; 8].join("|"));
+    let line = format!("|{}|", ["-"; 8].join("|"));
+    let below: String = (0..80).map(|n| format!("Line {n}\n\n")).collect();
+    let mut app = shown(&format!("{row}\n{line}\n\n{link}\n\n{below}"));
+    let side = app.side(TEXT);
+    let places = |app: &App| -> Vec<Rect> {
+        let links = app.window.get_all_by_role(Role::Link);
+        links.map(|link| link.rect()).collect()
+    };
+    let table = side.shrink2(vec2(metrics::SPACE_24, 0.0));
+    let there = places(&app);
+    assert!((2..8).contains(&there.len()), "{there:?}");
+    assert!(
+        there.iter().all(|at| at.right() <= table.right() + 0.5),
+        "{there:?}"
+    );
+    assert!(
+        there.iter().any(|at| at.right() > table.right() - 0.5),
+        "one is cut"
+    );
+    let last = there.last().unwrap();
+    let to_middle = last.center().y - side.top();
+    app.wheel(side.center(), vec2(0.0, -to_middle), Modifiers::NONE);
+    let there = places(&app);
+    assert_eq!(there.len(), 1);
+    assert!(
+        there[0].top() >= side.top() - 0.5 && there[0].height() < 18.0,
+        "{there:?}"
+    );
+}
+
 #[test]
 fn a_link_says_where_it_leads_to() {
     let mut app = shown(LINKED);
@@ -821,6 +1119,22 @@ fn a_hit_marks_a_row_an_item_or_a_line() {
     assert_eq!(app.found_parts().len(), 2);
     let app = App::noted(WIDE, found(GARDEN, "barrel fence", "Two raised"));
     assert_eq!(app.found_parts().len(), 1);
+}
+
+/// The ground of a found row ends above the bar.
+#[test]
+fn the_ground_of_the_last_row_ends_above_the_bar() {
+    let app = App::noted(WIDE, found(TABLES, "lettuce", "| Lettuce"));
+    let row = app.painted("Lettuce")[0];
+    let shapes = app.window.output().shapes.iter();
+    let grounds = shapes.filter_map(|shape| match &shape.shape {
+        egui::Shape::Rect(it) if it.rect.width() == metrics::FOCUS_LINE => Some(it.rect),
+        _ => None,
+    });
+    let mut grounds = grounds.filter(|at| at.y_range().contains(row.center().y));
+    let ground = grounds.next().expect("the line beside the row");
+    assert!(ground.bottom() > row.bottom());
+    assert!(ground.bottom() <= app.sideways_bar().top());
 }
 
 #[test]

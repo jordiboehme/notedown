@@ -80,15 +80,9 @@ fn a_name_is_the_address_and_the_others_say_what_they_are() {
 fn a_private_wifi_address_is_the_first_thing_to_do() {
     let open = part(&private());
     assert_eq!(titles(&open), IN_WIFI);
-    assert_eq!(
-        open.steps[0].state,
-        Some((Mark::Waits, "Fixed or Rotating"))
-    );
+    assert_eq!(open.steps[0].state, Some((Mark::Waits, "On")));
     assert_eq!(open.steps[0].link, Some(Link::WifiSettings));
-    assert_eq!(
-        open.keep,
-        "Private Wi-Fi Address is Fixed or Rotating. Turn it off first."
-    );
+    assert_eq!(open.keep, "Private Wi-Fi Address is on. Turn it off first.");
     assert_eq!(open.keep_mark, Some(Mark::Waits));
     assert!(lease(&open).note.contains("changes with step 1"));
 
@@ -96,7 +90,7 @@ fn a_private_wifi_address_is_the_first_thing_to_do() {
     assert_eq!(titles(&done), IN_WIFI);
     assert_eq!(done.steps[0].state, Some((Mark::Fine, "Off")));
     assert_eq!(done.steps[0].link, None);
-    let keep = "Private Wi-Fi Address is Off. Give this Mac a fixed address in your router.";
+    let keep = "Private Wi-Fi Address is off. Give this Mac a fixed address in your router.";
     assert_eq!((done.keep.as_str(), done.keep_mark), (keep, None));
     assert!(!lease(&done).note.contains("step 1"));
     assert_eq!(
@@ -111,7 +105,7 @@ fn a_private_wifi_address_is_the_first_thing_to_do() {
     let unknown = part(&known(vec![at("192.168.1.20", Kind::WiFi, None)]));
     assert_eq!(unknown.steps[0].state, None);
     assert_eq!(unknown.steps[0].link, Some(Link::WifiSettings));
-    assert!(!unknown.keep.contains(" is "), "{}", unknown.keep);
+    assert!(!unknown.keep.contains(" is o"), "{}", unknown.keep);
 }
 
 #[test]
@@ -182,6 +176,51 @@ fn the_router_gets_the_address_that_the_supernote_uses() {
     );
 }
 
+/// A proxy at 192.168.1.2 passes it on: whoever gives this Mac that address has two machines at one.
+#[test]
+fn an_address_that_works_is_not_the_one_for_the_router() {
+    let works = |host: &str| {
+        let mut known = used(wifi(), host, 80);
+        known.used.as_mut().unwrap().found = Found::Works;
+        part(&known)
+    };
+    let ip = |part: &Part| lease(part).copies.last().unwrap().clone();
+    let proxy = works("192.168.1.2");
+    assert_eq!(proxy.alert, None);
+    assert_eq!(
+        (ip(&proxy).text, ip(&proxy).note),
+        ("192.168.1.20".to_owned(), None)
+    );
+    // Only the port is passed on. The address is still one of this Mac.
+    let port = works("192.168.1.20");
+    assert_eq!(port.alert, None);
+    assert_eq!(
+        (ip(&port).text, ip(&port).note),
+        ("192.168.1.20".to_owned(), USED)
+    );
+}
+
+/// Who never did it finds each word in the settings of the Mac and of the router.
+#[test]
+fn the_steps_say_where_and_how() {
+    let choose = "In System Settings > Wi-Fi > Details of your home network, choose \"Off\". Other \
+                  networks keep theirs.";
+    assert_eq!(part(&private()).steps[0].note, choose);
+    let lease_at = "In the DHCP settings or the list of devices, as fixed lease or reservation.";
+    assert_eq!(lease(&part(&wifi())).note, lease_at);
+    assert_eq!(Part::new(None, &remote()).steps[2].note, lease_at);
+    let again = "Turn Wi-Fi off and on again, or unplug the cable and plug it in again. Only then this Mac \
+                 takes the address from the router.";
+    for known in [both(), known(Vec::new())] {
+        let part = part(&known);
+        let last = part.steps.last().unwrap();
+        assert_eq!(
+            (last.title.as_str(), last.note.as_str()),
+            ("4. Connect this Mac again", again)
+        );
+    }
+}
+
 /// The Mac is where it was, but the server has another port. The router cannot help with that.
 #[test]
 fn another_port_is_the_same_hint_with_the_whole_address() {
@@ -212,7 +251,7 @@ fn wifi_besides_a_cable_keeps_its_step() {
             "4. Connect this Mac again",
         ]
     );
-    let state = Some((Mark::Waits, "Fixed or Rotating"));
+    let state = Some((Mark::Waits, "On"));
     assert_eq!(
         (found.steps[0].state, found.keep_mark),
         (state, Some(Mark::Waits))
@@ -327,6 +366,19 @@ fn the_page_of_the_router_can_be_opened() {
     let mut unknown = wifi();
     unknown.ips[0].router = None;
     // What is no address of a home is not opened.
+    for ip in [
+        [203, 0, 113, 1],
+        [127, 0, 0, 1],
+        [169, 254, 1, 1],
+        [100, 64, 0, 1],
+    ] {
+        assert_eq!(Link::router(ip.into()), None, "{ip:?}");
+    }
+    let opens = Link::router(ROUTER).unwrap();
+    assert_eq!(
+        (opens, opens.url().as_ref()),
+        (Link::Router(ROUTER), "http://192.168.1.1")
+    );
     let mut far = wifi();
     far.ips[0].router = Some([203, 0, 113, 1].into());
     for known in [unknown, far, known(Vec::new())] {

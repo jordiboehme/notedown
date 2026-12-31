@@ -330,3 +330,9 @@ pub fn notes_read_with(all: &[NoteSummary], new: &[&NoteSummary], paths: &[Strin
     };
     NotesRead::new(lists, paths, &places)
 }
+
+/// The last sync was before the address of the Mac changed, and the Supernote does not find it now.
+pub fn before_the_change(s: &mut Status) {
+    s.device.last_sync_ms = Some(NOW - 2 * DAY);
+    s.device.online = false;
+}

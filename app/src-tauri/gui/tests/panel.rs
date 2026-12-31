@@ -269,7 +269,7 @@ fn picture_a_problem() {
 
 #[test]
 fn picture_a_lost_address() {
-    let mut facts = Facts::new(|_| {});
+    let mut facts = Facts::new(facts::before_the_change);
     facts.address = Some(facts::address::lost("192.168.1.20", true));
     picture("lost-address", &facts, false);
 }

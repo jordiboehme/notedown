@@ -59,7 +59,11 @@ impl Shown {
         address: Option<Addresses>,
         is_open: bool,
     ) -> Self {
-        let words = Words::new(Some(&status()), config, NOW, &Utc);
+        let mut status = status();
+        if address.as_ref().is_some_and(|all| all.moved().is_some()) {
+            facts::before_the_change(&mut status);
+        }
+        let words = Words::new(Some(&status), config, NOW, &Utc);
         let words = words.at_address(address.as_ref(), config);
         let mut settings = Settings::new(config.clone(), "/notedown".to_owned());
         settings.open(page);

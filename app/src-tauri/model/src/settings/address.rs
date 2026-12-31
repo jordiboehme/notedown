@@ -3,10 +3,10 @@
 //!
 //! The words of macOS are the ones of System Settings, see [`WIFI_SETTING`].
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 
 use notedown_app_core::config::{AppConfig, Mode, without_userinfo};
-use notedown_app_core::device_address::{Address as Ip, Addresses, Kind, Moved};
+use notedown_app_core::device_address::{Address as Ip, Addresses, Found, Kind, Moved};
 
 use super::{Link, supernote};
 use crate::SettingsPage;
@@ -119,7 +119,7 @@ pub fn moved_at_home(known: &Addresses) -> Option<Moved> {
 }
 
 const AT_HOME: &str = "If this is your home network";
-const DHCP: &str = "It is in the DHCP settings, as fixed lease, DHCP reservation or static DHCP.";
+const DHCP: &str = "In the DHCP settings or the list of devices, as fixed lease or reservation.";
 const ROUTER: &str =
     "In the browser. The address and the password are often on a label on the router.";
 const BEFORE: &str = "Do this before you log in on the Supernote.";
@@ -187,11 +187,11 @@ impl Part {
         let (keep, keep_mark) = match (home, connections.wifi) {
             (Some(_), None) => (FIXED.to_owned(), None),
             (Some(_), Some(ip)) if ip.has_private_mac() => (
-                format!("{WIFI_SETTING} is {NOT_OFF}. Turn it off first."),
+                format!("{WIFI_SETTING} is on. Turn it off first."),
                 Some(Mark::Waits),
             ),
             (Some(_), Some(ip)) if ip.mac.is_some() => {
-                (format!("{WIFI_SETTING} is Off. {FIXED}"), None)
+                (format!("{WIFI_SETTING} is off. {FIXED}"), None)
             }
             _ => (wifi_first(), None),
         };
@@ -290,10 +290,14 @@ impl<'a> Connections<'a> {
         let home = || all.ips.iter().filter(|ip| ip.is_at_home());
         let used = all.used.as_ref().filter(|used| used.same_network);
         let used = used.and_then(|used| used.host.parse().ok());
-        // An address of a VPN is none for the router.
-        let used = used.filter(|used| {
-            let known = all.ips.iter().find(|ip| ip.ip == *used);
-            known.is_none_or(Ip::is_at_home)
+        // An address of a VPN is none for the router, and neither is one that works but is not of this
+        // Mac: it belongs to the machine that passes it on.
+        let used = used.filter(|ip| match all.ips.iter().find(|own| own.ip == *ip) {
+            Some(own) => own.is_at_home(),
+            None => all
+                .used
+                .as_ref()
+                .is_some_and(|used| used.found != Found::Works),
         });
         Self {
             wifi: home().find(|ip| ip.kind == Kind::WiFi),
@@ -306,9 +310,6 @@ impl<'a> Connections<'a> {
         }
     }
 }
-
-/// The words of macOS for a private address. Only the MAC address is known, and it does not say which one.
-const NOT_OFF: &str = "Fixed or Rotating";
 
 const FIXED: &str = "Give this Mac a fixed address in your router.";
 
@@ -348,7 +349,8 @@ fn steps_here(all: &Addresses, connections: &Connections<'_>) -> Vec<Step> {
 
     let mut wifi = Step::new(
         &format!("Turn {WIFI_SETTING} off"),
-        "In System Settings > Wi-Fi > Details of your home network. Other networks keep theirs.",
+        "In System Settings > Wi-Fi > Details of your home network, choose \"Off\". Other networks keep \
+         theirs.",
     );
     if home.is_none() {
         wifi.note += " With a cable you do not need this step.";
@@ -356,18 +358,18 @@ fn steps_here(all: &Addresses, connections: &Connections<'_>) -> Vec<Step> {
         wifi.note += " The cable does not need this.";
     }
     wifi.state = private.map(|on| match on {
-        true => (Mark::Waits, NOT_OFF),
+        true => (Mark::Waits, "On"),
         false => (Mark::Fine, "Off"),
     });
     wifi.link = (private != Some(false)).then_some(Link::WifiSettings);
 
     let mut router = Step::new("Open the settings of your router", ROUTER);
     let of = connections.own.or(home).and_then(|ip| ip.router);
-    if let Some(ip) = of.filter(Ipv4Addr::is_private) {
+    if let Some((ip, link)) = of.and_then(|ip| Some((ip, Link::router(ip)?))) {
         router.note = format!(
             "In the browser at http://{ip}. The password is often on a label on the router."
         );
-        router.link = Some(Link::Router(ip));
+        router.link = Some(link);
     }
 
     let mut lease = Step::new("Give this Mac always the same IP address", DHCP);
@@ -383,7 +385,7 @@ fn steps_here(all: &Addresses, connections: &Connections<'_>) -> Vec<Step> {
     let again = match (is_wifi, is_cable) {
         (true, false) => Step::new("Turn Wi-Fi off and on again", TAKES),
         (false, _) => Step::new("Unplug the cable and plug it in again", TAKES),
-        (true, true) => Step::new("Connect this Mac again", TAKES),
+        (true, true) => Step::new("Connect this Mac again", format!("{BOTH} {TAKES}")),
     };
     let wifi = is_wifi.then_some(wifi);
     numbered(wifi.into_iter().chain([router, lease, again]))
@@ -421,6 +423,7 @@ fn copies(all: &Addresses, connections: &Connections<'_>) -> Vec<Copy> {
     name.into_iter().chain(macs).chain([ip]).collect()
 }
 
+const BOTH: &str = "Turn Wi-Fi off and on again, or unplug the cable and plug it in again.";
 const TAKES: &str = "Only then this Mac takes the address from the router.";
 
 fn alert(known: &Addresses) -> Option<Alert> {

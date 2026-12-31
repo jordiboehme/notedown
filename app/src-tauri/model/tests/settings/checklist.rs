@@ -23,6 +23,7 @@ struct Known {
     has_login: bool,
     files_on_server: bool,
     again_runs: bool,
+    stopped: Option<&'static str>,
 }
 
 impl Known {
@@ -39,6 +40,7 @@ impl Known {
             has_login: self.has_login,
             files_on_server: self.files_on_server,
             again_runs: self.again_runs,
+            stopped: self.stopped,
         })
     }
 
@@ -97,6 +99,7 @@ fn done() -> Known {
         has_login: true,
         files_on_server: false,
         again_runs: false,
+        stopped: None,
     };
     known.status().existing = ExistingSetup {
         server: true,
@@ -707,6 +710,16 @@ fn the_line_of_the_import() {
     // 2. "Import again", though all is imported.
     known.job = None;
     known.imported(Some(true), Some(true));
+    // What stopped comes before all that is to do.
+    known.stopped = Some("The backup did not finish. Resume it.");
+    let stopped = known.stopped.unwrap();
+    assert_eq!(line(&known), says(State::Todo, stopped));
+    // Nothing is imported from here into a server on another machine.
+    let mut away = elsewhere();
+    let before = line(&away);
+    away.stopped = Some(stopped);
+    assert_eq!(line(&away), before);
+    known.stopped = None;
     let again = "Import again is not finished yet.";
     assert_eq!(line(&known), says(State::Todo, again));
     known.again_runs = false;
@@ -798,10 +811,10 @@ fn the_line_of_the_supernote() {
                   again every minute.";
     assert_eq!(line(&known), says(State::Todo, failed));
     // Checked. From here the error of an earlier try does not count.
-    let clean = "The first sync worked. Nothing was deleted.";
+    let clean = "The first sync worked. Now turn Auto Sync on, on the Supernote.";
     let deleted = "The first sync deleted files on the server. Look at the recycle bin.";
     let unknown = "Notedown cannot tell what the first sync changed. Check the recycle bin.";
-    let seen = "The first sync is done.";
+    let seen = "The first sync is done. Now turn Auto Sync on, on the Supernote.";
     for (checked, acknowledged, state, text) in [
         (check(0, 0, Some(0)), true, State::Done, clean),
         (check(0, 0, None), false, State::Done, clean),
@@ -854,7 +867,7 @@ fn the_line_of_the_agent() {
     known.status().agents.push(agent("codex", 2));
     assert_eq!(known.line(StepId::Agent), "2\u{a0}agents read the notes.");
     known.status().agents.clear();
-    let optional = "Optional. Give an agent the notes over MCP.";
+    let optional = "Give an agent the notes over MCP.";
     assert_eq!(known.line(StepId::Agent), optional);
 }
 

@@ -1,5 +1,7 @@
 //! Which place of the page stays at the top edge of the view while the steps get longer and shorter.
 
+use egui::Id;
+
 use crate::metrics;
 
 /// What is not further than this is the same place.
@@ -9,25 +11,29 @@ const NEAR: f32 = metrics::LINE * 0.5;
 pub(super) struct Stays {
     /// Where each step began and ended below the top of the page, two for each. Empty before the first pass.
     edges: Vec<f32>,
-    /// The step at the top edge, and how far below its title the view began. `None` at the top of the page:
-    /// all that is new there belongs into the view.
+    /// The step at the top edge, and how far below its title the view began, less than 0 above it. `None` at the
+    /// top of the page: all that is new there belongs into the view.
     held: Option<(usize, f32)>,
     /// How far the page was scrolled, and what it was asked for last.
     scrolled: f32,
     asked: f32,
     /// The page moved by itself, because it changed.
     moved: bool,
+    /// The field where somebody types, and how far below the top of the view it stood when the page was still.
+    field: Option<(Id, f32)>,
 }
 
 impl Stays {
     /// How far the page has to be scrolled, when that is not so already. It can be scrolled as far as `most`.
-    /// `first` is the step at which the page opens.
+    /// `first` is the step at which the page opens, `field` the field where somebody types with its
+    /// place below the top of the page, when it is in view. It stays where it is.
     pub fn next(
         &mut self,
         edges: Vec<f32>,
         scrolled: f32,
         most: f32,
         first: Option<usize>,
+        field: Option<(Id, f32)>,
     ) -> Option<f32> {
         let before = std::mem::replace(&mut self.edges, edges);
         if before.is_empty() {
@@ -37,6 +43,14 @@ impl Stays {
         }
         self.scrolled = scrolled;
         let is_other = before != self.edges;
+        match (self.field, field) {
+            (Some(was), Some(is)) if was.0 == is.0 && (is_other || self.moved) => {
+                // By its own step, whose title can be a little below the top of the view.
+                let at = step_at(&self.edges, is.1).unwrap_or_default();
+                self.held = Some((at, is.1 - was.1 - self.edges[at * 2]));
+            }
+            _ => self.field = field.map(|(id, place)| (id, place - scrolled)),
+        }
         self.moved = is_other;
         let (step, below) = self.held?;
         let (top, end) = (self.edges[step * 2], self.edges[step * 2 + 1]);
@@ -45,7 +59,7 @@ impl Stays {
             true => top,
             false => top + below,
         };
-        let to = to.min(most);
+        let to = to.min(most).max(0.0);
         // It never asks for the same in each frame.
         let is_asked = !is_other && (to - self.asked).abs() < NEAR;
         if is_asked || (to - scrolled).abs() < NEAR {
@@ -56,12 +70,28 @@ impl Stays {
         Some(to)
     }
 
-    /// Somebody scrolled. The name of the page is above the first step.
+    /// The view is on its way to its place.
+    pub fn is_moving(&self) -> bool {
+        self.moved
+    }
+
+    /// The page changes now, and the step has to be at the top of the view.
+    pub fn go_to(&mut self, step: usize) {
+        self.held = Some((step, 0.0));
+        self.moved = true;
+    }
+
+    /// Somebody scrolled.
     fn hold(&mut self, edges: &[f32], scrolled: f32) {
-        let tops = || edges.iter().step_by(2);
-        let at = tops().rposition(|top| *top <= scrolled + NEAR);
+        let at = step_at(edges, scrolled);
         self.held = at.map(|at| (at, scrolled - edges[at * 2]));
     }
+}
+
+/// The step at this place. The name of the page is above the first one.
+fn step_at(edges: &[f32], place: f32) -> Option<usize> {
+    let mut tops = edges.iter().step_by(2);
+    tops.rposition(|top| *top <= place + NEAR)
 }
 
 #[cfg(test)]
@@ -82,22 +112,28 @@ mod tests {
 
     fn opened_at(first: Option<usize>, scrolled: f32) -> Stays {
         let mut stays = Stays::default();
-        stays.next(page([50.0; 3]), 0.0, FAR, first);
-        stays.next(page([50.0; 3]), scrolled, FAR, first);
+        stays.next(page([50.0; 3]), 0.0, FAR, first, None);
+        stays.next(page([50.0; 3]), scrolled, FAR, first, None);
         stays
     }
 
     #[test]
     fn it_opens_at_the_first_step() {
         let mut stays = Stays::default();
-        assert_eq!(stays.next(page([50.0; 3]), 0.0, FAR, Some(1)), Some(150.0));
+        assert_eq!(
+            stays.next(page([50.0; 3]), 0.0, FAR, Some(1), None),
+            Some(150.0)
+        );
         // The heights are right only in the second pass.
         assert_eq!(
-            stays.next(page([60.0; 3]), 150.0, FAR, Some(1)),
+            stays.next(page([60.0; 3]), 150.0, FAR, Some(1), None),
             Some(160.0)
         );
-        assert_eq!(stays.next(page([60.0; 3]), 160.0, FAR, Some(1)), None);
-        assert_eq!(Stays::default().next(page([50.0; 3]), 0.0, FAR, None), None);
+        assert_eq!(stays.next(page([60.0; 3]), 160.0, FAR, Some(1), None), None);
+        assert_eq!(
+            Stays::default().next(page([50.0; 3]), 0.0, FAR, None, None),
+            None
+        );
     }
 
     /// A page that is too short gets to its place later. It never asks for the same in each frame.
@@ -105,30 +141,60 @@ mod tests {
     fn a_short_page_gets_to_its_place_later() {
         let mut stays = Stays::default();
         let short = || page([50.0; 3]);
-        assert_eq!(stays.next(short(), 0.0, 120.0, Some(2)), Some(120.0));
-        assert_eq!(stays.next(short(), 119.0, 120.0, None), None);
-        assert_eq!(stays.next(short(), 119.0, 120.0, None), None);
+        assert_eq!(stays.next(short(), 0.0, 120.0, Some(2), None), Some(120.0));
+        assert_eq!(stays.next(short(), 119.0, 120.0, None, None), None);
+        assert_eq!(stays.next(short(), 119.0, 120.0, None, None), None);
         let long = || page([50.0, 50.0, 900.0]);
-        assert_eq!(stays.next(long(), 119.0, FAR, None), Some(200.0));
-        assert_eq!(stays.next(long(), 200.0, FAR, None), None);
+        assert_eq!(stays.next(long(), 119.0, FAR, None, None), Some(200.0));
+        assert_eq!(stays.next(long(), 200.0, FAR, None, None), None);
     }
 
     #[test]
     fn what_somebody_scrolled_to_stays() {
         let mut stays = opened_at(Some(0), 100.0);
         let tall = |first| page([first, 400.0, 400.0]);
-        stays.next(tall(50.0), 100.0, FAR, None);
-        stays.next(tall(50.0), 100.0, FAR, None);
+        stays.next(tall(50.0), 100.0, FAR, None, None);
+        stays.next(tall(50.0), 100.0, FAR, None, None);
         // Somebody scrolls into the second step.
-        assert_eq!(stays.next(tall(50.0), 250.0, FAR, None), None);
-        assert_eq!(stays.next(tall(90.0), 250.0, FAR, None), Some(290.0));
-        assert_eq!(stays.next(tall(90.0), 290.0, FAR, None), None);
+        assert_eq!(stays.next(tall(50.0), 250.0, FAR, None, None), None);
+        assert_eq!(stays.next(tall(90.0), 250.0, FAR, None, None), Some(290.0));
+        assert_eq!(stays.next(tall(90.0), 290.0, FAR, None, None), None);
         // It is done and closes: its title is in view then.
         let closed = || page([90.0, 60.0, 400.0]);
-        assert_eq!(stays.next(closed(), 290.0, FAR, None), Some(190.0));
+        assert_eq!(stays.next(closed(), 290.0, FAR, None, None), Some(190.0));
         // At the top of the page nothing is hidden above.
-        stays.next(closed(), 190.0, FAR, None);
-        assert_eq!(stays.next(closed(), 0.0, FAR, None), None);
-        assert_eq!(stays.next(tall(90.0), 0.0, FAR, None), None);
+        stays.next(closed(), 190.0, FAR, None, None);
+        assert_eq!(stays.next(closed(), 0.0, FAR, None, None), None);
+        assert_eq!(stays.next(tall(90.0), 0.0, FAR, None, None), None);
+    }
+
+    /// Something above the field where somebody types gets longer, also when the page is at its top.
+    #[test]
+    fn a_field_stays_where_it_is() {
+        let at = |place: f32| Some((Id::unique("field"), place));
+        let mut stays = Stays::default();
+        stays.next(page([50.0; 3]), 0.0, FAR, None, at(170.0));
+        let longer = || page([90.0, 50.0, 50.0]);
+        let field = at(210.0);
+        assert_eq!(stays.next(longer(), 0.0, FAR, None, field), Some(40.0));
+        assert_eq!(stays.next(longer(), 40.0, FAR, None, field), None);
+        assert_eq!(stays.next(longer(), 40.0, FAR, None, field), None);
+        let short = page([50.0; 3]);
+        assert_eq!(stays.next(short, 40.0, FAR, None, at(170.0)), Some(0.0));
+        // The focus went to another one, and that is no reason to scroll.
+        let mut stays = Stays::default();
+        stays.next(page([50.0; 3]), 0.0, FAR, None, at(170.0));
+        let other = Some((Id::unique("other"), 230.0));
+        assert_eq!(stays.next(longer(), 0.0, FAR, None, other), None);
+    }
+
+    #[test]
+    fn a_step_comes_to_the_top_when_it_is_asked_for() {
+        let mut stays = Stays::default();
+        stays.next(page([50.0; 3]), 0.0, FAR, None, None);
+        stays.go_to(2);
+        let longer = || page([50.0, 50.0, 400.0]);
+        assert_eq!(stays.next(longer(), 0.0, FAR, None, None), Some(200.0));
+        assert_eq!(stays.next(longer(), 200.0, FAR, None, None), None);
     }
 }

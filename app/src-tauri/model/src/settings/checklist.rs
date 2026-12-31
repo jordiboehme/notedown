@@ -173,6 +173,8 @@ pub struct Facts<'a> {
     pub files_on_server: bool,
     /// "Import again" was pressed, and not both imports are done since then.
     pub again_runs: bool,
+    /// What the last backup or import left to do, when it stopped before its end.
+    pub stopped: Option<&'static str>,
 }
 
 /// A step by itself, without the ones before it.
@@ -361,6 +363,10 @@ fn import(facts: &Facts<'_>) -> Own {
         };
         return own(State::Working, line);
     }
+    // On another machine nothing is imported from here.
+    if let Some(stopped) = facts.stopped.filter(|_| !is_elsewhere) {
+        return todo(stopped);
+    }
     // The server still says "imported" from the first time.
     if facts.again_runs {
         return todo("Import again is not finished yet.");
@@ -411,10 +417,10 @@ fn supernote(facts: &Facts<'_>) -> Own {
     };
     let deletes = checked.files + checked.folders + checked.digests.unwrap_or(0);
     if !checked.cannot_tell && deletes == 0 {
-        return done("The first sync worked. Nothing was deleted.");
+        return done("The first sync worked. Now turn Auto Sync on, on the Supernote.");
     }
     if record.sync_acknowledged {
-        return done("The first sync is done.");
+        return done("The first sync is done. Now turn Auto Sync on, on the Supernote.");
     }
     todo(match checked.cannot_tell {
         true => "Notedown cannot tell what the first sync changed. Check the recycle bin.",
@@ -424,10 +430,7 @@ fn supernote(facts: &Facts<'_>) -> Own {
 
 fn agent(facts: &Facts<'_>) -> Own {
     match &facts.seen.agents[..] {
-        [] => own(
-            State::Optional,
-            "Optional. Give an agent the notes over MCP.",
-        ),
+        [] => own(State::Optional, "Give an agent the notes over MCP."),
         [one] => done(format!("{one} reads the notes.")),
         all => done(format!(
             "{} read the notes.",

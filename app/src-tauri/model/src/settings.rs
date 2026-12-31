@@ -811,7 +811,8 @@ impl Settings {
     }
 
     pub fn can_log_in(&self, has_password: bool) -> bool {
-        self.account.can_log_in(&self.config, has_password)
+        // It would go to one of two places.
+        !self.server.saves() && self.account.can_log_in(&self.config, has_password)
     }
 
     pub fn login_note(&self) -> (Cow<'_, str>, Tone) {

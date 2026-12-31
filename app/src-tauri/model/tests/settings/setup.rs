@@ -806,21 +806,21 @@ fn the_ocr_has_an_answer_and_a_way_to_connect() {
             Reached,
             false,
             false,
-            ("Not connected yet", Mark::Problem),
+            ("Not connected yet", Mark::Waits),
             connect,
         ),
         (
             Reached,
             false,
             true,
-            ("Not connected yet", Mark::Problem),
+            ("Not connected yet", Mark::Waits),
             connect,
         ),
         (
             Unreachable,
             false,
             false,
-            ("Not connected yet", Mark::Problem),
+            ("Not connected yet", Mark::Waits),
             connect,
         ),
         (Unknown, false, false, UNKNOWN, None),
@@ -1225,11 +1225,203 @@ fn step_6_says_what_to_do_on_the_supernote() {
     });
     told(&mut settings, &status);
     assert_eq!(settings.steps()[5].state, State::Done);
-    let rows = notes(&settings);
-    assert_eq!(
-        rows[4..],
-        ["Auto Sync: Turn Auto Sync on, on the Supernote."]
-    );
+    assert_eq!(notes(&settings), NOTHING);
+
+    // The first sync deleted something: it is connected all the same, also before somebody looked.
+    let deleted = synced(local(), HERE, Some(check(3, 0, Some(0), false)), false);
+    let mut settings = page(deleted);
+    told(&mut settings, &status);
+    assert_eq!(settings.steps()[5].state, State::Todo);
+    assert_eq!(notes(&settings), NOTHING);
+
+    // Imported without the app, so nothing was checked, and nobody said yet what comes next.
+    let mut settings = page(local());
+    status.device.last_sync_ms = Some(NOW - HOUR);
+    told(&mut settings, &status);
+    assert_eq!(settings.steps()[5].state, State::Done);
+    let next = "Auto Sync: Turn Auto Sync on, on the Supernote.";
+    assert_eq!(notes(&settings), [next]);
+}
+
+/// Each place has its own accounts and passwords, also when the server runs where it did.
+#[test]
+fn another_place_empties_the_form_in_the_same_mode() {
+    let other_folder = |mut config: AppConfig| {
+        config.data_dir = "/Users/mia/garden".into();
+        config
+    };
+    let other_address = |mut config: AppConfig| {
+        config.server_url = Some("http://192.168.1.30:19072".to_owned());
+        config
+    };
+    for (before, after) in [
+        (local(), other_folder(nobody(local()))),
+        (remote(), other_address(nobody(remote()))),
+    ] {
+        let mut settings = page(before.clone());
+        settings.send_account(password());
+        settings.answer(Answer::LoggedIn(Ok(Box::new(logged_in(&before)))), NOW);
+        settings.choose_account_form(AccountForm::Create);
+        settings.name_account("berg".to_owned());
+        settings.answer(Answer::CheckedAgain(Ok(())), NOW);
+        settings.answer(Answer::FirstSyncSeen(Err("no".to_owned())), NOW);
+        let round = settings.password_round();
+        settings.know(after);
+        assert_ne!(settings.password_round(), round);
+        assert_eq!(settings.account_form(), AccountForm::LogIn);
+        let (note, tone) = settings.account_note();
+        assert!(tone == Tone::Plain && !note.contains("Logged in"), "{note}");
+        assert!(!settings.login_note().0.contains("Logged in"));
+        assert!(settings.check_note().0.starts_with("Notedown checks"));
+        assert_eq!(settings.sync_problem(), None);
+        settings.choose_account_form(AccountForm::Create);
+        settings.account.email = "mia@example.com".to_owned();
+        assert_eq!(settings.account_name(), "mia");
+    }
+}
+
+/// The OCR has a login for each server.
+#[test]
+fn another_address_forgets_that_the_ocr_connected() {
+    let mut away = nobody(remote());
+    away.server_url = Some("http://192.168.1.30:19072".to_owned());
+    let mut status = works();
+    status.existing.pipeline = false;
+    let note = |settings: &mut Settings| {
+        settings.know(away.clone());
+        told(settings, &status);
+        settings.connect_row().unwrap()
+    };
+    let first = "The OCR on this Mac logs in to the server with your password.";
+    let connected = || Answer::Ocr(OcrAnswer::Connected(Ok(())));
+
+    let mut settings = page(remote());
+    settings.connect_ocr(password());
+    settings.answer(connected(), NOW);
+    assert_eq!(note(&mut settings).note, first);
+
+    // Its answer can come after the change.
+    let mut settings = page(remote());
+    settings.connect_ocr(password());
+    settings.know(away.clone());
+    settings.answer(connected(), NOW);
+    assert_eq!(note(&mut settings).note, first);
+    // The next one counts again.
+    settings.connect_ocr(password());
+    settings.answer(connected(), NOW);
+    assert_eq!(settings.connect_row().unwrap().tone, Tone::Fine);
+}
+
+/// The config can change without the button "Save" of this window.
+#[test]
+fn another_address_forgets_why_the_ocr_did_not_connect() {
+    let mut settings = page(nobody(remote()));
+    settings.account.email = "mia@example.com".to_owned();
+    settings.send_account(password());
+    let mut done = logged_in(&remote());
+    done.not_connected = Some("The OCR did not answer.".to_owned());
+    settings.know(remote());
+    settings.answer(Answer::LoggedIn(Ok(Box::new(done))), NOW);
+    let mut status = works();
+    status.existing.pipeline = false;
+    told(&mut settings, &status);
+    let note = |settings: &Settings| settings.connect_row().unwrap().note;
+    assert!(note(&settings).contains("did not answer"));
+
+    let mut away = remote();
+    away.server_url = Some("http://192.168.1.30:19072".to_owned());
+    settings.know(away);
+    told(&mut settings, &status);
+    let first = "The OCR on this Mac logs in to the server with your password.";
+    assert_eq!(note(&settings), first);
+}
+
+/// The pages that keep a typed password empty their field with it.
+#[test]
+fn only_another_place_begins_another_round() {
+    let mut settings = page(local());
+    let mut round = settings.place_round();
+    settings.know(nobody(local()));
+    assert_eq!(settings.place_round(), round);
+    let mut folder = local();
+    folder.data_dir = "/x".into();
+    let mut address = remote();
+    address.server_url = Some("http://192.168.1.30:19072".to_owned());
+    for config in [folder, remote(), address] {
+        settings.know(config);
+        assert_ne!(settings.place_round(), round);
+        round = settings.place_round();
+    }
+}
+
+/// The login would go to one of two places.
+#[test]
+fn nobody_logs_in_while_the_place_is_saved() {
+    let mut settings = page(nobody(local()));
+    settings.account.email = "mia@example.com".to_owned();
+    assert!(settings.can_send_account() && settings.can_log_in(true));
+    settings.server.form.folder = "/x".to_owned();
+    assert_eq!(said(&settings.save_place()), ["SetPlace"]);
+    assert!(!settings.can_send_account() && !settings.can_log_in(true));
+    assert_eq!(said(&settings.send_account(password())), NOTHING);
+    assert_eq!(said(&settings.log_in(password())), NOTHING);
+    settings.answer(Answer::Place(Ok(None)), NOW);
+    assert!(settings.can_send_account());
+    assert_eq!(said(&settings.send_account(password())), ["LogIn"]);
+}
+
+/// Why the OCR did not connect belongs to the login before.
+#[test]
+fn a_new_login_forgets_why_the_ocr_did_not_connect() {
+    let mut settings = page(remote());
+    let mut status = works();
+    status.existing.pipeline = false;
+    told(&mut settings, &status);
+    let done = LoggedIn {
+        not_connected: Some("The OCR did not answer.".to_owned()),
+        ..logged_in(&remote())
+    };
+    settings.answer(Answer::LoggedIn(Ok(Box::new(done))), NOW);
+    assert_eq!(settings.connect_row().unwrap().tone, Tone::Bad);
+    assert_eq!(said(&settings.send_account(password())), ["LogIn"]);
+    assert_eq!(settings.connect_row().unwrap().tone, Tone::Plain);
+    settings.answer(Answer::LoggedIn(Err("no".to_owned())), NOW);
+    assert_eq!(settings.connect_row().unwrap().tone, Tone::Plain);
+}
+
+/// What somebody typed and did not send yet keeps its step open.
+#[test]
+fn a_changed_form_is_known() {
+    let mut settings = page(local());
+    let changed = |settings: &Settings| StepId::ALL.map(|step| settings.has_changed_form(step));
+    assert_eq!(changed(&settings), [false; 7]);
+    settings.server.form.folder.push_str("-garden");
+    settings.account.email = "ben@example.com".to_owned();
+    settings.type_backup_address("http://192".to_owned());
+    let three = [true, true, false, false, true, false, false];
+    assert_eq!(changed(&settings), three);
+    settings.server.form = notedown_app_model::settings::server::ServerForm::of(&local());
+    settings.account.email = local().email.unwrap().to_uppercase() + " ";
+    settings.type_backup_address("  ".to_owned());
+    assert_eq!(changed(&settings), [false; 7]);
+}
+
+/// The server is away for a moment. The field stays for who types in it, but nothing begins.
+#[test]
+fn a_held_import_waits_with_its_text() {
+    let mut settings = page(local());
+    settings.type_backup_address("http://192.168.1.50:8089".to_owned());
+    let mut off = works();
+    off.server.state = Some(ChildState::Stopped);
+    told(&mut settings, &off);
+    assert!(settings.import_view(&Utc).is_none());
+    let view = settings.held_import_view(&Utc).unwrap();
+    assert_eq!(settings.import().address(), "http://192.168.1.50:8089");
+    assert_eq!(view.rows[0].title, "Supernote address");
+    let wait = "Do the steps above first.";
+    assert_eq!(view.rows[2].note, wait);
+    assert!(!view.offers(Press::MakeBackup) && !view.offers(Press::ChooseFolder));
+    assert_ne!(view.rows[1].note, wait, "the folder is still said");
 }
 
 #[test]

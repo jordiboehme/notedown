@@ -87,9 +87,17 @@ fn device_rows(address: &str, login: &str) -> Vec<Row> {
     ]
 }
 
-/// The same in step 6 of the setup, where the earlier steps have what is needed. The sync by itself waits
-/// until the first one was looked at.
-pub(super) fn setup_rows(mode: Mode, url: Option<&str>, is_done: bool) -> Vec<Row> {
+/// The same in step 6 of the setup, where the earlier steps have what is needed. After the first sync the
+/// Supernote is connected. What comes then is in the line of the step, but not when nobody checked that sync.
+pub(super) fn setup_rows(config: &AppConfig, url: Option<&str>, is_done: bool) -> Vec<Row> {
+    let auto_sync = |note| Row::new("Auto Sync").note(note);
+    if sync_state(config).checked.is_some() {
+        return Vec::new();
+    }
+    if is_done {
+        return vec![auto_sync("Turn Auto Sync on, on the Supernote.")];
+    }
+    let mode = config.mode;
     let address = match url.filter(|_| mode == Mode::Local) {
         Some(url) => {
             let url = one_line(url, NAME);
@@ -99,13 +107,8 @@ pub(super) fn setup_rows(mode: Mode, url: Option<&str>, is_done: bool) -> Vec<Ro
     };
     let login = "Log in with the e-mail and the password from step 2.";
     let mut rows = device_rows(&address, login);
-    match is_done {
-        true => rows.push(Row::new("Auto Sync").note("Turn Auto Sync on, on the Supernote.")),
-        false => {
-            rows.push(Row::new("Auto Sync").note("Leave Auto Sync off for now."));
-            rows.push(Row::new("Sync").note("Sync once by hand."));
-        }
-    }
+    rows.push(auto_sync("Leave Auto Sync off for now."));
+    rows.push(Row::new("Sync").note("Sync once by hand."));
     rows
 }
 

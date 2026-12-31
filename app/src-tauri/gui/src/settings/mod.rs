@@ -57,6 +57,8 @@ pub struct Window {
     /// The page of the last frame.
     page: Option<SettingsPage>,
     password: Secret,
+    /// The password belongs to this round, see [`Settings::place_round`].
+    round: u64,
     /// The field of the password takes the focus with the next frame.
     to_password: bool,
     icon: Option<TextureHandle>,
@@ -116,6 +118,10 @@ impl Window {
         }
         let open = settings.page();
         self.opens(ui.ctx(), open);
+        // It was typed for the server from before.
+        if std::mem::replace(&mut self.round, settings.place_round()) != settings.place_round() {
+            self.password.clear();
+        }
         let scroll_to = self.scroll_to.take();
         let mut page = Page {
             settings,

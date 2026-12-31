@@ -631,8 +631,9 @@ fn an_import_without_its_folder_needs_a_new_backup() {
     let asks = flow.put(Input::Opened);
     flow.folder(&asks, FOLDER, BackupFolder::Missing);
     assert_eq!(flow.stage(), Stage::ImportFailed);
-    let row = "!Import: The import did not finish: the disk is full [*Try again with Replace off: \
-               The backup is not in its folder any more.] [Make a new backup]";
+    let row = "!Import: The import did not finish: the disk is full. The backup is not in its \
+               folder any more. [*Try again with Replace off: The backup is not in its folder \
+               any more.] [Make a new backup]";
     assert_eq!(flow.rows(), [row]);
     // Another backup is there now: nobody checked that one.
     let asks = flow.put(Input::Opened);
@@ -825,10 +826,10 @@ fn import_again_takes_nothing_from_before() {
     assert_eq!(
         flow.view().warnings,
         [
+            "Turn Auto Sync off on the Supernote before you make the new backup.",
             "Do not write on the Supernote until the first sync in step 6 is done.",
             "Import again only if the server lost files. Make a new backup first: a file that is \
              missing on the server is deleted on the Supernote.",
-            "Turn Auto Sync off on the Supernote before you make the new backup.",
         ]
     );
     // The saved backup is finished and new enough, and the saved file is too.
@@ -1077,11 +1078,8 @@ fn the_review_says_what_is_in_the_backup() {
             ": Skipped REMOVABLE0 (SD card).",
             ": The server already holds 7 files. Replace moves them to the recycle bin first.",
             "Replace: Move the files on the server to the recycle bin first. [Replace=false]",
-            "Import: Until the import is done, the Supernote cannot sync with this server. \
-             [*Import off: The import refuses this backup.]",
-            &format!(
-                "New backup: The import refuses this backup. Make a new one into a new folder.{NEW}"
-            ),
+            "Import: The import refuses this backup. [*Import off: The import refuses this backup.]",
+            &format!("New backup: Make a new backup into a new folder.{NEW}"),
         ]
     );
 }
@@ -1155,8 +1153,7 @@ fn an_empty_supernote_is_imported_as_one() {
 fn files_on_the_server_are_replaced_only_with_the_tick() {
     let mut flow = Flow::checked(on_server(7));
     assert!(flow.state.files_on_server());
-    let off = "Import: Until the import is done, the Supernote cannot sync with this server. \
-               [*Import off: Tick Replace first.]";
+    let off = "Import: Tick Replace first. [*Import off: Tick Replace first.]";
     assert_eq!(flow.row("Import"), off);
     assert_eq!(names(&flow.put(Input::Press(Press::Import))), NOTHING);
     flow.press(Press::Tick(Tick::Files, true));
@@ -1271,8 +1268,12 @@ fn the_address_has_its_rows() {
                    turn it on. Enter the address it shows. [address]";
     let folder = "Backup folder: ~/supernote-backup-2026-12-13-2 [Choose...]";
     let copies = "Backup: Notedown copies every file of the Supernote into the folder.";
-    let make = |off: &str| format!("{copies} [*Make a backup{off}]");
-    let missing = make(" off: Enter the address of the Supernote first.");
+    // The reason stands in the row while the button is off.
+    let make = |off: &str| match off {
+        "" => format!("{copies} [*Make a backup]"),
+        why => format!("Backup: {why} [*Make a backup off: {why}]"),
+    };
+    let missing = make("Enter the address of the Supernote first.");
     assert_eq!(flow.rows(), [address, folder, &missing]);
     flow.put(Input::Address("  ".to_owned()));
     assert_eq!(flow.rows()[2], missing);
@@ -1304,7 +1305,7 @@ fn the_address_has_its_rows() {
     assert_eq!(flow.rows().len(), 3);
     let none = "Backup folder: Choose an empty folder for the backup. [Choose...]";
     assert_eq!(flow.rows()[1], none);
-    let off = make(" off: Choose a folder for the backup first.");
+    let off = make("Choose a folder for the backup first.");
     assert_eq!(flow.rows()[2], off);
     flow.answer(&asks);
     assert_eq!(flow.rows()[2], make(""));
@@ -1332,7 +1333,10 @@ fn a_backup_counts_its_files_and_can_be_paused() {
         (42, Some(12_345_678), "42 files, 12.3 MB so far"),
         (1, Some(0), "1 file, 0.0 MB so far"),
         (2, None, "2 files, 0.0 MB so far"),
-        (1_204, Some(2_345_949_999), "1,204 files, 2,345.9 MB so far"),
+        (1_204, Some(2_345_949_999), "1,204 files, 2.3 GB so far"),
+        (3, Some(999_949_999), "3 files, 999.9 MB so far"),
+        (3, Some(999_950_000), "3 files, 1.0 GB so far"),
+        (3, Some(1_234_567_000_000), "3 files, 1,234.6 GB so far"),
         (3, Some(1_250_000), "3 files, 1.3 MB so far"),
         (3, Some(1_249_999), "3 files, 1.2 MB so far"),
     ] {
@@ -1342,7 +1346,7 @@ fn a_backup_counts_its_files_and_can_be_paused() {
         assert_eq!(flow.rows(), [format!("Backing up: {line} [Pause]")]);
     }
     assert_eq!(names(&flow.press(Press::Pause)), ["PauseBackup"]);
-    let stops = "Backing up: 3 files, 1.2 MB so far [Pause off: The backup is stopping.]";
+    let stops = "Backing up: The backup is stopping. [Pause off: The backup is stopping.]";
     assert_eq!(flow.rows(), [stops]);
     // It was too early to stop it: it can be tried again.
     flow.put(Input::Reply(Reply::Paused(Ok(()))));
@@ -2011,29 +2015,75 @@ fn the_clock_runs_only_while_something_can_become_too_old() {
     assert_eq!(wait(&flow), None);
 }
 
-/// The focus does not go to such a button by itself.
+/// The focus goes to no other one by itself: a second Return begins nothing and forgets nothing.
 #[test]
-fn a_press_that_takes_files_away_is_known() {
-    let deletes = |flow: &Flow, press| flow.state.deletes(press);
-    let mut flow = Flow::checked(plan(|plan| {
-        plan["filesPresent"] = 7.into();
-        plan["needsReplace"] = true.into();
-    }));
-    assert!(!deletes(&flow, Press::Import));
-    flow.press(Press::Tick(Tick::Files, true));
-    assert!(deletes(&flow, Press::Import));
-    let failed = import_failed(plan(|_| {}));
-    assert!(deletes(&failed, Press::RetryImport));
-    assert!(!deletes(&failed, Press::NewBackup));
-    assert!(deletes(&Flow::again(), Press::Import));
-    let flow = Flow::with_digests();
-    assert!(!deletes(&flow, Press::ImportDigests));
-    assert!(deletes(&flow, Press::RetryDigests));
-    let mut flow = Flow::with_files();
-    flow.choose_snbak(NOW - HOUR);
-    flow.fail(JobKind::AppDataDryRun, "the account holds digests");
-    flow.press(Press::Tick(Tick::Digests, true));
-    assert!(deletes(&flow, Press::ImportDigests));
+fn a_press_that_starts_something_is_known() {
+    let tick = Press::Tick(Tick::Files, true);
+    for press in [Press::ChooseFolder, Press::ChooseSnbak, Press::Pause, tick] {
+        assert!(press.is_harmless(), "{press:?}");
+    }
+    for press in [
+        Press::MakeBackup,
+        Press::NewBackup,
+        Press::Resume,
+        Press::Check,
+        Press::Import,
+        Press::RetryImport,
+        Press::NoDigests,
+        Press::ImportDigests,
+        Press::RetryDigests,
+        Press::AnotherSnbak,
+        Press::Again,
+        Press::Leave,
+    ] {
+        assert!(!press.is_harmless(), "{press:?}");
+    }
+}
+
+/// The line of the step says what stopped, so it does not begin from the start again.
+#[test]
+fn what_stopped_has_its_own_line() {
+    let backup_failed = |holds| {
+        let mut flow = Flow::new();
+        let folder = flow.begin_backup();
+        let asks = flow.fail(JobKind::Backup, "the disk is full");
+        flow.folder(&asks, &folder, holds);
+        flow.state.stopped()
+    };
+    let backup = Some("The backup did not work. Try again.");
+    assert_eq!(backup_failed(BackupFolder::Missing), backup);
+    assert_eq!(backup_failed(resumable(NOW)), backup);
+    assert_eq!(
+        Flow::with(resumable(MADE)).state.stopped(),
+        Some("The backup did not finish. Resume it.")
+    );
+    assert_eq!(
+        Flow::with(complete(NOW - 2 * DAY)).state.stopped(),
+        Some("This backup cannot be imported any more. Make a new one.")
+    );
+    assert_eq!(
+        import_failed(plan(|_| {})).state.stopped(),
+        Some("The import did not finish. Try again.")
+    );
+    let mut flow = Flow::with(complete(MADE));
+    flow.press(Press::Check);
+    flow.fail(JobKind::ImportDryRun, "x");
+    assert_eq!(
+        flow.state.stopped(),
+        Some("The check of the backup did not work. Try again.")
+    );
+    let mut flow = Flow::with_digests();
+    assert_eq!(flow.state.stopped(), None);
+    flow.press(Press::ImportDigests);
+    assert_eq!(flow.state.stopped(), None, "it runs");
+    flow.fail(JobKind::AppData, "x");
+    assert_eq!(
+        flow.state.stopped(),
+        Some("The import of the digests did not finish. Try again.")
+    );
+    for flow in [Flow::new(), Flow::checked(plan(|_| {})), Flow::with_files()] {
+        assert_eq!(flow.state.stopped(), None);
+    }
 }
 
 // What comes from outside.

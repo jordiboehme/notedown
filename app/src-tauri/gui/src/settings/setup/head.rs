@@ -7,7 +7,7 @@ use notedown_app_model::settings::checklist::{State, Step};
 use super::super::state;
 use crate::bidi::{self, Start};
 use crate::icons::{self, Icon};
-use crate::widgets::{focus_ring, place, state_mark, width_of};
+use crate::widgets::{focus_ring, place, place_title, state_mark, width_of};
 use crate::{metrics, theme};
 
 /// Draws the title. `is_open` is there for a step that opens and closes with a press.
@@ -40,11 +40,12 @@ pub(super) fn show(ui: &mut Ui, step: &Step, is_open: Option<bool>, has_arrows: 
     let line = lay_out(ui, &step.line, metrics::secondary(), p.muted, line_room);
     let words = title.size().y + metrics::SPACE_4 + line.size().y;
 
-    let sense = match is_open {
-        Some(_) => Sense::click(),
-        None => Sense::hover(),
+    let size = vec2(width, pad + words + pad);
+    let (rect, response) = match is_open {
+        Some(_) => place(ui, step.title(), size, Sense::click()),
+        // The focus comes here when the control that had it is gone.
+        None => place_title(ui, step.title(), size),
     };
-    let (rect, response) = place(ui, step.title(), vec2(width, pad + words + pad), sense);
     let role = match is_open {
         Some(_) => Role::Button,
         None => Role::Heading,
@@ -57,17 +58,15 @@ pub(super) fn show(ui: &mut Ui, step: &Step, is_open: Option<bool>, has_arrows: 
         }
     });
     let around = rect.expand2(vec2(metrics::SPACE_8, 0.0));
-    if is_open.is_some() {
-        if response.hovered() {
-            let radius = CornerRadius::same(metrics::RADIUS);
-            let ground = match response.is_pointer_button_down_on() {
-                true => p.tint_pressed(),
-                false => p.tint,
-            };
-            ui.painter().rect_filled(around, radius, ground);
-        }
-        focus_ring(ui, &response, around, metrics::RADIUS);
+    if is_open.is_some() && response.hovered() {
+        let radius = CornerRadius::same(metrics::RADIUS);
+        let ground = match response.is_pointer_button_down_on() {
+            true => p.tint_pressed(),
+            false => p.tint,
+        };
+        ui.painter().rect_filled(around, radius, ground);
     }
+    focus_ring(ui, &response, around, metrics::RADIUS);
 
     let on_tint = is_open.is_some() && response.hovered();
     let quiet = if on_tint { p.second_on_tint() } else { p.muted };

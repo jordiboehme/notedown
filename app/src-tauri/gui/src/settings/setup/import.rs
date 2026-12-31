@@ -3,19 +3,20 @@
 use egui::{Response, Ui};
 use notedown_app_model::settings::checklist::StepId;
 use notedown_app_model::settings::import_flow::{Control, Line, Press, View};
+use notedown_app_model::text::grouped;
 
 use super::super::{Page, line, says};
 use super::list;
-use crate::widgets::{Button, Kind, State, TextField, banner, rule, settings_row, tick_box};
+use crate::widgets::{Button, Kind, State, TextField, banner_of, rule, settings_row, tick_box};
 use crate::{bidi, metrics, theme};
 
 /// An example of the address that the Supernote shows.
 const ADDRESS_HINT: &str = "http://192.168.1.20:8089";
 
-/// Gives the controls that can take the focus when another one is gone.
+/// Gives the controls that can take the focus when another one is gone. None of them begins something.
 pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>, view: &View) -> Vec<Response> {
     if !view.warnings.is_empty() {
-        banner(ui, State::Waits, &view.warnings.join(" "));
+        banner_of(ui, State::Waits, &view.warnings);
     }
     let mut step = Step {
         stops: Vec::new(),
@@ -70,7 +71,9 @@ impl Step {
                 "Digests" => "What the import of the digests does",
                 _ => "What the import does",
             };
-            list::show(ui, name, &row.list);
+            // VoiceOver cannot see how long it is.
+            let name = format!("{name}, {} lines", grouped(row.list.len() as u64));
+            list::show(ui, &name, &row.list);
         }
     }
 
@@ -88,18 +91,14 @@ impl Step {
                     button = button.on_return(address);
                 }
                 let shown = ui.add_enabled_ui(off.is_none(), |ui| button.show(ui)).inner;
-                let shown = match off {
-                    Some(why) => {
-                        ui.ctx()
-                            .accesskit_node_builder(shown.id, |node| node.set_description(*why));
-                        shown.on_disabled_hover_text(*why)
-                    }
-                    None => shown,
-                };
+                if let Some(why) = off {
+                    ui.ctx()
+                        .accesskit_node_builder(shown.id, |node| node.set_description(*why));
+                }
                 if shown.clicked() {
                     self.press(page, *press);
                 }
-                if !page.settings.import().deletes(*press) {
+                if press.is_harmless() {
                     self.stops.push(shown);
                 }
             }
@@ -131,6 +130,10 @@ impl Step {
     fn press(&self, page: &mut Page<'_>, press: Press) {
         let asks = page.settings.press_import(press, page.now_ms);
         page.asks(asks);
+        // Its rows can be below the view, because the button is at the end of the step.
+        if press == Press::Again {
+            page.window.setup.stays.go_to(StepId::Import.number() - 1);
+        }
     }
 }
 

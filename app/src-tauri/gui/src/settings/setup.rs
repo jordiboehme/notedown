@@ -32,16 +32,22 @@ pub(super) struct Seen {
     /// The password for the OCR in step 3. The one of step 2 is [`super::Window`]'s.
     connect: Secret,
     to_connect: bool,
-    /// The passwords belong to this round, see `Settings::password_round`.
+    /// All passwords belong to this round, see `Settings::password_round`.
     round: u64,
     /// The done steps that somebody opened.
     opened: Vec<StepId>,
+    /// The steps whose controls were there in the last pass.
+    shown: Vec<StepId>,
+    /// Those that would be closed now, but somebody works in them.
+    held: Vec<StepId>,
     stays: Stays,
     /// What each step said last, and what VoiceOver reads out of it.
     said: Vec<(Is, String)>,
     news: String,
     /// The step with the control that had the focus last.
     focus: Option<StepId>,
+    /// It is a field where somebody types, and in view.
+    types: bool,
     /// Where a link was pressed.
     link: Option<StepId>,
 }
@@ -52,7 +58,7 @@ struct Drawn {
     state: Is,
     title: Response,
     place: Rect,
-    /// What can take the focus when another control is gone.
+    /// What can take the focus when another control is gone. None of them begins something.
     stops: Vec<Response>,
 }
 
@@ -70,9 +76,11 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     let steps = page.settings.steps();
     tell(ui, page, &steps);
     address::alert(ui, page.settings.address.part());
+    hold(ui, page, &steps);
     let main = main_step(&steps);
     let has_arrows = steps.iter().any(|step| page.settings.can_fold(step));
     let mut drawn = Vec::new();
+    page.window.setup.shown.clear();
     for (n, step) in steps.iter().enumerate() {
         if n > 0 {
             rule(ui);
@@ -87,10 +95,35 @@ pub(super) fn show(ui: &mut Ui, page: &mut Page<'_>) {
     keep_focus(ui, page, &drawn);
 }
 
+/// Finds the steps that stay open though they are done or have to wait again: the ones with something that is
+/// not saved, and the one with the field where somebody types, until the focus leaves the step.
+fn hold(ui: &Ui, page: &mut Page<'_>, steps: &[Step; 7]) {
+    let types = ui.ctx().text_edit_focused();
+    let has_focus = ui.memory(|memory| memory.focused().is_some());
+    let seen = &page.window.setup;
+    let works_in = |step: StepId| {
+        has_focus && seen.focus == Some(step) && (types || seen.held.contains(&step))
+    };
+    let is_changed = |step: StepId| {
+        let has_password = match step {
+            StepId::Account => !page.window.password.is_empty() || !seen.repeat.is_empty(),
+            StepId::Connection => !seen.connect.is_empty(),
+            _ => false,
+        };
+        has_password || page.settings.has_changed_form(step)
+    };
+    let held = steps.iter().map(|step| step.id).filter(|step| {
+        // Nobody works in one that is closed.
+        seen.shown.contains(step) && (works_in(*step) || is_changed(*step))
+    });
+    page.window.setup.held = held.collect();
+}
+
 /// The controls of the step are there: `None` for one whose title says only how it is.
 fn is_open(page: &Page<'_>, step: &Step) -> Option<bool> {
     let can_fold = page.settings.can_fold(step);
-    can_fold.then(|| page.window.setup.opened.contains(&step.id))
+    let seen = &page.window.setup;
+    can_fold.then(|| seen.opened.contains(&step.id) || seen.held.contains(&step.id))
 }
 
 fn one(ui: &mut Ui, page: &mut Page<'_>, step: &Step, has_arrows: bool) -> Drawn {
@@ -98,20 +131,24 @@ fn one(ui: &mut Ui, page: &mut Page<'_>, step: &Step, has_arrows: bool) -> Drawn
     let is_open = is_open(page, step);
     let title = head::show(ui, step, is_open, has_arrows);
     ui.add_space(-ui.spacing().item_spacing.y);
-    if is_open.is_some() && title.clicked() {
-        let opened = &mut page.window.setup.opened;
-        match opened.iter().position(|one| *one == step.id) {
-            Some(at) => drop(opened.remove(at)),
-            None => opened.push(step.id),
-        }
+    let is_held = page.window.setup.held.contains(&step.id);
+    let closes = is_open == Some(true) && title.clicked();
+    if closes {
+        page.window.setup.opened.retain(|one| *one != step.id);
+    } else if is_open.is_some() && title.clicked() {
+        page.window.setup.opened.push(step.id);
     }
     let import = match step.id {
+        StepId::Import if is_held => page.settings.held_import_view(page.local),
         StepId::Import => page.settings.import_view(page.local),
         _ => None,
     };
-    let has_controls = step.shows_controls() || import.is_some();
+    let has_controls = step.shows_controls() || import.is_some() || is_held;
     let mut stops = Vec::new();
     if has_controls && is_open != Some(false) {
+        if !closes {
+            page.window.setup.shown.push(step.id);
+        }
         // Two steps can have a control with the same name.
         let shown = ui.push_id(step.id.number(), |ui| {
             let stops = body(ui, page, step, import.as_ref());
@@ -137,13 +174,20 @@ fn body(ui: &mut Ui, page: &mut Page<'_>, step: &Step, import: Option<&View>) ->
         StepId::Server => place(ui, page),
         StepId::Account => account(ui, page),
         StepId::Connection => connection(ui, page),
-        StepId::Model => model_files::show(ui, page),
+        StepId::Model => {
+            // Its buttons begin something.
+            model_files::show(ui, page);
+            Vec::new()
+        }
         StepId::Import => {
             let stops = import.map(|view| import::show(ui, page, view));
             not_opened(ui, page, step.id);
             stops.unwrap_or_default()
         }
-        StepId::Supernote => supernote(ui, page, step.state == Is::Done),
+        StepId::Supernote => {
+            supernote(ui, page, step.state == Is::Done);
+            Vec::new()
+        }
         StepId::Agent => {
             // Without one the line of the step says all.
             if step.state == Is::Done {
@@ -156,7 +200,8 @@ fn body(ui: &mut Ui, page: &mut Page<'_>, step: &Step, import: Option<&View>) ->
                 );
                 rule(ui);
             }
-            vec![agents::config(ui, page)]
+            agents::config(ui, page);
+            Vec::new()
         }
     }
 }
@@ -201,38 +246,51 @@ fn keep_place(ui: &Ui, page: &mut Page<'_>, drawn: &[Drawn]) {
         .settings
         .first_step()
         .filter(|step| *step != StepId::Server);
-    let stays = &mut page.window.setup.stays;
     let height = ui.min_rect().bottom() + metrics::SPACE_16 - page.top;
     let most = (height - ui.clip_rect().height()).max(0.0);
-    let Some(to) = stays.next(edges, scrolled, most, first.map(|step| step.number() - 1)) else {
+    let place = |step: StepId| step.number() - 1;
+    let field = ui.memory(|memory| memory.focused());
+    let field = field.filter(|_| page.window.setup.types && ui.ctx().text_edit_focused());
+    let field = field.zip(widgets::focus_place(ui.ctx()));
+    let field = field.map(|(id, place)| (id, place.top() - page.top));
+    let stays = &mut page.window.setup.stays;
+    let Some(to) = stays.next(edges, scrolled, most, first.map(place), field) else {
         return;
     };
     page.window.scroll_to = Some(to);
     ui.ctx().request_discard("the page keeps its place");
 }
 
-/// When the control with the focus is gone, the next one of its step gets it, and after a step that is done the
-/// first one of the next step. A step that works has its controls again soon.
+/// When the control with the focus is gone, a field or a harmless button of its step gets it, and after a step
+/// that is done the next one of a later step. Else it goes to the title, which says how the step is: nobody
+/// begins something with a second Return.
 fn keep_focus(ui: &Ui, page: &mut Page<'_>, drawn: &[Drawn]) {
     let seen = &mut page.window.setup;
     if let Some(place) = widgets::focus_place(ui.ctx()) {
         let has_it = |step: &&Drawn| step.place.contains(place.center());
         seen.focus = drawn.iter().find(has_it).map(|step| step.id);
+        // The view can go back to it in the next pass.
+        let is_seen = ui.clip_rect().intersects(place) || seen.types && seen.stays.is_moving();
+        seen.types = ui.ctx().text_edit_focused() && is_seen;
         return;
     }
+    seen.types = false;
     let own = drawn.iter().position(|step| Some(step.id) == seen.focus);
     let Some(own) = own.filter(|_| widgets::focus_is_gone(ui.ctx())) else {
         return;
     };
     let first = |step: &Drawn| step.stops.iter().find(|stop| stop.enabled()).cloned();
-    let next = first(&drawn[own]).or_else(|| {
-        let is_done = drawn[own].state == Is::Done;
-        let later = drawn[own + 1..].iter().find_map(first);
-        later.or(Some(drawn[own].title.clone())).filter(|_| is_done)
-    });
-    if let Some(next) = next {
-        next.request_focus();
-    }
+    let step = &drawn[own];
+    let is_done = step.state == Is::Done;
+    let next = match step.id {
+        // Their lines say what came of the press.
+        StepId::Connection | StepId::Supernote if is_done => None,
+        _ => first(step).or_else(|| {
+            let mut later = drawn[own + 1..].iter().filter(|_| is_done);
+            later.find_map(first)
+        }),
+    };
+    next.as_ref().unwrap_or(&step.title).request_focus();
 }
 
 /// A button that opens `link`. What goes wrong with it stands in this step.
@@ -258,7 +316,6 @@ fn not_opened(ui: &mut Ui, page: &Page<'_>, step: StepId) {
 // Step 1.
 
 fn place(ui: &mut Ui, page: &mut Page<'_>) -> Vec<Response> {
-    let mut stops = Vec::new();
     let mut uses = None;
     for (n, found) in page.settings.found_folders().into_iter().enumerate() {
         keyed_row(ui, n, |ui| {
@@ -273,7 +330,6 @@ fn place(ui: &mut Ui, page: &mut Page<'_>) -> Vec<Response> {
                 if button.clicked() {
                     uses = Some(n);
                 }
-                stops.push(button);
             });
             rule(ui);
         });
@@ -282,7 +338,7 @@ fn place(ui: &mut Ui, page: &mut Page<'_>) -> Vec<Response> {
         let asks = page.settings.use_folder(n);
         page.asks(asks);
     }
-    stops.extend(server::place(ui, page, Settings::choose_where));
+    let fields = server::place(ui, page, Settings::choose_where);
     if page.settings.server.form.runs == notedown_app_model::settings::server::Where::Elsewhere {
         rule(ui);
         settings_row(ui, "Instructions", INSTRUCTIONS_NOTE, |ui| {
@@ -291,7 +347,7 @@ fn place(ui: &mut Ui, page: &mut Page<'_>) -> Vec<Response> {
         });
         not_opened(ui, page, StepId::Server);
     }
-    stops.extend(start(ui, page));
+    start(ui, page);
     at_login(ui, page);
     if page.settings.is_local() {
         let failed = page.settings.failed_link();
@@ -300,13 +356,13 @@ fn place(ui: &mut Ui, page: &mut Page<'_>) -> Vec<Response> {
             page.open_link(link);
         }
     }
-    stops
+    fields
 }
 
-fn start(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
+fn start(ui: &mut Ui, page: &mut Page<'_>) {
     let note = page.settings.start_note();
     says(ui, "Start, result", note.unwrap_or(("", Tone::Plain)));
-    let note = note?;
+    let Some(note) = note else { return };
     let is_busy = page.settings.server.runs().is_some();
     let can = page.settings.server.can_run();
     rule(ui);
@@ -325,7 +381,6 @@ fn start(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
         let asks = page.settings.start_server();
         page.asks(asks);
     }
-    Some(button)
 }
 
 /// Notedown turned it on by itself, so it says that also when the step is done and closed.
@@ -464,35 +519,43 @@ fn connection(ui: &mut Ui, page: &mut Page<'_>) -> Vec<Response> {
         let asks = page.settings.check_again();
         page.asks(asks);
     }
-    connect(ui, page);
-    vec![check]
+    connect(ui, page).into_iter().collect()
 }
 
-fn connect(ui: &mut Ui, page: &mut Page<'_>) {
+/// Gives the field of the password.
+fn connect(ui: &mut Ui, page: &mut Page<'_>) -> Option<Response> {
     let connect = page.settings.connect_row();
     let note = connect
         .as_ref()
         .map_or(("", Tone::Plain), |one| (one.note.as_str(), one.tone));
     says(ui, "Connect, result", note);
-    let Some(connect) = &connect else { return };
+    let connect = connect.as_ref()?;
     page.window.setup.to_connect &= connect.button.is_some();
     let is_busy = page.settings.ocr.connects();
     rule(ui);
+    let password = connect.button.map(|_| {
+        let password = settings_row(ui, "Password", "", |ui| {
+            password_field(ui, "Password", &mut page.window.setup.connect)
+        });
+        rule(ui);
+        password
+    });
+    if let Some(password) = &password
+        && std::mem::take(&mut page.window.setup.to_connect)
+    {
+        password.request_focus();
+    }
     let pressed = settings_row(ui, "Connect the OCR", line(note), |ui| {
-        let Some(text) = connect.button else {
+        let (Some(text), Some(password)) = (connect.button, &password) else {
             return false;
         };
-        let password = password_field(ui, "Password", &mut page.window.setup.connect);
-        if std::mem::take(&mut page.window.setup.to_connect) {
-            password.request_focus();
-        }
         let can = !page.window.setup.connect.is_empty();
         ui.add_enabled_ui(is_busy || can, |ui| {
             let text = if is_busy { "Connecting..." } else { text };
             Button::new(text, page.main)
                 .id("Connect")
                 .busy(is_busy)
-                .on_return(&password)
+                .on_return(password)
                 .show(ui)
                 .clicked()
         })
@@ -503,16 +566,19 @@ fn connect(ui: &mut Ui, page: &mut Page<'_>) {
         page.window.setup.to_connect = true;
         page.asks(asks);
     }
+    password
 }
 
 // Step 6.
 
-fn supernote(ui: &mut Ui, page: &mut Page<'_>, is_done: bool) -> Vec<Response> {
-    let mut stops = Vec::new();
+fn supernote(ui: &mut Ui, page: &mut Page<'_>, is_done: bool) {
     let sync = page.settings.first_sync();
+    let device = page.settings.device_rows();
+    let problem = page.settings.sync_problem();
+    let has_note = sync.note.is_some();
     // The box about the writing is its own line.
-    let ends = |ui: &mut Ui| {
-        if is_done {
+    let ends = |ui: &mut Ui, goes_on: bool| {
+        if is_done && goes_on {
             rule(ui);
         }
     };
@@ -528,24 +594,21 @@ fn supernote(ui: &mut Ui, page: &mut Page<'_>, is_done: bool) -> Vec<Response> {
                 let asks = page.settings.see_first_sync();
                 page.asks(asks);
             }
-            stops.push(open);
         });
-        ends(ui);
+        ends(ui, has_note || problem.is_some() || !device.is_empty());
     }
     if let Some((note, tone)) = &sync.note {
         settings_row(ui, "First sync", line((note, *tone)), |_| {});
-        ends(ui);
+        ends(ui, problem.is_some() || !device.is_empty());
     }
-    let problem = page.settings.sync_problem();
     let note = (problem.as_deref().unwrap_or_default(), Tone::Bad);
     says(ui, "Problem, result", note);
     if problem.is_some() {
         settings_row(ui, "Problem", line(note), |_| {});
-        ends(ui);
+        ends(ui, !device.is_empty());
     }
     if !is_done {
         banner(ui, State::Waits, KEEP_OFF);
     }
-    rows(ui, &page.settings.device_rows(), row);
-    stops
+    rows(ui, &device, row);
 }

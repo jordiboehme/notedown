@@ -153,6 +153,12 @@ impl Account {
         self.changes
     }
 
+    /// What came of the last login says nothing of another server.
+    pub(super) fn another_place(&mut self) {
+        self.login = None;
+        self.logout = None;
+    }
+
     pub(super) fn was_read(&mut self, number: u64, has_login: bool) {
         if number == self.changes {
             self.has_login = has_login;

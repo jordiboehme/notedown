@@ -167,6 +167,7 @@ impl Mac {
                     folders: self.folders.clone(),
                 },
             ),
+            Ask::SeeFirstSync => Answer::FirstSyncSeen(Ok(())),
             Ask::Import(command) => Answer::Import(match command {
                 Command::ReadFolder(number) => {
                     let found = self.backup.clone().map(|holds| (FOLDER.into(), holds));
@@ -730,12 +731,15 @@ fn each_control_is_still_there() {
         "In use",
         "The server answers",
         "Write access",
-        "Ratta's cloud",
         "Address for the Supernote",
         "Turn Auto Sync on, on the Supernote.",
     ] {
         assert!(words.contains(text), "{text}");
     }
+    // How to connect it goes with the first sync.
+    assert!(!words.contains("Ratta's cloud"));
+    let shown = Mac::new(config(), imported(true, true)).shown(all());
+    assert!(heard(&shown).contains("Ratta's cloud"));
 }
 
 /// A step that changed is read out once, in one place.
@@ -922,6 +926,12 @@ fn an_account_is_made_with_the_keys_alone() {
     assert!(!heard(&shown).contains("korrekt"));
     assert_eq!(shown.focused().as_deref(), Some("Password"));
     assert!(heard(&shown).contains("Creating the account..."));
+    // The second one is empty at once, as the first.
+    let repeat = shown
+        .window
+        .get_by_role_and_label(Role::PasswordInput, "Repeat the password")
+        .value();
+    assert_eq!(repeat.unwrap_or_default(), "");
     // Both are empty after it.
     shown.answer(Answer::AccountCreated(Err("The disk is full.".to_owned())));
     press(&mut shown.window, Key::Enter);
@@ -997,6 +1007,58 @@ fn another_place_empties_all_fields_with_a_password() {
     );
     assert!(heard(&shown).contains("Connect the OCR"));
     assert!(!shown.has("Connect"));
+}
+
+/// The server runs where it did, but it is another one.
+#[test]
+fn another_place_in_the_same_mode_gets_no_password_either() {
+    let mut folder = nobody(config());
+    folder.data_dir = "/Users/mia/garden".into();
+    let mut address = nobody(remote());
+    address.server_url = Some("http://192.168.1.30:19072".to_owned());
+    let mut away = works();
+    away.existing.pipeline = false;
+    let empty = |shown: &Shown, places: usize| {
+        let fields = shown
+            .window
+            .query_all_by(|node| node.role() == Role::PasswordInput);
+        let values: Vec<_> = fields
+            .map(|node| node.value().unwrap_or_default())
+            .collect();
+        assert_eq!(values, vec![String::new(); places]);
+    };
+    for (before, after) in [
+        (nobody(config()), folder.clone()),
+        (nobody(remote()), address.clone()),
+    ] {
+        let mut shown = Mac::new(before, works()).shown(all());
+        type_into(&mut shown, "Password", "korrekt-pferd");
+        shown.change(|settings| {
+            settings.know(after);
+            told(settings, &works());
+        });
+        empty(&shown, 1);
+    }
+    let mut shown = Mac::new(remote(), away.clone()).shown(all());
+    type_into(&mut shown, "Password", "korrekt-pferd");
+    shown.change(|settings| {
+        let asks = settings.know(AppConfig {
+            account: Some("mia".to_owned()),
+            ..address.clone()
+        });
+        Mac::new(remote(), away.clone()).answers(settings, asks);
+        told(settings, &away);
+    });
+    assert!(heard(&shown).contains("Connect the OCR"));
+    empty(&shown, 1);
+    // The page Account has the same field.
+    let mut shown = Shown::at(
+        open(&nobody(remote()), SettingsPage::Account),
+        &nobody(remote()),
+    );
+    type_into(&mut shown, "Password", "korrekt-pferd");
+    shown.change(|settings| drop(settings.know(address)));
+    empty(&shown, 1);
 }
 
 #[test]
@@ -1179,11 +1241,37 @@ fn the_focus_never_goes_to_a_button_that_deletes() {
     for ask in asks {
         shown.answer(mac.answer(&ask));
     }
-    assert!(shown.has("Try again with Replace"));
-    assert_eq!(shown.focused().as_deref(), Some("Make a new backup"));
+    assert!(shown.has("Try again with Replace") && shown.has("Make a new backup"));
+    assert_eq!(shown.focused().as_deref(), Some(IMPORT));
+    // A second Return does nothing, and Tab goes on from there. The title is no stop of its own.
+    press(&mut shown.window, Key::Enter);
+    assert!(shown.asked().is_empty());
+    press(&mut shown.window, Key::Tab);
+    assert_eq!(shown.focused().as_deref(), Some("Try again with Replace"));
+    assert!(!shown.stops().iter().any(|stop| stop == IMPORT));
 }
 
-/// The step is done and closes. What is next has the focus.
+/// "Resume" and "Make a new backup" come in the place of "Pause" at once. Both begin something.
+#[test]
+fn after_a_backup_that_fails_return_begins_nothing() {
+    let (_, mac, settings) = every_page()
+        .into_iter()
+        .find(|one| one.0 == "backing up")
+        .unwrap();
+    let mut shown = mac.shows(all(), settings);
+    shown.tab_to("Pause");
+    let mut asks = Vec::new();
+    shown.change(|settings| asks = fails(settings, JobKind::Backup, "the disk is full"));
+    for ask in asks {
+        shown.answer(mac.answer(&ask));
+    }
+    assert!(shown.has("Resume") && shown.has("Make a new backup"));
+    assert_eq!(shown.focused().as_deref(), Some(IMPORT));
+    press(&mut shown.window, Key::Enter);
+    assert!(shown.asked().is_empty());
+}
+
+/// The step is done. It closes when somebody leaves it, and what is next has the focus.
 #[test]
 fn after_a_step_the_focus_is_in_the_next_one() {
     let mac = Mac::new(nobody(config()), works());
@@ -1201,8 +1289,233 @@ fn after_a_step_the_focus_is_in_the_next_one() {
         settings.answer(Answer::LoggedIn(Ok(Box::new(done))), NOW);
         told(settings, &works());
     });
+    assert!(shown.says(ACCOUNT).starts_with("Done. "));
+    assert_eq!(shown.is_open(ACCOUNT), Some(true));
+    assert_eq!(shown.focused().as_deref(), Some("Password"));
+    for _ in 0..2 {
+        press(&mut shown.window, Key::Tab);
+    }
     assert_eq!(shown.is_open(ACCOUNT), Some(false));
-    assert_eq!(shown.focused().as_deref(), Some("Supernote address"));
+    assert_eq!(shown.focused().as_deref(), Some(CONNECTION));
+    assert_eq!(next_frame(&shown), std::time::Duration::MAX);
+}
+
+/// Another status of the server on this Mac, with the rest of `works`.
+fn server_is(shown: &mut Shown, state: ChildState) {
+    let mut now = works();
+    now.connection = match state {
+        ChildState::Running { .. } => Connection::Reached,
+        _ => Connection::Unknown,
+    };
+    now.server.state = Some(state);
+    shown.change(|settings| told(settings, &now));
+}
+
+/// Where a field stands.
+fn field(shown: &Shown, name: &str) -> egui::Rect {
+    let field = shown.window.get_by_role_and_label(Role::TextInput, name);
+    field.rect()
+}
+
+/// Types where the focus is, whatever that is.
+fn types(shown: &mut Shown, text: &str) {
+    shown.window.event(egui::Event::Text(text.to_owned()));
+    shown.window.run();
+}
+
+/// The server runs while somebody types the folder. The letters go on into the same field.
+#[test]
+fn a_step_stays_open_while_somebody_types_in_it() {
+    let mut shown = Mac::new(config(), nothing_runs()).shown(all());
+    server_is(&mut shown, ChildState::Starting);
+    let folder = |shown: &Shown| shown.settings.borrow().server.form.folder.clone();
+    let before = folder(&shown);
+    type_into(&mut shown, "Data folder", "-gar");
+    server_is(&mut shown, facts::running());
+    assert!(shown.says(SERVER).starts_with("Done. "));
+    assert_eq!(shown.focused().as_deref(), Some("Data folder"));
+    types(&mut shown, "den");
+    assert_eq!(folder(&shown), format!("{before}-garden"));
+    assert!(shown.settings.borrow().account.email.starts_with("mia"));
+    // What is not saved stays in sight, also when somebody goes on.
+    shown.tab_to("Copy MCP config");
+    assert_eq!(shown.is_open(SERVER), Some(true));
+    // A press on the title closes it all the same.
+    shown.click(SERVER);
+    assert_eq!(shown.is_open(SERVER), Some(false));
+    shown.click(SERVER);
+    assert_eq!(folder(&shown), format!("{before}-garden"));
+}
+
+/// Nothing is typed yet: it closes when the focus goes to another step.
+#[test]
+fn a_step_closes_when_somebody_leaves_it() {
+    let mut shown = Mac::new(config(), nothing_runs()).shown(all());
+    server_is(&mut shown, ChildState::Starting);
+    shown.tab_to("Data folder");
+    server_is(&mut shown, facts::running());
+    assert_eq!(shown.is_open(SERVER), Some(true));
+    press(&mut shown.window, Key::Tab);
+    assert_eq!(shown.focused().as_deref(), Some("Choose..."));
+    assert_eq!(
+        shown.is_open(SERVER),
+        Some(true),
+        "it is still the same step"
+    );
+    for _ in 0..10 {
+        press(&mut shown.window, Key::Tab);
+        if shown.focused().as_deref() == Some(ACCOUNT) {
+            break;
+        }
+    }
+    assert_eq!(shown.focused().as_deref(), Some(ACCOUNT));
+    assert_eq!(shown.is_open(SERVER), Some(false));
+    assert_eq!(next_frame(&shown), std::time::Duration::MAX);
+}
+
+/// The server is away for a moment, and comes back.
+#[test]
+fn a_field_stays_while_the_server_is_away() {
+    for size in [SETTINGS_SIZE, all()] {
+        let mut shown = Mac::before_the_import().shown(size);
+        type_into(&mut shown, "Supernote address", "http://192.");
+        let place = field(&shown, "Supernote address");
+        server_is(&mut shown, ChildState::Stopped);
+        assert_eq!(shown.says(IMPORT), "Waiting. Do step 1 first.");
+        assert_eq!(shown.focused().as_deref(), Some("Supernote address"));
+        types(&mut shown, "168.1.50:8089");
+        assert!(!shown.has("Make a backup"));
+        let off = shown
+            .window
+            .get_by_role_and_label(Role::Button, "Make a backup");
+        let why = off.accesskit_node().description();
+        assert_eq!(why.as_deref(), Some("Do the steps above first."));
+        assert!(!places_of(&shown, "Do the steps above first.").is_empty());
+        if size == SETTINGS_SIZE {
+            assert_eq!(
+                field(&shown, "Supernote address"),
+                place,
+                "it does not move"
+            );
+        }
+        server_is(&mut shown, facts::running());
+        let address = shown.settings.borrow().import().address().to_owned();
+        assert_eq!(address, SUPERNOTE);
+        assert_eq!(shown.focused().as_deref(), Some("Supernote address"));
+        assert!(shown.has("Make a backup"));
+    }
+}
+
+/// The page is at its top, and a step above the field gets its rows.
+#[test]
+fn a_field_with_the_focus_does_not_move() {
+    let mut shown = Mac::new(nobody(config()), works()).shown(SETTINGS_SIZE);
+    let mut now = works();
+    now.connection = Connection::Unknown;
+    type_into(&mut shown, "E-mail", "mia");
+    let place = field(&shown, "E-mail");
+    shown.change(|settings| {
+        now.server.state = Some(ChildState::Stopped);
+        told(settings, &now);
+    });
+    assert!(heard(&shown).contains("The server is stopped. Press Start."));
+    assert_eq!(field(&shown, "E-mail"), place);
+    types(&mut shown, "@example.com");
+    assert_eq!(shown.settings.borrow().account.email, "mia@example.com");
+    shown.change(|settings| told(settings, &works()));
+    assert_eq!(field(&shown, "E-mail"), place);
+}
+
+/// "Check again" was right, so its step closes. A second Return begins no download.
+#[test]
+fn after_check_again_the_focus_begins_nothing() {
+    let mut shown = Mac::before_the_import().without_model().shown(all());
+    let mut away = works();
+    away.connection = Connection::Failed;
+    shown.change(|settings| told(settings, &away));
+    shown.tab_to("Check again");
+    press(&mut shown.window, Key::Enter);
+    assert_eq!(shown.asked(), ["CheckAgain"]);
+    shown.change(|settings| told(settings, &works()));
+    shown.answer(Answer::CheckedAgain(Ok(())));
+    assert_eq!(shown.is_open(CONNECTION), Some(false));
+    assert_eq!(shown.focused().as_deref(), Some(CONNECTION));
+    press(&mut shown.window, Key::Enter);
+    assert!(shown.asked().is_empty());
+    assert_eq!(shown.is_open(CONNECTION), Some(true));
+}
+
+/// The focus stays where the next password is typed, and after it worked it begins nothing.
+#[test]
+fn after_connect_the_focus_is_in_the_password_again() {
+    let mut away = works();
+    away.existing.pipeline = false;
+    let mut shown = Mac::new(remote(), away).without_model().shown(all());
+    type_into(&mut shown, "Password", "korrekt-pferd");
+    shown.tab_to("Connect");
+    press(&mut shown.window, Key::Enter);
+    assert_eq!(shown.asked(), ["Connect"]);
+    assert_eq!(shown.focused().as_deref(), Some("Password"));
+    let no = "The server refused the password.";
+    let answer = |answer| {
+        Answer::Ocr(notedown_app_model::settings::ocr::OcrAnswer::Connected(
+            answer,
+        ))
+    };
+    shown.answer(answer(Err(no.to_owned())));
+    assert_eq!(shown.focused().as_deref(), Some("Password"));
+    assert_eq!(read_out(&shown), [no]);
+    types(&mut shown, "korrekt-pferd");
+    press(&mut shown.window, Key::Enter);
+    assert_eq!(shown.asked(), ["Connect"]);
+    shown.change(|settings| {
+        settings.answer(answer(Ok(())), NOW);
+        told(settings, &works());
+    });
+    assert!(shown.says(CONNECTION).starts_with("Done. "));
+    assert_eq!(shown.focused().as_deref(), Some(CONNECTION));
+}
+
+/// "Import again" is at the end of a page that is at its top. Its new rows come into view.
+#[test]
+fn import_again_brings_its_step_into_view() {
+    for size in [SETTINGS_SIZE, SETTINGS_MIN] {
+        let mac = Mac::new(config(), synced());
+        let mut shown = mac.shown(size);
+        shown.tab_to(IMPORT);
+        press(&mut shown.window, Key::Enter);
+        shown.tab_to("Import again");
+        press(&mut shown.window, Key::Enter);
+        let top = shown.top(IMPORT);
+        assert!((0.0..40.0).contains(&top), "{size:?}: {top}");
+        assert_eq!(next_frame(&shown), std::time::Duration::MAX);
+    }
+}
+
+/// Each of the warnings is its own line, and what has to be done first is the first one.
+#[test]
+fn the_warnings_of_import_again_stand_below_each_other() {
+    let find = |one: &(&str, Mac, Settings)| one.0 == "again";
+    let (_, mac, settings) = every_page().into_iter().find(find).unwrap();
+    let shown = mac.shows(all(), settings);
+    let view = shown.settings.borrow().import_view(&Utc).unwrap();
+    assert_eq!(view.warnings.len(), 3);
+    let at = view.warnings.iter().map(|text| {
+        let seen = places_of(&shown, text);
+        assert_eq!(seen.len(), 1, "{text}");
+        seen[0].y
+    });
+    let at: Vec<_> = at.collect();
+    assert!(view.warnings[0].starts_with("Turn Auto Sync off"));
+    assert!(at.is_sorted_by(|a, b| a + 10.0 < *b), "{at:?}");
+}
+
+/// The state of a step stands once in its title.
+#[test]
+fn optional_is_said_once() {
+    let shown = Mac::before_the_import().shown(all());
+    let agent = "Optional. Give an agent the notes over MCP.";
+    assert_eq!(shown.says(AGENT), agent);
 }
 
 fn many(n: usize) -> Value {
@@ -1229,8 +1542,9 @@ fn a_long_list_draws_only_its_rows_in_view() {
     assert!(first[0].contains("Note/0.note"));
     // What comes after it is not far away.
     assert!(shown.has("Import"));
-    shown.tab_to("What the import does");
-    let place = shown.place("What the import does");
+    const LIST: &str = "What the import does, 10,003 lines";
+    shown.tab_to(LIST);
+    let place = shown.place(LIST);
     assert!(place.height() < metrics::MENU_MAX_H);
     press(&mut shown.window, Key::PageDown);
     let second = rows(&shown);
@@ -1241,7 +1555,7 @@ fn a_long_list_draws_only_its_rows_in_view() {
     assert_eq!(rows(&shown), first);
     press(&mut shown.window, Key::ArrowDown);
     assert_ne!(rows(&shown), first);
-    assert_eq!(shown.focused().as_deref(), Some("What the import does"));
+    assert_eq!(shown.focused().as_deref(), Some(LIST));
     // Tab leaves it.
     press(&mut shown.window, Key::Tab);
     assert_eq!(shown.focused().as_deref(), Some("Import"));
@@ -1265,12 +1579,160 @@ fn a_short_list_needs_no_box() {
     let (mac, settings) = Mac::checked(plan(|_| {}));
     let shown = mac.shows(all(), settings);
     assert!(heard(&shown).contains("Skipped REMOVABLE0 (it is on the SD card)."));
-    assert!(
-        shown
-            .window
-            .query_by_label("What the import does")
-            .is_none()
+    let mut named = shown.window.query_all_by(|node| {
+        let name = node.label();
+        name.is_some_and(|name| name.starts_with("What the import does"))
+    });
+    assert!(named.next().is_none());
+}
+
+// The whole way.
+
+/// Somebody at the drawn page: finds each control by its name, and the Mac answers.
+struct Person {
+    mac: Mac,
+    shown: Shown,
+}
+
+impl Person {
+    fn clicks(&mut self, button: &str) {
+        assert!(self.shown.has(button), "{button}: {}", heard(&self.shown));
+        self.shown.click(button);
+        self.gets_answers();
+    }
+
+    /// Gives what the page asked for, in words.
+    fn gets_answers(&mut self) -> Vec<String> {
+        let asked: Vec<_> = self.shown.asked.borrow_mut().drain(..).collect();
+        let asks = asked.into_iter().filter_map(|action| match action {
+            Action::Ask(ask) => Some(ask),
+            _ => None,
+        });
+        let asks: Vec<_> = asks.collect();
+        let names = asks.iter().map(|ask| format!("{ask:?}")).collect();
+        // What comes of these two is another config.
+        let mine = |ask: &Ask| !matches!(ask, Ask::SetPlace(_) | Ask::CreateAccount { .. });
+        let asks = asks.into_iter().filter(mine).collect();
+        let mac = &self.mac;
+        self.shown.change(|settings| mac.answers(settings, asks));
+        names
+    }
+
+    /// The app has another config and another status now.
+    fn hears(&mut self, answer: Option<Answer>, status: &Status) {
+        let mac = &self.mac;
+        self.shown.change(|settings| {
+            let asks = settings.know(mac.config.clone());
+            mac.answers(settings, asks);
+            if let Some(answer) = answer {
+                settings.answer(answer, NOW);
+            }
+            told(settings, status);
+        });
+    }
+
+    fn job_ends(&mut self, kind: JobKind, json: Value) {
+        let is_check = matches!(kind, JobKind::ImportDryRun | JobKind::AppDataDryRun);
+        let done = JobEvent::Done(JobResult {
+            kind,
+            ok: true,
+            json,
+            checked: is_check.then(|| Arc::new(Checked::backup(&config(), Path::new(FOLDER)))),
+        });
+        let mac = &self.mac;
+        self.shown.change(|settings| {
+            let asks = settings.hear_job(done, NOW);
+            mac.answers(settings, asks);
+        });
+    }
+
+    fn sees(&self, step: &str, says: &str) {
+        assert_eq!(self.shown.says(step), says);
+    }
+}
+
+/// From nothing to the first sync, on the drawn page.
+#[test]
+fn this_mac_gets_to_its_first_sync_on_the_page() {
+    let mac = Mac::new(new_mac(), nothing_runs()).without_model();
+    let shown = mac.shown(all());
+    let mut me = Person { mac, shown };
+    me.sees(SERVER, "To do. Choose where the server runs.");
+    me.shown.choose("This Mac");
+    me.shown.click("Save");
+    assert_eq!(me.gets_answers(), ["SetPlace"]);
+    me.mac.config = nobody(config());
+    me.hears(Some(Answer::Place(Ok(None))), &works());
+    me.sees(SERVER, "Done. The server runs on this Mac.");
+
+    me.sees(ACCOUNT, "To do. Log in, or create an account.");
+    me.shown.choose("Create an account");
+    type_into(&mut me.shown, "E-mail", "mia@example.com");
+    type_into(&mut me.shown, "Password", "korrekt-pferd");
+    type_into(&mut me.shown, "Repeat the password", "korrekt-pferd");
+    me.shown.click("Create account");
+    assert_eq!(me.gets_answers(), ["CreateAccount"]);
+    me.mac.config = config();
+    let made = LoggedIn {
+        config: config(),
+        keychain: None,
+        not_connected: None,
+    };
+    let made = Answer::AccountCreated(Ok(Box::new(made)));
+    me.hears(Some(made), &works());
+    me.sees(ACCOUNT, "Done. Logged in as mia.");
+    me.sees(CONNECTION, "Done. The server answers, and the login works.");
+
+    me.clicks("Download");
+    me.sees(MODEL, "Working. Downloading the OCR model.");
+    let there = notedown_app_core::model::ModelEvent::Ready(ocr::installed());
+    me.shown.change(|settings| drop(settings.hear_model(there)));
+    me.sees(MODEL, "Done. The OCR model is on this Mac.");
+
+    me.sees(IMPORT, "To do. Back up the Supernote and import it.");
+    type_into(&mut me.shown, "Supernote address", SUPERNOTE);
+    me.clicks("Make a backup");
+    me.sees(IMPORT, "Working. Backing up the Supernote.");
+    assert!(me.shown.has("Pause"));
+    me.mac = me.mac.with_backup(complete(NOW));
+    me.hears(None, &works());
+    me.job_ends(JobKind::Backup, json!({"errors": [], "stale": []}));
+    me.sees(IMPORT, "Working. Checking the backup.");
+    me.job_ends(JobKind::ImportDryRun, plan(|_| {}));
+    assert!(heard(&me.shown).contains("Note: 1,204 files, 3.4 GB"));
+    me.clicks("Import");
+    me.sees(IMPORT, "Working. Importing the files.");
+    me.job_ends(JobKind::Import, json!({}));
+    me.hears(None, &imported(true, false));
+    me.sees(
+        IMPORT,
+        "To do. The files are imported. Import the digests next.",
     );
+    me.clicks("My Supernote has no digests");
+    me.job_ends(JobKind::AppDataDryRun, digests());
+    if me.shown.has("Import the digests") {
+        me.clicks("Import the digests");
+    }
+    me.job_ends(JobKind::AppData, digests());
+    me.hears(None, &imported(true, true));
+    me.sees(IMPORT, "Done. The Supernote is imported.");
+
+    me.sees(DEVICE, "To do. Connect the Supernote and sync it once.");
+    let words = heard(&me.shown);
+    for text in ["Ratta's cloud", "Sync once by hand.", "Do not write on"] {
+        assert!(words.contains(text), "{text}");
+    }
+    me.mac.config = first_sync(&me.mac.config, 2, 0, Some(0));
+    me.hears(None, &synced());
+    me.clicks("I have seen this");
+    me.mac.config.setup.sync_acknowledged = true;
+    me.hears(None, &synced());
+    me.sees(
+        DEVICE,
+        "Done. The first sync is done. Now turn Auto Sync on, on the Supernote.",
+    );
+    assert_eq!(me.shown.is_open(DEVICE), Some(false));
+    assert!(!heard(&me.shown).contains("korrekt"));
 }
 
 // Step 6.
@@ -1286,6 +1748,38 @@ fn deletes_of_the_first_sync_lead_to_the_bin() {
     assert_eq!(shown.asked(), ["OpenBin", "SeeFirstSync"]);
     shown.answer(Answer::FirstSyncSeen(Err("The disk is full.".to_owned())));
     assert!(heard(&shown).contains("The disk is full."));
+}
+
+/// The step is closed, so its line says what comes next.
+#[test]
+fn auto_sync_is_said_after_the_first_sync() {
+    let next = "Now turn Auto Sync on, on the Supernote.";
+    let clean = first_sync(&config(), 0, 0, Some(0));
+    let mut seen = first_sync(&config(), 3, 0, Some(0));
+    seen.setup.sync_acknowledged = true;
+    for config in [clean, seen] {
+        let mut shown = Mac::new(config, synced()).shown(all());
+        assert_eq!(shown.is_open(DEVICE), Some(false));
+        assert!(shown.says(DEVICE).ends_with(next), "{}", shown.says(DEVICE));
+        shown.click(DEVICE);
+        let words = heard(&shown);
+        assert!(!words.contains("Ratta's cloud") && !words.contains("Do not write"));
+    }
+    // It deleted something. The way to connect it is gone, but it still should not be written on.
+    let deleted = first_sync(&config(), 3, 0, Some(0));
+    let mut shown = Mac::new(deleted.clone(), synced()).shown(all());
+    let words = heard(&shown);
+    assert!(!words.contains("Ratta's cloud") && words.contains("Do not write"));
+    shown.tab_to("I have seen this");
+    press(&mut shown.window, Key::Enter);
+    let mut seen = deleted;
+    seen.setup.sync_acknowledged = true;
+    shown.change(|settings| {
+        settings.know(seen);
+        settings.answer(Answer::FirstSyncSeen(Ok(())), NOW);
+    });
+    assert_eq!(shown.focused().as_deref(), Some(DEVICE));
+    assert!(shown.says(DEVICE).ends_with(next));
 }
 
 // Rest.
@@ -1383,6 +1877,23 @@ fn pictures_of_the_long_list() {
     let make = || Mac::checked(found.clone());
     let mac = make().0;
     picture(&mut results, "long-list", SETTINGS_SIZE, &mac, &|| make().1);
+}
+
+/// The server went away while somebody typed the address.
+#[test]
+fn pictures_of_a_held_step() {
+    let mut results = SnapshotResults::new();
+    let mac = Mac::before_the_import();
+    for (theme, ending) in THEMES {
+        let status = mac.status.as_ref();
+        let mut shown = Shown::new(theme, SETTINGS_SIZE, mac.page(), status, &mac.config);
+        type_into(&mut shown, "Supernote address", SUPERNOTE);
+        server_is(&mut shown, ChildState::Stopped);
+        shown
+            .window
+            .snapshot(format!("settings-setup-held-{ending}"));
+        results.extend_harness(&mut shown.window);
+    }
 }
 
 macro_rules! pictures {

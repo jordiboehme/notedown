@@ -110,7 +110,8 @@ fn connection_rows(seen: &Seen, mode: Mode, has_login: bool) -> Vec<Row> {
     let ocr = match seen.connection {
         // Before the first answer nobody has looked at the folder yet.
         Unknown if !seen.pipeline => UNKNOWN,
-        _ if !seen.pipeline => no("Not connected yet"),
+        // That is only what comes next.
+        _ if !seen.pipeline => ("Not connected yet", Mark::Waits),
         _ if seen.token_refused => no("No. Connect again."),
         _ => YES,
     };
@@ -175,7 +176,8 @@ impl Settings {
 
     /// Whether the button can be pressed. A form that is not right says so after the press.
     pub fn can_send_account(&self) -> bool {
-        self.account.is_free()
+        // While the place is saved nobody knows yet where it would go.
+        self.account.is_free() && !self.server.saves()
     }
 
     /// Whether the form is right. Else its note says why.

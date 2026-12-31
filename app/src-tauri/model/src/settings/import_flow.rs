@@ -99,6 +99,16 @@ pub enum Press {
     Tick(Tick, bool),
 }
 
+impl Press {
+    /// Whether it begins nothing and forgets nothing. The focus never goes to another button by itself.
+    pub fn is_harmless(self) -> bool {
+        matches!(
+            self,
+            Self::ChooseFolder | Self::ChooseSnbak | Self::Pause | Self::Tick(..)
+        )
+    }
+}
+
 pub enum Input {
     /// The page Setup is there.
     Opened,
@@ -1145,17 +1155,26 @@ impl ImportState {
         self.problem.is_some() || self.last.as_ref().is_some_and(|last| !last.is_ok)
     }
 
-    /// "Import again" was pressed, and not both imports are done since then.
-    /// Whether `press` takes something from the server. The focus never goes to such a button by itself.
-    pub fn deletes(&self, press: Press) -> bool {
-        match press {
-            Press::Import => self.replace || self.again,
-            Press::ImportDigests => self.replaces_digests(),
-            Press::RetryImport | Press::RetryDigests => true,
-            _ => false,
+    /// The line of the step after a backup or an import that did not get to its end.
+    pub fn stopped(&self) -> Option<&'static str> {
+        const BACKUP: &str = "The backup did not work. Try again.";
+        let failed = |kind| self.failed(kind).is_some();
+        match self.stage() {
+            Stage::Address => failed(JobKind::Backup).then_some(BACKUP),
+            Stage::BackupFailed => Some(BACKUP),
+            Stage::Paused => Some("The backup did not finish. Resume it."),
+            Stage::TooOld => Some("This backup cannot be imported any more. Make a new one."),
+            Stage::Review if self.job.is_none() && self.plan.is_none() => {
+                failed(JobKind::ImportDryRun)
+                    .then_some("The check of the backup did not work. Try again.")
+            }
+            Stage::ImportFailed => Some("The import did not finish. Try again."),
+            Stage::DigestsFailed => Some("The import of the digests did not finish. Try again."),
+            _ => None,
         }
     }
 
+    /// "Import again" was pressed, and not both imports are done since then.
     pub fn again_runs(&self) -> bool {
         self.again && !(self.files_done && self.digests_done)
     }

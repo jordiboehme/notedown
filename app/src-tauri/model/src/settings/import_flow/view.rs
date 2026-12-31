@@ -89,8 +89,19 @@ impl Line {
         self.main_unless(None, text, press)
     }
 
+    /// Says why its button is off. A problem that is there already stays.
+    fn because(mut self, off: Option<&'static str>) -> Self {
+        let Some(why) = off else { return self };
+        self.note = match self.tone {
+            Tone::Bad if self.note == why => self.note,
+            Tone::Bad => format!("{}. {why}", self.note.trim_end_matches('.')),
+            _ => why.to_owned(),
+        };
+        self
+    }
+
     fn main_unless(self, off: Option<&'static str>, text: &'static str, press: Press) -> Self {
-        self.with(Control::Button {
+        self.because(off).with(Control::Button {
             text,
             press,
             is_main: true,
@@ -103,7 +114,7 @@ impl Line {
     }
 
     fn button_unless(self, off: Option<&'static str>, text: &'static str, press: Press) -> Self {
-        self.with(Control::Button {
+        self.because(off).with(Control::Button {
             text,
             press,
             is_main: false,
@@ -121,6 +132,21 @@ pub struct View {
 }
 
 impl View {
+    /// Nothing can be pressed until something else is done, and the row of the main button says so.
+    pub(in crate::settings) fn waits(&mut self, why: &'static str) {
+        for row in &mut self.rows {
+            if row.has_main() {
+                row.note = why.to_owned();
+                row.tone = Tone::Plain;
+            }
+            for control in &mut row.controls {
+                if let Control::Button { off, .. } = control {
+                    *off = Some(why);
+                }
+            }
+        }
+    }
+
     /// Whether `press` can be done now.
     pub fn offers(&self, press: Press) -> bool {
         let controls = self.rows.iter().flat_map(|row| &row.controls);
@@ -193,14 +219,14 @@ impl ImportState {
     fn own_view(&self, local: &dyn LocalTime, home: Option<&Path>) -> View {
         let stage = self.stage();
         let mut warnings = Vec::new();
+        if stage == Stage::Address && self.again {
+            warnings.push("Turn Auto Sync off on the Supernote before you make the new backup.");
+        }
         if stage != Stage::Done {
             warnings.push(OFF_UNTIL_SYNC);
             if self.again {
                 warnings.push(ONLY_IF_LOST);
             }
-        }
-        if stage == Stage::Address && self.again {
-            warnings.push("Turn Auto Sync off on the Supernote before you make the new backup.");
         }
         let mut rows = match stage {
             Stage::Address => self.address_rows(home),
@@ -289,7 +315,7 @@ impl ImportState {
         let progress = job.and_then(|job| job.progress.as_ref());
         let note = match progress.and_then(|progress| Some((progress.files?, progress.bytes))) {
             Some((n, bytes)) => {
-                let size = megabytes(bytes.unwrap_or(0));
+                let size = size(bytes.unwrap_or(0));
                 format!("{}, {size} so far", files(n))
             }
             None => "Starting the backup.".to_owned(),
@@ -355,7 +381,7 @@ impl ImportState {
         let row = Line::or("Import", unseen.map(str::to_owned), NO_SYNC_AFTER);
         rows.push(row.main_unless(off, text, Press::Import));
         if !plan.errors.is_empty() {
-            let note = "The import refuses this backup. Make a new one into a new folder.";
+            let note = "Make a new backup into a new folder.";
             rows.push(Line::new("New backup", note).button(NEW_BACKUP, Press::NewBackup));
         }
         rows
@@ -487,8 +513,8 @@ pub(super) fn plan_lines(plan: &ImportPlan) -> Lines {
     let mut say = |line, tone| lines.push((line, tone));
     for folder in &plan.folders {
         let name = one_line(&folder.source, NAME);
-        let (n, size) = (files(folder.files), megabytes(folder.bytes));
-        say(format!("{name}: {n}, {size}"), Tone::Plain);
+        let (n, bytes) = (files(folder.files), size(folder.bytes));
+        say(format!("{name}: {n}, {bytes}"), Tone::Plain);
     }
     // They stop the import, and what is left out can be a long list.
     for error in &plan.errors {
@@ -515,9 +541,14 @@ fn files(n: u64) -> String {
     count(n, "file", "files")
 }
 
-fn megabytes(bytes: u64) -> String {
-    let tenths = bytes.saturating_add(50_000) / 100_000;
-    format!("{}.{}\u{a0}MB", grouped(tenths / 10), tenths % 10)
+/// In MB, so that a number that grows keeps its unit for long, and from 1,000 MB on in GB.
+fn size(bytes: u64) -> String {
+    let tenths = |tenth: u64| bytes.saturating_add(tenth / 2) / tenth;
+    let (tenths, unit) = match tenths(100_000) {
+        mega @ ..10_000 => (mega, "MB"),
+        _ => (tenths(100_000_000), "GB"),
+    };
+    format!("{}.{}\u{a0}{unit}", grouped(tenths / 10), tenths % 10)
 }
 
 /// When the backup was made, by the days of the calendar.

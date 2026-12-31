@@ -72,6 +72,8 @@ pub struct Setup {
     has_copied: bool,
     /// Goes on when the fields of the passwords have to be empty.
     secrets: u64,
+    /// How often the place was another one.
+    places: u64,
 
     /// Why the OCR did not connect with the login of step 2.
     not_connected: Option<String>,
@@ -103,6 +105,7 @@ impl Setup {
             looks: self.looks,
             own_folder: form.folder.clone(),
             secrets: self.secrets + 1,
+            places: self.places,
             checks: self.checks,
             waits: waits.chain(status).collect(),
             ..Self::default()
@@ -114,13 +117,17 @@ impl Setup {
         Ask::Find(self.looks)
     }
 
-    /// Another mode has other accounts, and only this Mac can create one.
-    fn another_mode(&mut self) {
+    /// Another place has other accounts, and no password goes to a server that it was not typed for.
+    fn another_place(&mut self) {
         self.form = AccountForm::LogIn;
         self.name = None;
         self.account_note = None;
         self.has_copied = false;
         self.secrets += 1;
+        self.places += 1;
+        self.not_connected = None;
+        self.checked = None;
+        self.sync_problem = None;
     }
 
     fn came(&mut self, what: Wait) {
@@ -158,11 +165,11 @@ impl Settings {
         // What the status said belongs to the place and the account from before.
         if is_other_place {
             self.seen = None;
+            self.setup.another_place();
+            self.account.another_place();
+            self.ocr.another_place();
         } else if is_other_login && let Some(seen) = &mut self.seen {
             seen.another_login();
-        }
-        if before.mode != now.mode {
-            self.setup.another_mode();
         }
         let is_there = self.page == SettingsPage::Setup;
         let came = !before.setup.autostart_offered && now.setup.autostart_offered;
@@ -240,6 +247,7 @@ impl Settings {
             has_login: self.may_write(),
             files_on_server: self.import.files_on_server(),
             again_runs: self.import.again_runs(),
+            stopped: self.import.stopped(),
         })
     }
 
@@ -272,8 +280,32 @@ impl Settings {
         step.state == State::Done && !has_problem
     }
 
+    /// Whether the step has something that somebody typed and that is not saved. The fields of the passwords are
+    /// the page's own.
+    pub fn has_changed_form(&self, step: StepId) -> bool {
+        let is_other = |typed: &str, saved: &Option<String>| {
+            let saved = saved.as_deref().unwrap_or_default();
+            typed.trim().to_lowercase() != saved.trim().to_lowercase()
+        };
+        match step {
+            StepId::Server => self.server.form.is_changed(&self.config),
+            StepId::Account => is_other(&self.account.email, &self.config.email),
+            StepId::Import => {
+                let typed = self.import.address();
+                let is_empty = typed.trim().is_empty();
+                !is_empty && is_other(typed, &self.config.setup.backup_url)
+            }
+            _ => false,
+        }
+    }
+
     fn can_run(&self) -> bool {
         self.server.can_run()
+    }
+
+    /// The same for the pages that keep what is typed while a login runs: only another place empties them.
+    pub fn place_round(&self) -> u64 {
+        self.setup.places
     }
 
     /// The fields of the passwords have to be empty when this is another number.
@@ -354,6 +386,18 @@ impl Settings {
         Some(view)
     }
 
+    /// The same for a step 5 that stays open because somebody works in its fields. Nothing begins from there
+    /// while an earlier step holds it up.
+    pub fn held_import_view(&self, local: &dyn LocalTime) -> Option<View> {
+        let waits = || {
+            let mut view = self.import.view(local, self.setup.found.home.as_deref());
+            view.waits("Do the steps above first.");
+            view
+        };
+        let view = self.import_view(local);
+        view.or_else(|| self.is_local().then(waits))
+    }
+
     /// A press in step 5. One that is not offered does nothing.
     pub fn press_import(&mut self, press: Press, now_ms: u64) -> Vec<Ask> {
         self.flow(Input::Clock(now_ms));
@@ -381,7 +425,7 @@ impl Settings {
     pub fn device_rows(&self) -> Vec<Row> {
         let is_done = self.steps()[StepId::Supernote as usize].state == State::Done;
         let url = self.address.part().url.as_deref();
-        supernote::setup_rows(self.config.mode, url, is_done)
+        supernote::setup_rows(&self.config, url, is_done)
     }
 
     /// "I have seen this": the deletes of the first sync are fine.

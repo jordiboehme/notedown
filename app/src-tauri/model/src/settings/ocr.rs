@@ -204,6 +204,8 @@ pub struct Ocr {
     not_switched: Option<(Switch, String)>,
     connects: bool,
     connected: Option<(String, Tone)>,
+    /// What connects now is for a server from before, so its answer says nothing here.
+    is_for_another: bool,
     saves_folder: bool,
     /// Why the folder was not saved or not shown.
     folder_problem: Option<String>,
@@ -224,6 +226,13 @@ impl Ocr {
     /// Another account has another folder.
     pub(super) fn another_account(&mut self) {
         self.folder_problem = None;
+        self.connected = None;
+    }
+
+    /// Another server knows nothing of the last try to connect.
+    pub(super) fn another_place(&mut self) {
+        self.connected = None;
+        self.is_for_another = self.connects;
     }
 
     /// A pause begins or ends.
@@ -263,7 +272,8 @@ impl Ocr {
             OcrAnswer::Resumed(answer) => self.switched(Switch::Resume, answer),
             OcrAnswer::Connected(answer) => {
                 self.connects = false;
-                self.connected = Some(match answer {
+                let is_own = !std::mem::take(&mut self.is_for_another);
+                self.connected = is_own.then(|| match answer {
                     Ok(()) => (CONNECTED.to_owned(), Tone::Fine),
                     Err(why) => (why, Tone::Bad),
                 });

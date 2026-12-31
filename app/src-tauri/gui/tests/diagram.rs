@@ -203,7 +203,16 @@ fn one_that_is_too_wide_is_laid_out_for_a_narrow_place() {
 #[test]
 fn the_words_are_in_the_middle_of_their_box() {
     let ctx = context();
-    let drawn = draw(&ctx, "graph TD\nA[HHHHHH]", &usual()).unwrap();
+    for label in ["HHHHHH", "H & H", "H < H", "H \\ H", "\"H#quot;\""] {
+        let (words, all) = middles(&ctx, &format!("graph TD\nA[{label}]"));
+        // Two pixels are one point.
+        assert!((words - all).abs() <= 2.0, "{label}: {words} {all}");
+    }
+}
+
+/// Where the middle of the words is and the one of the box, in rows of pixels.
+fn middles(ctx: &Context, source: &str) -> (f32, f32) {
+    let drawn = draw(ctx, source, &usual()).unwrap();
     let [width, height] = drawn.image.resolution();
     let rows = |is_one: &dyn Fn(Color32) -> bool| {
         let row = |row: usize| &drawn.image.pixels()[row * width..(row + 1) * width];
@@ -213,8 +222,48 @@ fn the_words_are_in_the_middle_of_their_box() {
     };
     let words = rows(&|pixel| pixel == LIGHT.ink);
     let all = rows(&|pixel| pixel == LIGHT.field);
-    // Two pixels are one point.
-    assert!((words - all).abs() <= 2.0, "{words} {all}");
+    (words, all)
+}
+
+/// The words of a message stand on the line of somebody, and near a number.
+#[test]
+fn no_line_goes_through_the_words_of_a_message() {
+    let ctx = context();
+    for source in [
+        "sequenceDiagram\nA->>A: HH HH",
+        "sequenceDiagram\nautonumber\nA->>A: HH HH",
+        "sequenceDiagram\nloop H\nA->>A: HH HH\nend",
+    ] {
+        let drawn = draw(&ctx, source, &usual()).unwrap();
+        let [width, height] = drawn.image.resolution();
+        let rows = drawn.image.pixels().chunks(width);
+        // Between the boxes at both ends.
+        let rows = rows.skip(140).take(height - 280);
+        // From the first letter to the last.
+        let has = |row: &[Color32], colour: Color32| {
+            let is_ink = |pixel: &Color32| *pixel == LIGHT.ink;
+            let ends = row
+                .iter()
+                .position(is_ink)
+                .zip(row.iter().rposition(is_ink));
+            ends.is_some_and(|(from, to)| row[from..=to].contains(&colour))
+        };
+        // Without the corner that names a part.
+        let rows = rows.filter(|row| has(row, LIGHT.ink) && !has(row, LIGHT.tint));
+        let with_words: Vec<_> = rows.collect();
+        assert!(with_words.len() > 10, "{source}");
+        // Their ground is the one of the part that they are in.
+        let (ground, other) = if source.contains("loop") {
+            (LIGHT.side, LIGHT.background)
+        } else {
+            (LIGHT.background, LIGHT.side)
+        };
+        assert!(with_words.iter().any(|row| has(row, ground)), "{source}");
+        for row in with_words {
+            assert!(!has(row, LIGHT.edge) && !has(row, LIGHT.muted), "{source}");
+            assert!(!has(row, other), "{source}");
+        }
+    }
 }
 
 #[test]
@@ -226,6 +275,202 @@ fn voiceover_hears_the_boxes() {
         &usual(),
     );
     assert_eq!(drawn.unwrap().words, "Seeds, Garden (new)");
+}
+
+#[test]
+fn voiceover_gets_the_boxes_in_their_order() {
+    let ctx = context();
+    for (source, right) in [
+        (
+            "graph TD\nA[a] -->|no| B(b (c))\nB --> D",
+            &["a", "b (c)", "D"][..],
+        ),
+        // A label that comes later, and a line end in it.
+        (
+            "graph TD\nA --> B\nB[\"two<br/>lines\"]\nA[one]",
+            &["one", "two lines"],
+        ),
+        (
+            "graph TD\nsubgraph x[Home]\nA[say \"no\"]\nend",
+            &["Home", "say \"no\""],
+        ),
+        ("graph TD\nA -- word --> B & C", &["A", "B", "C"]),
+        ("graph TD\nA --> end", &["A", "end"]),
+        ("graph TD\nA[5 #lt; 7 &amp; 8]", &["5 < 7 & 8"]),
+        (
+            "graph TD\nsubgraph S\nA[a]\nend\nS --> B[b]",
+            &["S", "a", "b"],
+        ),
+        (
+            "sequenceDiagram\nparticipant U as User (old)\nactor M\nU->>M: a\nM-->>Web-Server: b\nU-xM: c",
+            &["User (old)", "M", "Web-Server"],
+        ),
+        (
+            "sequenceDiagram\nA->>+B: a\nB-->>-A: b\nNote over A,B: c",
+            &["A", "B"],
+        ),
+    ] {
+        assert_eq!(words(&ctx, source), right.join(", "), "{source}");
+    }
+}
+
+// What a source says
+
+fn words(ctx: &Context, source: &str) -> String {
+    let drawn = draw(ctx, source, &usual());
+    drawn.unwrap_or_else(|| panic!("{source}")).words
+}
+
+/// Each source once as it is, and once beside a box that only a repair can draw.
+fn is_said(cases: &[(&str, &str)]) {
+    let ctx = context();
+    for (source, right) in cases {
+        assert_eq!(words(&ctx, source), *right, "{source}");
+        let is_flow = source.starts_with("graph");
+        let source = if is_flow {
+            format!("{source}\nZ[x (y)]")
+        } else {
+            format!("{source}\nZ->>Z: x; y")
+        };
+        let more = if is_flow { "x (y)" } else { "Z" };
+        assert_eq!(words(&ctx, &source), format!("{right}, {more}"), "{source}");
+    }
+}
+
+/// Two ways to write the same.
+fn are_same(cases: &[(&str, &str)]) {
+    let ctx = context();
+    for (one, other) in cases {
+        for more in ["", "\nZ[x (y)]"] {
+            let [one, other] = [one, other].map(|source| {
+                let source = format!("graph TD\n{source}{more}");
+                let drawn = draw(&ctx, &source, &usual());
+                drawn.unwrap_or_else(|| panic!("{source}")).image
+            });
+            assert!(one == other, "{other:?}");
+        }
+    }
+}
+
+#[test]
+fn a_name_can_have_a_hyphen() {
+    is_said(&[
+        ("graph TD\nfront-end --> back-end", "front-end, back-end"),
+        ("graph TD\nnode-1[One] --> front-end[Web]", "One, Web"),
+        ("graph TD\nweek-end-->a", "week-end, a"),
+    ]);
+}
+
+#[test]
+fn a_group_keeps_its_name() {
+    is_said(&[
+        (
+            "graph TD\nsubgraph back-end[Back End]\nA\nend\nB --> back-end",
+            "Back End, A, B",
+        ),
+        (
+            "graph TD\nsubgraph my-group\nA\nend\nB --> my-group",
+            "my-group, A, B",
+        ),
+        (
+            "graph TD\nsubgraph one[Outer]\nsubgraph two[Inner]\nA\nend\nend",
+            "Outer, Inner, A",
+        ),
+    ]);
+}
+
+#[test]
+fn a_label_in_quotes_can_have_lines_that_look_like_others() {
+    for line in [
+        "style guide check",
+        "class A one",
+        "click here",
+        "classDef b fill",
+        "linkStyle 0 x",
+        "end",
+    ] {
+        let source = format!("graph TD\nA[\"Step one\n{line}\nlast line\"] --> B");
+        is_said(&[(&source, &format!("Step one {line} last line, B"))]);
+    }
+}
+
+#[test]
+fn round_brackets_at_both_ends_are_words() {
+    is_said(&[
+        ("graph TD\nB[(a) and (b)]", "(a) and (b)"),
+        ("graph TD\nB[(old) plan (new)] --> C", "(old) plan (new), C"),
+        ("graph TD\nB((a) or (b))", "(a) or (b)"),
+        ("graph TD\nB[[a] or [b]]", "[a] or [b]"),
+        ("graph TD\nB[(all (of) it)]", "all (of) it"),
+    ]);
+    are_same(&[("B[(a) and (b)]", "B[\"(a) and (b)\"]")]);
+}
+
+#[test]
+fn words_on_an_arrow_can_have_a_semicolon() {
+    are_same(&[
+        (
+            "A -- wait; then go --> B",
+            "A -- \"wait#59; then go\" --> B",
+        ),
+        ("A == ? ; ==> B", "A == \"? #59;\" ==> B"),
+        ("A --end--> B", "A -- end --> B"),
+    ]);
+}
+
+#[test]
+fn a_word_for_links_can_be_a_name() {
+    is_said(&[
+        ("sequenceDiagram\nlinks ->> B: hi", "links, B"),
+        (
+            "sequenceDiagram\nlink ->> properties: hi",
+            "link, properties",
+        ),
+        (
+            "sequenceDiagram\nA->>B: a\nlinks A: {\"x\": \"y:z\"}",
+            "A, B",
+        ),
+    ]);
+}
+
+#[test]
+fn what_nobody_sees_does_not_stop_a_picture() {
+    is_said(&[
+        ("graph TD\naccDescr {\ntwo (a\nlines\n}\nA --> B", "A, B"),
+        (
+            "graph TD\naccTitle: a (title\naccDescr: a [b\nA --> B",
+            "A, B",
+        ),
+        ("graph TD\nA --> B %% why (not", "A, B"),
+        (
+            "sequenceDiagram\naccTitle: x\naccDescr: y\nA->>B: hi",
+            "A, B",
+        ),
+    ]);
+}
+
+#[test]
+fn a_tag_in_a_label_is_said_as_it_is_drawn() {
+    is_said(&[
+        ("graph TD\nA[if a<b then c>d]", "if a<b then c>d"),
+        ("graph TD\nA[<b>x</b> &amp; y]", "<b>x</b> & y"),
+        ("graph TD\nsubgraph a[\"<i>x</i>\"]\nA\nend", "<i>x</i>, A"),
+        ("graph TD\nA[\"one<br>two<br/>three\"]", "one two three"),
+    ]);
+    are_same(&[("A[`d`]", "A[\"#96;d#96;\"]")]);
+}
+
+/// A repair that gives something else is none.
+#[test]
+fn a_repair_that_changes_the_diagram_is_refused() {
+    let ctx = context();
+    for source in [
+        // The name that is needed for `end` is taken, and the one for the group.
+        "graph TD\nend_[a] --> end[b (c)]",
+        "graph TD\nsubgraph My home (old)\nA\nend\ngroup_1 --> A",
+    ] {
+        assert!(draw(&ctx, source, &usual()).is_none(), "{source}");
+    }
 }
 
 #[test]

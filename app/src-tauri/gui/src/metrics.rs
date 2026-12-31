@@ -144,6 +144,10 @@ pub const DIAGRAM_TEXT_WHOLE: f32 = 9.5;
 pub const DIAGRAM_TEXT_SCROLLS: f32 = 11.0;
 /// How far the renderer puts the words below the middle of their box in IBM Plex.
 pub const DIAGRAM_TEXT_LOW: f32 = SPACE_2;
+/// How high the renderer makes some of its lines, for each point of their words.
+pub const DIAGRAM_LINE: f32 = 1.1;
+/// The ground around the words of a message, over the lines that go through them.
+pub const DIAGRAM_GROUND: f32 = SPACE_6;
 /// The line of an arrow in a diagram.
 pub const DIAGRAM_ARROW: f32 = 1.25;
 /// A second try for a diagram that is too wide: many are drawn from top to bottom then.

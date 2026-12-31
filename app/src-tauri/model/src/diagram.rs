@@ -1,13 +1,13 @@
 //! The source of a Mermaid diagram, made ready for the renderer.
 //!
-//! Whoever reads a page writes diagrams as people do, `B[OCR model (qwen)]`, and a strict reader of
-//! Mermaid refuses that. So each label gets its quotes. What the source says about colours, links and
-//! settings is dropped: a diagram has the look of the app, and nothing in it can lead out of it.
-//! Everything else stays as it was written. What cannot be put right stays wrong, and then the renderer
-//! refuses it.
+//! What a source says about colours, links and settings is dropped: a diagram has the look of the app, and
+//! nothing in it can lead out of it. More is not changed as long as the renderer takes it. Whoever reads a
+//! page writes diagrams as people do, `B[OCR model (qwen)]`, and a strict reader of Mermaid refuses that.
+//! Only then each label gets its quotes. What cannot be put right stays wrong, and the renderer refuses it
+//! again.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use crate::text::silent;
 
@@ -69,10 +69,21 @@ const ARROWS: [&str; 10] = [
 pub struct Diagram {
     kind: Kind,
     source: String,
-    labels: Vec<String>,
+    parts: Option<Parts>,
 }
 
 silent!(Diagram);
+
+/// What a source has that was put right, as it was read here. When the renderer finds something else in it,
+/// it was not put right.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Parts {
+    /// The boxes without the groups, or those who take part.
+    pub boxes: usize,
+    pub groups: usize,
+    /// The arrows, or the messages.
+    pub arrows: usize,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -99,32 +110,67 @@ pub fn can_be_drawn(source: &str) -> bool {
 }
 
 impl Diagram {
-    /// `None` when [`can_be_drawn`] says no.
-    pub fn read(source: &str) -> Option<Self> {
+    /// The source without its settings, and else as it was written. `None` when [`can_be_drawn`] says no.
+    pub fn written(source: &str) -> Option<Self> {
         if source.len() > LONGEST {
             return None;
         }
         let source = without_settings(source);
-        let kind = Kind::of(&source)?;
+        Some(Self {
+            kind: Kind::of(&source)?,
+            source: source.into_owned(),
+            parts: None,
+        })
+    }
+
+    /// The same without its colours and links too.
+    pub fn read(source: &str) -> Option<Self> {
+        let mut one = Self::written(source)?;
+        one.source = match one.kind {
+            Kind::Flowchart => plain_flowchart(&one.source),
+            Kind::Sequence => plain_sequence(&one.source),
+        };
+        Some(one)
+    }
+
+    /// With its labels in quotes, for a source that the renderer refuses. `None` also when a name that is
+    /// needed for that is taken.
+    pub fn put_right(source: &str) -> Option<Self> {
+        let mut one = Self::written(source)?;
         let mut writer = Writer {
-            names_end: has_box_named_end(&source),
+            names_end: has_box_named_end(&one.source),
             ..Writer::default()
         };
-        for line in source.lines().map(str::trim) {
-            if line.starts_with("%%") {
-                continue;
+        match one.kind {
+            Kind::Flowchart => {
+                for line in lines_with_labels(&without_description(&one.source)) {
+                    writer.flowchart(without_comment(line.trim()));
+                }
             }
-            match kind {
-                Kind::Flowchart => writer.flowchart(line),
-                Kind::Sequence => writer.sequence(line),
+            Kind::Sequence => {
+                let plain = plain_sequence(&one.source);
+                let plain = without_description(&plain);
+                let lines = plain.lines().map(str::trim);
+                for line in lines.filter(|line| !line.starts_with("%%")) {
+                    writer.sequence(line);
+                }
             }
         }
-        let boxes = writer.boxes.into_iter();
-        Some(Self {
-            kind,
-            source: writer.out,
-            labels: boxes.map(|(name, label)| label.unwrap_or(name)).collect(),
-        })
+        if writer.new_names.iter().any(|name| writer.has(name)) {
+            return None;
+        }
+        one.source = writer.out;
+        one.parts = Some(Parts {
+            boxes: {
+                let others = |name: &&String| {
+                    writer.group_names.contains(*name) || writer.arrow_names.contains(*name)
+                };
+                writer.boxes.iter().filter(|name| !others(name)).count()
+            },
+            groups: writer.groups,
+            arrows: writer.arrows,
+        });
+        Some(one)
     }
 
     /// As the renderer takes it.
@@ -132,16 +178,173 @@ impl Diagram {
         &self.source
     }
 
+    /// What has to be in one that was put right.
+    pub fn parts(&self) -> Option<Parts> {
+        self.parts
+    }
+
     /// Whether it can be laid out for less room. A sequence is always as wide as those who take part.
     pub fn can_be_narrower(&self) -> bool {
         self.kind == Kind::Flowchart
     }
+}
 
-    /// The words of the boxes, of the groups and of those who take part, each once and in the order of
-    /// the source.
-    pub fn labels(&self) -> &[String] {
-        &self.labels
+/// Without the lines about colours and links. A label can have several lines, and nothing in it is one of
+/// these.
+fn plain_flowchart(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let (mut in_quotes, mut open) = (false, 0_usize);
+    let mut rest = source;
+    // Whether a statement begins here.
+    let mut is_start = true;
+    while let Some(sign) = rest.chars().next() {
+        if is_start && !in_quotes && open == 0 {
+            let len = look(rest);
+            if len > 0 {
+                rest = &rest[len..];
+                continue;
+            }
+        }
+        match sign {
+            '"' => in_quotes = !in_quotes,
+            _ if in_quotes => {}
+            '[' | '(' | '{' => open += 1,
+            ']' | ')' | '}' => open = open.saturating_sub(1),
+            _ => {}
+        }
+        let ends = sign == '\n' || sign == ';' && !ends_sign(&out);
+        is_start = ends || is_start && sign.is_whitespace();
+        out.push(sign);
+        rest = &rest[sign.len_utf8()..];
     }
+    out
+}
+
+/// How long the statement about a look or a link is that a text begins with, or 0.
+fn look(text: &str) -> usize {
+    let word = name_of(text);
+    let after = &text[word.len()..];
+    let names_something = after.starts_with([' ', '\t']) && after.trim_start().starts_with(is_name);
+    if !LOOKS.contains(&word) || !names_something {
+        return 0;
+    }
+    let line = text.find('\n').unwrap_or(text.len());
+    // An address can have a `;` in it. In `fill:#f9f;` it ends no sign.
+    let end = match text[..line].find(';') {
+        Some(end) if word != "click" => end,
+        _ => line,
+    };
+    // `A -- wait; style me --> B` are words on an arrow.
+    let has_arrow = ["-->", "---", "==>", "===", ".->"];
+    let has_arrow = has_arrow.iter().any(|arrow| text[..end].contains(arrow));
+    if has_arrow && word != "click" { 0 } else { end }
+}
+
+/// The same for a sequence, whose labels have only one line.
+fn plain_sequence(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        let mut rest = line;
+        while !rest.is_empty() {
+            let end = part_end(rest);
+            let (part, after) = rest.split_at(end);
+            let spaces = part.len() - part.trim_start().len();
+            out.push_str(&part[..spaces]);
+            out.push_str(&plain_part(&part[spaces..]));
+            let len = after.chars().next().map_or(0, char::len_utf8);
+            out.push_str(&after[..len]);
+            rest = &after[len..];
+        }
+    }
+    out
+}
+
+/// Where the part of a line of a sequence ends, at a `;` or at the end of the line.
+fn part_end(text: &str) -> usize {
+    let ends = text.match_indices([';', '\n']);
+    let mut ends = ends.filter(|(at, sign)| *sign == "\n" || !ends_sign(&text[..*at]));
+    ends.next().map_or(text.len(), |(at, _)| at)
+}
+
+fn plain_part(part: &str) -> Cow<'_, str> {
+    let word = name_of(part);
+    let after = &part[word.len()..];
+    let is_line = after.trim().is_empty() || after.starts_with(char::is_whitespace);
+    // These can also be names.
+    if !is_line || ends_of(part).is_some() {
+        return Cow::Borrowed(part);
+    }
+    let after = after.trim();
+    match word {
+        "link" | "links" | "properties" | "details" if after.contains(':') => Cow::Borrowed(""),
+        "rect" => Cow::Borrowed("rect transparent"),
+        "box" if !after.is_empty() => {
+            Cow::Owned(format!("box transparent {}", without_colour(after)))
+        }
+        _ => Cow::Borrowed(part),
+    }
+}
+
+/// Without `accDescr { ... }`, which is only for VoiceOver on a web page.
+fn without_description(source: &str) -> Cow<'_, str> {
+    let is_one = |at: &usize| {
+        let rest = source[*at + "accDescr".len()..].trim_start();
+        source[..*at].trim_end_matches([' ', '\t']).ends_with('\n') && rest.starts_with('{')
+    };
+    let mut all = source.match_indices("accDescr").map(|(at, _)| at);
+    let Some(start) = all.find(is_one) else {
+        return Cow::Borrowed(source);
+    };
+    let end = source[start..].find('}');
+    let end = end.map_or(source.len(), |end| start + end + 1);
+    Cow::Owned(format!("{}{}", &source[..start], &source[end..]))
+}
+
+/// The lines of a flowchart. One in which a label in quotes begins and does not end goes on until it ends.
+fn lines_with_labels(source: &str) -> Vec<&str> {
+    let mut all = Vec::new();
+    let mut rest = source;
+    while !rest.is_empty() {
+        let mut end = rest.find('\n').unwrap_or(rest.len());
+        while let Some(quote) = open_quote(&rest[..end]) {
+            let Some(closes) = rest[end..].find('"') else {
+                break;
+            };
+            debug_assert!(quote < end);
+            let from = end + closes;
+            end = rest[from..].find('\n').map_or(rest.len(), |at| from + at);
+        }
+        all.push(&rest[..end]);
+        rest = rest[end..].strip_prefix('\n').unwrap_or(&rest[end..]);
+    }
+    all
+}
+
+/// Where a label in quotes begins that does not end in this text. Another `"` alone is a letter.
+fn open_quote(text: &str) -> Option<usize> {
+    let mut quotes = text.match_indices('"').map(|(at, _)| at);
+    while let Some(at) = quotes.next() {
+        let before = text[..at].trim_end();
+        if before.ends_with(['[', '(', '{', '|', '>', '/', '\\', '-', '=', '.'])
+            && quotes.next().is_none()
+        {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// Without a comment at the end of a line or a whole line of it.
+fn without_comment(line: &str) -> &str {
+    let mut quotes = 0;
+    for (at, sign) in line.char_indices() {
+        quotes += usize::from(sign == '"');
+        let is_own = at == 0 || line[..at].ends_with(char::is_whitespace);
+        if is_own && quotes % 2 == 0 && line[at..].starts_with("%%") {
+            return line[..at].trim_end();
+        }
+    }
+    line
 }
 
 /// Without `%%{init: ...}%%`, which can stand anywhere. One without an end goes on to the end.
@@ -165,7 +368,7 @@ fn without_settings(source: &str) -> Cow<'_, str> {
 /// Whether a box with the name `end` has a label somewhere.
 fn has_box_named_end(source: &str) -> bool {
     source.match_indices("end").any(|(at, end)| {
-        let is_whole = !source[..at].ends_with(is_name);
+        let is_whole = !source[..at].ends_with(|sign| is_name(sign) || sign == '-');
         is_whole && source[at + end.len()..].starts_with(['[', '(', '{', '>'])
     })
 }
@@ -174,10 +377,20 @@ fn is_name(sign: char) -> bool {
     sign.is_alphanumeric() || sign == '_' || sign == '.'
 }
 
-/// The name at the start of a text. It can be empty.
+/// The name at the start of a text. It can be empty. A `-` between two letters belongs to it: `back-end`.
 fn name_of(text: &str) -> &str {
-    let end = text.find(|sign| !is_name(sign));
-    &text[..end.unwrap_or(text.len())]
+    let mut before = '-';
+    for (at, sign) in text.char_indices() {
+        let is_inside = || {
+            let next = text[at + 1..].chars().next();
+            is_name(before) && next.is_some_and(|next| next.is_alphanumeric() || next == '_')
+        };
+        if !is_name(sign) && !(sign == '-' && is_inside()) {
+            return &text[..at];
+        }
+        before = sign;
+    }
+    text
 }
 
 /// Where the statement at the start of a text ends: at a `;` that belongs to no `&lt;` and to nothing in
@@ -210,7 +423,13 @@ fn quoted(label: &str) -> String {
     let inner = label
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'));
-    let label = inner.filter(|inner| !inner.contains('"')).unwrap_or(label);
+    let inner = inner.filter(|inner| !inner.contains('"'));
+    // Between two of these the renderer reads Markdown, but only in quotes.
+    if inner.is_none() && label.len() > 1 && label.starts_with('`') && label.ends_with('`') {
+        let label = &label[1..label.len() - 1];
+        return format!("\"#96;{}#96;\"", label.replace('"', "#quot;"));
+    }
+    let label = inner.unwrap_or(label);
     if label.trim().is_empty() {
         return "\" \"".to_owned();
     }
@@ -270,8 +489,34 @@ fn shape(text: &str) -> Option<(&'static str, &str, &'static str)> {
     fitting.find_map(|(open, close)| {
         let inside = &text[open.len()..];
         let end = label_end(inside, close)?;
-        Some((*open, &inside[..end], *close))
+        let is_one = open.len() == 1 || belong_together(&inside[..end], close);
+        is_one.then_some((*open, &inside[..end], *close))
     })
+}
+
+/// Whether the first sign and the last of a label with two brackets on each side are a pair. In
+/// `[(a) and (b)]` they are not.
+fn belong_together(label: &str, close: &str) -> bool {
+    if label.trim_start().starts_with('"') {
+        return true;
+    }
+    let (opening, closing) = match close.as_bytes()[0] {
+        b']' => ('[', ']'),
+        b')' => ('(', ')'),
+        _ => ('{', '}'),
+    };
+    let mut open = 0_usize;
+    for sign in label.chars() {
+        if sign == opening {
+            open += 1;
+        } else if sign == closing {
+            let Some(less) = open.checked_sub(1) else {
+                return false;
+            };
+            open = less;
+        }
+    }
+    true
 }
 
 /// Where the words on an arrow end, and how long the arrow behind them is.
@@ -302,36 +547,51 @@ fn words_end(text: &str, line: &str) -> Option<(usize, usize)> {
             (end > line.len() || line == "-.").then_some((at, end))
         }
     };
-    let found = text[from..]
-        .match_indices(['-', '=', '.'])
-        .find_map(|(at, _)| closes(from + at))?;
-    // What stands behind a `;` is another statement.
-    (statement_end(&text[..found.0]) == found.0).then_some(found)
+    let mut ends = text[from..].match_indices(['-', '=', '.']);
+    ends.find_map(|(at, _)| closes(from + at))
+}
+
+/// The words on an arrow in quotes. A `;` in them does not end the statement.
+fn words(text: &str) -> String {
+    let text = text.trim();
+    let mut out = String::with_capacity(text.len());
+    for (at, sign) in text.char_indices() {
+        if sign == ';' && !ends_sign(&text[..at]) {
+            out.push_str("#59;");
+        } else {
+            out.push(sign);
+        }
+    }
+    quoted(&out)
 }
 
 /// Writes a source again.
 #[derive(Default)]
 struct Writer {
     out: String,
-    /// The names of the boxes, with the labels that were found.
-    boxes: Vec<(String, Option<String>)>,
-    known: HashMap<String, usize>,
-    /// How many groups got a name.
+    boxes: HashSet<String>,
+    /// The groups with a name.
+    group_names: HashSet<String>,
+    /// How many groups there are, and how many of them got a name here.
     groups: usize,
+    named: usize,
+    arrows: usize,
+    /// `e1` in `A e1@--> B`.
+    arrow_names: HashSet<String>,
+    /// Names that are not in the source.
+    new_names: Vec<String>,
     names_end: bool,
 }
 
 impl Writer {
-    fn add_box(&mut self, name: &str, label: Option<&str>) {
-        let label = label.map(spoken).filter(|label| !label.is_empty());
-        if let Some(at) = self.known.get(name) {
-            if label.is_some() {
-                self.boxes[*at].1 = label;
-            }
-            return;
+    fn has(&self, name: &str) -> bool {
+        self.boxes.contains(name) || self.group_names.contains(name)
+    }
+
+    fn add_box(&mut self, name: &str) {
+        if !self.boxes.contains(name) {
+            self.boxes.insert(name.to_owned());
         }
-        self.known.insert(name.to_owned(), self.boxes.len());
-        self.boxes.push((name.to_owned(), label));
     }
 
     fn end_line(&mut self) {
@@ -353,14 +613,10 @@ impl Writer {
             }
             let word = name_of(rest);
             let after = &rest[word.len()..];
-            let names_something =
-                after.starts_with(char::is_whitespace) && after.trim_start().starts_with(is_name);
             let end = statement_end(rest);
             let one = rest[..end].trim_end();
             rest = match word {
-                // An address can have a `;` in it.
-                "click" if names_something => "",
-                _ if LOOKS.contains(&word) && names_something => &rest[end..],
+                _ if look(rest) > 0 => &rest[look(rest)..],
                 // Only for VoiceOver on a web page.
                 "accTitle" | "accDescr" => "",
                 "subgraph" if one.len() == word.len() || after.starts_with(char::is_whitespace) => {
@@ -383,13 +639,12 @@ impl Writer {
 
     fn group(&mut self, title: &str) {
         self.out.push_str("subgraph ");
+        self.groups += 1;
         let name = name_of(title);
         let after = title[name.len()..].trim_start();
         if after.is_empty() {
             self.out.push_str(title);
-            if !name.is_empty() {
-                self.add_box(name, None);
-            }
+            self.group_names.insert(name.to_owned());
             return;
         }
         let label = shape(after).filter(|(open, label, close)| {
@@ -398,12 +653,12 @@ impl Writer {
         });
         if let Some((_, label, _)) = label {
             self.out.push_str(&format!("{name}[{}]", quoted(label)));
-            self.add_box(name, Some(label));
+            self.group_names.insert(name.to_owned());
         } else {
-            self.groups += 1;
-            let name = format!("group_{}", self.groups);
+            self.named += 1;
+            let name = format!("group_{}", self.named);
             self.out.push_str(&format!("{name}[{}]", quoted(title)));
-            self.add_box(&name, Some(title));
+            self.new_names.push(name);
         }
     }
 
@@ -413,6 +668,8 @@ impl Writer {
         // Whether a box is the last that was written, and whether an arrow can still have words.
         let mut is_box = false;
         let mut has_words = true;
+        // `A & B --> C & D` are four arrows.
+        let (mut from, mut to) = (0, 0);
         while let Some(sign) = rest.chars().next() {
             let before = std::mem::replace(&mut is_box, false);
             if sign.is_whitespace() {
@@ -432,11 +689,18 @@ impl Writer {
                     rest = after;
                     continue;
                 }
+                if after.starts_with('@') && !after.starts_with("@{") {
+                    self.arrow_names.insert(name.to_owned());
+                    self.out.push_str(name);
+                    rest = after;
+                    continue;
+                }
                 let Some(after) = self.one_box(name, after) else {
                     self.out.push_str(rest);
                     return "";
                 };
                 is_box = true;
+                to += 1;
                 rest = after;
             } else if let Some(class) = rest.strip_prefix(":::") {
                 let end = class.find(|sign| !is_name(sign) && sign != '-');
@@ -444,30 +708,33 @@ impl Writer {
                 is_box = before;
             } else if sign == '|' {
                 let words = &rest[1..];
-                let from = words.trim_start().strip_prefix('"');
-                let from =
-                    from.and_then(|inside| Some(words.len() - inside.len() + inside.find('"')?));
-                let from = from.unwrap_or_default();
-                let Some(end) = words[from..].find('|') else {
+                let start = words.trim_start().strip_prefix('"');
+                let start =
+                    start.and_then(|inside| Some(words.len() - inside.len() + inside.find('"')?));
+                let start = start.unwrap_or_default();
+                let Some(end) = words[start..].find('|') else {
                     self.out.push_str(rest);
                     return "";
                 };
-                let end = from + end;
+                let end = start + end;
                 self.out.push_str(&format!("|{}|", quoted(&words[..end])));
                 rest = &words[end + 1..];
-            } else if matches!(sign, '-' | '=' | '<') {
+            } else if matches!(sign, '-' | '=' | '<') || rest.starts_with("~~~") {
+                self.arrows += from * to;
+                (from, to) = (to, 0);
                 rest = self.arrow(rest, &mut has_words);
             } else if sign == '"' {
                 let end = rest[1..].find('"').map_or(1, |end| end + 2);
                 self.out.push_str(&rest[..end]);
                 rest = &rest[end..];
             } else if sign == ';' && !ends_sign(&statement[..statement.len() - rest.len()]) {
-                return rest;
+                break;
             } else {
                 self.out.push(sign);
                 rest = &rest[sign.len_utf8()..];
             }
         }
+        self.arrows += from * to;
         rest
     }
 
@@ -475,11 +742,11 @@ impl Writer {
     fn one_box<'a>(&mut self, name: &str, after: &'a str) -> Option<&'a str> {
         // `end` ends a group.
         let written = if name == "end" { "end_" } else { name };
+        self.add_box(name);
+        if name == "end" {
+            self.new_names.push(written.to_owned());
+        }
         if !after.starts_with(['[', '(', '{', '>']) {
-            // The name of an arrow, not of a box.
-            if !after.starts_with('@') || after.starts_with("@{") {
-                self.add_box(name, None);
-            }
             self.out.push_str(written);
             if name == "end" && !self.names_end {
                 self.out.push_str("[\"end\"]");
@@ -506,7 +773,6 @@ impl Writer {
             (left, label) = label.split_at(1);
             (label, right) = label.split_at(label.len() - 1);
         }
-        self.add_box(name, Some(label));
         let label = quoted(label);
         self.out
             .push_str(&format!("{open}{left}{label}{right}{close}"));
@@ -516,14 +782,18 @@ impl Writer {
     /// Writes an arrow with its words. Gives what stands behind it.
     fn arrow<'a>(&mut self, text: &'a str, has_words: &mut bool) -> &'a str {
         let line = text.strip_prefix('<').unwrap_or(text);
-        let end = line.find(|sign| !"-=.".contains(sign));
+        let end = line.find(|sign| !"-=.~".contains(sign));
         let (line, rest) = line.split_at(end.unwrap_or(line.len()));
         self.out.push_str(&text[..text.len() - rest.len()]);
-        let can_have_words =
-            matches!(line, "--" | "==" | "-.") && rest.starts_with(char::is_whitespace);
+        let mut signs = rest.chars();
+        let (first, second) = (signs.next(), signs.next());
+        let is_head = matches!(first, Some('x' | 'o')) && !second.is_some_and(is_name);
+        // Also without a space: `A --yes--> B`.
+        let begins = first.is_some_and(|sign| sign.is_whitespace() || is_name(sign)) && !is_head;
+        let can_have_words = matches!(line, "--" | "==" | "-.") && begins;
         if *has_words && can_have_words {
             if let Some((end, len)) = words_end(rest, line) {
-                let words = quoted(&rest[..end]);
+                let words = words(&rest[..end]);
                 self.out.push_str(&format!(" {words} "));
                 self.out.push_str(&rest[end..end + len]);
                 return &rest[end + len..];
@@ -572,29 +842,12 @@ impl Writer {
             return;
         }
         let word = name_of(one);
-        let after = &one[word.len()..];
-        let is_line = after.is_empty() || after.starts_with(char::is_whitespace);
-        let after = after.trim();
-        match word {
-            "link" | "links" | "properties" | "details" | "accTitle" | "accDescr"
-                if is_line && after.contains(':') =>
-            {
-                return;
-            }
-            "rect" if is_line => self.out.push_str("rect transparent"),
-            "box" if is_line && !after.is_empty() => {
-                self.out.push_str("box transparent ");
-                self.out.push_str(without_colour(after));
-            }
-            _ => {
-                let one = if word == "create" { after } else { one };
-                self.takes_part(one);
-                if word == "create" {
-                    self.out.push_str("create ");
-                }
-                self.out.push_str(one);
-            }
+        if matches!(word, "accTitle" | "accDescr") && ends_of(one).is_none() {
+            return;
         }
+        let new = one.strip_prefix("create").map(str::trim_start);
+        self.takes_part(new.filter(|_| word == "create").unwrap_or(one));
+        self.out.push_str(one);
         self.end_line();
     }
 
@@ -605,14 +858,24 @@ impl Writer {
             && one[word.len()..].starts_with(char::is_whitespace)
         {
             let who = one[word.len()..].trim();
-            let (name, label) = match who.split_once(" as ") {
-                Some((name, label)) => (name.trim(), Some(label)),
-                None => (who, None),
-            };
-            self.add_box(name, label);
+            let name = who.split_once(" as ").map_or(who, |(name, _)| name.trim());
+            self.add_box(name.split("@{").next().unwrap_or(name).trim());
         } else if let Some((from, to)) = ends_of(one) {
-            self.add_box(from, None);
-            self.add_box(to, None);
+            self.arrows += 1;
+            self.add_box(from);
+            self.add_box(to);
+        } else if word.eq_ignore_ascii_case("note") {
+            // It can be beside somebody that nothing else names.
+            let (place, _) = one[word.len()..].split_once(':').unwrap_or_default();
+            let place = place.trim_start();
+            let names = ["over ", "left of ", "right of "].iter().find_map(|at| {
+                let is_there = place.get(..at.len())?.eq_ignore_ascii_case(at);
+                is_there.then(|| &place[at.len()..])
+            });
+            let names = names.into_iter().flat_map(|names| names.split(','));
+            for name in names.map(str::trim).filter(|name| !name.is_empty()) {
+                self.add_box(name);
+            }
         }
     }
 }
@@ -659,8 +922,8 @@ fn without_colour(title: &str) -> &str {
     title
 }
 
-/// A label as it is said: without tags, and with the signs that are written with their name.
-fn spoken(label: &str) -> String {
+/// A label as it is said: in one line, and with the signs that are written with their name.
+pub fn spoken(label: &str) -> String {
     let label = label.trim();
     let inner = label
         .strip_prefix('"')
@@ -670,12 +933,11 @@ fn spoken(label: &str) -> String {
     while let Some(at) = rest.find(['<', '&', '#']) {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let (said, len) = tag(rest).or_else(|| sign(rest)).unwrap_or((None, 1));
-        match said {
-            Some(said) => out.push(said),
-            None if len == 1 => out.push_str(&rest[..1]),
-            None => {}
-        }
+        let first = rest.chars().next().unwrap_or(' ');
+        let (said, len) = line_break(rest)
+            .or_else(|| sign(rest))
+            .unwrap_or((first, 1));
+        out.push(said);
         rest = &rest[len..];
     }
     out.push_str(rest);
@@ -683,22 +945,17 @@ fn spoken(label: &str) -> String {
     words.join(" ")
 }
 
-/// The tag that a text begins with: what it is in the words, and how long it is.
-fn tag(text: &str) -> Option<(Option<char>, usize)> {
+/// The end of a line that a text begins with, and how long it is. Other tags are drawn with their signs.
+fn line_break(text: &str) -> Option<(char, usize)> {
     let inside = text.strip_prefix('<')?;
-    let name = inside.strip_prefix('/').unwrap_or(inside);
-    if !name.starts_with(|sign: char| sign.is_ascii_alphabetic()) {
-        return None;
-    }
     let end = inside.find(['<', '>'])?;
-    let is_break = name_of(name).eq_ignore_ascii_case("br");
-    inside[end..]
-        .starts_with('>')
-        .then_some((is_break.then_some(' '), end + 2))
+    let name = inside[..end].trim_end_matches('/').trim();
+    let is_one = name.eq_ignore_ascii_case("br") && inside[end..].starts_with('>');
+    is_one.then_some((' ', end + 2))
 }
 
 /// The same for a sign that is written with its name or number.
-fn sign(text: &str) -> Option<(Option<char>, usize)> {
+fn sign(text: &str) -> Option<(char, usize)> {
     let name = text.strip_prefix(['&', '#'])?;
     let digits = name.strip_prefix('#').unwrap_or(name);
     let end = digits.find(|sign: char| !sign.is_ascii_alphanumeric())?;
@@ -714,7 +971,7 @@ fn sign(text: &str) -> Option<(Option<char>, usize)> {
         "nbsp" => ' ',
         number => char::from_u32(number.parse().ok()?)?,
     };
-    Some((Some(sign), text.len() - digits.len() + end + 1))
+    Some((sign, text.len() - digits.len() + end + 1))
 }
 
 /// The names that colours have on the web.

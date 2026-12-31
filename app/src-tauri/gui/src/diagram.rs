@@ -5,18 +5,23 @@
 //! picture has the colours and the fonts of the app and stands on its ground. Nothing in it is loaded: no
 //! picture, no font and no address.
 
+mod polish;
+
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, Context, Pos2, Rect, Vec2, vec2};
+use merman::model::families::flowchart::FlowchartLabelSourceOwner as Owner;
+use merman::model::families::sequence::LINETYPE_RECT_START;
+use merman::model::semantic::SemanticDiagramModel;
 use merman::svg::{
     LayoutAdaptation, LayoutOptions, LineTextMeasurer, LineTextMetrics, RenderResourcePolicy,
     TextStyle,
 };
 use merman::theme::{Appearance, ThemeCompiler, ThemeSelection};
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgEnvironment, SvgRequest};
-use notedown_app_model::diagram::Diagram;
+use notedown_app_model::diagram::{Diagram, Parts, spoken};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{self, Font, FontData, FontKey, FontResolver, ImageHrefResolver};
 
@@ -74,13 +79,12 @@ pub fn draw(ctx: &Context, source: &str, look: &Look, stop: &Stop) -> Option<Dra
             control: stop.0.clone().with_deadline(LONGEST),
             end: Instant::now() + LONGEST,
         };
-        let diagram = Diagram::read(source)?;
+        let (diagram, words) = accepted(source, &stop.0)?;
         let laid = best(&diagram, look, &work)?;
         if work.is_over() {
             return None;
         }
         let (image, size) = picture(&laid, look)?;
-        let words = diagram.labels().join(", ");
         let whole = laid.place.size();
         (!work.is_over()).then_some(Drawn {
             image,
@@ -89,6 +93,128 @@ pub fn draw(ctx: &Context, source: &str, look: &Look, stop: &Stop) -> Option<Dra
             words,
         })
     })?
+}
+
+/// What the renderer understands of a source. When it is the same for two sources, their pictures say the
+/// same.
+#[derive(PartialEq)]
+struct Meaning {
+    /// Names and labels, shapes and kinds.
+    boxes: Vec<[String; 3]>,
+    /// Names, titles, and the boxes in them.
+    groups: Vec<(String, String, Vec<String>)>,
+    arrows: Vec<[String; 4]>,
+    parts: Parts,
+}
+
+impl Meaning {
+    /// `None` when the renderer refuses the source.
+    fn of(source: &str, control: &OperationControl) -> Option<Self> {
+        let request = RenderRequest::semantic(source, control.clone());
+        // What it says is a part of the source, so nobody reads it.
+        let Ok(RenderOutput::Semantic(Some(read))) = Renderer::new().render(request) else {
+            return None;
+        };
+        let text = |text: &Option<String>| text.clone().unwrap_or_default();
+        match read.model() {
+            SemanticDiagramModel::Flowchart(it) => {
+                let drawn = |owner| it.label_sources.svg_text_source(owner);
+                let boxes = it.nodes.iter().filter(|one| !one.is_subgraph_anchor());
+                let boxes = boxes.map(|one| {
+                    // The other one is without what looks like HTML, but that is drawn.
+                    let label = drawn(Owner::Node(&one.id));
+                    let label = label.or(one.label.as_deref()).unwrap_or(&one.id);
+                    [one.id.clone(), label.to_owned(), text(&one.layout_shape)]
+                });
+                let groups = it.subgraphs.iter().enumerate().map(|(at, one)| {
+                    let title = drawn(Owner::Subgraph(at, &one.id));
+                    let title = title.unwrap_or(&one.title).to_owned();
+                    (one.id.clone(), title, one.nodes.clone())
+                });
+                let arrows = it.edges.iter().map(|one| {
+                    let (from, to) = (one.from.clone(), one.to.clone());
+                    [from, to, text(&one.label), one.arrow.clone()]
+                });
+                Some(Self {
+                    parts: Parts {
+                        boxes: boxes.clone().count(),
+                        groups: it.subgraphs.len(),
+                        arrows: it.edges.len(),
+                    },
+                    boxes: boxes.collect(),
+                    groups: groups.collect(),
+                    arrows: arrows.collect(),
+                })
+            }
+            SemanticDiagramModel::Sequence(it) => {
+                let boxes = it.actor_order.iter().filter_map(|name| {
+                    let one = it.actors.get(name)?;
+                    let kind = one.actor_type.clone();
+                    Some([name.clone(), one.description.clone(), kind])
+                });
+                let groups = it.boxes.iter();
+                let groups =
+                    groups.map(|one| (text(&one.name), String::new(), one.actor_keys.clone()));
+                let arrows = it.messages.iter();
+                let arrows = arrows.map(|one| {
+                    // The words of this one are its colour.
+                    let is_said = one.message_type != LINETYPE_RECT_START;
+                    let said = if is_said { one.message_text() } else { "" };
+                    let kind = one.message_type.to_string();
+                    [text(&one.from), text(&one.to), said.to_owned(), kind]
+                });
+                let signals = it.messages.iter();
+                let signals = signals.filter(|one| one.signal_semantics().is_some());
+                Some(Self {
+                    parts: Parts {
+                        boxes: it.actor_order.len(),
+                        groups: 0,
+                        arrows: signals.count(),
+                    },
+                    boxes: boxes.collect(),
+                    groups: groups.collect(),
+                    arrows: arrows.collect(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The words of the boxes and of the groups. A group stands before the first box in it.
+    fn words(&self) -> String {
+        let mut all: Vec<&str> = Vec::new();
+        let mut groups: Vec<_> = self.groups.iter().filter(|one| !one.1.is_empty()).collect();
+        for [name, label, _] in &self.boxes {
+            let (mut inner, mut around) = (name, Vec::new());
+            while let Some(at) = groups.iter().position(|one| one.2.contains(inner)) {
+                let group = groups.remove(at);
+                around.push(group.1.as_str());
+                inner = &group.0;
+            }
+            all.extend(around.into_iter().rev());
+            all.push(label);
+        }
+        all.extend(groups.iter().map(|one| one.1.as_str()));
+        let all = all.into_iter().map(spoken);
+        let all: Vec<_> = all.filter(|one| !one.is_empty()).collect();
+        all.join(", ")
+    }
+}
+
+/// The source that is drawn, and its words for VoiceOver. A source that the renderer takes says what it
+/// says: only its colours and links go, and not even they when something else goes with them. One that it
+/// refuses is put right, and then all that was read in it has to be there.
+fn accepted(source: &str, control: &OperationControl) -> Option<(Diagram, String)> {
+    let written = Diagram::written(source)?;
+    if let Some(meaning) = Meaning::of(written.source(), control) {
+        let plain = Diagram::read(source)?;
+        let is_same = plain.source() == written.source()
+            || Meaning::of(plain.source(), control).as_ref() == Some(&meaning);
+        return Some((if is_same { plain } else { written }, meaning.words()));
+    }
+    let right = Diagram::put_right(source)?;
+    let meaning = Meaning::of(right.source(), control)?;
+    (right.parts() == Some(meaning.parts)).then(|| (right, meaning.words()))
 }
 
 /// What each step of a drawing needs.
@@ -117,7 +243,7 @@ impl Work {
 /// more for a narrow one: many are drawn from top to bottom then.
 fn best(diagram: &Diagram, look: &Look, work: &Work) -> Option<Laid> {
     let for_width = |width: f32| {
-        let svg = svg(diagram.source(), look.palette, width, work)?;
+        let svg = svg(diagram, look.palette, width, work)?;
         Laid::of(tree(&svg, work)?)
     };
     let first = for_width(look.width)?;
@@ -163,7 +289,12 @@ impl Laid {
                     let scale = text.abs_transform().get_scale().1;
                     words = words.min(sizes.fold(f32::INFINITY, f32::min) * scale);
                 }
-                let Some(one) = node.abs_stroke_bounding_box() else {
+                // Words can have a wide line in the colour of their ground around them.
+                let one = match node {
+                    usvg::Node::Text(text) => Some(text.abs_bounding_box()),
+                    _ => node.abs_stroke_bounding_box(),
+                };
+                let Some(one) = one else {
                     continue;
                 };
                 let (min, max) = ((one.left(), one.top()), (one.right(), one.bottom()));
@@ -198,7 +329,7 @@ impl Laid {
     }
 }
 
-fn svg(source: &str, palette: &Palette, width: f32, work: &Work) -> Option<String> {
+fn svg(diagram: &Diagram, palette: &Palette, width: f32, work: &Work) -> Option<String> {
     let environment = SvgEnvironment::deterministic()
         .with_resource_policy(RenderResourcePolicy::interactive())
         .with_line_text_measurer(Widths::new(work.clone()));
@@ -214,7 +345,7 @@ fn svg(source: &str, palette: &Palette, width: f32, work: &Work) -> Option<Strin
     let mut request = request.with_native_theme(theme(palette)?);
     // Without one it makes a name from the source.
     request.options.diagram_id = Some("d".to_owned());
-    let request = RenderRequest::svg(source, work.control.clone(), request);
+    let request = RenderRequest::svg(diagram.source(), work.control.clone(), request);
     // What it says is a part of the source, so nobody reads it.
     let Ok(RenderOutput::Svg(Some(svg))) = Renderer::new().render(request) else {
         return None;
@@ -223,9 +354,11 @@ fn svg(source: &str, palette: &Palette, width: f32, work: &Work) -> Option<Strin
     if svg.len() > MOST_SVG {
         return None;
     }
-    let lower = format!("dy=\"{}\"", metrics::DIAGRAM_TEXT);
-    let right = metrics::DIAGRAM_TEXT - metrics::DIAGRAM_TEXT_LOW;
-    Some(svg.replace(&lower, &format!("dy=\"{right}\"")))
+    let svg = polish::words_in_the_middle(&svg);
+    if diagram.can_be_narrower() {
+        return Some(svg);
+    }
+    Some(polish::words_above_lines(&svg, palette.background))
 }
 
 fn hex(colour: Color32) -> String {
@@ -421,3 +554,6 @@ fn picture(laid: &Laid, look: &Look) -> Option<(ColorImage, Vec2)> {
     let image = ColorImage::from_rgba_premultiplied(sides, picture.data());
     Some((image, size))
 }
+
+#[cfg(test)]
+mod tests;

@@ -11,13 +11,9 @@ const FORMS: &str = include_str!("../../gui/tests/data/diagrams-forms.md");
 
 /// The source as it goes to the renderer, without the line of the kind.
 fn put_right(lines: &str) -> String {
-    let one = Diagram::read(&format!("graph TD\n{lines}")).expect("a flowchart");
+    let one = Diagram::put_right(&format!("graph TD\n{lines}")).expect("a flowchart");
     let rest = one.source().strip_prefix("graph TD\n").expect("its kind");
     rest.trim_end().to_owned()
-}
-
-fn labels(source: &str) -> Vec<String> {
-    Diagram::read(source).expect("a diagram").labels().to_vec()
 }
 
 /// The diagrams of a page.
@@ -170,7 +166,7 @@ fn colours_links_and_settings_are_dropped() {
         assert_eq!(right_now, right, "{written}");
     }
     let sequence = |lines: &str| {
-        let one = Diagram::read(&format!("sequenceDiagram\n{lines}")).expect("a sequence");
+        let one = Diagram::put_right(&format!("sequenceDiagram\n{lines}")).expect("a sequence");
         let rest = one
             .source()
             .strip_prefix("sequenceDiagram\n")
@@ -199,43 +195,6 @@ fn colours_links_and_settings_are_dropped() {
         ("A->>B: a %%{init: 1}%%", "A->>B: a"),
     ] {
         assert_eq!(sequence(written), right, "{written}");
-    }
-}
-
-#[test]
-fn voiceover_gets_the_boxes_in_their_order() {
-    for (source, right) in [
-        (
-            "graph TD\nA[a] -->|no| B(b (c))\nB --> D",
-            &["a", "b (c)", "D"][..],
-        ),
-        // A label that comes later, and a line end in it.
-        (
-            "graph TD\nA --> B\nB[\"two<br/>lines\"]\nA[one]",
-            &["one", "two lines"],
-        ),
-        (
-            "graph TD\nsubgraph x[Home]\nA[say \"no\"]\nend",
-            &["Home", "say \"no\""],
-        ),
-        ("graph TD\nA -- word --> B & C", &["A", "B", "C"]),
-        ("graph TD\nA --> end", &["A", "end"]),
-        ("graph TD\nA[5 #lt; 7 &amp; 8]", &["5 < 7 & 8"]),
-        (
-            "graph TD\nsubgraph S\nA[a]\nend\nS --> B[b]",
-            &["S", "a", "b"],
-        ),
-        (
-            "sequenceDiagram\nparticipant U as User (old)\nactor M\nU->>M: a\nM-->>Web-Server: b\nU-xM: c",
-            &["User (old)", "M", "Web-Server"],
-        ),
-        (
-            "sequenceDiagram\nA->>+B: a\nB-->>-A: b\nNote over A,B: c",
-            &["A", "B"],
-        ),
-        ("graph TD", &[]),
-    ] {
-        assert_eq!(labels(source), right, "{source}");
     }
 }
 

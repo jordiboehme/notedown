@@ -5,7 +5,7 @@
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use dispatch2::DispatchQueue;
 use notedown_app_core::menu_model::{OPEN_LIBRARY_ID, SETTINGS_ID};
 use notedown_app_core::notify::{LibraryAt, Target};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSScreen, NSWindow};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSScreen, NSView, NSWindow};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use super::inbox::Message;
@@ -56,6 +56,18 @@ pub fn count(what: Drawn) {
 /// Somebody can see a window now.
 pub fn window_is_seen() {
     *SEEN.lock().unwrap() = Some(Instant::now());
+}
+
+/// The clipboard belongs to the user, so nothing is copied.
+pub fn copy_image(_: &[u8]) -> bool {
+    println!("a page would be copied now");
+    true
+}
+
+/// The share menu could send something, so it does not open.
+pub fn share(_: &NSView, _: &Path, _: (f64, f64)) -> bool {
+    println!("a page would be shared now");
+    true
 }
 
 pub fn is_quiet() -> bool {
@@ -226,7 +238,7 @@ fn is_seen(window: &NSWindow) -> bool {
     window.isVisible() && window.alphaValue() > 0.9
 }
 
-fn run(socket: &std::path::Path, core: &FakeCore) {
+fn run(socket: &Path, core: &FakeCore) {
     wait(Duration::from_secs(2));
     check("no Dock icon at the start", !on_main(has_dock_icon));
     println!("memory after the start: {:.0} MB", memory());

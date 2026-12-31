@@ -47,16 +47,15 @@ impl AtLogin {
         }
     }
 
-    /// Writes the file again when it starts another program, because the app was moved. True when it did.
-    /// A file with the right program stays as it is.
+    /// Writes the file again when the program in it is gone, because the app was moved. True when it did.
+    /// One that names another copy of the app stays: the user chose that copy.
     pub fn repair(&self) -> Result<bool, String> {
         let Ok(before) = std::fs::read_to_string(&self.file) else {
             return Ok(false);
         };
-        let Ok(program) = self.lasting_program() else {
-            return Ok(false);
-        };
-        if before.contains(&entry(&program)) {
+        // Not when macOS cannot say it, for example without the right to look there.
+        let is_gone = |program: String| matches!(Path::new(&program).try_exists(), Ok(false));
+        if !program_in(&before).is_some_and(is_gone) || self.lasting_program().is_err() {
             return Ok(false);
         }
         self.set(true).map(|()| true)
@@ -75,12 +74,22 @@ impl AtLogin {
     }
 }
 
-fn entry(program: &str) -> String {
-    format!("<string>{}</string>", escaped(program))
+/// The program that the file starts.
+fn program_in(text: &str) -> Option<String> {
+    let (_, rest) = text.split_once("<key>ProgramArguments</key>")?;
+    let (_, rest) = rest.split_once("<string>")?;
+    let (program, _) = rest.split_once("</string>")?;
+    let plain = program
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    Some(plain)
 }
 
 fn text(program: &str) -> String {
-    let program = entry(program);
+    let program = escaped(program);
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -91,7 +100,7 @@ fn text(program: &str) -> String {
   <key>AssociatedBundleIdentifiers</key>
   <array></array>
   <key>ProgramArguments</key>
-  <array>{program}</array>
+  <array><string>{program}</string></array>
   <key>RunAtLoad</key>
   <true/>
   </dict>

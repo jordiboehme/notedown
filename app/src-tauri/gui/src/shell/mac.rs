@@ -10,7 +10,7 @@ use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use egui::{Context, Event, Key, Modifiers, Pos2, RawInput, ViewportCommand, ViewportId};
 use notedown_app_core::menu_model::pause_items;
-use notedown_app_core::page_image::{self, NOT_COPIED, NOT_SHARED};
+use notedown_app_core::page_image::{NOT_COPIED, NOT_SHARED};
 use notedown_app_core::supervisor::Clock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -30,6 +30,10 @@ use super::dialogs;
 use super::inbox::{Edit, Inbox, Message, Window};
 use super::listen::{AppleEvents, listen};
 use super::panel_place::{Area, Screen};
+#[cfg(not(feature = "fake"))]
+use super::real::{copy_image, share};
+#[cfg(feature = "fake")]
+use super::script::{copy_image, share};
 use super::state::{
     Effect, LIBRARY_TITLE, SETTINGS_TITLE, SMALL_TITLE, State, World, library_id, lock, settings_id,
 };
@@ -255,7 +259,7 @@ impl Macos for Mac {
                 dialogs::ask(dialog, window.as_deref(), &self.inbox, self.mtm);
             }
             Effect::CopyImage(png) => {
-                if !page_image::copy(png.bytes()) {
+                if !copy_image(png.bytes()) {
                     self.inbox.send(Message::Failed(NOT_COPIED.to_owned()));
                 }
             }
@@ -264,11 +268,7 @@ impl Macos for Mac {
                 let inbox = self.inbox.clone();
                 dialogs::soon(move |_| {
                     let at = (f64::from(at.x), f64::from(at.y));
-                    // SAFETY: this is the main thread, and `view` keeps the view for the whole call.
-                    let is_shown = view.is_some_and(|view| unsafe {
-                        page_image::share(pointer(&view), &file, at)
-                    });
-                    if !is_shown {
+                    if !view.is_some_and(|view| share(&view, &file, at)) {
                         inbox.send(Message::Failed(NOT_SHARED.to_owned()));
                     }
                 });

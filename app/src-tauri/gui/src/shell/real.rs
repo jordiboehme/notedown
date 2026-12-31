@@ -9,12 +9,13 @@ use notedown_app_core::app::{AppCore, Outside, Paths};
 use notedown_app_core::identifier;
 use notedown_app_core::notes::{NOTE_GONE, NoteSummary, ReadNew};
 use notedown_app_core::notify::macos::MacDeliver;
-use notedown_app_core::page_image::write_share;
+use notedown_app_core::page_image::{self, write_share};
 use notedown_app_core::pause::{OcrPause, PauseChoice};
 use notedown_app_core::process::{ChildKind, sidecar_path};
 use notedown_app_core::save_markdown::{NO_TEXT, markdown_of, start_folder};
 use notedown_app_core::supervisor::system_clock;
 use notedown_app_core::token::{KeychainStore, token_key};
+use objc2_app_kit::NSView;
 
 use super::app::{Launch, Told};
 use super::autostart::AtLogin;
@@ -81,6 +82,18 @@ fn start(places: Places, told: Told) -> Result<Arc<dyn Engine>, String> {
     let _ = PLACES.set(places);
     let core = AppCore::start(paths, outside, Box::new(move |event| told.tell(event)))?;
     Ok(core)
+}
+
+/// Puts the page on the clipboard. Only on the main thread.
+pub fn copy_image(png: &[u8]) -> bool {
+    page_image::copy(png)
+}
+
+/// Opens the share menu of macOS at this place of `view`.
+pub fn share(view: &NSView, file: &Path, at: (f64, f64)) -> bool {
+    let view = std::ptr::from_ref(view).cast_mut().cast();
+    // SAFETY: a view is only on the main thread, and this one lives for the whole call.
+    unsafe { page_image::share(view, file, at) }
 }
 
 fn places() -> Result<&'static Places, String> {

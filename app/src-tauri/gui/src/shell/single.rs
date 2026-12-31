@@ -18,8 +18,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// How long a start waits for another one that began just before and does not listen yet.
-pub const WAITS: Duration = Duration::from_secs(5);
+/// How long a start waits for an app that quits, or for another start that does not listen yet. An OCR that
+/// is in the middle of a page needs that long to stop.
+pub const WAITS: Duration = Duration::from_secs(15);
 /// Between two looks in that time.
 const AGAIN: Duration = Duration::from_millis(50);
 /// How long the words of a second start may take.
@@ -170,12 +171,20 @@ fn id_of(file: &Path) -> Option<(u64, u64)> {
     Some((about.dev(), about.ino()))
 }
 
-impl Drop for Guard {
-    fn drop(&mut self) {
+impl Guard {
+    /// The app quits now, which takes a while. From now on a start does not hand over to it, but waits for
+    /// the lock.
+    pub fn quits(&mut self) {
         if let Some((path, id)) = self.socket.take()
             && id_of(&path) == Some(id)
         {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.quits();
     }
 }

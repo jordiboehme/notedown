@@ -143,7 +143,7 @@ fn everything_of_a_fake_start_is_in_its_folder() {
 /// The names that lead to the real app stand in one file, and this file is not in a fake build.
 #[test]
 fn only_one_file_knows_the_real_places() {
-    const NAMES: [&str; 12] = [
+    const NAMES: [&str; 14] = [
         "AppCore::start",
         "KeychainStore",
         "MacDeliver",
@@ -156,6 +156,9 @@ fn only_one_file_knows_the_real_places() {
         "\"HOME\"",
         "Application Support",
         "sidecar_path",
+        // The clipboard and the share menu are those of the user too.
+        "page_image::copy(",
+        "page_image::share(",
     ];
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
@@ -181,7 +184,7 @@ fn only_one_file_knows_the_real_places() {
     }
     assert!(found.is_empty(), "{found:#?}");
     // The names are the ones that are really used.
-    assert!(in_real >= 8, "{in_real}");
+    assert!(in_real >= 10, "{in_real}");
     let shell = std::fs::read_to_string(source.join("shell/mod.rs")).unwrap();
     assert!(shell.contains("#[cfg(not(feature = \"fake\"))]\nmod real;"));
 }
@@ -328,6 +331,18 @@ fn it_stands_below_a_menu_bar_that_hides_itself() {
     let icon = area(700.0, 945.0, 30.0, 37.0);
     let spot = spot(&all, Some(icon), Why::Click(middle(icon))).unwrap();
     assert_eq!(spot.window(W, |_| 200.0).top(), 939.0);
+}
+
+/// The bar beside a camera is higher than its icons.
+#[test]
+fn it_does_not_reach_into_a_menu_bar_that_is_higher_than_the_icon() {
+    let all = screens();
+    let bar = all[0].visible.top();
+    let icon = area(700.0, bar + 6.0, 30.0, 24.0);
+    for why in [Why::Click(middle(icon)), Why::Asked((1.0, 1.0))] {
+        let spot = spot(&all, Some(icon), why).unwrap();
+        assert_eq!(spot.window(W, |_| 200.0).top(), bar - 6.0, "{why:?}");
+    }
 }
 
 #[test]
@@ -576,6 +591,67 @@ fn an_app_without_its_socket_is_still_the_only_one() {
     drop(starts_alone(&place));
 }
 
+/// While the app quits it still stops the server and the OCR. A new start must not hand over to it.
+#[test]
+fn a_start_while_the_app_quits_waits_for_its_end() {
+    let folder = tempfile::tempdir().unwrap();
+    let place = place(folder.path());
+    let mut first = starts_alone(&place);
+    first.guard.as_mut().unwrap().quits();
+    std::thread::scope(|scope| {
+        let next = scope.spawn(|| start_as_one(&place, LONG));
+        std::thread::sleep(SHORT);
+        assert!(!next.is_finished(), "it did not wait");
+        assert!(first.asked.try_recv().is_err());
+        first.guard.take();
+        let First::Alone(own) = next.join().unwrap() else {
+            panic!("no app runs now");
+        };
+        // The end of the first one took nothing away from it.
+        let _guard = own.listen(|| {});
+        assert!(old_app_hands_over(&place.socket));
+    });
+}
+
+/// An app of 0.3.1 knows no lock. It can come between the first look and the lock.
+#[test]
+fn an_old_app_that_comes_while_this_one_starts_is_found() {
+    let folder = tempfile::tempdir().unwrap();
+    let place = Place {
+        socket: folder.path().join("s"),
+        lock: folder.path().join("lock"),
+    };
+    // Whoever opens this file to write waits until somebody reads it.
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(&place.lock)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::thread::scope(|scope| {
+        let start = scope.spawn(|| start_as_one(&place, SHORT));
+        // Now it has looked for the socket.
+        std::thread::sleep(SHORT);
+        let _old = UnixListener::bind(&place.socket).unwrap();
+        let _reader = std::fs::File::open(&place.lock).unwrap();
+        assert!(matches!(start.join().unwrap(), First::Handed));
+    });
+}
+
+#[test]
+fn a_socket_that_answers_with_another_error_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let place = place(folder.path());
+    let _other = UnixListener::bind(&place.socket).unwrap();
+    let before = std::fs::metadata(&place.socket).unwrap().ino();
+    let nobody = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(&place.socket, nobody).unwrap();
+    let refused = UnixStream::connect(&place.socket).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    drop(starts_alone(&place));
+    assert_eq!(std::fs::metadata(&place.socket).unwrap().ino(), before);
+}
+
 #[test]
 fn two_starts_at_the_same_time_give_one_app() {
     for _ in 0..20 {
@@ -717,6 +793,27 @@ fn the_file_for_the_login_is_the_one_of_the_released_app() {
     }
 }
 
+/// Two copies of the app: the one that the user chose for the login stays.
+#[test]
+fn a_second_copy_never_takes_over_the_login() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let agents = home.join("agents");
+    for name in NAMES {
+        let first = AtLogin::new(&agents, program(&home, name));
+        first.set(true).unwrap();
+        let before = std::fs::read(agents.join("Notedown.plist")).unwrap();
+        let second = AtLogin::new(&agents, program(&home, "Second.app"));
+        assert_eq!(second.repair(), Ok(false), "{name}");
+        let after = std::fs::read(agents.join("Notedown.plist")).unwrap();
+        assert_eq!(after, before, "{name}");
+    }
+    // A file without a program is somebody else's work.
+    std::fs::write(agents.join("Notedown.plist"), "<plist/>").unwrap();
+    let second = AtLogin::new(&agents, program(&home, "Second.app"));
+    assert_eq!(second.repair(), Ok(false));
+}
+
 #[test]
 fn a_wrong_path_in_the_file_is_written_again() {
     let temp = tempfile::tempdir().unwrap();
@@ -728,6 +825,8 @@ fn a_wrong_path_in_the_file_is_written_again() {
     assert_eq!(new.repair(), Ok(false));
     assert!(!new.is_on());
     old.set(true).unwrap();
+    // The app was moved.
+    std::fs::rename(home.join("Old.app"), home.join("Gone.app")).unwrap();
     assert_eq!(new.repair(), Ok(true));
     let text = std::fs::read_to_string(agents.join("Notedown.plist")).unwrap();
     assert!(

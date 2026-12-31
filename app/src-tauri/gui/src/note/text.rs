@@ -23,7 +23,7 @@ use notedown_app_model::note::{Found, Marked, Note, NoteRead};
 use notedown_app_model::selection::{Selection, paragraph_at, word_at};
 
 use super::diagrams::{Diagrams, State};
-use super::large_diagram::Ask;
+use super::large_diagram::{Ask, Back};
 use super::layout::{self, Heights, Look, Shown};
 use crate::bidi::{self, Rich, Start};
 use crate::icons::{self, Icon};
@@ -51,7 +51,7 @@ fn left(side: f32) -> f32 {
 }
 
 /// A table or a block of code: its page, and which one of [`Doc::groups`] it is.
-type PieceOf = (usize, usize);
+pub(super) type PieceOf = (usize, usize);
 
 /// Where what is wider than the text is scrolled to.
 #[derive(Clone, Copy, Debug, Default)]
@@ -363,9 +363,9 @@ impl Side<'_> {
         } else {
             Sense::hover()
         };
-        let id = self.id.with((page, pieces.start));
+        let back = Back::Diagram(self.id, (page, pieces.start));
         let words = self.diagrams.said(source);
-        let response = ui.interact(place, id, sense);
+        let response = ui.interact(place, back.id(), sense);
         response.widget_info(|| WidgetInfo::labeled(Role::Image, true, &words));
         if is_found {
             ui.ctx()
@@ -404,7 +404,7 @@ impl Side<'_> {
         }
         let whole = Rect::from_min_size(place.min, size);
         if picture {
-            self.is_control(ui, &response, whole.intersect(seen), source);
+            self.is_control(ui, &response, whole.intersect(seen), (source, back));
         }
         if is_found {
             let place = place.with_max_x(place.right().min(place.left() + size.x));
@@ -430,7 +430,13 @@ impl Side<'_> {
 
     /// A picture for the keyboard and for VoiceOver. The pointer goes through it to the text, so that it
     /// can be marked.
-    fn is_control(&mut self, ui: &Ui, response: &Response, place: Rect, source: &str) {
+    fn is_control(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        place: Rect,
+        (source, back): (&str, Back),
+    ) {
         if !place.is_positive() {
             return;
         }
@@ -442,7 +448,7 @@ impl Side<'_> {
         let source: Arc<str> = source.into();
         let ask = || Ask {
             source: Arc::clone(&source),
-            back: id,
+            back,
             by_pointer: false,
         };
         let has_focus = response.has_focus();
@@ -990,7 +996,7 @@ impl Frame<'_> {
         let picture = seen.pictures.iter().find(|one| one.place.contains(at));
         let ask = picture.map(|one| Ask {
             source: Arc::clone(&one.source),
-            back: response.id,
+            back: Back::Text(response.id),
             by_pointer: true,
         });
         let marking = &mut self.window.note.marking;
@@ -1152,7 +1158,7 @@ impl Frame<'_> {
         };
         if let Some(of) = of.as_ref().filter(|of| !of.by_pointer) {
             // It had the focus before.
-            ctx.memory_mut(|memory| memory.request_focus(of.back));
+            ctx.memory_mut(|memory| memory.request_focus(of.back.id()));
         }
         if let Some(of) = of.as_ref().filter(|_| chosen == Some(COPY_SOURCE)) {
             ctx.copy_text(of.source.to_string());

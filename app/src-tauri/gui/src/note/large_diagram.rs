@@ -8,9 +8,13 @@ use egui::accesskit::Role;
 use egui::emath::GuiRounding as _;
 use egui::{Context, Id, Popup, Rect, Sense, TextureHandle, TextureOptions, Ui, WidgetInfo};
 
+use notedown_app_model::markdown::Doc;
+use notedown_app_model::note::NoteRead;
+
 use super::diagrams::{Picture, RESTS};
 use super::drawing::Drawing;
 use super::large_view::{Zoomed, hold_focus, sheet};
+use super::text::PieceOf;
 use super::{SCROLL_KEYS, pinched, scroll_step, zoom_keys};
 use crate::diagram::{Fit, Look};
 use crate::library::{Frame, Part};
@@ -22,9 +26,26 @@ const TITLE: &str = "Diagram";
 #[derive(Clone)]
 pub(super) struct Ask {
     pub source: Arc<str>,
-    /// What has the focus after it: the diagram for the keys, and the text for a click.
-    pub back: Id,
+    pub back: Back,
     pub by_pointer: bool,
+}
+
+/// What has the focus after the large view.
+#[derive(Clone, Copy)]
+pub(super) enum Back {
+    /// The text, for a click.
+    Text(Id),
+    /// The diagram, for the keys: the text and the place in it.
+    Diagram(Id, PieceOf),
+}
+
+impl Back {
+    pub fn id(self) -> Id {
+        match self {
+            Self::Text(id) => id,
+            Self::Diagram(text, place) => text.with(place),
+        }
+    }
 }
 
 /// The large view of a diagram while it is open.
@@ -44,7 +65,7 @@ pub(super) struct Large {
     drawn: Option<Look>,
     /// What is needed, and since when.
     needed: Option<(Look, f64)>,
-    back: Id,
+    back: Back,
     /// A second click until then is one of the click that opened it.
     deaf_until: f64,
 }
@@ -91,6 +112,18 @@ impl Large {
     }
 }
 
+/// The page and the first piece of each diagram with this source.
+fn places_of(source: &str, read: &NoteRead) -> Vec<PieceOf> {
+    let pages = read.pages().iter().map(|page| page.doc(false));
+    let of_page = |(page, doc): (usize, &Doc)| {
+        let all = doc.groups().iter().enumerate();
+        let all = all.filter(|(group, _)| doc.diagram(*group) == Some(source));
+        all.map(|(_, group)| (page, group.pieces.start))
+            .collect::<Vec<_>>()
+    };
+    pages.enumerate().flat_map(of_page).collect()
+}
+
 impl Frame<'_> {
     /// Whether a page or a diagram covers the window.
     pub(crate) fn has_large_view(&self) -> bool {
@@ -129,12 +162,27 @@ impl Frame<'_> {
         self.acted = true;
     }
 
-    /// A diagram of another text, or of no text, has no large view any more.
+    /// A diagram that the text does not have any more has no large view. Another text around it changes
+    /// nothing.
     pub(super) fn check_large(&mut self) {
-        let note = self.library.note().filter(|note| note.text().is_some());
-        let revision = note.map(|note| note.revision());
-        let large = self.window.note.large.as_ref();
-        if large.is_some_and(|large| Some(large.revision) != revision) {
+        let Some(large) = &mut self.window.note.large else {
+            return;
+        };
+        let note = self.library.note();
+        let text = note.and_then(|note| Some((note.revision(), note.text()?)));
+        if text.is_some_and(|(revision, _)| revision == large.revision) {
+            return;
+        }
+        let places = text.map(|(_, read)| places_of(&large.source, read));
+        let places = places.unwrap_or_default();
+        if let Some((first, (revision, _))) = places.first().zip(text) {
+            large.revision = revision;
+            if let Back::Diagram(_, old) = &mut large.back
+                && !places.contains(old)
+            {
+                *old = *first;
+            }
+        } else {
             self.end_large_diagram();
         }
     }
@@ -147,7 +195,7 @@ impl Frame<'_> {
         };
         if self.window.wants != Some(Part::Search) {
             self.window.wants = Some(Part::Note);
-            it.back = Some(large.back);
+            it.back = Some(large.back.id());
         }
         self.acted = true;
         true

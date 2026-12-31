@@ -11,6 +11,12 @@ use super::*;
 const SAID: &str = "Diagram: Order seeds (new), Fill the beds";
 const SHOW_LARGE: &str = "Show Large";
 
+/// Higher than the window.
+fn tall() -> String {
+    let lines = (0..18).map(|n| format!("a{n}[Bed {n}] --> a{}\n", n + 1));
+    format!("graph TD\n{}", lines.collect::<String>().trim_end())
+}
+
 fn app(source: &str) -> App {
     let mut app = App::noted(WIDE, noted(page_of(source)));
     app.settle();
@@ -234,16 +240,72 @@ fn one_without_a_picture_has_no_large_view() {
     assert_eq!(app.menu(), ["Select All"]);
 }
 
+/// Another text around it is no reason to lose the place in it.
 #[test]
-fn it_closes_when_the_note_changes_or_closes() {
+fn it_stays_when_the_note_changes_around_it() {
+    let mut app = focused(&with(&tall()));
+    app.key(Key::Enter);
+    app.settle();
+    for _ in 0..6 {
+        cmd(&mut app.window, Key::Plus);
+    }
+    app.wheel(Pos2::new(600.0, 400.0), vec2(0.0, -700.0), Modifiers::NONE);
+    app.settle();
+    let (before, cards) = (app.large(), app.on_the_card());
+    let changed = format!("Now\n\n- one\n- two\n\n{}", with(&tall()));
+    app.changed(Ok(page_of(&changed)));
+    app.window.run_steps(3);
+    assert_eq!(app.large(), before);
+    app.settle();
+    assert_eq!(app.large(), before);
+    assert_eq!(app.on_the_card(), cards);
+    assert_eq!(app.focused(), "Close");
+    // The keys go on from the diagram, which is another part of the text now.
+    app.key(Key::Escape);
+    assert!(!app.is_large());
+    assert!(app.focused().starts_with("Diagram"), "{}", app.focused());
+    assert!(!app.painted("Now").is_empty());
+}
+
+/// The same diagram can stand in two places.
+#[test]
+fn the_focus_comes_back_to_the_right_one() {
+    let twice = format!("{}\n\n{}", with(SEEDS), with(SEEDS));
+    let mut app = focused(&twice);
+    app.key(Key::Tab);
+    let id = |app: &App| app.window.ctx.memory(|memory| memory.focused());
+    let second = id(&app);
+    assert_eq!(app.focused(), SAID);
+    app.key(Key::Enter);
+    app.changed(Ok(page_of(&format!("{twice}\n\nMore"))));
+    app.settle();
+    app.key(Key::Escape);
+    assert_eq!(app.focused(), SAID);
+    assert_eq!(id(&app), second);
+}
+
+#[test]
+fn it_closes_when_the_diagram_changes_or_goes() {
+    let other = SEEDS.replace("Fill", "Water");
+    for text in [with(&other), "Before it\n\nAfter it".to_owned()] {
+        let mut app = app(&with(SEEDS));
+        app.click_diagram();
+        app.settle();
+        // Also when the text around it changed before.
+        app.changed(Ok(page_of(&format!("Now\n\n{}", with(SEEDS)))));
+        app.settle();
+        assert!(app.is_large());
+        app.changed(Ok(page_of(&text)));
+        app.settle();
+        assert!(!app.is_large() && app.note().is_some());
+        assert!(!app.focused().is_empty());
+        assert_eq!(app.on_the_card().len(), usize::from(text.contains("Water")));
+    }
+}
+
+#[test]
+fn it_closes_with_the_note() {
     let mut app = app(&with(SEEDS));
-    app.click_diagram();
-    app.settle();
-    app.changed(Ok(page_of(&format!("Now\n\n{}", with(SEEDS)))));
-    app.settle();
-    assert!(!app.is_large() && app.note().is_some());
-    assert!(!app.focused().is_empty());
-    assert_eq!(app.on_the_card().len(), 1);
     app.click_diagram();
     assert!(app.is_large());
     app.change(|state| state.model.act(|library| library.close_note()));

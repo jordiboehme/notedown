@@ -311,7 +311,7 @@ impl Reached {
         format!("http://{}", SocketAddr::new(self.ip, self.port))
     }
 
-    pub fn is_local(&self) -> bool {
+    fn is_local(&self) -> bool {
         self.host.as_ref().is_none_or(|h| h.kind.is_local())
     }
 }

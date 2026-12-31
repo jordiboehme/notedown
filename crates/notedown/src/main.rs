@@ -2138,8 +2138,8 @@ const NAME_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// The URLs that a device can use: `names` first, as they stay when the address changes, then
 /// the addresses.
 fn device_urls(reached: &[notedown_address::Reached], names: &[String]) -> Vec<String> {
-    // The names lead to the local addresses, and the first of them is the best one.
-    let port = reached.iter().find(|r| r.is_local()).map(|r| r.port);
+    // The names lead to the addresses of the home network, and those are the first.
+    let port = reached.first().map(|r| r.port);
     let named = |port| {
         names
             .iter()

@@ -22,6 +22,8 @@ pub enum NotWritable {
     ReadOnly,
     /// The folder or the app belongs to somebody else.
     NoRight,
+    /// The user has the right, and macOS says no. It guards apps against changes, for example.
+    Refused,
 }
 
 impl fmt::Display for NotWritable {
@@ -32,6 +34,7 @@ impl fmt::Display for NotWritable {
             Self::Copy => "Notedown was not moved out of the folder of the download",
             Self::ReadOnly => "Notedown runs from a disk that cannot be changed",
             Self::NoRight => "you have no right to change the folder of Notedown",
+            Self::Refused => "macOS did not allow Notedown to replace its app",
         })
     }
 }

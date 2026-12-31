@@ -100,7 +100,13 @@ fn failed(said: Result<(), InstallError>) -> String {
 
 /// The version of the app at `app`, when all of it is there.
 fn whole(app: &Path) -> String {
-    assert_eq!(verify::seal(app, None), Ok(()), "{app:?} is not whole");
+    let codesign = Codesign {
+        program: Path::new(CODESIGN),
+        limit: Duration::from_secs(60),
+        stops: &AtomicBool::new(false),
+    };
+    let seal = verify::seal(app, None, &codesign);
+    assert_eq!(seal, Ok(()), "{app:?} is not whole");
     let about = verify::about(app).unwrap();
     assert_eq!(verify::runs_here(app, &about), Ok(()));
     about.version.to_string()
@@ -425,34 +431,250 @@ fn a_file_that_is_there_is_not_loaded_again() {
     assert_eq!(whole(&rig.app()), NEW);
 }
 
+/// The folder of an update that waits.
+fn own_folder(rig: &Rig) -> PathBuf {
+    let mut own = fs::read_dir(&rig.temp).unwrap().map(|one| one.unwrap());
+    let own = own.find(|one| one.file_name().to_str().is_some_and(is_ours));
+    own.unwrap().path()
+}
+
 /// It is looked at each time, and another release is another file.
 #[test]
-fn a_kept_file_that_changed_is_thrown_away() {
+fn a_kept_file_that_changed_is_loaded_again() {
     let rig = Rig::new();
     let (download, server) = good();
     rig.prepare(&download).unwrap();
-    let own = rig.beside().into_iter().find(|name| name != "Notedown.app");
-    let file = rig.temp.join(own.unwrap()).join(ARCHIVE);
+    let file = own_folder(&rig).join(ARCHIVE);
     let mut bytes = fs::read(&file).unwrap();
     bytes[100] ^= 1;
     fs::write(&file, bytes).unwrap();
-    assert!(failed(rig.prepare(&download)).contains("signature"));
-    // Not the one that was unpacked before.
-    failed(rig.installer.install());
-    assert_eq!(whole(&rig.app()), OLD);
-    rig.prepare(&download).unwrap();
+    assert_eq!(rig.prepare(&download), Ok(()), "nobody hears of it");
     assert_eq!(server.calls.load(Ordering::SeqCst), 2);
     let (next, next_server) = signed(Made::version("0.5.1").archive(), Gives::Whole);
     rig.installer.prepare("0.5.1", &next, &|_, _| ()).unwrap();
     assert_eq!(next_server.calls.load(Ordering::SeqCst), 1);
     rig.installer.install().unwrap();
     assert_eq!(whole(&rig.app()), "0.5.1");
+    assert_eq!(rig.beside(), ["Notedown.app"]);
+}
+
+/// macOS removes old files from the folder for temporary ones, and a file that is open can still be read.
+#[test]
+fn a_kept_file_that_is_gone_is_loaded_again() {
+    let other = [("x", "somebody else")];
+    for (what, goes) in [
+        (
+            "the folder",
+            (|own| fs::remove_dir_all(own).unwrap()) as fn(&Path),
+        ),
+        ("the file", |own| {
+            fs::remove_file(own.join(ARCHIVE)).unwrap()
+        }),
+        ("another folder", |own| {
+            fs::remove_dir_all(own).unwrap();
+            fs::create_dir(own).unwrap();
+            fs::write(own.join("x"), "somebody else").unwrap();
+        }),
+        ("another file", |own| {
+            let bytes = fs::read(own.join(ARCHIVE)).unwrap();
+            fs::remove_file(own.join(ARCHIVE)).unwrap();
+            fs::write(own.join(ARCHIVE), bytes).unwrap();
+        }),
+    ] {
+        let rig = Rig::new();
+        let (download, server) = good();
+        rig.prepare(&download).unwrap();
+        let own = own_folder(&rig);
+        goes(&own);
+        assert_eq!(rig.prepare(&download), Ok(()), "{what}");
+        assert_eq!(server.calls.load(Ordering::SeqCst), 2, "{what}");
+        rig.installer.install().unwrap();
+        assert_eq!(whole(&rig.app()), NEW, "{what}");
+        // A folder that is not ours any more stays.
+        if what == "another folder" {
+            let there = other.map(|(name, text)| (PathBuf::from(name), 0o644, text.into()));
+            assert_eq!(everything(&own), there);
+        } else {
+            assert_eq!(rig.beside(), ["Notedown.app"], "{what}");
+        }
+    }
+}
+
+/// Something is wrong with the folder, so the next try gets another one.
+#[test]
+fn after_an_error_of_the_disk_the_file_is_loaded_again() {
+    let mut rig = Rig::new();
+    let (download, server) = good();
+    rig.installer.hook = fails_at(Step::Entry, || io::Error::other("no"));
+    failed(rig.update(&download));
+    assert_eq!(rig.beside(), ["Notedown.app"]);
+    rig.installer.hook = Box::new(|_| Ok(()));
+    rig.update(&download).unwrap();
+    assert_eq!(server.calls.load(Ordering::SeqCst), 2);
+}
+
+/// A try that fails takes away what an earlier one made ready, and what it made itself.
+#[test]
+fn after_a_try_that_failed_nothing_is_ready() {
+    let rig = Rig::new();
+    let (download, _server) = good();
+    rig.prepare(&download).unwrap();
+    let (other, _other) = signed(Made::version("0.5.1").archive(), Gives::Whole);
+    // It is signed, and has not the version that somebody promised.
+    let said = rig.installer.prepare("0.5.2", &other, &|_, _| ());
+    assert!(failed(said).contains("another version"));
+    assert_eq!(rig.beside().len(), 2);
+    let left: Vec<_> = fs::read_dir(own_folder(&rig)).unwrap().collect();
+    assert_eq!(left.len(), 1, "only the file waits: {left:?}");
+    failed(rig.installer.install());
+    // Also when it did not get that far.
+    rig.prepare(&download).unwrap();
+    let said = rig.installer.prepare("0.3.0", &other, &|_, _| ());
+    assert!(failed(said).contains("not newer"));
+    failed(rig.installer.install());
+    assert_eq!(whole(&rig.app()), OLD);
+}
+
+#[test]
+fn nobody_else_can_look_into_the_folder_of_an_update() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new();
+    rig.prepare(&good().0).unwrap();
+    let mode = fs::metadata(own_folder(&rig)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o700);
+    // The app that comes out of it is for each user of the Mac.
+    rig.installer.install().unwrap();
+    let mode = fs::metadata(rig.app()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o755);
+}
+
+/// The disk of the user cannot have both names, so the error comes from there. It is still the download.
+#[test]
+fn two_files_with_one_name_are_a_broken_download() {
+    let app = ("Notedown.app/", Directory, "");
+    let one = ("Notedown.app/Contents/one", Regular, "x");
+    for other in ["Notedown.app/Contents/ONE", one.0] {
+        let rig = Rig::new();
+        let archive = archive_of(&[app, one, (other, Regular, "x")]);
+        let said = failed(rig.update(&signed(archive, Gives::Whole).0));
+        assert!(said.contains("the download is broken"), "{other}: {said}");
+    }
+}
+
+// macOS and its signatures.
+
+/// A stand-in for codesign that never answers when `hangs` fits to its last argument.
+fn hanging_codesign(rig: &mut Rig, first: &str, hangs: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let tool = rig.apps.with_file_name("codesign");
+    let asked = rig.apps.with_file_name("asked");
+    let script = format!(
+        "#!/bin/sh\nfor last; do :; done\ncase \"$1 $last\" in {first}*{hangs})\n\
+         echo x >> '{}'; exec /bin/sleep 25;; esac\nexec /usr/bin/codesign \"$@\"\n",
+        asked.display()
+    );
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    rig.installer.codesign = tool;
+}
+
+const HANGS: [(&str, &str, &str); 3] = [
+    ("before the download", "--display", "Notedown.app"),
+    ("at the new app", "--verify", "new.app"),
+    ("in its place", "--verify", "Notedown.app"),
+];
+
+#[test]
+fn a_look_of_macos_that_hangs_has_an_end() {
+    assert_eq!(Limits::USUAL.look, Duration::from_secs(30));
+    for (what, first, hangs) in HANGS {
+        let mut rig = Rig::new();
+        let before = rig.everything();
+        hanging_codesign(&mut rig, first, hangs);
+        rig.installer.limits.look = Duration::from_millis(1500);
+        let begins = Instant::now();
+        let said = failed(rig.update(&good().0));
+        assert!(begins.elapsed() < Duration::from_secs(15), "{what}");
+        assert!(said.contains("too long"), "{what}: {said}");
+        assert!(said.contains("restart your Mac"), "{what}: {said}");
+        assert_eq!(rig.everything(), before, "{what}");
+        rig.installer.stop();
+        assert_eq!(rig.beside(), ["Notedown.app"], "{what}");
+    }
+}
+
+/// Quit and the end of the Mac do not wait for macOS.
+#[test]
+fn quit_ends_a_look_of_macos_at_once() {
+    for (what, first, hangs) in HANGS {
+        let mut rig = Rig::new();
+        let before = rig.everything();
+        hanging_codesign(&mut rig, first, hangs);
+        let asked = rig.apps.with_file_name("asked");
+        let (download, _server) = good();
+        std::thread::scope(|scope| {
+            let runs = scope.spawn(|| rig.update(&download));
+            let until = Instant::now() + Duration::from_secs(20);
+            while !asked.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(asked.exists(), "{what}");
+            let begins = Instant::now();
+            rig.installer.stop();
+            let took = begins.elapsed();
+            assert!(took < Duration::from_secs(5), "{what}: {took:?}");
+            assert_eq!(runs.join().unwrap(), Err(InstallError::Stopped), "{what}");
+        });
+        // No app that was not looked at stays in the place.
+        assert_eq!(rig.everything(), before, "{what}");
+        assert_eq!(rig.beside(), ["Notedown.app"], "{what}");
+    }
 }
 
 // The swap.
 
 fn no_swap() -> io::Error {
     io::Error::from_raw_os_error(libc::ENOTSUP)
+}
+
+fn fails_at(at: Step, why: fn() -> io::Error) -> Hook {
+    Box::new(move |step| if step == at { Err(why()) } else { Ok(()) })
+}
+
+/// Each file system says it in its own way.
+#[test]
+fn a_volume_says_in_many_ways_that_it_cannot_swap() {
+    for code in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS, libc::EINVAL] {
+        assert!(cannot_swap(&io::Error::from_raw_os_error(code)), "{code}");
+    }
+    for code in [libc::EPERM, libc::EACCES, libc::ENOENT, libc::EIO] {
+        assert!(!cannot_swap(&io::Error::from_raw_os_error(code)), "{code}");
+    }
+}
+
+/// The user may write in the folder of the app, so the advice about the folder would be wrong.
+#[test]
+fn a_no_of_macos_is_not_the_right_of_the_user() {
+    let no = || io::Error::from_raw_os_error(libc::EPERM);
+    for (step, swaps) in [(Step::Swap, true), (Step::MoveOld, false)] {
+        let mut rig = Rig::new();
+        let before = rig.everything();
+        rig.installer.hook = Box::new(move |at| match at {
+            at if at == step => Err(no()),
+            Step::Swap if !swaps => Err(no_swap()),
+            _ => Ok(()),
+        });
+        let said = rig.update(&good().0);
+        assert_eq!(said, Err(InstallError::NotWritable(NotWritable::Refused)));
+        assert_eq!(rig.everything(), before);
+    }
+    // Here macOS says no to the files of the update, and the app has nothing to do with it.
+    for step in [Step::Folder, Step::Download, Step::Piece, Step::Entry] {
+        let mut rig = Rig::new();
+        rig.installer.hook = fails_at(step, || io::Error::from_raw_os_error(libc::EACCES));
+        let said = failed(rig.update(&good().0));
+        assert!(said.contains("files of the update"), "{step:?}: {said}");
+    }
 }
 
 #[test]
@@ -503,6 +725,114 @@ fn an_old_app_that_cannot_come_back_is_kept_and_named() {
     rig.installer.stop();
     rig.installer.clean();
     assert_eq!(everything(&rig.apps.join("Notedown (old).app")), before);
+}
+
+/// Another Notedown of the same user, from another folder.
+fn another(rig: &Rig) -> Installer {
+    let app = rig.apps.with_file_name("elsewhere").join("Notedown.app");
+    Made::version(OLD).at(&app);
+    let trust = Trust {
+        key: String::new(),
+        id: ID.to_owned(),
+        ..Trust::release(OLD)
+    };
+    let program = app.join("Contents/MacOS/notedown-app");
+    Installer::new(program, rig.temp.clone(), trust)
+}
+
+/// All ways back are closed, so the only app is in the folder of the update.
+fn loses_its_app(swaps: bool) -> (Rig, Bytes) {
+    let mut rig = Rig::new();
+    let before = rig.everything();
+    for folder in [&rig.apps, &rig.temp] {
+        fs::create_dir(folder.join(KEPT)).unwrap();
+    }
+    rig.installer.hook = Box::new(move |step| match step {
+        Step::Swap | Step::SwapBack if !swaps => Err(no_swap()),
+        Step::MoveNew if !swaps => Err(io::Error::other("no")),
+        Step::InPlace | Step::SwapBack | Step::MoveBack => Err(io::Error::other("no")),
+        _ => Ok(()),
+    });
+    let said = failed(rig.update(&good().0));
+    assert!(said.contains("download it again"), "{said}");
+    assert!(!rig.app().exists());
+    (rig, before)
+}
+
+/// The next Notedown that starts brings the app back, whichever one it is.
+#[test]
+fn the_only_app_goes_back_to_its_place_at_the_next_start() {
+    for swaps in [true, false] {
+        let (rig, before) = loses_its_app(swaps);
+        rig.installer.stop();
+        another(&rig).clean();
+        assert_eq!(rig.everything(), before, "{swaps}");
+        let names = [KEPT, KEPT, "Notedown.app"];
+        assert_eq!(rig.beside(), names, "{swaps}");
+    }
+}
+
+/// As after a power cut between the two moves.
+#[test]
+fn an_app_that_was_cut_off_between_two_moves_comes_back() {
+    let mut rig = Rig::new();
+    let before = rig.everything();
+    let temp = rig.temp.clone();
+    let cut = temp.join(".notedown-update-cutCUTcut123");
+    let to = cut.clone();
+    rig.installer.hook = Box::new(move |step| match step {
+        Step::Swap => Err(no_swap()),
+        Step::MoveNew => {
+            let is_own = |one: &PathBuf| is_ours(one.file_name().unwrap().to_str().unwrap());
+            let own = fs::read_dir(&temp).unwrap().map(|one| one.unwrap().path());
+            let own = own.into_iter().find(is_own).unwrap();
+            let copied = std::process::Command::new("/bin/cp")
+                .arg("-Rp")
+                .args([&own, &to])
+                .status();
+            assert!(copied.unwrap().success());
+            Ok(())
+        }
+        _ => Ok(()),
+    });
+    rig.update(&good().0).unwrap();
+    fs::remove_dir_all(rig.app()).unwrap();
+    another(&rig).clean();
+    assert_eq!(rig.everything(), before);
+    assert!(!cut.exists());
+}
+
+/// It cannot go back, so it stays where it is.
+#[test]
+fn the_only_app_is_never_deleted() {
+    let (rig, before) = loses_its_app(false);
+    rig.installer.stop();
+    let old = own_folder(&rig).join(super::OLD);
+    // Something else took the place.
+    fs::create_dir(rig.app()).unwrap();
+    fs::write(rig.app().join("x"), "x").unwrap();
+    another(&rig).clean();
+    assert_eq!(everything(&old), before);
+    // The folder around the place is gone.
+    fs::rename(&rig.apps, rig.apps.with_file_name("moved")).unwrap();
+    another(&rig).clean();
+    assert_eq!(everything(&old), before);
+    // Nobody knows the place.
+    fs::remove_file(own_folder(&rig).join(PLACE)).unwrap();
+    fs::rename(rig.apps.with_file_name("moved"), &rig.apps).unwrap();
+    another(&rig).clean();
+    assert_eq!(everything(&old), before);
+}
+
+/// Somebody installed Notedown again meanwhile, so the old one is a leftover.
+#[test]
+fn an_old_app_is_a_leftover_when_another_notedown_has_its_place() {
+    let (rig, _) = loses_its_app(false);
+    rig.installer.stop();
+    Made::version("0.6.0").at(&rig.app());
+    another(&rig).clean();
+    assert_eq!(rig.beside(), [KEPT, KEPT, "Notedown.app"]);
+    assert_eq!(whole(&rig.app()), "0.6.0");
 }
 
 /// The new one is in place, and something is wrong with it there.
@@ -604,7 +934,7 @@ fn an_install_that_stops_anywhere_leaves_a_whole_app() {
 fn after_a_failure_the_next_try_works() {
     let mut rig = Rig::new();
     let (download, server) = good();
-    for step in [Step::Download, Step::Entry, Step::Check, Step::Swap] {
+    for step in [Step::Download, Step::Check, Step::Swap, Step::InPlace] {
         rig.installer.hook = Box::new(move |at| {
             if at == step {
                 Err(io::Error::other("no"))
@@ -628,7 +958,7 @@ fn after_a_failure_the_next_try_works() {
 fn without_an_update_there_is_nothing_to_install() {
     let rig = Rig::new();
     failed(rig.installer.install());
-    assert!(rig.installer.start_again().is_err());
+    assert!(rig.installer.start_again(&|| false).is_err());
     assert_eq!(whole(&rig.app()), OLD);
 }
 
@@ -652,7 +982,8 @@ fn quit_stops_a_download_at_once() {
     assert_eq!(rig.beside(), ["Notedown.app"]);
 }
 
-/// Without that the app could end between two moves.
+/// Without that the app could end between two moves. The new app is not looked at any more, so the old one
+/// comes back.
 #[test]
 fn quit_waits_for_a_swap_that_runs() {
     let mut rig = Rig::new();
@@ -673,9 +1004,10 @@ fn quit_waits_for_a_swap_that_runs() {
         moves.recv_timeout(Duration::from_secs(60)).unwrap();
         assert!(!rig.app().exists());
         rig.installer.stop();
-        assert_eq!(whole(&rig.app()), NEW);
-        runs.join().unwrap().unwrap();
+        assert_eq!(whole(&rig.app()), OLD);
+        assert_eq!(runs.join().unwrap(), Err(InstallError::Stopped));
     });
+    assert_eq!(rig.beside(), ["Notedown.app"]);
 }
 
 #[test]
@@ -776,27 +1108,58 @@ fn the_new_app_starts_from_the_same_place_in_a_group_of_its_own() {
     let rig = Rig::new();
     rig.update(&good().0).unwrap();
     rig.installer.stop();
-    rig.installer.start_again().unwrap();
+    let is_up = || rig.apps.join("started").exists();
+    rig.installer.start_again(&is_up).unwrap();
     let said = started(&rig);
-    let [process, group, socket, arguments] = said[..] else {
+    let [process, group, socket, arguments, folder] = said[..] else {
         panic!("{said:?}")
     };
-    assert_eq!(process, group);
-    assert_eq!((socket, arguments), (0, 1));
     // SAFETY: the process is the one that this test started.
     unsafe { libc::kill(process, libc::SIGKILL) };
+    assert_eq!(process, group);
+    assert_eq!((socket, arguments), (0, 1));
+    assert_eq!(folder, 1, "it holds no folder, for example of a disk image");
+}
+
+/// It lives, and that alone says little.
+#[test]
+fn a_new_app_has_to_say_that_it_is_up() {
+    assert_eq!(Limits::USUAL.start, Duration::from_secs(30));
+    let mut rig = Rig::new();
+    rig.update(&good().0).unwrap();
+    rig.installer.limits.start = Duration::from_millis(1500);
+    let begins = Instant::now();
+    let said = rig.installer.start_again(&|| false).unwrap_err();
+    assert!(begins.elapsed() >= Duration::from_millis(1500));
+    assert!(said.contains("in time") && !said.ends_with('.'), "{said}");
+    // It is not ended: it can still come.
+    let process = started(&rig)[0];
+    // SAFETY: the process is the one that this test started. The first call only looks at it.
+    unsafe {
+        assert_eq!(libc::kill(process, 0), 0);
+        libc::kill(process, libc::SIGKILL);
+    }
+    // One that says it after a while.
+    rig.installer.limits.start = Duration::from_secs(20);
+    let (begins, wait) = (Instant::now(), Duration::from_millis(1800));
+    let is_up = || begins.elapsed() > wait;
+    assert_eq!(rig.installer.start_again(&is_up), Ok(()));
+    assert!(begins.elapsed() > wait, "it waited");
 }
 
 #[test]
 fn a_new_app_that_does_not_start_says_so() {
-    let rig = Rig::new();
+    let mut rig = Rig::new();
     rig.update(&good().0).unwrap();
-    fs::write(rig.apps.join("ends"), "3").unwrap();
-    let said = rig.installer.start_again().unwrap_err();
+    rig.installer.limits.start = Duration::from_secs(20);
+    let start = |ends: &str| {
+        fs::write(rig.apps.join("ends"), ends).unwrap();
+        rig.installer.start_again(&|| false)
+    };
+    let said = start("3").unwrap_err();
     assert!(said.contains('3') && !said.ends_with('.'), "{said}");
     // It found another one that runs, and told it to come to the front.
-    fs::write(rig.apps.join("ends"), "0").unwrap();
-    assert_eq!(rig.installer.start_again(), Ok(()));
+    assert_eq!(start("0"), Ok(()));
     fs::remove_file(rig.app().join("Contents/MacOS/notedown-app")).unwrap();
-    assert!(rig.installer.start_again().is_err());
+    assert!(start("0").is_err());
 }

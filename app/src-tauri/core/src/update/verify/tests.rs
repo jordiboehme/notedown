@@ -1,7 +1,10 @@
 use std::io::Write;
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use super::*;
+use crate::update::codesign::CODESIGN;
 use crate::update::latest::KEY;
 use crate::update::made_up::{ID, Made};
 use crate::update::test_key::TestKey;
@@ -87,6 +90,22 @@ fn the_key_is_the_one_of_the_released_app() {
     assert!(says(b"x", "x", KEY).is_err());
 }
 
+fn asks<T>(act: impl FnOnce(&Codesign<'_>) -> T) -> T {
+    act(&Codesign {
+        program: Path::new(CODESIGN),
+        limit: Duration::from_secs(30),
+        stops: &AtomicBool::new(false),
+    })
+}
+
+fn sealed(app: &Path, team: Option<&str>) -> Result<(), String> {
+    asks(|codesign| seal(app, team, codesign))
+}
+
+fn team_of(app: &Path) -> Result<Option<String>, String> {
+    asks(|codesign| team(app, codesign))
+}
+
 fn made(made: &Made) -> (tempfile::TempDir, std::path::PathBuf) {
     let folder = tempfile::tempdir().unwrap();
     let app = folder.path().join("Notedown.app");
@@ -122,27 +141,35 @@ fn an_app_says_what_it_is() {
 #[test]
 fn a_seal_is_whole_or_it_is_none() {
     let (_folder, app) = made(&Made::default());
-    assert_eq!(seal(&app, None), Ok(()));
+    assert_eq!(sealed(&app, None), Ok(()));
     let words = app.join("Contents/Resources/words.txt");
     let before = std::fs::read(&words).unwrap();
     std::fs::write(&words, "else").unwrap();
-    assert!(seal(&app, None).is_err(), "a changed file");
+    assert!(sealed(&app, None).is_err(), "a changed file");
     std::fs::write(&words, before).unwrap();
-    assert_eq!(seal(&app, None), Ok(()));
+    assert_eq!(sealed(&app, None), Ok(()));
     std::fs::write(app.join("Contents/Resources/more"), "x").unwrap();
-    assert!(seal(&app, None).is_err(), "one more file");
+    assert!(sealed(&app, None).is_err(), "one more file");
     std::fs::remove_file(app.join("Contents/Resources/more")).unwrap();
     // The program inside is looked at too.
     let inner = app.join("Contents/MacOS/notedown");
     let mut bytes = std::fs::read(&inner).unwrap();
     bytes[0x400] ^= 1;
     std::fs::write(&inner, bytes).unwrap();
-    assert!(seal(&app, None).is_err(), "a changed program");
+    assert!(sealed(&app, None).is_err(), "a changed program");
+    // Only the strict look sees something that somebody hung onto a file.
+    let (_folder, app) = made(&Made::default());
+    let mut xattr = Command::new("/usr/bin/xattr");
+    let mark = format!("{:0<64}", "00000000000000000400");
+    xattr.args(["-wx", "com.apple.FinderInfo", &mark]);
+    let done = xattr.arg(app.join("Contents/MacOS/notedown-app")).status();
+    assert!(done.unwrap().success());
+    assert!(sealed(&app, None).is_err(), "a mark on a program");
     let unsigned = Made {
         sign: None,
         ..Made::default()
     };
-    assert!(seal(&made(&unsigned).1, None).is_err(), "no signature");
+    assert!(sealed(&made(&unsigned).1, None).is_err(), "no signature");
 }
 
 /// Everybody can write a team into a signature. Only one of Apple's certificates proves it.
@@ -153,12 +180,12 @@ fn a_team_needs_a_certificate_of_apple() {
         ..Made::default()
     };
     let (_folder, app) = made(&faked);
-    assert_eq!(team(&app), Ok(Some("GARDEN1234".to_owned())));
-    assert_eq!(seal(&app, None), Ok(()));
-    assert!(seal(&app, Some("GARDEN1234")).is_err());
+    assert_eq!(team_of(&app), Ok(Some("GARDEN1234".to_owned())));
+    assert_eq!(sealed(&app, None), Ok(()));
+    assert!(sealed(&app, Some("GARDEN1234")).is_err());
     let (_folder, plain) = made(&Made::default());
-    assert_eq!(team(&plain), Ok(None));
-    assert!(team(Path::new("/nowhere.app")).is_err());
+    assert_eq!(team_of(&plain), Ok(None));
+    assert!(team_of(Path::new("/nowhere.app")).is_err());
 }
 
 /// Without Apple in it, a certificate that somebody made at home would do. That needs a Keychain to try.
@@ -201,6 +228,11 @@ fn an_app_for_another_mac_is_refused() {
         ..Made::default()
     };
     assert!(here(&later).unwrap_err().contains("macOS 99.1"));
+    // Each user of the Mac may start it.
+    let (_folder, app) = made(&Made::default());
+    let own = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(app.join("Contents/MacOS/notedown"), own).unwrap();
+    assert!(runs_here(&app, &about(&app).unwrap()).is_err());
     // One of the two programs is missing, or is none.
     for name in ["notedown-app", "notedown"] {
         let (_folder, app) = made(&Made::default());

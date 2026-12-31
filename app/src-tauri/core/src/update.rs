@@ -6,6 +6,7 @@
 //! Updates..." and the About page check at once.
 
 mod archive;
+mod codesign;
 mod download;
 pub mod install;
 pub mod latest;

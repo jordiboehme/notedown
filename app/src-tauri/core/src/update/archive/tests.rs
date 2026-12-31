@@ -81,6 +81,40 @@ fn a_file_has_no_rights_that_an_app_does_not_need() {
     assert_eq!(modes, [0o755, 0o644, 0o644, 0o755]);
 }
 
+/// The rule of a user for new files must not go into the app. It counts for a whole program, so this test
+/// runs itself again in one with a strict rule.
+#[test]
+fn the_rights_do_not_come_from_the_user() {
+    use std::os::unix::process::CommandExt;
+    const INNER: &str = "NOTEDOWN_TEST_STRICT_RIGHTS";
+    if std::env::var_os(INNER).is_none() {
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.env(INNER, "1").args([
+            "--exact",
+            "update::archive::tests::the_rights_do_not_come_from_the_user",
+        ]);
+        // SAFETY: umask can be called between fork and exec.
+        unsafe {
+            again.pre_exec(|| {
+                libc::umask(0o077);
+                Ok(())
+            });
+        }
+        let out = again.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    let deep = ("Notedown.app/Contents/MacOS/x", Regular, "x");
+    let (_folder, new) = unpacked(&archive_of(&[APP, PLIST, deep]), USUAL).unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    for folder in ["", "Contents", "Contents/MacOS"] {
+        assert_eq!(mode(&new.join(folder)), 0o755, "{folder}");
+    }
+    assert_eq!(mode(&new.join("Contents/MacOS/x")), 0o755);
+}
+
 #[test]
 fn an_archive_that_leads_outside_is_refused() {
     let long = "/tmp/notedown-update-test-outside";

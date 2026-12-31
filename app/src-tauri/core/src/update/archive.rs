@@ -15,7 +15,7 @@ pub const MOST_BYTES: u64 = 1 << 30;
 /// The most files and folders. The app has about ten.
 pub const MOST_ENTRIES: usize = 10_000;
 
-const BROKEN: &str = "the download is broken";
+pub const BROKEN: &str = "the download is broken";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Most {
@@ -25,6 +25,16 @@ pub struct Most {
 
 fn broken(why: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, why)
+}
+
+/// Whether an error of [`unpack`] is about the archive and not about the disk. A name that is there already
+/// is one too: most disks of a Mac take two names for one that differ only in capital letters.
+pub fn is_broken(why: &io::Error) -> bool {
+    use ErrorKind::{AlreadyExists, InvalidData, InvalidInput, UnexpectedEof};
+    matches!(
+        why.kind(),
+        AlreadyExists | InvalidData | InvalidInput | UnexpectedEof
+    )
 }
 
 /// Goes through the whole archive and gives how many bytes its files have. Writes nothing.
@@ -62,16 +72,15 @@ pub fn unpack(
             .create_new(true)
             .mode(0o600)
             .open(own)?;
-        let written = io::copy(entry, &mut new)?;
-        if written != entry.size() {
-            return Err(broken("a file is cut"));
-        }
+        // One that is cut has no next entry, and that is an error of its own.
+        io::copy(entry, &mut new)?;
         let is_program = entry.header().mode()? & 0o100 != 0;
         new.set_permissions(Permissions::from_mode(if is_program {
             0o755
         } else {
             0o644
         }))?;
+        // No test sees when this is missing: only a power cut right after the swap does.
         new.sync_all()
     })
 }

@@ -424,7 +424,7 @@ impl Engine for AppCore {
     }
 
     fn start_again(&self) -> Result<(), String> {
-        installer()?.start_again()
+        installer()?.start_again(&|| false)
     }
 
     fn take_first_start(&self) -> bool {

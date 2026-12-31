@@ -1,11 +1,10 @@
 //! What proves that a download is ours and that the app in it is the promised one.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, OsString};
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
-use std::process::Command;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -15,13 +14,17 @@ use objc2::runtime::AnyObject;
 use objc2_foundation::{NSDictionary, NSString, NSURL};
 use semver::Version;
 
+use super::codesign::{Codesign, No};
+
 const NOT_SIGNED: &str = "the signature of the download is not the one of Notedown";
 const NOT_SEALED: &str = "macOS does not accept the signature of the new app";
 const NO_ABOUT: &str = "the new app does not say what it is";
 const NOT_WHOLE: &str = "a program is missing in the new app";
+const NOT_KNOWN: &str = "macOS does not know who signed this Notedown";
+const TOO_LONG: &str =
+    "macOS took too long to check the signature, try again later or restart your Mac";
 const OTHER_MAC: &str = "the download is for another kind of Mac";
 
-const CODESIGN: &str = "/usr/bin/codesign";
 /// Runs beside the app's own program.
 const SIDECAR: &str = "notedown";
 
@@ -102,14 +105,24 @@ fn is_name(name: &str) -> bool {
 }
 
 /// The team that signed `app`, `None` for one without a certificate, as a build on this Mac has it.
-pub fn team(app: &Path) -> Result<Option<String>, String> {
-    let said = Command::new(CODESIGN)
-        .args(["--display", "--verbose=2"])
-        .arg(app)
-        .output();
-    let said = said.ok().filter(|said| said.status.success());
-    let team = said.and_then(|said| team_in(&String::from_utf8_lossy(&said.stderr)));
-    team.ok_or_else(|| "macOS does not know who signed this Notedown".to_owned())
+pub fn team(app: &Path, codesign: &Codesign<'_>) -> Result<Option<String>, String> {
+    let arguments = [
+        "--display".as_ref(),
+        "--verbose=2".as_ref(),
+        app.as_os_str(),
+    ];
+    let said = codesign
+        .says(&arguments)
+        .map_err(|no| words(no, NOT_KNOWN))?;
+    team_in(&said).ok_or_else(|| NOT_KNOWN.to_owned())
+}
+
+fn words(no: No, said: &str) -> String {
+    match no {
+        No::TooLong => TOO_LONG,
+        No::Said | No::Stopped => said,
+    }
+    .to_owned()
 }
 
 /// The team in the words of codesign. The outer `None` stands for words that are not known.
@@ -130,19 +143,14 @@ fn rule(team: &str) -> String {
 
 /// Whether nothing in `app` changed since it was signed, and with a `team`, whether a certificate of Apple
 /// for this team signed it. The name of a team alone proves nothing: everybody can write it there.
-pub fn seal(app: &Path, team: Option<&str>) -> Result<(), String> {
-    let mut codesign = Command::new(CODESIGN);
-    codesign.args(["--verify", "--deep", "--strict"]);
+pub fn seal(app: &Path, team: Option<&str>, codesign: &Codesign<'_>) -> Result<(), String> {
+    let mut arguments: Vec<OsString> = ["--verify", "--deep", "--strict"].map(Into::into).into();
     if let Some(team) = team {
-        codesign.arg("-R").arg(rule(team));
+        arguments.extend(["-R".into(), rule(team).into()]);
     }
-    let said = codesign.arg(app).output();
-    if said.as_ref().is_ok_and(|said| said.status.success()) {
-        return Ok(());
-    }
-    let why = said.map(|said| String::from_utf8_lossy(&said.stderr).into_owned());
-    eprintln!("notedown: codesign refused the new app: {why:?}");
-    Err(NOT_SEALED.to_owned())
+    arguments.push(app.into());
+    let said = codesign.says(&arguments);
+    said.map(|_| ()).map_err(|no| words(no, NOT_SEALED))
 }
 
 /// Whether the two programs of `app` are there and run on this Mac.

@@ -81,6 +81,7 @@ fn each_reason_ends_a_sentence() {
         NotWritable::Copy,
         NotWritable::ReadOnly,
         NotWritable::NoRight,
+        NotWritable::Refused,
     ];
     for why in all.map(|why| why.to_string()) {
         assert!(why.len() > 20 && !why.ends_with('.'), "{why}");

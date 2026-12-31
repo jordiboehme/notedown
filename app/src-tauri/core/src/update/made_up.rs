@@ -16,7 +16,8 @@ use tar::{Builder, EntryType, Header};
 
 pub const ID: &str = "io.github.example.garden";
 
-/// Says beside its app that it started, in which process group, and whether the file "socket" was there.
+/// Says beside its app that it started, in which process group, whether the file "socket" was there, how many
+/// arguments it got, and whether it works in the folder "/".
 /// It ends with the number in the file "ends", if there is one.
 const STUB: &str = r#"
 #include <libgen.h>
@@ -37,7 +38,9 @@ int main(int argc, char **argv) {
   snprintf(path, sizeof path, "%s/starting", folder);
   FILE *out = fopen(path, "w");
   if (!out) return 8;
-  fprintf(out, "%d %d %d %d", getpid(), getpgrp(), socket, argc);
+  char here[4096];
+  int is_root = getcwd(here, sizeof here) && strcmp(here, "/") == 0;
+  fprintf(out, "%d %d %d %d %d", getpid(), getpgrp(), socket, argc, is_root);
   fclose(out);
   char done[4200];
   snprintf(done, sizeof done, "%s/started", folder);
